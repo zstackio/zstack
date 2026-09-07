@@ -299,8 +299,18 @@ public class VolumeBase extends AbstractVolume implements Volume {
                             public void run(MessageReply reply) {
                                 if (reply.isSuccess()) {
                                     ReInitRootVolumeFromTemplateOnPrimaryStorageReply re = (ReInitRootVolumeFromTemplateOnPrimaryStorageReply) reply;
-                                    vo.setInstallPath(re.getNewVolumeInstallPath());
-                                    vo = dbf.updateAndRefresh(vo);
+                                    new SQLBatch() {
+                                        @Override
+                                        protected void scripts() {
+                                            vo.setInstallPath(re.getNewVolumeInstallPath());
+                                            vo = reload(merge(vo));
+                                            if (re.getImageCacheId() != null) {
+                                                sql(ImageCacheVolumeRefVO.class)
+                                                        .eq(ImageCacheVolumeRefVO_.volumeUuid, vo.getUuid())
+                                                        .set(ImageCacheVolumeRefVO_.imageCacheId, re.getImageCacheId()).update();
+                                            }
+                                        }
+                                    }.execute();
                                     trigger.next();
                                 } else {
                                     trigger.fail(reply.getError());
@@ -1428,6 +1438,12 @@ public class VolumeBase extends AbstractVolume implements Volume {
                                 .set(VolumeVO_.primaryStorageUuid, transientVolume.getPrimaryStorageUuid())
                                 .set(VolumeVO_.actualSize, transientVolume.getActualSize())
                                 .update();
+
+                        sql("update ImageCacheVolumeRefVO ref set ref.volumeUuid = " +
+                                "case when ref.volumeUuid = :originUuid then :transientUuid else :originUuid end " +
+                                "where ref.volumeUuid in (:originUuid, :transientUuid)")
+                                .param("originUuid", volume.getUuid())
+                                .param("transientUuid", transientVolume.getUuid()).execute();
 
                         pluginRgty.getExtensionList(OverwriteVolumeExtensionPoint.class).forEach(it ->
                                 it.innerOverwriteVolume(volume, transientVolume, originVolumeDeletionPolicy));
