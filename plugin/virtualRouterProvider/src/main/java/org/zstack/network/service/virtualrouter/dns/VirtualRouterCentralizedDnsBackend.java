@@ -41,6 +41,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static org.zstack.core.Platform.operr;
+
 /**
  * Created by AlanJager on 2017/7/8.
  */
@@ -221,14 +223,21 @@ public class VirtualRouterCentralizedDnsBackend extends AbstractVirtualRouterBac
     }
 
     @Override
-    public void preMigrateVm(VmInstanceInventory inv, String destHostUuid) {
+    public void preMigrateVm(VmInstanceInventory inv, String destHostUuid, Completion completion) {
         if (inv.getDefaultL3NetworkUuid() == null) {
+            completion.success();
             return;
         }
 
         L3NetworkVO defaultL3 = dbf.findByUuid(inv.getDefaultL3NetworkUuid(), L3NetworkVO.class);
+        if (defaultL3 == null) {
+            completion.fail(operr("cannot migrate vm[uuid:%s]: default L3 network[uuid:%s] no longer exists; set a valid default network before retrying migration",
+                    inv.getUuid(), inv.getDefaultL3NetworkUuid()));
+            return;
+        }
         if (!defaultL3.getNetworkServices().stream().map(NetworkServiceL3NetworkRefVO::getNetworkServiceType)
                 .collect(Collectors.toList()).contains(NetworkServiceType.Centralized_DNS.toString())) {
+            completion.success();
             return;
         }
 
@@ -237,9 +246,11 @@ public class VirtualRouterCentralizedDnsBackend extends AbstractVirtualRouterBac
             providerType = nsMgr.getTypeOfNetworkServiceProviderForService(defaultL3.getUuid(), NetworkServiceType.DHCP);
         } catch (Throwable e){
             logger.warn(e.getMessage(), e);
+            completion.success();
             return;
         }
         if (VyosConstants.PROVIDER_TYPE.equals(providerType)) {
+            completion.success();
             return;
         }
 
@@ -276,6 +287,7 @@ public class VirtualRouterCentralizedDnsBackend extends AbstractVirtualRouterBac
         kmsg.setHostUuid(destHostUuid);
         bus.makeTargetServiceIdByResourceUuid(kmsg, HostConstant.SERVICE_ID, destHostUuid);
         bus.send(kmsg);
+        completion.success();
     }
 
     @Override
@@ -295,6 +307,12 @@ public class VirtualRouterCentralizedDnsBackend extends AbstractVirtualRouterBac
         }
         
         L3NetworkVO defaultL3 = dbf.findByUuid(inv.getDefaultL3NetworkUuid(), L3NetworkVO.class);
+        if (defaultL3 == null) {
+            logger.warn(String.format("skip DNS forwarding cleanup for vm[uuid:%s] on host[uuid:%s]: " +
+                            "default L3 network[uuid:%s] no longer exists",
+                    inv.getUuid(), destHostUuid, inv.getDefaultL3NetworkUuid()));
+            return;
+        }
         if (!defaultL3.getNetworkServices().stream().map(NetworkServiceL3NetworkRefVO::getNetworkServiceType)
                 .collect(Collectors.toList()).contains(NetworkServiceType.Centralized_DNS.toString())) {
             return;
