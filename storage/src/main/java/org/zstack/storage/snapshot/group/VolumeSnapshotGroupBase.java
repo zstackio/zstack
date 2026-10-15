@@ -6,9 +6,10 @@ import org.springframework.beans.factory.annotation.Configurable;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.Platform;
 import org.zstack.core.asyncbatch.While;
+import org.zstack.core.cloudbus.AutoOffEventCallback;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
-import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
@@ -40,7 +41,6 @@ import org.zstack.header.tpm.message.RestoreTpmEncryptionKeyMsg;
 import org.zstack.header.tpm.message.RestoreTpmEncryptionKeyReply;
 import org.zstack.header.tpm.message.TpmDeletionMsg;
 import org.zstack.header.vm.additions.RestoreVmHostFileMsg;
-import org.zstack.header.vm.RestoreVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceConstant;
 import org.zstack.header.vm.additions.VmHostFileManager;
 import org.zstack.header.vm.additions.VmHostFileSyncReason;
@@ -62,6 +62,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.operr;
+import static org.zstack.core.Platform.touterr;
 import static org.zstack.header.tpm.TpmConstants.SERVICE_ID;
 import static org.zstack.storage.snapshot.VolumeSnapshotMessageRouter.getResourceIdToRouteMsg;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
@@ -77,11 +78,11 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
     @Autowired
     private CloudBus bus;
     @Autowired
+    private EventFacade evtf;
+    @Autowired
     private DatabaseFacade dbf;
     @Autowired
     private ThreadFacade thdf;
-    @Autowired
-    private PluginRegistry pluginRgty;
     @Autowired
     private VmInstanceDeviceManager vidm;
     @Autowired
@@ -303,100 +304,45 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
     }
 
     private void handleRevert(APIRevertVmFromSnapshotGroupMsg msg, NoErrorCompletion completion) {
-        APIRevertVmFromSnapshotGroupEvent event = new APIRevertVmFromSnapshotGroupEvent(msg.getId());
+        long remaining = msg.getMessageDeadline() - System.currentTimeMillis();
+        if (remaining <= 1) {
+            throw new OperationFailureException(touterr(ORG_ZSTACK_CORE_CLOUDBUS_10002, msg.toErrorString()));
+        }
+        VolumeSnapshotGroupVO group = dbf.findByUuid(msg.getGroupUuid(), VolumeSnapshotGroupVO.class);
+        if (group == null) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot find snapshot group[uuid:%s]", msg.getGroupUuid()));
+        }
         try {
             validateTpmRestoration();
         } catch (OperationFailureException e) {
+            APIRevertVmFromSnapshotGroupEvent event = new APIRevertVmFromSnapshotGroupEvent(msg.getId());
             event.setError(e.getErrorCode());
             bus.publish(event);
             completion.done();
             return;
         }
-        VolumeSnapshotGroupOperationValidator.validate(self.getVmInstanceUuid(),
+        VolumeSnapshotGroupOperationValidator.validate(group.getVmInstanceUuid(),
                 VolumeSnapshotGroupOperationValidator.Operation.REVERT);
-
-        FlowChain chain = new SimpleFlowChain();
-        chain.setName(String.format("revert-vm-%s-from-snapshot-group-%s", self.getVmInstanceUuid(), msg.getGroupUuid()));
-        chain.getData().put(VolumeSnapshotGroupConstant.Parmas.SnapshotGroupUuid.toString(), self.getUuid());
-        chain.getData().put(VolumeSnapshotGroupConstant.Parmas.SnapshotGroup.toString(), getSelfInventory());
-        pluginRgty.getExtensionList(RevertVmFromSnapShotGroupExtension.class)
-                .stream()
-                .filter(RevertVmFromSnapShotGroupExtension::needRunExtension)
-                .forEach(v -> chain.then(v.getBeforeRevertFlow()));
-
-        chain.then(new NoRollbackFlow() {
-            String __name__ = "revert-volume-snapshots";
-
+        RestoreVmFromSnapshotGroupMsg restore = new RestoreVmFromSnapshotGroupMsg();
+        restore.setApiId(msg.getId());
+        restore.setVmInstanceUuid(group.getVmInstanceUuid());
+        restore.setGroupUuid(group.getUuid());
+        boolean withMemory = group.getVolumeSnapshotRefs().stream()
+                .anyMatch(ref -> VolumeType.Memory.toString().equals(ref.getVolumeType()));
+        restore.setStartVm(withMemory ? Boolean.TRUE : msg.getStartVm());
+        restore.setSession(msg.getSession());
+        restore.setTimeout(remaining);
+        restore.setMessageDeadline(msg.getMessageDeadline());
+        bus.makeTargetServiceIdByResourceUuid(restore, VmInstanceConstant.SERVICE_ID, restore.getVmInstanceUuid());
+        evtf.on(String.format(VolumeSnapshotGroupConstant.RESTORE_COMPLETED_PATH, restore.getId()), new AutoOffEventCallback() {
             @Override
-            public void run(FlowTrigger trigger, Map data) {
-                RevertVmFromSnapshotGroupInnerMsg imsg = new RevertVmFromSnapshotGroupInnerMsg();
-                imsg.setUuid(msg.getUuid());
-                imsg.setSession(msg.getSession());
-                bus.makeTargetServiceIdByResourceUuid(imsg, VolumeSnapshotConstant.SERVICE_ID, msg.getUuid());
-                overlaySend(imsg, new CloudBusCallBack(trigger) {
-                    @Override
-                    public void run(MessageReply reply) {
-                        if (!reply.isSuccess()) {
-                            trigger.fail(reply.getError());
-                            return;
-                        }
-
-                        if (reply instanceof RevertVmFromSnapshotGroupInnerReply) {
-                            event.setResults(((RevertVmFromSnapshotGroupInnerReply) reply).getResults());
-                        }
-
-                        trigger.next();
-                    }
-                });
-            }
-        }).then(new NoRollbackFlow() {
-            @Override
-            public void run(FlowTrigger trigger, Map data) {
-                VolumeVO volume = Q.New(VolumeVO.class).eq(VolumeVO_.vmInstanceUuid, self.getVmInstanceUuid()).eq(VolumeVO_.type, VolumeType.Memory).find();
-                if (volume == null) {
-                    trigger.next();
-                    return;
-                }
-
-                Optional opt = self.getVolumeSnapshotRefs().stream().filter(sp -> sp.getVolumeUuid().equals(volume.getUuid())).findFirst();
-                if (!opt.isPresent()) {
-                    trigger.next();
-                    return;
-                }
-
-                VolumeSnapshotGroupRefVO ref = (VolumeSnapshotGroupRefVO) opt.get();
-
-                RestoreVmInstanceMsg rmsg = new RestoreVmInstanceMsg();
-                rmsg.setVmInstanceUuid(self.getVmInstanceUuid());
-                rmsg.setMemorySnapshotUuid(ref.getVolumeSnapshotUuid());
-                bus.makeTargetServiceIdByResourceUuid(rmsg, VmInstanceConstant.SERVICE_ID, rmsg.getVmInstanceUuid());
-                bus.send(rmsg, new CloudBusCallBack(trigger) {
-                    @Override
-                    public void run(MessageReply reply) {
-                        if (!reply.isSuccess()) {
-                            trigger.fail(reply.getError());
-                            return;
-                        }
-
-                        trigger.next();
-                    }
-                });
-
-            }
-        }).error(new FlowErrorHandler(completion) {
-            @Override
-            public void handle(ErrorCode errCode, Map data) {
-                event.setError(errCode);
-                bus.publish(event);
+            public boolean run(Map tokens, Object data) {
                 completion.done();
+                return true;
             }
-        }).done(new FlowDoneHandler(completion) {
-            @Override
-            public void handle(Map data) {
-                bus.publish(event);
-                completion.done();
-            }
-        }).start();
+        });
+        bus.send(restore);
     }
 
     private void validateTpmRestoration() {

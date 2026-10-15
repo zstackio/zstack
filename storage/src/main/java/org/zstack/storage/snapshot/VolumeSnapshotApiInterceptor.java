@@ -20,9 +20,6 @@ import org.zstack.storage.snapshot.group.VolumeSnapshotGroupBase;
 import org.zstack.header.vm.APIGetCandidatePrimaryStoragesForCreatingVmMsg;
 import org.zstack.header.vm.APIGetCandidateZonesClustersHostsForCreatingVmMsg;
 import org.zstack.header.storage.snapshot.group.*;
-import org.zstack.header.vm.VmInstanceState;
-import org.zstack.header.vm.VmInstanceVO;
-import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.vm.additions.VmHostBackupFileVO;
 import org.zstack.header.vm.additions.VmHostBackupFileVO_;
 import org.zstack.header.volume.*;
@@ -63,6 +60,9 @@ public class VolumeSnapshotApiInterceptor implements GlobalApiMessageInterceptor
             vmsg.setTreeUuid(snapshot.getTreeUuid());
             String resourceUuid = getResourceIdToRouteMsg(snapshot);
             bus.makeTargetServiceIdByResourceUuid(msg, VolumeSnapshotConstant.SERVICE_ID, resourceUuid);
+        } else if (msg instanceof VolumeSnapshotGroupMessage) {
+            bus.makeTargetServiceIdByResourceUuid(msg, VolumeSnapshotConstant.SERVICE_ID,
+                    ((VolumeSnapshotGroupMessage) msg).getGroupUuid());
         }
     }
 
@@ -231,20 +231,6 @@ public class VolumeSnapshotApiInterceptor implements GlobalApiMessageInterceptor
             ErrorCode errorCode = ext.checkVmWhereMemorySnapshotExistExternalDevices(group.getVmInstanceUuid());
             if (errorCode != null) {
                 throw new ApiMessageInterceptionException(errorCode);
-            }
-        }
-
-        if (isWithMemoryForSnapshotGroup(group)) {
-            VmInstanceState vmState = Q.New(VmInstanceVO.class)
-                    .select(VmInstanceVO_.state)
-                    .eq(VmInstanceVO_.uuid, group.getVmInstanceUuid())
-                    .findValue();
-            if (!VolumeSnapshotConstant.ALLOW_TAKE_MEMORY_SNAPSHOTS_VM_STATES.contains(vmState)) {
-                throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_STORAGE_SNAPSHOT_10021,
-                        "Can not revert VM with memory snapshot: unexpected VM state")
-                        .withOpaque("vm.uuid", group.getVmInstanceUuid())
-                        .withOpaque("vm.state", vmState.toString())
-                        .withOpaque("expect.states", VolumeSnapshotConstant.ALLOW_TAKE_MEMORY_SNAPSHOTS_VM_STATES));
             }
         }
 
