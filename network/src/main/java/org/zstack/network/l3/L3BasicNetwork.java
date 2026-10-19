@@ -550,8 +550,8 @@ public class L3BasicNetwork implements L3Network {
             }
         }
 
-        List<FreeIpInventory> freeIpInventorys = new ArrayList<FreeIpInventory>();
-        int limit = msg.getLimit();
+        List<FreeIpInventory> freeIpInventorys = new ArrayList<>();
+        int queryLimit = msg.getLimit() + 1;
         String start = msg.getStart();
         for ( IpRangeVO ipRangeVO : ipRangeVOs) {
             if( msg.getStart() == null){
@@ -561,12 +561,15 @@ public class L3BasicNetwork implements L3Network {
                     start = "0.0.0.0";
                 }
             }
-            List<FreeIpInventory> tempFreeIpInventorys = IpRangeHelper.getFreeIp(ipRangeVO, limit,start);
+            List<FreeIpInventory> tempFreeIpInventorys = IpRangeHelper.getFreeIp(ipRangeVO, queryLimit - freeIpInventorys.size(), start);
             freeIpInventorys.addAll(tempFreeIpInventorys);
-            if (freeIpInventorys.size() >= msg.getLimit()) {
+            if (freeIpInventorys.size() == queryLimit) {
                 break;
             }
-            limit -= tempFreeIpInventorys.size();
+        }
+        reply.setMore(freeIpInventorys.size() == queryLimit);
+        if (reply.getMore()) {
+            freeIpInventorys.remove(freeIpInventorys.size() - 1);
         }
         reply.setInventories(freeIpInventorys);
 
