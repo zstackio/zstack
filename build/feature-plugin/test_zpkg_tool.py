@@ -56,6 +56,12 @@ class CheckCase(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
+    def platform_has(self, *names):
+        jar = os.path.join(self.platform, 'header-5.5.0.jar')
+        with zipfile.ZipFile(jar, 'a' if zipfile.is_zipfile(jar) else 'w') as z:
+            for n in names:
+                z.writestr(n.replace('.', '/') + '.class', make_class(n))
+
     def run_check(self, *args, **kwargs):
         return self.run_full(*args, **kwargs)[0]
 
@@ -63,7 +69,8 @@ class CheckCase(unittest.TestCase):
                  class_files=None, drivers=False, agent=False):
         stage = os.path.join(self.tmp, 'stage')
         os.makedirs(os.path.join(stage, 'lib'))
-        d = {'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'}, 'mn': {'entities': []}}
+        d = {'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'}, 'mn': {'entities': []},
+             'platform': {'builds': [BUILD]}}
         d.update(desc or {})
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
             yaml.safe_dump(d, f)
@@ -199,6 +206,7 @@ class TestCheck(CheckCase):
         classes = {'org.zstack.tpm.APIQueryTpmMsg': (), 'org.zstack.tpm.APIQueryTpmKeyMsg': ()}
         supers = {'org.zstack.tpm.APIQueryTpmMsg': ['org.zstack.header.query.APIQueryMessage'],
                   'org.zstack.tpm.APIQueryTpmKeyMsg': ['org.zstack.tpm.APIQueryTpmMsg']}
+        self.platform_has('org.zstack.header.query.APIQueryMessage')
         self.assertEqual(([], 'R', ['startup-registration: org.zstack.tpm.APIQueryTpmKeyMsg (query API)',
                                     'startup-registration: org.zstack.tpm.APIQueryTpmMsg (query API)']),
                          self.run_full(classes=classes, supers=supers))
@@ -212,6 +220,8 @@ class TestCheck(CheckCase):
         supers = {'org.zstack.tpm.TpmVO': ['org.zstack.header.vo.ResourceVO'],
                   'org.zstack.tpm.TpmNamespace': ['org.zstack.zwatch.namespace.AbstractNamespace'],
                   'org.zstack.tpm.TpmMetrics': ['java.lang.Object', 'org.zstack.zwatch.datatype.Namespace']}
+        self.platform_has('org.zstack.header.vo.ResourceVO', 'org.zstack.zwatch.namespace.AbstractNamespace',
+                          'org.zstack.zwatch.datatype.Namespace')
         problems, activation, reasons = self.run_full(classes=classes, supers=supers,
                                                       desc={'mn': {'entities': ['org.zstack.tpm.TpmVO']}})
         self.assertEqual(([], 'R'), (problems, activation))
@@ -272,7 +282,8 @@ class TestCheck(CheckCase):
         stage = os.path.join(self.tmp, 'drivers-only')
         os.makedirs(os.path.join(stage, 'drivers'))
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
-            yaml.safe_dump({'id': 'hsm-test', 'version': '1.0.0', 'drivers': ['drivers/hsm.jar']}, f)
+            yaml.safe_dump({'id': 'hsm-test', 'version': '1.0.0', 'drivers': ['drivers/hsm.jar'],
+                            'platform': {'builds': [BUILD]}}, f)
         with zipfile.ZipFile(os.path.join(stage, 'drivers', 'hsm.jar'), 'w') as jar:
             jar.writestr('org/zstack/hsm/Driver.class', make_class('org.zstack.hsm.Driver'))
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
@@ -284,13 +295,104 @@ class TestCheck(CheckCase):
         self.assertIn('jar-conflict: gson-2.8.9.jar', self.run_check(plugin_jars=['gson-2.8.9.jar']))
 
 
+def compile_jar(tmp, sources, jar, classpath=None):
+    """Compiles {path: java source} with javac into the jar."""
+    src, out = tempfile.mkdtemp(dir=tmp), tempfile.mkdtemp(dir=tmp)
+    for path, text in sources.items():
+        os.makedirs(os.path.dirname(os.path.join(src, path)), exist_ok=True)
+        with open(os.path.join(src, path), 'w') as f:
+            f.write(text)
+    cmd = [shutil.which('javac'), '-d', out] + (['-cp', classpath] if classpath else [])
+    subprocess.check_call(cmd + [os.path.join(src, p) for p in sources])
+    os.makedirs(os.path.dirname(jar), exist_ok=True)
+    with zipfile.ZipFile(jar, 'w') as z:
+        for dirpath, _, names in os.walk(out):
+            for n in names:
+                z.write(os.path.join(dirpath, n), os.path.relpath(os.path.join(dirpath, n), out))
+
+
+BASE = 'package org.zstack.fake;\npublic class Base { public void hello() {} }\n'
+API_WITH_PING = 'package org.zstack.fake;\npublic class Api extends Base { public void ping(String s) {} }\n'
+API_WITHOUT_PING = 'package org.zstack.fake;\npublic class Api extends Base { }\n'
+
+
+class TestPlatformBuild(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        if not shutil.which('javac'):
+            self.skipTest('javac is not on PATH')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def war(self, name, sources):
+        war = os.path.join(self.tmp, name)
+        compile_jar(self.tmp, sources, os.path.join(war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+        return war
+
+    def plugin(self, body, classpath_war):
+        stage = os.path.join(self.tmp, 'stage')
+        compile_jar(self.tmp, {'org/zstack/plugin/tpm/Caller.java':
+                               'package org.zstack.plugin.tpm;\nimport org.zstack.fake.*;\n'
+                               'public class Caller { void run(Api api) { %s } }\n' % body},
+                    os.path.join(stage, 'lib', 'tpm-1.0.0.jar'),
+                    os.path.join(classpath_war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+        return stage
+
+    def test_platform_build_id(self):
+        war = os.path.join(self.tmp, 'war')
+        os.makedirs(war)
+        with open(os.path.join(war, 'VERSION'), 'w') as f:
+            f.write('ZStack Cloud 5.5.48\n')
+        with open(os.path.join(war, 'git-commit'), 'w') as f:
+            f.write('commit f51ec9fa31711ee44a59f88d671543f5a8715b8f\nAuthor: x\n')
+        self.assertEqual('5.5.48@f51ec9fa3171', zpkg_tool.platform_build_id(war))
+
+    def test_member_references(self):
+        war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
+        stage = self.plugin('api.ping("x");', war)
+        with zipfile.ZipFile(os.path.join(stage, 'lib', 'tpm-1.0.0.jar')) as z:
+            refs = zpkg_tool.member_references(z.read('org/zstack/plugin/tpm/Caller.class'))
+        self.assertIn(('Methodref', 'org.zstack.fake.Api', 'ping', '(Ljava/lang/String;)V'), refs)
+
+    def test_missing_method_is_reported(self):
+        new = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
+        old = self.war('b', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
+        stage = self.plugin('api.ping("x");', new)
+        self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(new, 'WEB-INF', 'lib')))
+        self.assertEqual(['missing-member: org.zstack.fake.Api.ping(Ljava/lang/String;)V'],
+                         zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
+
+    def test_missing_class_is_reported(self):
+        new = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
+        old = self.war('b', {'org/zstack/fake/Base.java': BASE})
+        stage = self.plugin('api.hello();', new)
+        self.assertEqual(['missing-class: org.zstack.fake.Api'],
+                         zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
+
+    def test_inherited_member_is_found(self):
+        war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
+        stage = self.plugin('api.hello(); api.toString();', war)
+        self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(war, 'WEB-INF', 'lib')))
+
+
+class TestBuildsMatch(CheckCase):
+    def test_builds_must_match_checked_wars(self):
+        problems = self.run_check(desc={'platform': {'builds': ['a@000000000001']}})
+        self.assertIn('platform-builds-mismatch: declared a@000000000001 checked %s' % BUILD, problems)
+
+    def test_undeclared_builds_mismatch(self):
+        problems = self.run_check(desc={'platform': None})
+        self.assertIn('platform-builds-mismatch: declared  checked %s' % BUILD, problems)
+
+
 class TestAgentCheck(CheckCase):
     def agent_stage(self, files):
         stage = os.path.join(self.tmp, 'agent-stage')
         os.makedirs(os.path.join(stage, 'agent', 'kvmagent'))
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
             yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'},
-                            'kvmagent': {'plugins': 'agent/kvmagent/'}}, f)
+                            'kvmagent': {'plugins': 'agent/kvmagent/'}, 'platform': {'builds': [BUILD]}}, f)
         for name, content in files.items():
             with open(os.path.join(stage, 'agent', 'kvmagent', name), 'w') as f:
                 f.write(content)
@@ -329,7 +431,7 @@ class TestUiCheck(CheckCase):
         stage = os.path.join(self.tmp, 'ui-stage')
         with open(os.path.join(self.tmp, 'plugin.yaml'), 'w') as f:
             yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'},
-                            'ui': ui if ui is not None else dict(UI_PART)}, f)
+                            'ui': ui if ui is not None else dict(UI_PART), 'platform': {'builds': [BUILD]}}, f)
         content = {
             'ui/remote/mf-manifest.json': '{}',
             'ui/routes.json': '[{"path": "/plugin/tpm/x", "module": "./X"}]',

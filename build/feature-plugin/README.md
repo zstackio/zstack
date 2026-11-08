@@ -36,15 +36,20 @@ Prerequisites: JDK 8 and Maven with the platform's artifacts installed (`mvn ins
 python3 build/feature-plugin/zpkg_tool.py build \
     --plugin-dir build/feature-plugin/examples/net-probe \
     --ui-dir ../zstack-ui-next/packages/products/cloud/feature-plugins/net-probe \
-    --platform-lib <the platform's WEB-INF/lib> \
+    --platform-war <the unpacked war of each platform build the plugin is for> \
     --key <private key> --out <dir>
 ```
 
 It runs `mvn clean package` and `pnpm run build`, checks the result against the SDK rules, decides `R` or `H`
 and prints why, then packs and signs it. A plugin is `R` when it references a platform class off
 `hotload-v2.txt` (`startup-reference`) or has a class the platform registers only at start
-(`startup-registration`). Without `--platform-lib` it does not check; without `--key` the package is
-unsigned.
+(`startup-registration`). Without `--key` the package is unsigned.
+
+A package is bound to the platform builds it was checked against. `plugin.yaml` lists them as
+`platform.builds`, each `<version>@<the first 12 hex of the zstack commit>` as the war's `VERSION` and
+`git-commit` give it (e.g. `5.5.48@f51ec9fa3171`), and `--platform-war` names the war of each. The check reads
+the methods and fields the plugin uses from each build's classes, so a package that would fail to link on a
+build is refused there (`missing-member`, `missing-class`); zstack-ctl installs it only on a listed build.
 
 ## Test
 
