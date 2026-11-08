@@ -66,7 +66,7 @@ class CheckCase(unittest.TestCase):
         return self.run_full(*args, **kwargs)[0]
 
     def run_full(self, refs=(), classes=None, desc=None, plugin_jars=(), global_configs=None, supers=None,
-                 class_files=None, drivers=False, agent=False):
+                 class_files=None, drivers=False, agent=False, migrations=None):
         stage = os.path.join(self.tmp, 'stage')
         os.makedirs(os.path.join(stage, 'lib'))
         d = {'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'}, 'mn': {'entities': []},
@@ -89,6 +89,10 @@ class CheckCase(unittest.TestCase):
             os.makedirs(os.path.join(stage, 'agent', 'kvmagent'))
             with open(os.path.join(stage, 'agent', 'kvmagent', 'tpm.py'), 'w') as f:
                 f.write('import os\n')
+        for name, content in (migrations or {}).items():
+            os.makedirs(os.path.join(stage, 'db'), exist_ok=True)
+            with open(os.path.join(stage, 'db', name), 'w') as f:
+                f.write(content)
         for name, content in (global_configs or {}).items():
             os.makedirs(os.path.join(stage, 'classes', 'globalConfig'), exist_ok=True)
             with open(os.path.join(stage, 'classes', 'globalConfig', name), 'w') as f:
@@ -122,6 +126,32 @@ class TestCheck(CheckCase):
     def test_restart_plugin_with_agent_part_is_built(self):
         problems, activation, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'], agent=True)
         self.assertEqual(('R', []), (activation, problems))
+
+    def test_restart_plugin_migrations_may_add(self):
+        sql = ("""-- drop table TpmVO when the plugin is gone
+CREATE TABLE IF NOT EXISTS `zstack`.`TpmVO` (`uuid` varchar(32) NOT NULL, PRIMARY KEY (`uuid`));
+ALTER TABLE `TpmVO` ADD COLUMN `name` varchar(255) DEFAULT NULL, ADD COLUMN state varchar(32) NOT NULL DEFAULT 'On';
+ALTER TABLE TpmVO ADD INDEX idxName (name), DROP INDEX idxOld, DROP FOREIGN KEY fkOld;
+/* RENAME TABLE TpmVO TO Tpm2VO */
+INSERT INTO TpmVO (uuid, name) VALUES ('a', 'DROP TABLE x; rename table y');
+DROP PROCEDURE IF EXISTS addTpm;
+""")
+        problems, activation, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'],
+                                                migrations={'V2__tpm.sql': sql})
+        self.assertEqual(('R', []), (activation, problems))
+
+    def test_restart_plugin_migrations_that_drop_rename_or_change_are_refused(self):
+        bad = ['DROP TABLE TpmVO', 'drop view TpmView', 'RENAME TABLE TpmVO TO Tpm2VO',
+               'ALTER TABLE TpmVO DROP COLUMN name', 'ALTER TABLE TpmVO ADD COLUMN a int, DROP name',
+               'ALTER TABLE TpmVO RENAME TO Tpm2VO', 'ALTER TABLE TpmVO RENAME COLUMN name TO label',
+               'ALTER TABLE TpmVO CHANGE name name varchar(64)', 'ALTER TABLE TpmVO MODIFY COLUMN name varchar(16)',
+               'ALTER TABLE `TpmVO` ADD COLUMN `size` bigint NOT NULL']
+        problems, _, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'],
+                                       migrations={'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
+        self.assertEqual(['restart-migration: V2__tpm.sql: %s' % s for s in bad], problems)
+
+    def test_hot_plugin_migrations_are_not_checked(self):
+        self.assertEqual(([], 'H', []), self.run_full(migrations={'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
 
     def test_allowed_inventory_reference(self):
         self.assertEqual([], self.run_check(refs=['org.zstack.header.vm.VmInstanceInventory']))

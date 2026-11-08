@@ -60,8 +60,9 @@ build is refused there (`missing-member`, `missing-class`); zstack-ctl installs 
   by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. Run
   `zstack-ctl plugin apply` on a node then, so that all nodes run the same plugins.
 - An `R` plugin's database migrations (`mn.migrations`) run at install, while the nodes keep running the
-  installed version until the restart: an upgrade's migrations may only add tables and columns (with defaults),
-  never drop or rename what the running version uses.
+  installed version until the restart: they may only add tables, indexes and columns that are nullable or have a
+  default. `zpkg_tool.py` refuses a statement that drops, renames or changes a table or column
+  (`restart-migration`).
 - If the management nodes cannot start with a plugin (a bean or a `@StaticInit` fails), take it out from the
   command line: `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared), then
   `zstack-ctl start_node` (`zsha2 start-node` on a zsha2 pair) on each node; the plugin's tables and data stay.

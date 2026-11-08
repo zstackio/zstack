@@ -443,6 +443,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None):
     # drivers are loaded by the running management node only
     if activation == 'R' and glob.glob(os.path.join(stage, 'drivers', '*')):
         problems.append('restart-with-drivers: drivers/')
+    if activation == 'R':
+        problems += restart_migration_problems(stage)
 
     prefix = 'ORG_ZSTACK_PLUGIN_%s_' % desc['id'].upper().replace('-', '_')
     entities = set((desc.get('mn') or {}).get('entities') or [])
@@ -469,6 +471,87 @@ def check(stage, platforms, hot_list, jdeps_outputs=None):
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
     return problems + ui_problems(stage, desc), activation, reasons
+
+
+def sql_statements(sql):
+    """The statements of a migration, comments taken out and whitespace collapsed: (as written, with string literals
+    emptied for matching)."""
+    statements, text, plain, quote, i = [], [], [], None, 0
+    while i < len(sql):
+        c = sql[i]
+        if quote:
+            text.append(c)
+            if c == '\\' and quote != '`':
+                text.append(sql[i + 1:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+                plain.append(c)
+            elif quote == '`':
+                plain.append(c)
+        elif c in '\'"`':
+            quote = c
+            text.append(c)
+            plain.append(c)
+        elif sql.startswith('/*', i):
+            i = sql.find('*/', i + 2)
+            i = len(sql) if i < 0 else i + 2
+            text.append(' ')
+            plain.append(' ')
+            continue
+        elif c == '#' or sql.startswith('--', i) and sql[i + 2:i + 3] in ('', ' ', '\t', '\n', '\r'):
+            i = sql.find('\n', i)
+            i = len(sql) if i < 0 else i
+            continue
+        elif c == ';':
+            statements.append((''.join(text), ''.join(plain)))
+            text, plain = [], []
+        else:
+            text.append(c)
+            plain.append(c)
+        i += 1
+    statements.append((''.join(text), ''.join(plain)))
+    return [(' '.join(t.split()), ' '.join(p.upper().replace('`', '').split())) for t, p in statements if t.strip()]
+
+
+def _top_level_clauses(text):
+    clauses, depth, start = [], 0, 0
+    for i, c in enumerate(text):
+        depth += {'(': 1, ')': -1}.get(c, 0)
+        if c == ',' and depth == 0:
+            clauses.append(text[start:i].strip())
+            start = i + 1
+    return clauses + [text[start:].strip()]
+
+
+def changes_existing_schema(statement):
+    """Whether a statement (upper case, literals emptied) drops, renames or changes a table or column, or adds a column
+    a row written without it cannot fill: what the version still running until the restart cannot work with."""
+    if re.match(r'(DROP\s+(TABLE|VIEW|DATABASE|SCHEMA)|RENAME\s+TABLE)\b', statement):
+        return True
+    alter = re.match(r'ALTER\s+(?:ONLINE\s+|IGNORE\s+)?TABLE\s+\S+\s+(.*)$', statement)
+    for clause in _top_level_clauses(alter.group(1)) if alter else []:
+        if re.match(r'(DROP\s+(?!(INDEX|KEY|FOREIGN|PRIMARY|CONSTRAINT|CHECK)\b)|RENAME\s+(?!(INDEX|KEY)\b)|CHANGE\b|MODIFY\b)',
+                    clause):
+            return True
+        if re.match(r'ADD\s+(?!(INDEX|KEY|UNIQUE|PRIMARY|FOREIGN|CONSTRAINT|FULLTEXT|SPATIAL|CHECK|PARTITION)\b)', clause) \
+                and re.search(r'\bNOT\s+NULL\b', clause) and not re.search(r'\b(DEFAULT|AUTO_INCREMENT)\b', clause):
+            return True
+    return False
+
+
+def restart_migration_problems(stage):
+    """A plugin taking effect with a restart migrates the database at install, while the management nodes keep running
+    the installed version until they restart: its migrations may only add tables, nullable or defaulted columns and
+    indexes."""
+    problems = []
+    for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
+        with open(path) as f:
+            statements = sql_statements(f.read())
+        problems += ['restart-migration: %s: %s' % (os.path.basename(path), text) for text, plain in statements
+                     if changes_existing_schema(plain)]
+    return problems
 
 
 def stamp_activation(stage, activation):
