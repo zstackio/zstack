@@ -416,6 +416,11 @@ class TestAgentCheck(CheckCase):
                       'from . import helpers as h\n',
             'helpers.py': 'import json\n'}))
 
+    def test_metric_families_are_allowed(self):
+        # a collector registered with sdk.register_metric_collector returns prometheus metric families
+        self.assertEqual([], self.agent_stage({
+            'tpm.py': 'from prometheus_client.core import GaugeMetricFamily\n'}))
+
     def test_own_module_must_be_imported_relatively(self):
         # the loader gives each plugin a package of its own, absolute imports of its modules do not resolve
         self.assertEqual(['disallowed-agent-import: helpers in agent/kvmagent/tpm.py'],

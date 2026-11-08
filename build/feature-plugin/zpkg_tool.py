@@ -49,7 +49,9 @@ UI_SLOTS = (('detail.tab', 'Host'),)
 # relatively (SDK spec 5.3)
 AGENT_ALLOWED_MODULES = ('zstacklib.utils.jsonobject', 'zstacklib.utils.http', 'zstacklib.utils.log', 'zstacklib.utils.shell',
                          'zstacklib.utils.bash', 'zstacklib.utils.linux', 'zstacklib.utils.lock', 'zstacklib.utils.thread',
-                         'kvmagent.kvmagent', 'kvmagent.sdk')
+                         'kvmagent.kvmagent', 'kvmagent.sdk',
+                         # what a collector registered with sdk.register_metric_collector returns
+                         'prometheus_client.core')
 ERROR_CODE = re.compile(r'^ORG_ZSTACK_[A-Z0-9_]+_\d{5}$')
 JAR_VERSION = re.compile(r'^(.*?)-\d[\w.]*\.jar$')
 ENTITY = 'Ljavax/persistence/Entity;'
