@@ -198,34 +198,38 @@ def missing_members(stage, platform_lib):
                 parsed[name] = class_members(z.read(name.replace('.', '/') + '.class'))
         return parsed[name]
 
+    own = {}
+
     def has(owner, member, seen):
-        # every class ends at Object; other classes outside the platform cannot be looked into
+        # every class ends at Object; other classes outside the platform and the plugin cannot be looked into
         if owner == 'java.lang.Object':
             return member[0] in OBJECT_METHODS
-        if owner not in index:
+        if owner not in index and owner not in own:
             return True
         if owner in seen:
             return False
         seen.add(owner)
-        _, supers, members = platform_class(owner)
+        _, supers, members = own[owner] if owner in own else platform_class(owner)
         return member in members or any(has(s, member, seen) for s in supers)
 
-    own, used, refs = set(), set(), set()
+    used, refs = set(), set()
     for jar in plugin_jars(stage):
         try:
             with zipfile.ZipFile(jar) as z:
                 for n in z.namelist():
                     if n.endswith('.class'):
                         data = z.read(n)
-                        own.add(class_info(data)[0])
+                        info = class_members(data)
+                        own[info[0]] = info
                         used.update(c[1:-1] if c.startswith('L') and c.endswith(';') else c for c in _class_names(data))
                         refs.update(member_references(data))
         except zipfile.BadZipfile:
             continue
     problems = set('missing-class: %s' % c for c in used
                    if c.startswith('org.zstack.') and c not in own and c not in index)
+    # javac names the class a member is used through: a platform class, or a plugin class inheriting it
     for _, owner, name, descriptor in refs:
-        if owner in index and not has(owner, (name, descriptor), set()):
+        if (owner in index or owner in own) and not has(owner, (name, descriptor), set()):
             problems.add('missing-member: %s.%s%s' % (owner, name, descriptor))
     return sorted(problems)
 

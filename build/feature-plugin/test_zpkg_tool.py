@@ -370,6 +370,24 @@ class TestPlatformBuild(unittest.TestCase):
         self.assertEqual(['missing-class: org.zstack.fake.Api'],
                          zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
 
+    def subclass_plugin(self, body, classpath_war):
+        stage = os.path.join(self.tmp, 'sub-stage')
+        compile_jar(self.tmp, {'org/zstack/plugin/tpm/MyApi.java':
+                               'package org.zstack.plugin.tpm;\n'
+                               'public class MyApi extends org.zstack.fake.Api { void run() { %s } }\n' % body},
+                    os.path.join(stage, 'lib', 'tpm-1.0.0.jar'),
+                    os.path.join(classpath_war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+        return stage
+
+    def test_member_inherited_through_a_plugin_class_is_checked(self):
+        # javac names the plugin subclass as the owner of an inherited platform method
+        new = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
+        old = self.war('b', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
+        stage = self.subclass_plugin('ping("x"); hello();', new)
+        self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(new, 'WEB-INF', 'lib')))
+        self.assertEqual(['missing-member: org.zstack.plugin.tpm.MyApi.ping(Ljava/lang/String;)V'],
+                         zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
+
     def test_inherited_member_is_found(self):
         war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
         stage = self.plugin('api.hello(); api.toString();', war)
