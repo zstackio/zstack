@@ -154,15 +154,18 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         for (FeaturePluginInventory r : FeaturePlugins.records()) {
             // a record with a status of zstack-ctl's has no files to load
             if (r.getStatus() == null && r.getSha256() != null) {
-                if (FeaturePlugins.hasMnPart(r.getId())) {
+                if (FeaturePlugins.isRestart(r)) {
+                    // laid into the war, it started with this node; another package of it waits for a restart
+                    if (FeaturePlugins.booted(r.getId(), r.getSha256())) {
+                        markLoaded(r);
+                    } else {
+                        FeaturePlugins.clearState(r.getId());
+                    }
+                } else if (FeaturePlugins.hasMnPart(r.getId())) {
                     wanted.put(r.getId(), r);
                 } else {
                     // drivers and agent parts only, nothing to load on the management node
-                    FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_LOADED, null);
-                    ErrorCode err = licenseError(new PluginDescriptor(r.getId(), r.getVersion(), r.getLicenseAddon()), LicenseCheckPoint.LOAD);
-                    if (err != null) {
-                        FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_UNLICENSED, err.getReadableDetails());
-                    }
+                    markLoaded(r);
                 }
             }
         }
@@ -207,6 +210,14 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
         FeaturePlugins.setClassLoaders(loader.classLoaders());
         return failures;
+    }
+
+    private void markLoaded(FeaturePluginInventory r) {
+        FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_LOADED, null);
+        ErrorCode err = licenseError(new PluginDescriptor(r.getId(), r.getVersion(), r.getLicenseAddon()), LicenseCheckPoint.LOAD);
+        if (err != null) {
+            FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_UNLICENSED, err.getReadableDetails());
+        }
     }
 
     /**

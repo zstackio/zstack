@@ -32,7 +32,7 @@ doc {
 	}
 	field {
 		name "status"
-		desc "插件状态：Loaded（已加载）、Failed（加载失败）、Incompatible（与当前平台不兼容）、PackageMissing（缺少插件包）、Unlicensed（未获许可）"
+		desc "插件状态：Loaded（已加载）、Failed（加载失败）、Incompatible（与当前平台不兼容）、PackageMissing（缺少插件包）、Unlicensed（未获许可）、PendingRestart（重启管理节点后生效）"
 		type "String"
 		since "5.5.48"
 	}
@@ -58,6 +58,18 @@ doc {
 		name "deployingHosts"
 		desc "插件的物理机部分推送失败、将在物理机重连时补装的已连接物理机数量"
 		type "Integer"
+		since "5.5.48"
+	}
+	field {
+		name "activation"
+		desc "生效方式：R（重启管理节点后生效）、H（热加载）"
+		type "String"
+		since "5.5.48"
+	}
+	field {
+		name "pendingAction"
+		desc "状态为PendingRestart时，重启管理节点后要做的操作：install（安装）、upgrade（升级）、uninstall（卸载）"
+		type "String"
 		since "5.5.48"
 	}
 }

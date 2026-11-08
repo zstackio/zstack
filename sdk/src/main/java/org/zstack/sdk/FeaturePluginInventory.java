@@ -76,4 +76,20 @@ public class FeaturePluginInventory  {
         return this.deployingHosts;
     }
 
+    public java.lang.String activation;
+    public void setActivation(java.lang.String activation) {
+        this.activation = activation;
+    }
+    public java.lang.String getActivation() {
+        return this.activation;
+    }
+
+    public java.lang.String pendingAction;
+    public void setPendingAction(java.lang.String pendingAction) {
+        this.pendingAction = pendingAction;
+    }
+    public java.lang.String getPendingAction() {
+        return this.pendingAction;
+    }
+
 }

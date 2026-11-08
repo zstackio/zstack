@@ -72,4 +72,10 @@ doc {
 		type "String"
 		since "5.5.48"
 	}
+	field {
+		name "activation"
+		desc "生效方式：R（重启管理节点后生效）、H（热加载）"
+		type "String"
+		since "5.5.48"
+	}
 }

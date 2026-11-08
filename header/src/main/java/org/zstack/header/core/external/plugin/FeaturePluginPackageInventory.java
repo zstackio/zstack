@@ -14,7 +14,16 @@ public class FeaturePluginPackageInventory {
     private String sha256;
     private Boolean desired;
     private String licenseAddon;
+    private String activation;
     private String error;
+
+    public String getActivation() {
+        return activation;
+    }
+
+    public void setActivation(String activation) {
+        this.activation = activation;
+    }
 
     public String getPath() {
         return path;

@@ -8,6 +8,18 @@ public class FeaturePluginInventory {
     public static final String STATUS_PACKAGE_MISSING = "PackageMissing";
     // a license checker refused the plugin when the management node started
     public static final String STATUS_UNLICENSED = "Unlicensed";
+    // a plugin taking effect with a restart was installed, upgraded or uninstalled after the node started
+    public static final String STATUS_PENDING_RESTART = "PendingRestart";
+
+    // laid into the war and started with the management node
+    public static final String ACTIVATION_RESTART = "R";
+    // hot loaded by the running management node
+    public static final String ACTIVATION_HOT = "H";
+
+    // what a restart of the management nodes does to a plugin pending one
+    public static final String PENDING_INSTALL = "install";
+    public static final String PENDING_UPGRADE = "upgrade";
+    public static final String PENDING_UNINSTALL = "uninstall";
 
     private String id;
     private String name;
@@ -19,6 +31,24 @@ public class FeaturePluginInventory {
     private String licenseAddon;
     // connected hosts that get the plugin's agent part from the kvm playbook, since pushing it failed
     private Integer deployingHosts;
+    private String activation;
+    private String pendingAction;
+
+    public String getActivation() {
+        return activation;
+    }
+
+    public void setActivation(String activation) {
+        this.activation = activation;
+    }
+
+    public String getPendingAction() {
+        return pendingAction;
+    }
+
+    public void setPendingAction(String pendingAction) {
+        this.pendingAction = pendingAction;
+    }
 
     public Integer getDeployingHosts() {
         return deployingHosts;

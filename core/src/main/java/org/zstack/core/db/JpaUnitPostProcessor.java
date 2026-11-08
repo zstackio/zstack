@@ -3,6 +3,7 @@ package org.zstack.core.db;
 import org.apache.commons.dbcp2.BasicDataSource;
 import org.springframework.orm.jpa.persistenceunit.MutablePersistenceUnitInfo;
 import org.springframework.orm.jpa.persistenceunit.PersistenceUnitPostProcessor;
+import org.zstack.core.plugin.FeaturePlugins;
 
 public class JpaUnitPostProcessor implements PersistenceUnitPostProcessor {
     private String dbUser;
@@ -13,6 +14,8 @@ public class JpaUnitPostProcessor implements PersistenceUnitPostProcessor {
     
     @Override
     public void postProcessPersistenceUnitInfo(MutablePersistenceUnitInfo unit) {
+        // conf/persistence.xml lists the platform's entities, the feature plugins laid into the war bring their own
+        FeaturePlugins.bootRecords().values().forEach(boot -> boot.getEntities().forEach(unit::addManagedClassName));
         /*
         unit.addProperty("hibernate.connection.username", getDbUser());
         unit.addProperty("hibernate.connection.password", getDbPassword());

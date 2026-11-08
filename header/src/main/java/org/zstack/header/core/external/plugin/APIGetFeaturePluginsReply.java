@@ -6,9 +6,19 @@ import org.zstack.header.rest.RestResponse;
 import java.util.Collections;
 import java.util.List;
 
-@RestResponse(allTo = "inventories")
+@RestResponse(fieldsTo = {"inventories", "lastApply"})
 public class APIGetFeaturePluginsReply extends APIReply {
     private List<FeaturePluginInventory> inventories;
+    // the last restart of the management nodes to apply plugins, as this node recorded it
+    private FeaturePluginApplyResult lastApply;
+
+    public FeaturePluginApplyResult getLastApply() {
+        return lastApply;
+    }
+
+    public void setLastApply(FeaturePluginApplyResult lastApply) {
+        this.lastApply = lastApply;
+    }
 
     public List<FeaturePluginInventory> getInventories() {
         return inventories;

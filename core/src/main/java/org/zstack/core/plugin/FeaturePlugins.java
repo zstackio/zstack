@@ -2,9 +2,11 @@ package org.zstack.core.plugin;
 
 import org.apache.commons.io.FileUtils;
 import org.zstack.core.CoreGlobalProperty;
+import org.zstack.header.core.external.plugin.FeaturePluginApplyResult;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.utils.Utils;
 import org.zstack.utils.YamlUtils;
+import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 
 import java.io.File;
@@ -28,6 +30,28 @@ public class FeaturePlugins {
     private static final Map<String, String[]> states = new ConcurrentHashMap<>();
     // class loader -> id of the plugin loaded by it
     private static final Map<ClassLoader, String> classLoaders = new ConcurrentHashMap<>();
+    // what the plugins taking effect with a restart had laid into the war when this node started
+    private static Map<String, BootRecord> bootRecords;
+
+    /**
+     * What zstack-ctl laid into the war for a plugin taking effect with a restart, &lt;id&gt;.boot in the record folder.
+     */
+    public static class BootRecord {
+        // null if the node stopped while the files were laid in
+        private String sha256;
+        private List<String> entities;
+        private String name;
+        private String category;
+        private String version;
+
+        public String getSha256() {
+            return sha256;
+        }
+
+        public List<String> getEntities() {
+            return entities == null ? Collections.emptyList() : entities;
+        }
+    }
 
     public static File recordDir() {
         return Paths.get(CoreGlobalProperty.DATA_DIR, ROOT, "records").toFile();
@@ -45,6 +69,7 @@ public class FeaturePlugins {
             records = load();
         }
         List<FeaturePluginInventory> ret = new ArrayList<>();
+        Map<String, BootRecord> boots = new TreeMap<>(bootRecords());
         for (FeaturePluginInventory r : records) {
             FeaturePluginInventory inv = new FeaturePluginInventory();
             inv.setId(r.getId());
@@ -53,8 +78,14 @@ public class FeaturePlugins {
             inv.setVersion(r.getVersion());
             inv.setSha256(r.getSha256());
             inv.setLicenseAddon(r.getLicenseAddon());
+            inv.setActivation(r.getActivation());
             inv.setStatus(r.getStatus());
             inv.setError(r.getError());
+            BootRecord boot = boots.remove(r.getId());
+            if (inv.getStatus() == null && isRestart(r) && !booted(r.getId(), r.getSha256())) {
+                inv.setStatus(FeaturePluginInventory.STATUS_PENDING_RESTART);
+                inv.setPendingAction(boot == null ? FeaturePluginInventory.PENDING_INSTALL : FeaturePluginInventory.PENDING_UPGRADE);
+            }
             String[] state = states.get(r.getId());
             if (inv.getStatus() == null && state != null) {
                 inv.setStatus(state[0]);
@@ -62,7 +93,70 @@ public class FeaturePlugins {
             }
             ret.add(inv);
         }
+        // uninstalled since the node started, it runs until the next restart
+        boots.forEach((id, boot) -> {
+            FeaturePluginInventory inv = new FeaturePluginInventory();
+            inv.setId(id);
+            inv.setName(boot.name);
+            inv.setCategory(boot.category);
+            inv.setVersion(boot.version);
+            inv.setSha256(boot.sha256);
+            inv.setActivation(FeaturePluginInventory.ACTIVATION_RESTART);
+            inv.setStatus(FeaturePluginInventory.STATUS_PENDING_RESTART);
+            inv.setPendingAction(FeaturePluginInventory.PENDING_UNINSTALL);
+            ret.add(inv);
+        });
         return ret;
+    }
+
+    static boolean isRestart(FeaturePluginInventory record) {
+        return FeaturePluginInventory.ACTIVATION_RESTART.equals(record.getActivation());
+    }
+
+    /**
+     * Whether this node started with the package of a plugin taking effect with a restart.
+     */
+    static boolean booted(String id, String sha256) {
+        BootRecord boot = bootRecords().get(id);
+        return boot != null && boot.sha256 != null && boot.sha256.equals(sha256);
+    }
+
+    /**
+     * What the plugins taking effect with a restart had laid into the war, read once: it is what this node started with.
+     */
+    public static synchronized Map<String, BootRecord> bootRecords() {
+        if (bootRecords == null) {
+            Map<String, BootRecord> ret = new HashMap<>();
+            File[] files = recordDir().listFiles((d, n) -> n.endsWith(".boot"));
+            for (File f : files == null ? new File[0] : files) {
+                try {
+                    BootRecord boot = JSONObjectUtil.toObject(FileUtils.readFileToString(f, StandardCharsets.UTF_8), BootRecord.class);
+                    if (boot.sha256 != null) {
+                        ret.put(f.getName().replaceAll("\\.boot$", ""), boot);
+                    }
+                } catch (Throwable t) {
+                    logger.warn(String.format("failed to read the boot record of feature plugin %s", f.getAbsolutePath()), t);
+                }
+            }
+            bootRecords = ret;
+        }
+        return bootRecords;
+    }
+
+    /**
+     * The last restart of the management nodes to apply plugins, as zstack-ctl recorded it on this node; null if none.
+     */
+    public static FeaturePluginApplyResult lastApply() {
+        File file = Paths.get(CoreGlobalProperty.DATA_DIR, ROOT, "apply-result.json").toFile();
+        if (!file.exists()) {
+            return null;
+        }
+        try {
+            return JSONObjectUtil.toObject(FileUtils.readFileToString(file, StandardCharsets.UTF_8), FeaturePluginApplyResult.class);
+        } catch (Throwable t) {
+            logger.warn(String.format("failed to read %s", file.getAbsolutePath()), t);
+            return null;
+        }
     }
 
     /**
@@ -135,6 +229,7 @@ public class FeaturePlugins {
             inv.setCategory(String.valueOf(desc.get("category")));
             inv.setVersion(String.valueOf(desc.get("version")));
             inv.setSha256((String) desc.get("sha256"));
+            inv.setActivation(desc.get("activation") == null ? FeaturePluginInventory.ACTIVATION_HOT : String.valueOf(desc.get("activation")));
             if (desc.get("mn") != null) {
                 withMn.add(inv.getId());
             }

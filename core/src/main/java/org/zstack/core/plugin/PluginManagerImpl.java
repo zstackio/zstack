@@ -610,6 +610,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
         Map<String, Integer> deploying = coordinator.deployingHosts();
         inventories.forEach(inv -> inv.setDeployingHosts(deploying.get(inv.getId())));
         reply.setInventories(inventories);
+        reply.setLastApply(FeaturePlugins.lastApply());
         bus.reply(msg, reply);
     }
 
