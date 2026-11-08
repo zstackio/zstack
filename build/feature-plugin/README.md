@@ -57,15 +57,19 @@ build is refused there (`missing-member`, `missing-class`); zstack-ctl installs 
   when they restart: "立即重启生效" on the License page or `zstack-ctl plugin apply` on a node stops all nodes,
   starts them again and records the result in `<dataDir>/feature-plugins/apply-result.json`.
 - Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
-  by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. Run
-  `zstack-ctl plugin apply` on a node then, so that all nodes run the same plugins.
+  by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
+  page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
+  `zstack-ctl plugin apply`) brings all nodes to the same plugins.
 - An `R` plugin's database migrations (`mn.migrations`) run at install, while the nodes keep running the
   installed version until the restart: they may only add tables, indexes and columns that are nullable or have a
   default. `zpkg_tool.py` refuses a statement that drops, renames or changes a table or column
   (`restart-migration`).
-- If the management nodes cannot start with a plugin (a bean or a `@StaticInit` fails), take it out from the
-  command line: `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared), then
-  `zstack-ctl start_node` (`zsha2 start-node` on a zsha2 pair) on each node; the plugin's tables and data stay.
+- If the first node `plugin apply` starts cannot start with the changes (a bean or a `@StaticInit` fails), apply
+  stops it, puts those plugins back to what the nodes ran (the package each booted with, or no plugin; tables and
+  data stay) and starts all nodes without them; `apply-result.json` and the License page name the changes undone.
+  A node started otherwise that cannot start with a plugin is recovered from the command line:
+  `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared), then `zstack-ctl start_node`
+  (`zsha2 start-node` on a zsha2 pair) on each node.
 
 ## Test
 

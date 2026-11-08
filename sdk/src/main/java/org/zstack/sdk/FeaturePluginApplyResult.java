@@ -28,4 +28,28 @@ public class FeaturePluginApplyResult  {
         return this.nodes;
     }
 
+    public java.lang.String undoneNode;
+    public void setUndoneNode(java.lang.String undoneNode) {
+        this.undoneNode = undoneNode;
+    }
+    public java.lang.String getUndoneNode() {
+        return this.undoneNode;
+    }
+
+    public java.lang.String undoneReason;
+    public void setUndoneReason(java.lang.String undoneReason) {
+        this.undoneReason = undoneReason;
+    }
+    public java.lang.String getUndoneReason() {
+        return this.undoneReason;
+    }
+
+    public java.util.List undonePlugins;
+    public void setUndonePlugins(java.util.List undonePlugins) {
+        this.undonePlugins = undonePlugins;
+    }
+    public java.util.List getUndonePlugins() {
+        return this.undonePlugins;
+    }
+
 }

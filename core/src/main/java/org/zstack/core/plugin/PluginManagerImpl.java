@@ -22,6 +22,7 @@ import org.zstack.core.db.SQL;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
+import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.AbstractService;
 import org.zstack.header.core.WhileDoneCompletion;
@@ -395,6 +396,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             coordinator.handle((SyncFeaturePluginPackageMsg) msg);
         } else if (msg instanceof FetchFeaturePluginPackageMsg) {
             coordinator.handle((FetchFeaturePluginPackageMsg) msg);
+        } else if (msg instanceof GetFeaturePluginsOnNodeMsg) {
+            coordinator.handle((GetFeaturePluginsOnNodeMsg) msg);
         } else if (msg instanceof DeletePluginDriversMsg) {
             handle((DeletePluginDriversMsg) msg);
         } else {
@@ -611,13 +614,29 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     }
 
     private void handle(APIGetFeaturePluginsMsg msg) {
-        APIGetFeaturePluginsReply reply = new APIGetFeaturePluginsReply();
-        List<FeaturePluginInventory> inventories = FeaturePlugins.installed();
-        Map<String, Integer> deploying = coordinator.deployingHosts();
-        inventories.forEach(inv -> inv.setDeployingHosts(deploying.get(inv.getId())));
-        reply.setInventories(inventories);
-        reply.setLastApply(FeaturePlugins.lastApply());
-        bus.reply(msg, reply);
+        // the other management nodes are asked as well, off the message thread
+        thdf.submit(new Task<Void>() {
+            @Override
+            public Void call() {
+                APIGetFeaturePluginsReply reply = new APIGetFeaturePluginsReply();
+                try {
+                    List<FeaturePluginInventory> inventories = coordinator.installedOnAllNodes();
+                    Map<String, Integer> deploying = coordinator.deployingHosts();
+                    inventories.forEach(inv -> inv.setDeployingHosts(deploying.get(inv.getId())));
+                    reply.setInventories(inventories);
+                    reply.setLastApply(FeaturePlugins.lastApply());
+                } catch (Exception e) {
+                    reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
+                }
+                bus.reply(msg, reply);
+                return null;
+            }
+
+            @Override
+            public String getName() {
+                return "get-feature-plugins";
+            }
+        });
     }
 
     private interface FeaturePluginOperation {
@@ -820,7 +839,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private void handle(APIApplyFeaturePluginsMsg msg) {
         APIApplyFeaturePluginsEvent event = new APIApplyFeaturePluginsEvent(msg.getId());
         submitFeaturePluginOperation(msg, event, "apply-feature-plugins", () -> {
-            if (FeaturePlugins.installed().stream().noneMatch(p -> FeaturePluginInventory.STATUS_PENDING_RESTART.equals(p.getStatus()))) {
+            // a node restarted on its own may run what the others wait for
+            if (coordinator.installedOnAllNodes().stream().noneMatch(p -> FeaturePluginInventory.STATUS_PENDING_RESTART.equals(p.getStatus()))) {
                 throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10007,
                         "no feature plugin waits for a restart of the management nodes"));
             }

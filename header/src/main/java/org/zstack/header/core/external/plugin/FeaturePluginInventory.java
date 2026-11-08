@@ -1,5 +1,7 @@
 package org.zstack.header.core.external.plugin;
 
+import java.util.List;
+
 public class FeaturePluginInventory {
     public static final String STATUS_LOADED = "Loaded";
     public static final String STATUS_FAILED = "Failed";
@@ -33,6 +35,8 @@ public class FeaturePluginInventory {
     private Integer deployingHosts;
     private String activation;
     private String pendingAction;
+    // PendingRestart on some management nodes only: the nodes that already run the change, restarted on their own
+    private List<String> appliedNodes;
 
     public String getActivation() {
         return activation;
@@ -120,5 +124,13 @@ public class FeaturePluginInventory {
 
     public void setLicenseAddon(String licenseAddon) {
         this.licenseAddon = licenseAddon;
+    }
+
+    public List<String> getAppliedNodes() {
+        return appliedNodes;
+    }
+
+    public void setAppliedNodes(List<String> appliedNodes) {
+        this.appliedNodes = appliedNodes;
     }
 }

@@ -122,6 +122,51 @@ public class FeaturePlugins {
         return ret;
     }
 
+    /**
+     * The plugins as the running management nodes report them: a plugin some node still waits a restart for is
+     * PendingRestart as that node reports it, with appliedNodes naming the nodes that already run the change (a node
+     * restarted on its own took it alone); any other plugin as the first node reporting it does.
+     *
+     * @param nodes host name of a node -&gt; the plugins it reports, this node first
+     */
+    static List<FeaturePluginInventory> acrossNodes(Map<String, List<FeaturePluginInventory>> nodes) {
+        Map<String, Map<String, FeaturePluginInventory>> byNode = new LinkedHashMap<>();
+        Set<String> ids = new LinkedHashSet<>();
+        nodes.forEach((node, inventories) -> {
+            Map<String, FeaturePluginInventory> byId = new HashMap<>();
+            for (FeaturePluginInventory inv : inventories) {
+                byId.put(inv.getId(), inv);
+                ids.add(inv.getId());
+            }
+            byNode.put(node, byId);
+        });
+
+        List<FeaturePluginInventory> ret = new ArrayList<>();
+        for (String id : ids) {
+            FeaturePluginInventory pending = byNode.values().stream().map(m -> m.get(id))
+                    .filter(inv -> inv != null && FeaturePluginInventory.STATUS_PENDING_RESTART.equals(inv.getStatus()))
+                    .findFirst().orElse(null);
+            if (pending == null) {
+                ret.add(byNode.values().stream().map(m -> m.get(id)).filter(Objects::nonNull).findFirst().get());
+                continue;
+            }
+
+            List<String> applied = new ArrayList<>();
+            byNode.forEach((node, byId) -> {
+                FeaturePluginInventory inv = byId.get(id);
+                boolean done = FeaturePluginInventory.PENDING_UNINSTALL.equals(pending.getPendingAction()) ? inv == null
+                        : inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
+                        && Objects.equals(inv.getSha256(), pending.getSha256());
+                if (done) {
+                    applied.add(node);
+                }
+            });
+            pending.setAppliedNodes(applied.isEmpty() ? null : applied);
+            ret.add(pending);
+        }
+        return ret;
+    }
+
     static boolean isRestart(FeaturePluginInventory record) {
         return FeaturePluginInventory.ACTIVATION_RESTART.equals(record.getActivation());
     }

@@ -72,4 +72,10 @@ doc {
 		type "String"
 		since "5.5.48"
 	}
+	field {
+		name "appliedNodes"
+		desc "只有部分管理节点等待重启时，已运行这次变更的管理节点IP（它们单独重启过）"
+		type "List"
+		since "5.5.48"
+	}
 }

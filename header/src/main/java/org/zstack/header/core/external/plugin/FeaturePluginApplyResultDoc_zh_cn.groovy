@@ -1,6 +1,7 @@
 package org.zstack.header.core.external.plugin
 
 import java.lang.String
+import org.zstack.header.core.external.plugin.FeaturePluginInventory
 
 doc {
 
@@ -23,5 +24,25 @@ doc {
 		desc "每个管理节点的结果：键为管理节点IP，值为ok或失败原因"
 		type "Map"
 		since "5.5.48"
+	}
+	field {
+		name "undoneNode"
+		desc "第一个启动的管理节点带上插件变更后没能启动时，该管理节点IP；变更已撤销"
+		type "String"
+		since "5.5.48"
+	}
+	field {
+		name "undoneReason"
+		desc "该管理节点没能启动的原因"
+		type "String"
+		since "5.5.48"
+	}
+	ref {
+		name "undonePlugins"
+		path "org.zstack.header.core.external.plugin.FeaturePluginApplyResult.undonePlugins"
+		desc "撤销的插件变更：插件、版本及撤销的操作（pendingAction）"
+		type "List"
+		since "5.5.48"
+		clz FeaturePluginInventory.class
 	}
 }

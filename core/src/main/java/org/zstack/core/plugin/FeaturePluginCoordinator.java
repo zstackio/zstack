@@ -37,6 +37,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_CORE_PLUGIN_10002;
@@ -57,6 +58,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     private PluginRegistry pluginRgty;
     @Autowired
     private FeaturePluginLoader loader;
+
+    // how long the plugin list waits for each of the other management nodes
+    private static final long PEER_QUERY_SECONDS = 10;
 
     // plugin id -> sha256 of the package this node has loaded
     private final Map<String, String> loadedSha = new ConcurrentHashMap<>();
@@ -253,6 +257,34 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 .notEq(ManagementNodeVO_.uuid, Platform.getManagementServerId())
                 .eq(ManagementNodeVO_.state, ManagementNodeState.RUNNING)
                 .list();
+    }
+
+    /**
+     * The feature plugins as all running management nodes report them (FeaturePlugins.acrossNodes); a node that does
+     * not answer within PEER_QUERY_SECONDS is left out.
+     */
+    List<FeaturePluginInventory> installedOnAllNodes() {
+        Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
+        nodes.put(Platform.getManagementServerIp(), FeaturePlugins.installed());
+        for (ManagementNodeVO peer : runningPeers()) {
+            GetFeaturePluginsOnNodeMsg msg = new GetFeaturePluginsOnNodeMsg();
+            msg.setTimeout(TimeUnit.SECONDS.toMillis(PEER_QUERY_SECONDS));
+            bus.makeServiceIdByManagementNodeId(msg, PluginManager.SERVICE_ID, peer.getUuid());
+            MessageReply reply = bus.call(msg);
+            if (reply.isSuccess()) {
+                nodes.put(peer.getHostName(), ((GetFeaturePluginsOnNodeReply) reply).getInventories());
+            } else {
+                logger.warn(String.format("management node[%s] did not list its feature plugins: %s",
+                        peer.getHostName(), reply.getError()));
+            }
+        }
+        return FeaturePlugins.acrossNodes(nodes);
+    }
+
+    void handle(GetFeaturePluginsOnNodeMsg msg) {
+        GetFeaturePluginsOnNodeReply reply = new GetFeaturePluginsOnNodeReply();
+        reply.setInventories(FeaturePlugins.installed());
+        bus.reply(msg, reply);
     }
 
     /**

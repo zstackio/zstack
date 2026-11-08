@@ -92,4 +92,12 @@ public class FeaturePluginInventory  {
         return this.pendingAction;
     }
 
+    public java.util.List appliedNodes;
+    public void setAppliedNodes(java.util.List appliedNodes) {
+        this.appliedNodes = appliedNodes;
+    }
+    public java.util.List getAppliedNodes() {
+        return this.appliedNodes;
+    }
+
 }
