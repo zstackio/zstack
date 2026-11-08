@@ -1,13 +1,21 @@
 # Feature plugins
 
 A feature plugin is a signed `.zpkg` that installs, upgrades and uninstalls on a running cloud from the
-License page, without restarting the management nodes or reconnecting hosts. It carries up to three parts,
-each optional: a management node part (Java), a kvmagent part (Python) and a UI part (Module Federation).
+License page. It carries up to three parts, each optional: a management node part (Java), a kvmagent part
+(Python) and a UI part (Module Federation). It takes effect in one of two ways, which `zpkg_tool.py` decides
+when it builds the package and writes to `plugin.yaml` as `activation`:
+
+- `H`, hot loaded: within seconds, without restarting the management nodes. Only for plugins that use nothing
+  but the platform classes in `hotload-v2.txt`.
+- `R`, with a restart: the management node part is laid into the war while the management nodes are stopped and
+  starts with the platform like a built-in module, so it may use any platform class, including what the platform
+  registers only when it starts (query APIs, zwatch namespaces, scheduler job types, hooks it reads at start).
+  Its kvmagent and UI parts take effect at the same restart. It cannot carry `drivers/`.
 
 | Path | What |
 | --- | --- |
 | `zpkg_tool.py` | builds, checks, packs and signs a plugin (`zpkg_tool.py --help`) |
-| `allowlist-v1.txt` | the platform classes a plugin may use (SDK v1) |
+| `hotload-v2.txt` | the platform classes hot loading is verified with |
 | `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
 | `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
 
@@ -32,8 +40,10 @@ python3 build/feature-plugin/zpkg_tool.py build \
     --key <private key> --out <dir>
 ```
 
-It runs `mvn clean package` and `pnpm run build`, checks the result against the allowlist and the SDK v1
-rules, then packs and signs it. Without `--platform-lib` it does not check; without `--key` the package is
+It runs `mvn clean package` and `pnpm run build`, checks the result against the SDK rules, decides `R` or `H`
+and prints why, then packs and signs it. A plugin is `R` when it references a platform class off
+`hotload-v2.txt` (`startup-reference`) or has a class the platform registers only at start
+(`startup-registration`). Without `--platform-lib` it does not check; without `--key` the package is
 unsigned.
 
 ## Test

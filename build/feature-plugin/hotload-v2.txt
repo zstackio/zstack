@@ -1,6 +1,7 @@
-# Platform classes a feature plugin may reference, plugin SDK 1.x.
-# One fnmatch pattern of a class name per line ('*' also matches dots); a line starting with '!' denies.
-# A denied class is rejected even if an allow pattern matches it. Only additions within SDK 1.x.
+# Platform classes hot loading is verified with, plugin SDK 1.x. A plugin referencing only these is hot loaded (H),
+# one referencing any other platform class is laid into the war and starts with the platform (R).
+# One fnmatch pattern of a class name per line ('*' also matches dots); a line starting with '!' takes a class off
+# the list even if an allow pattern matches it. Only additions within SDK 1.x.
 
 # plugin SDK and driver SDK
 org.zstack.header.plugin.sdk.*
@@ -18,6 +19,10 @@ org.zstack.header.vm.VmInstanceStopExtensionPoint
 org.zstack.header.vm.VmInstanceDestroyExtensionPoint
 org.zstack.header.vm.VmInstanceMigrateExtensionPoint
 org.zstack.header.vm.VmNicLifecycleExtensionPoint
+
+# FilterFlow.allocate() reads the host allocator filters on every allocation
+org.zstack.header.allocator.HostAllocatorFilterExtensionPoint
+org.zstack.header.allocator.HostAllocatorSpec
 org.zstack.header.vm.VmNicLifecycleContext
 org.zstack.header.vm.VmAttachVolumeExtensionPoint
 org.zstack.header.vm.VmDetachVolumeExtensionPoint

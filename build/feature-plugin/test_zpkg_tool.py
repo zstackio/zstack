@@ -15,7 +15,8 @@ import zpkg_tool
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-ALLOWLIST = os.path.join(HERE, 'allowlist-v1.txt')
+HOT_LIST = os.path.join(HERE, 'hotload-v2.txt')
+BUILD = '5.5.0@000000000000'
 
 
 def make_class(name, strings=(), supers=()):
@@ -46,7 +47,8 @@ def make_class(name, strings=(), supers=()):
 class CheckCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.platform = os.path.join(self.tmp, 'platform-lib')
+        self.war = os.path.join(self.tmp, 'war')
+        self.platform = os.path.join(self.war, 'WEB-INF', 'lib')
         os.makedirs(self.platform)
         for jar in ('header-5.5.0.jar', 'compute-5.5.0.jar', 'gson-2.8.5.jar'):
             open(os.path.join(self.platform, jar), 'w').close()
@@ -54,8 +56,11 @@ class CheckCase(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def run_check(self, refs=(), classes=None, desc=None, plugin_jars=(), global_configs=None, supers=None,
-                  class_files=None):
+    def run_check(self, *args, **kwargs):
+        return self.run_full(*args, **kwargs)[0]
+
+    def run_full(self, refs=(), classes=None, desc=None, plugin_jars=(), global_configs=None, supers=None,
+                 class_files=None, drivers=False, agent=False):
         stage = os.path.join(self.tmp, 'stage')
         os.makedirs(os.path.join(stage, 'lib'))
         d = {'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'}, 'mn': {'entities': []}}
@@ -69,6 +74,14 @@ class CheckCase(unittest.TestCase):
                 jar.writestr(name.replace('.', '/') + '.class', data)
         for j in plugin_jars:
             open(os.path.join(stage, 'lib', j), 'w').close()
+        if drivers:
+            os.makedirs(os.path.join(stage, 'drivers'))
+            with zipfile.ZipFile(os.path.join(stage, 'drivers', 'tpm-driver.jar'), 'w') as jar:
+                jar.writestr('org/zstack/tpm/Driver.class', make_class('org.zstack.tpm.Driver'))
+        if agent:
+            os.makedirs(os.path.join(stage, 'agent', 'kvmagent'))
+            with open(os.path.join(stage, 'agent', 'kvmagent', 'tpm.py'), 'w') as f:
+                f.write('import os\n')
         for name, content in (global_configs or {}).items():
             os.makedirs(os.path.join(stage, 'classes', 'globalConfig'), exist_ok=True)
             with open(os.path.join(stage, 'classes', 'globalConfig', name), 'w') as f:
@@ -80,20 +93,36 @@ class CheckCase(unittest.TestCase):
             for r in refs:
                 jar = 'compute-5.5.0.jar' if r.startswith('org.zstack.compute') else 'header-5.5.0.jar'
                 f.write('      -> %s    %s\n' % (r, jar))
-        return zpkg_tool.check(stage, self.platform, ALLOWLIST, jdeps)
+        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})
 
 
 class TestCheck(CheckCase):
-    def test_disallowed_reference(self):
-        self.assertIn('disallowed-reference: org.zstack.compute.vm.VmInstanceBase',
-                      self.run_check(refs=['org.zstack.compute.vm.VmInstanceBase']))
+    def test_reference_outside_hot_list_makes_restart(self):
+        problems, activation, reasons = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'])
+        self.assertEqual([], problems)
+        self.assertEqual('R', activation)
+        self.assertIn('startup-reference: org.zstack.compute.vm.VmInstanceBase', reasons)
+
+    def test_hot_list_only_stays_hot(self):
+        refs = ['org.zstack.header.host.HostVO', 'org.zstack.header.allocator.HostAllocatorFilterExtensionPoint']
+        self.assertEqual(([], 'H', []), self.run_full(refs=refs))
+
+    def test_restart_plugin_with_drivers_is_refused(self):
+        problems, activation, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'], drivers=True)
+        self.assertEqual('R', activation)
+        self.assertIn('restart-with-drivers: drivers/', problems)
+
+    def test_restart_plugin_with_agent_part_is_built(self):
+        problems, activation, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'], agent=True)
+        self.assertEqual(('R', []), (activation, problems))
 
     def test_allowed_inventory_reference(self):
         self.assertEqual([], self.run_check(refs=['org.zstack.header.vm.VmInstanceInventory']))
 
     def test_deny_overrides_allow(self):
-        self.assertIn('disallowed-reference: org.zstack.header.vm.VmInstanceSpec',
-                      self.run_check(refs=['org.zstack.header.vm.VmInstanceSpec']))
+        problems, activation, reasons = self.run_full(refs=['org.zstack.header.vm.VmInstanceSpec'])
+        self.assertEqual(([], 'R'), (problems, activation))
+        self.assertIn('startup-reference: org.zstack.header.vm.VmInstanceSpec', reasons)
         allow, deny = ['org.zstack.header.vm.*'], ['org.zstack.header.vm.VmInstanceSpec']
         self.assertFalse(zpkg_tool.allowed('org.zstack.header.vm.VmInstanceSpec', allow, deny))
         self.assertTrue(zpkg_tool.allowed('org.zstack.header.vm.VmNicInventory', allow, deny))
@@ -106,9 +135,9 @@ class TestCheck(CheckCase):
                 'org.zstack.kvm.KVMAgentCommands$AgentResponse']
         self.assertEqual([], self.run_check(refs=refs))
 
-    def test_other_agent_commands_stay_disallowed(self):
-        self.assertIn('disallowed-reference: org.zstack.kvm.KVMAgentCommands$AttachNicCommand',
-                      self.run_check(refs=['org.zstack.kvm.KVMAgentCommands$AttachNicCommand']))
+    def test_other_agent_commands_make_restart(self):
+        self.assertEqual(['startup-reference: org.zstack.kvm.KVMAgentCommands$AttachNicCommand'],
+                         self.run_full(refs=['org.zstack.kvm.KVMAgentCommands$AttachNicCommand'])[2])
 
     def test_reading_hosts_is_allowed(self):
         # what javac emits for checking a host with Q/HostVO_ and a foreign key to HostEO
@@ -120,17 +149,19 @@ class TestCheck(CheckCase):
         # the AspectJ compiler of the template names the declaring metamodel of HostVO_.uuid, HostAO_
         self.assertEqual([], self.run_check(refs=['org.zstack.header.host.HostAO_']))
 
-    def test_host_base_class_stays_disallowed(self):
-        self.assertEqual(['disallowed-reference: org.zstack.header.host.HostAO'],
-                         self.run_check(refs=['org.zstack.header.host.HostAO']))
+    def test_host_base_class_makes_restart(self):
+        self.assertEqual(([], 'R', ['startup-reference: org.zstack.header.host.HostAO']),
+                         self.run_full(refs=['org.zstack.header.host.HostAO']))
 
-    def test_hooks_the_platform_never_calls_on_a_plugin_are_refused(self):
-        # spec N1, C8 and S1: their consumers never reach a plugin's implementation
+    def test_hooks_read_at_start_make_restart(self):
+        # spec N1, C8 and S1: their consumers reach only what was registered when the platform started
         hooks = ['org.zstack.header.network.l2.L2NetworkRealizationExtensionPoint',
                  'org.zstack.header.vm.AfterReleaseVmNicExtensionPoint',
                  'org.zstack.header.storage.addon.primary.PrimaryStorageControllerSvc',
                  'org.zstack.header.storage.addon.primary.PrimaryStorageNodeSvc']
-        self.assertEqual(sorted('disallowed-reference: ' + h for h in hooks), sorted(self.run_check(refs=hooks)))
+        problems, activation, reasons = self.run_full(refs=hooks)
+        self.assertEqual(([], 'R'), (problems, activation))
+        self.assertEqual(sorted('startup-reference: ' + h for h in hooks), sorted(reasons))
 
     def test_jdk_reference_is_not_checked(self):
         self.assertEqual([], self.run_check())
@@ -163,16 +194,16 @@ class TestCheck(CheckCase):
         problems = self.run_check(classes=classes, desc={'mn': {'entities': sorted(classes)}})
         self.assertEqual(['entity-name-taken: org.zstack.tpm.VmInstanceVO'], problems)
 
-    def test_query_api_is_refused_in_v1(self):
-        # the platform registers query APIs at start only until P2b (spec 2.5)
+    def test_query_api_makes_restart_not_refused(self):
+        # the platform registers query APIs at start only
         classes = {'org.zstack.tpm.APIQueryTpmMsg': (), 'org.zstack.tpm.APIQueryTpmKeyMsg': ()}
         supers = {'org.zstack.tpm.APIQueryTpmMsg': ['org.zstack.header.query.APIQueryMessage'],
                   'org.zstack.tpm.APIQueryTpmKeyMsg': ['org.zstack.tpm.APIQueryTpmMsg']}
-        self.assertEqual(['v1-unsupported: org.zstack.tpm.APIQueryTpmKeyMsg (query API)',
-                          'v1-unsupported: org.zstack.tpm.APIQueryTpmMsg (query API)'],
-                         self.run_check(classes=classes, supers=supers))
+        self.assertEqual(([], 'R', ['startup-registration: org.zstack.tpm.APIQueryTpmKeyMsg (query API)',
+                                    'startup-registration: org.zstack.tpm.APIQueryTpmMsg (query API)']),
+                         self.run_full(classes=classes, supers=supers))
 
-    def test_other_runtime_registrations_are_refused_in_v1(self):
+    def test_other_startup_registrations_make_restart(self):
         classes = {'org.zstack.tpm.TpmInventory': ('Lorg/zstack/header/search/Inventory;',),
                    'org.zstack.tpm.TpmVO': (zpkg_tool.ENTITY,),
                    'org.zstack.tpm.TpmJob': ('Lorg/zstack/header/longjob/LongJobFor;',),
@@ -181,17 +212,20 @@ class TestCheck(CheckCase):
         supers = {'org.zstack.tpm.TpmVO': ['org.zstack.header.vo.ResourceVO'],
                   'org.zstack.tpm.TpmNamespace': ['org.zstack.zwatch.namespace.AbstractNamespace'],
                   'org.zstack.tpm.TpmMetrics': ['java.lang.Object', 'org.zstack.zwatch.datatype.Namespace']}
-        problems = self.run_check(classes=classes, supers=supers, desc={'mn': {'entities': ['org.zstack.tpm.TpmVO']}})
-        self.assertEqual(['v1-unsupported: org.zstack.tpm.TpmInventory (inventory)',
-                          'v1-unsupported: org.zstack.tpm.TpmJob (long job)',
-                          'v1-unsupported: org.zstack.tpm.TpmMetrics (zwatch namespace)',
-                          'v1-unsupported: org.zstack.tpm.TpmNamespace (zwatch namespace)',
-                          'v1-unsupported: org.zstack.tpm.TpmVO (resource)'], problems)
+        problems, activation, reasons = self.run_full(classes=classes, supers=supers,
+                                                      desc={'mn': {'entities': ['org.zstack.tpm.TpmVO']}})
+        self.assertEqual(([], 'R'), (problems, activation))
+        self.assertEqual(['startup-registration: org.zstack.tpm.TpmInventory (inventory)',
+                          'startup-registration: org.zstack.tpm.TpmJob (long job)',
+                          'startup-registration: org.zstack.tpm.TpmMetrics (zwatch namespace)',
+                          'startup-registration: org.zstack.tpm.TpmNamespace (zwatch namespace)',
+                          'startup-registration: org.zstack.tpm.TpmVO (resource)'], reasons)
 
-    def test_system_tag_definitions_are_refused_in_v1(self):
-        # the platform reads @TagDefinition classes at start only until P2b
+    def test_system_tag_definitions_make_restart(self):
+        # the platform reads @TagDefinition classes at start only
         classes = {'org.zstack.tpm.TpmSystemTags': ('Lorg/zstack/header/tag/TagDefinition;',)}
-        self.assertEqual(['v1-unsupported: org.zstack.tpm.TpmSystemTags (system tag)'], self.run_check(classes=classes))
+        self.assertEqual(([], 'R', ['startup-registration: org.zstack.tpm.TpmSystemTags (system tag)']),
+                         self.run_full(classes=classes))
 
     def test_write_api_paths_must_start_with_the_plugin_id(self):
         # the upgrade gate holds and the UI channel lets through only writes under /<plugin id>/
@@ -244,7 +278,7 @@ class TestCheck(CheckCase):
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         with open(jdeps, 'w') as f:
             f.write('      -> org.zstack.abstraction.crypto.CryptoClientDriver    header-5.5.0.jar\n')
-        self.assertEqual([], zpkg_tool.check(stage, self.platform, ALLOWLIST, jdeps))
+        self.assertEqual(([], 'H', []), zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps}))
 
     def test_jar_conflict(self):
         self.assertIn('jar-conflict: gson-2.8.9.jar', self.run_check(plugin_jars=['gson-2.8.9.jar']))
@@ -262,7 +296,7 @@ class TestAgentCheck(CheckCase):
                 f.write(content)
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         open(jdeps, 'w').close()
-        return zpkg_tool.check(stage, self.platform, ALLOWLIST, jdeps)
+        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
 
     def test_disallowed_agent_import(self):
         self.assertEqual(['disallowed-agent-import: kvmagent.plugins.vm_plugin in agent/kvmagent/tpm.py'],
@@ -315,7 +349,7 @@ class TestUiCheck(CheckCase):
         shutil.copy(os.path.join(self.tmp, 'plugin.yaml'), stage)
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         open(jdeps, 'w').close()
-        return zpkg_tool.check(stage, self.platform, ALLOWLIST, jdeps)
+        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
 
     def test_valid_ui_part(self):
         self.assertEqual([], self.ui_stage())
@@ -370,7 +404,7 @@ class TestUiCheck(CheckCase):
 
 class TestAllowlist(unittest.TestCase):
     def test_allowlist_entries_exist(self):
-        allow, deny = zpkg_tool.load_allowlist(ALLOWLIST)
+        allow, deny = zpkg_tool.load_allowlist(HOT_LIST)
         sources = set()
         for root, _, files in os.walk(REPO):
             if '/src/main/java/' in root + '/':
@@ -431,6 +465,26 @@ class TestPack(CheckCase):
         for name in ('ui/remote/mf-manifest.json', 'ui/routes.json'):
             self.assertIn(name, names)
             self.assertIn('  %s\n' % name, manifest)
+
+    def test_pack_stamps_activation(self):
+        stage = self.make_stage()
+        with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+            f.write('# kept\nid: tpm\nversion: 1.0.0\nactivation: H\nrequires:\n  sdk: ">=1.0 <2"\n')
+        zpkg_tool.stamp_activation(stage, 'R')
+        pkg = zpkg_tool.pack(stage, self.tmp)
+        with tarfile.open(pkg, 'r:gz') as tar:
+            text = tar.extractfile('plugin.yaml').read().decode('utf-8')
+        self.assertEqual('# kept\nid: tpm\nversion: 1.0.0\nactivation: R\nrequires:\n  sdk: ">=1.0 <2"\n', text)
+        zpkg_tool.stamp_activation(stage, 'H')
+        with open(os.path.join(stage, 'plugin.yaml')) as f:
+            self.assertEqual({'id': 'tpm', 'version': '1.0.0', 'activation': 'H', 'requires': {'sdk': '>=1.0 <2'}},
+                             yaml.safe_load(f))
+
+    def test_stamp_adds_missing_activation(self):
+        stage = self.make_stage()
+        zpkg_tool.stamp_activation(stage, 'H')
+        with open(os.path.join(stage, 'plugin.yaml')) as f:
+            self.assertEqual('H', yaml.safe_load(f)['activation'])
 
     def test_sign_then_openssl_verifies(self):
         key, pub = os.path.join(self.tmp, 'key.pem'), os.path.join(self.tmp, 'pub.pem')

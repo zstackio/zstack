@@ -2,15 +2,15 @@
 """Build, check, pack and sign ZStack feature plugin packages (.zpkg).
 
   build --plugin-dir DIR [--ui-dir UI] --out DIR [--platform-lib WEB-INF/lib] [--key PRIVATE_KEY_PEM] [--mvn-args ARGS]
-  check --plugin-dir DIR [--ui-dir UI] --platform-lib WEB-INF/lib [--jdeps-output FILE] [--allowlist FILE]
+  check --plugin-dir DIR [--ui-dir UI] --platform-lib WEB-INF/lib [--jdeps-output FILE] [--hot-list FILE]
   pack  --plugin-dir DIR [--ui-dir UI] --out DIR
   sign  --package PKG --key PRIVATE_KEY_PEM
 
 DIR is either a plugin project made from template/ (plugin.yaml, pom.xml, target/*.jar, src/main/zpkg/)
 or an unpacked package (plugin.yaml, lib/, classes/, db/, drivers/, agent/, ui/). UI is the plugin's UI
 package in zstack-ui-next (dist/ built by `pnpm run build`, routes.json, menus.json, slots.json, locale/).
-build runs `mvn clean package` in DIR and `pnpm run build` in UI, then check (with --platform-lib), pack and
-sign (with --key).
+build runs `mvn clean package` in DIR and `pnpm run build` in UI, then check (with --platform-lib), writes
+activation (R or H) to plugin.yaml, packs and signs (with --key).
 """
 import argparse
 import ast
@@ -55,15 +55,18 @@ ENTITY = 'Ljavax/persistence/Entity;'
 REST_REQUEST = 'Lorg/zstack/header/rest/RestRequest;'
 # the upgrade gate holds and the UI channel lets through only writes under /<plugin id>/
 WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
-# what the platform registers only when it starts until P2b (SDK spec 2.5): by super class or interface ...
-V1_UNSUPPORTED_SUPERS = {'org.zstack.header.query.APIQueryMessage': 'query API',
+# what the platform registers only when it starts, a plugin using it is laid into the war before a start (R):
+# by super class or interface ...
+STARTUP_ONLY_SUPERS = {'org.zstack.header.query.APIQueryMessage': 'query API',
                          'org.zstack.header.vo.ResourceVO': 'resource',
                          'org.zstack.zwatch.namespace.AbstractNamespace': 'zwatch namespace',
                          'org.zstack.zwatch.datatype.Namespace': 'zwatch namespace'}
 # ... and by annotation
-V1_UNSUPPORTED_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
+STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
                               'Lorg/zstack/header/longjob/LongJobFor;': 'long job',
                               'Lorg/zstack/header/tag/TagDefinition;': 'system tag'}
+# the platform classes hot loading is verified with, a plugin referencing others starts with the platform (R)
+HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
 # every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
 AGENT_ARCHIVE_LIMIT = 10 * 1024 * 1024
 
@@ -215,10 +218,10 @@ def platform_entity_names(platform_lib):
 
 
 def _unsupported_kind(name, hierarchy, seen=()):
-    # through the plugin's own classes; the platform classes a plugin may extend are on the allowlist
+    # through the plugin's own classes; extending a platform class off the hot list is a startup reference already
     for s in hierarchy.get(name, ()):
-        if s in V1_UNSUPPORTED_SUPERS:
-            return V1_UNSUPPORTED_SUPERS[s]
+        if s in STARTUP_ONLY_SUPERS:
+            return STARTUP_ONLY_SUPERS[s]
         if s in hierarchy and s not in seen:
             kind = _unsupported_kind(s, hierarchy, seen + (name,))
             if kind:
@@ -262,26 +265,43 @@ def _agent_import_allowed(module):
     return any(module == m or module.startswith(m + '.') for m in AGENT_ALLOWED_MODULES)
 
 
-def check(stage, platform_lib, allowlist, jdeps_output=None):
+def activation_reasons(references, classes, hot):
+    """Why a plugin has to start with the platform (R); none means it can be hot loaded (H).
+    hot: (allow, deny) of the hot load list."""
+    allow, deny = hot
+    reasons = ['startup-reference: %s' % c for c in sorted(references) if not allowed(c, allow, deny)]
+    hierarchy = dict((name, supers) for name, _, supers, _ in classes)
+    for name, strings, _, _ in classes:
+        kind = next((k for a, k in sorted(STARTUP_ONLY_ANNOTATIONS.items()) if a in strings), None) or \
+            _unsupported_kind(name, hierarchy)
+        if kind:
+            reasons.append('startup-registration: %s (%s)' % (name, kind))
+    return reasons
+
+
+def check(stage, platforms, hot_list, jdeps_outputs=None):
+    """platforms: platform build -> the root of its war. Returns (problems, activation, reasons)."""
     with open(os.path.join(stage, DESCRIPTOR)) as f:
         desc = yaml.safe_load(f)
     problems = []
 
+    (build, war), = platforms.items()
+    platform_lib = os.path.join(war, 'WEB-INF', 'lib')
     platform_jars = set(os.listdir(platform_lib))
-    if jdeps_output:
-        with open(jdeps_output) as f:
+    if jdeps_outputs:
+        with open(jdeps_outputs[build]) as f:
             output = f.read()
     else:
         output = run_jdeps(stage, platform_lib)
-    allow, deny = load_allowlist(allowlist)
-    for cls in sorted(jdeps_references(output, platform_jars)):
-        if not allowed(cls, allow, deny):
-            problems.append('disallowed-reference: %s' % cls)
 
     prefix = 'ORG_ZSTACK_PLUGIN_%s_' % desc['id'].upper().replace('-', '_')
     entities = set((desc.get('mn') or {}).get('entities') or [])
     classes = sorted(plugin_classes(stage))
-    hierarchy = dict((name, supers) for name, _, supers, _ in classes)
+    reasons = activation_reasons(jdeps_references(output, platform_jars), classes, load_allowlist(hot_list))
+    activation = 'R' if reasons else 'H'
+    # drivers are loaded by the running management node only
+    if activation == 'R' and glob.glob(os.path.join(stage, 'drivers', '*')):
+        problems.append('restart-with-drivers: drivers/')
     for name, strings, _, requests in classes:
         for paths, method in requests:
             if method in WRITE_METHODS:
@@ -292,10 +312,6 @@ def check(stage, platform_lib, allowlist, jdeps_output=None):
                 problems.append('error-code-prefix: %s' % s)
         if ENTITY in strings and name not in entities:
             problems.append('undeclared-entity: %s' % name)
-        kind = next((k for a, k in sorted(V1_UNSUPPORTED_ANNOTATIONS.items()) if a in strings), None) or \
-            _unsupported_kind(name, hierarchy)
-        if kind:
-            problems.append('v1-unsupported: %s (%s)' % (name, kind))
     # JPQL names entities by their simple names
     plugin_entities = [name for name, strings, _, _ in classes if ENTITY in strings]
     if plugin_entities:
@@ -321,7 +337,24 @@ def check(stage, platform_lib, allowlist, jdeps_output=None):
     size = agent_archive_size(stage)
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
-    return problems + ui_problems(stage, desc)
+    return problems + ui_problems(stage, desc), activation, reasons
+
+
+def stamp_activation(stage, activation):
+    """Sets the top level activation key of plugin.yaml, keeping the rest of the file as it is."""
+    path = os.path.join(stage, DESCRIPTOR)
+    with open(path) as f:
+        lines = f.read().splitlines(True)
+    line = 'activation: %s\n' % activation
+    found = [i for i, l in enumerate(lines) if re.match(r'^activation\s*:', l)]
+    if found:
+        lines[found[0]] = line
+    else:
+        if lines and not lines[-1].endswith('\n'):
+            lines[-1] += '\n'
+        lines.append(line)
+    with open(path, 'w') as f:
+        f.write(''.join(lines))
 
 
 def agent_archive_size(stage):
@@ -480,7 +513,7 @@ def main():
     c.add_argument('--ui-dir')
     c.add_argument('--platform-lib', required=True, help='WEB-INF/lib of the platform the plugin is built for')
     c.add_argument('--jdeps-output', help='use this jdeps -verbose:class output instead of running jdeps')
-    c.add_argument('--allowlist', default=os.path.join(HERE, 'allowlist-v1.txt'))
+    c.add_argument('--hot-list', default=HOTLOAD_LIST, help='platform classes hot loading is verified with')
     p = sub.add_parser('pack')
     p.add_argument('--plugin-dir', required=True)
     p.add_argument('--ui-dir')
@@ -504,12 +537,18 @@ def main():
     try:
         stage = staging(args.plugin_dir, tmp, args.ui_dir)
         if args.command == 'check' or (args.command == 'build' and args.platform_lib):
-            problems = check(stage, args.platform_lib, getattr(args, 'allowlist', None) or os.path.join(HERE, 'allowlist-v1.txt'),
-                             getattr(args, 'jdeps_output', None))
+            jdeps = getattr(args, 'jdeps_output', None)
+            problems, activation, reasons = check(stage, {'': os.path.dirname(os.path.dirname(args.platform_lib))},
+                                                  getattr(args, 'hot_list', None) or HOTLOAD_LIST,
+                                                  {'': jdeps} if jdeps else None)
+            print('activation: %s' % activation)
+            for reason in reasons:
+                print('  %s' % reason)
             for problem in problems:
                 print(problem)
             if problems or args.command == 'check':
                 sys.exit(1 if problems else 0)
+            stamp_activation(stage, activation)
         package = pack(stage, args.out)
         if args.command == 'build' and args.key:
             sign(package, args.key)

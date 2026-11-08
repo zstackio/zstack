@@ -22,7 +22,7 @@
 
     <dependencies>
         <!-- provided by the platform, never packed into the plugin; a provided third-party library the
-             plugin uses (see allowlist-v1.txt) is declared here the same way -->
+             plugin uses is declared here the same way -->
         <dependency>
             <groupId>org.zstack</groupId>
             <artifactId>header</artifactId>
