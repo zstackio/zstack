@@ -10,7 +10,9 @@ import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.CodeSource;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,6 +34,15 @@ public class FeaturePlugins {
     private static final Map<ClassLoader, String> classLoaders = new ConcurrentHashMap<>();
     // what the plugins taking effect with a restart had laid into the war when this node started
     private static Map<String, BootRecord> bootRecords;
+    // file laid into the war -> id of the plugin taking effect with a restart
+    private static Map<String, String> bootFiles;
+    // id of the plugin taking effect with a restart a class of the war came with
+    private static final ClassValue<Optional<String>> bootPlugins = new ClassValue<Optional<String>>() {
+        @Override
+        protected Optional<String> computeValue(Class<?> clz) {
+            return Optional.ofNullable(bootPluginOf(clz));
+        }
+    };
 
     /**
      * What zstack-ctl laid into the war for a plugin taking effect with a restart, &lt;id&gt;.boot in the record folder.
@@ -39,6 +50,8 @@ public class FeaturePlugins {
     public static class BootRecord {
         // null if the node stopped while the files were laid in
         private String sha256;
+        // absolute paths of the files laid in
+        private List<String> files;
         private List<String> entities;
         private String name;
         private String category;
@@ -197,11 +210,64 @@ public class FeaturePlugins {
     }
 
     /**
-     * @return the id of the feature plugin whose class loader defined the class, null for a platform class
+     * @return the id of the feature plugin the class came with, null for a platform class: the plugin whose class loader
+     * defined it, or for a class of the war, the plugin taking effect with a restart that laid it in
      */
     public static String pluginIdOf(Class<?> clz) {
         ClassLoader cl = clz.getClassLoader();
-        return cl == null ? null : classLoaders.get(cl);
+        if (cl == null) {
+            return null;
+        }
+        String id = classLoaders.get(cl);
+        if (id != null || cl != FeaturePlugins.class.getClassLoader()) {
+            return id;
+        }
+        return bootPlugins.get(clz).orElse(null);
+    }
+
+    private static String bootPluginOf(Class<?> clz) {
+        Map<String, String> files = bootFiles();
+        if (files.isEmpty()) {
+            return null;
+        }
+        // a Spring proxy of a plugin bean is a subclass of the plugin's class
+        for (Class<?> c = clz; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                CodeSource source = c.getProtectionDomain().getCodeSource();
+                if (source == null || source.getLocation() == null) {
+                    continue;
+                }
+                // a jar in WEB-INF/lib, or a class file in WEB-INF/classes
+                File f = new File(source.getLocation().toURI());
+                if (f.isDirectory()) {
+                    f = new File(f, c.getName().replace('.', '/') + ".class");
+                }
+                String id = files.get(f.getCanonicalPath());
+                if (id != null) {
+                    return id;
+                }
+            } catch (Exception e) {
+                logger.debug(String.format("cannot tell where class %s comes from: %s", c.getName(), e.getMessage()));
+            }
+        }
+        return null;
+    }
+
+    private static synchronized Map<String, String> bootFiles() {
+        if (bootFiles == null) {
+            Map<String, String> ret = new HashMap<>();
+            bootRecords().forEach((id, boot) -> {
+                for (String path : boot.files == null ? Collections.<String>emptyList() : boot.files) {
+                    try {
+                        ret.put(new File(path).getCanonicalPath(), id);
+                    } catch (IOException e) {
+                        ret.put(path, id);
+                    }
+                }
+            });
+            bootFiles = ret;
+        }
+        return bootFiles;
     }
 
     private static List<FeaturePluginInventory> load() {
