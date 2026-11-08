@@ -73,6 +73,10 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private static final CLogger logger = Utils.getLogger(PluginManagerImpl.class);
     private static final long PLUGIN_DRIVER_REGISTRATION_LOCK_TIMEOUT = TimeUnit.MINUTES.toSeconds(2);
     private static final String FEATURE_PLUGIN_OPERATION_SIGNATURE = "feature-plugin-operation";
+    // the transient systemd unit zstack-ctl plugin apply runs in, it outlives the management node it stops
+    private static final String APPLY_UNIT = "zstack-feature-plugin-apply";
+    // what restarting one management node is expected to take
+    private static final int APPLY_SECONDS_PER_NODE = 180;
 
     @Autowired
     private DatabaseFacade dbf;
@@ -377,6 +381,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             handle((APIInstallFeaturePluginMsg) msg);
         } else if (msg instanceof APIUninstallFeaturePluginMsg) {
             handle((APIUninstallFeaturePluginMsg) msg);
+        } else if (msg instanceof APIApplyFeaturePluginsMsg) {
+            handle((APIApplyFeaturePluginsMsg) msg);
         } else {
             handleLocalMessage(msg);
         }
@@ -807,6 +813,25 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 logger.warn(String.format("management nodes %s could not unload feature plugin %s: %s",
                         failures.keySet(), msg.getPluginId(), failures));
             }
+            return null;
+        });
+    }
+
+    private void handle(APIApplyFeaturePluginsMsg msg) {
+        APIApplyFeaturePluginsEvent event = new APIApplyFeaturePluginsEvent(msg.getId());
+        submitFeaturePluginOperation(msg, event, "apply-feature-plugins", () -> {
+            if (FeaturePlugins.installed().stream().noneMatch(p -> FeaturePluginInventory.STATUS_PENDING_RESTART.equals(p.getStatus()))) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10007,
+                        "no feature plugin waits for a restart of the management nodes"));
+            }
+            // zstack-ctl stops this node as well, it runs in a unit of its own; one restart at a time
+            ShellResult ret = ShellUtils.runAndReturn(String.format("systemd-run --unit=%s --collect zstack-ctl plugin apply",
+                    APPLY_UNIT), true);
+            if (ret.getRetCode() != 0) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10008,
+                        "cannot restart the management nodes to apply feature plugins: %s", ret.getStderr()));
+            }
+            event.setEstimatedSeconds((int) (APPLY_SECONDS_PER_NODE * Q.New(ManagementNodeVO.class).count()));
             return null;
         });
     }

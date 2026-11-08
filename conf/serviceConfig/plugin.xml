@@ -30,4 +30,7 @@
     <message>
         <name>org.zstack.header.core.external.plugin.APIUninstallFeaturePluginMsg</name>
     </message>
+    <message>
+        <name>org.zstack.header.core.external.plugin.APIApplyFeaturePluginsMsg</name>
+    </message>
 </service>
