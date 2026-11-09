@@ -234,13 +234,33 @@ def missing_members(stage, platform_lib):
     return sorted(problems)
 
 
+PLATFORM_COMMITS = 'platform-commits'
+PLATFORM_REPOS = ('premium', 'zstack', 'zstack-ui-next', 'zstack-utility')
+
+
+def platform_commits_build(version_file, commits_file):
+    """<version>@<the first 12 hex of the sha1 of the commits of the four repos a platform build is made of>: the
+    last word of VERSION; platform-commits has one '<repo> <commit>' line per repo, hashed sorted by repo."""
+    commits = dict(l.split(None, 1) for l in commits_file.split('\n') if l.strip())
+    missing = [r for r in PLATFORM_REPOS if not re.match(r'^[0-9a-f]{40}$', commits.get(r, '').strip())]
+    if missing:
+        raise SystemExit('%s names no commit of %s' % (PLATFORM_COMMITS, ', '.join(missing)))
+    canonical = ''.join('%s %s\n' % (r, commits[r].strip()) for r in PLATFORM_REPOS)
+    return '%s@%s' % (version_file.split()[-1], hashlib.sha1(canonical.encode('utf-8')).hexdigest()[:12])
+
+
 def platform_build_id(war_dir):
-    """<version>@<the first 12 hex of the zstack commit>: the last word of VERSION and the commit git-commit names."""
+    """The build of the war: from platform-commits, or for a war from before it, <version>@<the first 12 hex of the
+    zstack commit git-commit names>."""
     with open(os.path.join(war_dir, 'VERSION')) as f:
-        version = f.read().split()[-1]
+        version = f.read()
+    commits = os.path.join(war_dir, PLATFORM_COMMITS)
+    if os.path.exists(commits):
+        with open(commits) as f:
+            return platform_commits_build(version, f.read())
     with open(os.path.join(war_dir, 'git-commit')) as f:
         commit = f.readline().split()[1]
-    return '%s@%s' % (version, commit[:12])
+    return '%s@%s' % (version.split()[-1], commit[:12])
 
 
 def rest_requests(data):

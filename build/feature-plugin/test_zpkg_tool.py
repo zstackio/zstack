@@ -369,6 +369,26 @@ class TestPlatformBuild(unittest.TestCase):
                     os.path.join(classpath_war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
         return stage
 
+    def test_build_id_from_platform_commits(self):
+        commits = 'zstack-utility %s\nzstack %s\npremium %s\nzstack-ui-next %s\n' % ('c' * 40, 'a' * 40, 'b' * 40, 'd' * 40)
+        canonical = ''.join('%s %s\n' % kv for kv in sorted(
+            [('premium', 'b' * 40), ('zstack', 'a' * 40), ('zstack-ui-next', 'd' * 40), ('zstack-utility', 'c' * 40)]))
+        expected = '5.5.48.157@' + hashlib.sha1(canonical.encode()).hexdigest()[:12]
+        self.assertEqual(expected, zpkg_tool.platform_commits_build('ZStack 5.5.48.157\n', commits))
+        war = os.path.join(self.tmp, 'war')
+        os.makedirs(war)
+        for name, text in (('VERSION', 'ZStack Cloud 5.5.48.157\n'), ('git-commit', 'commit %s\n' % ('e' * 40)),
+                           ('platform-commits', commits)):
+            with open(os.path.join(war, name), 'w') as f:
+                f.write(text)
+        self.assertEqual(expected, zpkg_tool.platform_build_id(war))
+
+    def test_platform_commits_missing_a_repo_is_refused(self):
+        commits = 'zstack %s\npremium %s\nzstack-utility %s\n' % ('a' * 40, 'b' * 40, 'c' * 40)
+        with self.assertRaises(SystemExit) as e:
+            zpkg_tool.platform_commits_build('ZStack 5.5.48.157', commits)
+        self.assertIn('zstack-ui-next', str(e.exception))
+
     def test_platform_build_id(self):
         war = os.path.join(self.tmp, 'war')
         os.makedirs(war)
