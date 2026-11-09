@@ -90,4 +90,10 @@ doc {
 		type "String"
 		since "5.5.48"
 	}
+	field {
+		name "incompatible"
+		desc "插件包不能装在当前平台构建上的原因（例如平台升级前上传的包），为空表示可以安装"
+		type "String"
+		since "5.5.48"
+	}
 }

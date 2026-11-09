@@ -117,4 +117,12 @@ public class FeaturePluginPackageInventory  {
         return this.module;
     }
 
+    public java.lang.String incompatible;
+    public void setIncompatible(java.lang.String incompatible) {
+        this.incompatible = incompatible;
+    }
+    public java.lang.String getIncompatible() {
+        return this.incompatible;
+    }
+
 }

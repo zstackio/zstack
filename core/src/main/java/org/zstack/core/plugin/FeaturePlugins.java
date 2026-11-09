@@ -343,7 +343,8 @@ public class FeaturePlugins {
             Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(FileUtils.readFileToString(file, StandardCharsets.UTF_8));
             inv.setId(String.valueOf(desc.get("id")));
             inv.setName(String.valueOf(desc.get("name")));
-            inv.setCategory(String.valueOf(desc.get("category")));
+            // a module package has no category
+            inv.setCategory(desc.get("category") == null ? null : String.valueOf(desc.get("category")));
             inv.setVersion(String.valueOf(desc.get("version")));
             inv.setSha256((String) desc.get("sha256"));
             inv.setActivation(desc.get("activation") == null ? FeaturePluginInventory.ACTIVATION_HOT : String.valueOf(desc.get("activation")));

@@ -18,6 +18,8 @@ public class FeaturePluginPackageInventory {
     private String type;
     private String module;
     private String error;
+    // why the package cannot be installed on this platform build, e.g. one uploaded before a platform upgrade
+    private String incompatible;
 
     public String getActivation() {
         return activation;
@@ -142,5 +144,13 @@ public class FeaturePluginPackageInventory {
 
     public void setModule(String module) {
         this.module = module;
+    }
+
+    public String getIncompatible() {
+        return incompatible;
+    }
+
+    public void setIncompatible(String incompatible) {
+        this.incompatible = incompatible;
     }
 }
