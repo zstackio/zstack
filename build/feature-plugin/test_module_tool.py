@@ -327,6 +327,25 @@ class TestPack(FourRepos):
         self.assertIn('WEB-INF/lib/compute-5.5.0.jar', desc['owns']['mn'])
         self.assertEqual(path, os.path.join(self.out, 'compute-module-5.5.48.157.1.zpkg'))
 
+    def test_ui_package_links_and_unowned_files_are_left_alone(self):
+        # the product UI package is made with tar -C root ., and carries node_modules links pointing outside it
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n'})
+        war, ui = self.build()
+        with tarfile.open(ui, 'r:gz') as tar:
+            members = [(m, tar.extractfile(m).read()) for m in tar.getmembers()]
+        with tarfile.open(ui, 'w:gz') as tar:
+            for m, data in members:
+                m.name = './' + m.name
+                tar.addfile(m, io.BytesIO(data))
+            link = tarfile.TarInfo('./node_modules/.pnpm/node_modules/dashboard')
+            link.type = tarfile.SYMTYPE
+            link.linkname = '../../../../packages/products/cloud/apps/dashboard'
+            tar.addfile(link)
+        (path,), _ = self.pack(['compute'], war, ui)
+        _, files = self.package(path)
+        self.assertIn('ui/zstack-ui/virtual-orchestration/index.js', files)
+        self.assertFalse([n for n in files if 'node_modules' in n])
+
     def test_agent_files_taken_from_war_kvmagent_tarball(self):
         self.commit({'zstack-utility/kvmagent/kvmagent/plugins/vm_plugin.py': 'new\n'})
         (path,), _ = self.pack(['compute'], *self.build(agent={'kvmagent/plugins/vm_plugin.py': 'new\n'}))

@@ -299,6 +299,26 @@ def _stage_module(stage, owned, war_dir, ui_dir):
                     _copy(f, os.path.join(stage, 'ui', os.path.relpath(f, ui_dir)))
 
 
+def _extract_ui(ui_package, ui_dir, owned):
+    """The regular files of the UI package under the paths the packed modules own; the package also holds links,
+    e.g. node_modules of the BFF pointing out of it, which no module owns."""
+    def wanted(name):
+        return any(name == p or name == p + '.map' or (p.endswith('/') and name.startswith(p)) for p in owned)
+
+    with tarfile.open(ui_package, 'r:gz') as tar:
+        for m in tar.getmembers():
+            name = m.name[2:] if m.name.startswith('./') else m.name
+            if not m.isfile() or not wanted(name):
+                continue
+            if name.startswith('/') or '..' in name.split('/'):
+                raise ModuleError('the UI package contains unsafe path %s' % m.name)
+            dst = os.path.join(ui_dir, name)
+            if not os.path.isdir(os.path.dirname(dst)):
+                os.makedirs(os.path.dirname(dst))
+            with open(dst, 'wb') as f:
+                shutil.copyfileobj(tar.extractfile(m), f)
+
+
 def _jars(stage):
     return sorted(glob.glob(os.path.join(stage, 'mn', 'WEB-INF', 'lib', '*.jar')))
 
@@ -397,12 +417,7 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
     try:
         ui_dir = os.path.join(tmp, 'ui')
         os.makedirs(ui_dir)
-        with tarfile.open(ui_package, 'r:gz') as tar:
-            for m in tar.getmembers():
-                if m.name.startswith('/') or '..' in m.name.split('/'):
-                    raise ModuleError('the UI package contains unsafe path %s' % m.name)
-            # paths were checked above; newer Pythons also want the extraction filter named
-            tar.extractall(ui_dir, **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))
+        _extract_ui(ui_package, ui_dir, [p for n in names for part in ('ui', 'bff') for p in owned[n][part]])
         stages = {}
         for name in names:
             stage = os.path.join(tmp, 'stage', name)
