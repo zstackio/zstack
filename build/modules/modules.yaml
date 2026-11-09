@@ -12,6 +12,8 @@
 
 # changes that take effect with the next platform release only, left out of module packages
 releaseOnly:
+  # build tooling, not part of the running platform
+  - zstack/build/
   - zstack/sdk/
   - "**/*Doc_zh_cn.groovy"
   - zstack-ui-next/packages/products/cloud/shared/types/
