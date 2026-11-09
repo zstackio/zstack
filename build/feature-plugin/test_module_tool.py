@@ -405,6 +405,15 @@ class TestPack(FourRepos):
         self.assertEqual([{'module': 'compute', 'version': '>=5.5.48.157.1'}], descs['mevoco']['requires']['modules'])
         self.assertFalse((descs['compute'].get('requires') or {}).get('modules'))
 
+    def test_requires_module_whose_class_is_only_in_a_signature(self):
+        # Groovy closures and plain method parameters name a class in descriptors only
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})
+        signature = {'org/zstack/mevoco/Api.java': 'package org.zstack.mevoco;\n'
+                                                   'public class Api { public void on(org.zstack.compute.Helper h) { } }\n'}
+        paths, _ = self.pack(['compute', 'mevoco'], *self.build(compute=VM_NEW, mevoco=signature))
+        descs = dict((self.package(p)[0]['module'], self.package(p)[0]) for p in paths)
+        self.assertEqual([{'module': 'compute', 'version': '>=5.5.48.157.1'}], descs['mevoco']['requires']['modules'])
+
     def test_modules_requiring_each_other_are_refused(self):
         self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})
         war, ui = self.build()

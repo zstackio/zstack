@@ -350,7 +350,25 @@ def _missing(jars, platform_lib, tmp):
     for i, j in enumerate(jars):
         os.symlink(j, os.path.join(check, 'lib', '%d-%s' % (i, os.path.basename(j))))
     own = _classes(jars)
-    return set(p for p in zpkg_tool.missing_members(check, platform_lib) if _owner(p) not in own)
+    problems = set(p for p in zpkg_tool.missing_members(check, platform_lib) if _owner(p) not in own)
+    # a class named only in a signature (a method parameter, a Groovy closure's doCall) has no class constant
+    platform = _classes(glob.glob(os.path.join(platform_lib, '*.jar')))
+    problems.update('missing-class: %s' % c for c in _signature_classes(jars) if c not in own and c not in platform)
+    return problems
+
+
+def _signature_classes(jars):
+    names = set()
+    for jar in jars:
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        names.update(m.decode('utf-8').replace('/', '.') for m in
+                                     re.findall(rb'L(org/zstack/[\w/$]+);', z.read(n)))
+        except zipfile.BadZipfile:
+            continue
+    return names
 
 
 def _requires(stages, platform_lib, tmp):
