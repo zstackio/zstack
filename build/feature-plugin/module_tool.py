@@ -7,13 +7,21 @@ and its own database migrations. build/modules/modules.yaml says which sources e
 table generated from it ships in the war (WEB-INF/classes/modules/ownership.json).
 
   module_tool.py ownership --modules <modules.yaml> --workspace <dir> --war <unpacked war>
+  module_tool.py pack --modules <modules.yaml> --workspace <dir> --platform <unpacked war of the base build>
+                      --war <unpacked war of the new build> --ui <UI package of the new build>
+                      --module <name> [--module <name> ...] --seq <n> --out <dir> [--key <private key>]
 """
 import argparse
 import fnmatch
+import glob
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 import xml.etree.ElementTree as ET
 
 import yaml
@@ -29,6 +37,10 @@ KVMAGENT = 'zstack-utility/kvmagent/'
 DB_MODULES = 'zstack/conf/db/modules/'
 CONF_ROOTS = ('zstack/conf/', 'zstack/premium/conf/')
 OWNERSHIP = 'WEB-INF/classes/modules/ownership.json'
+KVMAGENT_PACKAGE = 'WEB-INF/classes/ansible/kvm/kvmagent-*.tar.gz'
+# the four repositories of a platform build and where they are in the workspace
+REPO_DIRS = {'zstack': 'zstack', 'premium': 'zstack/premium', 'zstack-utility': 'zstack-utility',
+             'zstack-ui-next': 'zstack-ui-next'}
 
 
 class ModuleError(Exception):
@@ -160,6 +172,260 @@ def owner_of(modules, workspace, path):
     return None
 
 
+def _git(repo, *args):
+    return subprocess.check_output(['git'] + list(args), cwd=repo).decode('utf-8')
+
+
+def read_platform_commits(war_dir):
+    """{repo: commit} of the build of an unpacked war."""
+    path = os.path.join(war_dir, zpkg_tool.PLATFORM_COMMITS)
+    if not os.path.exists(path):
+        raise ModuleError('%s has no %s: module packages need a platform build named by the commits of all four '
+                          'repos' % (war_dir, zpkg_tool.PLATFORM_COMMITS))
+    with open(path) as f:
+        return dict(l.split() for l in f.read().splitlines() if l.strip())
+
+
+def changes(workspace, base):
+    """The workspace paths the commits after the base commits change, in every repo."""
+    paths = []
+    for repo, d in sorted(REPO_DIRS.items()):
+        out = _git(os.path.join(workspace, d), 'diff', '--name-only', base[repo], 'HEAD')
+        paths += ['%s/%s' % (d, n) for n in out.splitlines() if n]
+    return paths
+
+
+def change_ids(repo_dir, base, head):
+    """The Change-Id of each commit after base, oldest first; a commit without one (zstack-ui-next has none) is
+    named by its patch id, which stays the same when the commit is cherry-picked."""
+    ids = []
+    for commit in _git(repo_dir, 'rev-list', '--reverse', '%s..%s' % (base, head)).split():
+        found = re.findall(r'^Change-Id: (I[0-9a-f]{40})\s*$', _git(repo_dir, 'log', '-1', '--format=%B', commit), re.M)
+        if found:
+            ids.append(found[-1])
+            continue
+        show = subprocess.Popen(['git', 'show', commit], cwd=repo_dir, stdout=subprocess.PIPE)
+        patch = subprocess.check_output(['git', 'patch-id', '--stable'], cwd=repo_dir, stdin=show.stdout)
+        show.wait()
+        ids.append('patch:' + patch.decode('utf-8').split()[0])
+    return ids
+
+
+def non_idempotent_statements(sql):
+    """Statements that fail when run again: a module's migration runs when its package is installed and again when
+    the next platform release brings the same statements in its upgrade script. Tables are created with IF NOT
+    EXISTS, columns and indexes added with CALL ADD_COLUMN / CALL CREATE_INDEX (conf/db/upgrade/beforeMigrate.sql)."""
+    bad = []
+    for text, plain in zpkg_tool.sql_statements(sql):
+        if re.match(r'CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)', plain) or re.match(r'ALTER\s+TABLE\b', plain) \
+                or re.match(r'CREATE\s+(UNIQUE\s+)?INDEX\b', plain):
+            bad.append(text)
+    return bad
+
+
+def _affected_apps(workspace, path):
+    """The UI apps depending on the compiled-in shared package a path is in."""
+    m = re.match(r'(.*/shared/[^/]+)/', path)
+    pkg = os.path.join(workspace, m.group(1), 'package.json') if m else None
+    if not pkg or not os.path.exists(pkg):
+        return []
+    with open(pkg) as f:
+        name = json.load(f).get('name')
+    apps = []
+    for app_pkg in sorted(glob.glob(os.path.join(workspace, UI_APPS, '*', 'package.json'))):
+        with open(app_pkg) as f:
+            meta = json.load(f)
+        deps = dict(meta.get('dependencies') or {}, **(meta.get('devDependencies') or {}))
+        if name in deps:
+            apps.append(os.path.basename(os.path.dirname(app_pkg)))
+    return apps
+
+
+def _copy(src, dst):
+    if not os.path.isdir(os.path.dirname(dst)):
+        os.makedirs(os.path.dirname(dst))
+    shutil.copy2(src, dst)
+
+
+def _copy_tree(src, dst):
+    for dirpath, _, names in os.walk(src):
+        for n in names:
+            _copy(os.path.join(dirpath, n), os.path.join(dst, os.path.relpath(os.path.join(dirpath, n), src)))
+
+
+def _stage_module(stage, owned, war_dir, ui_dir):
+    """Every platform file the module owns, from the new build: mn/<war path>, agent/<path in the kvmagent package>,
+    ui/<path in the UI installation>, and db/ the module's migrations."""
+    for p in owned['mn']:
+        src = os.path.join(war_dir, p)
+        if p.endswith('/'):
+            if os.path.isdir(src):
+                _copy_tree(src, os.path.join(stage, 'mn', p))
+        else:
+            _copy(src, os.path.join(stage, 'mn', p))
+        if p.startswith('WEB-INF/classes/db/modules/') and os.path.isdir(src):
+            for sql in sorted(glob.glob(os.path.join(src, '*.sql'))):
+                _copy(sql, os.path.join(stage, 'db', os.path.basename(sql)))
+    if owned['agent']:
+        archives = glob.glob(os.path.join(war_dir, KVMAGENT_PACKAGE))
+        if len(archives) != 1:
+            raise ModuleError('the war has %d kvmagent packages, not one' % len(archives))
+        with tarfile.open(archives[0], 'r:gz') as tar:
+            members = dict((m.name.split('/', 1)[1], m) for m in tar.getmembers() if m.isfile() and '/' in m.name)
+            for a in owned['agent']:
+                if a not in members:
+                    raise ModuleError('%s is not in %s' % (a, os.path.basename(archives[0])))
+                dst = os.path.join(stage, 'agent', a)
+                if not os.path.isdir(os.path.dirname(dst)):
+                    os.makedirs(os.path.dirname(dst))
+                with open(dst, 'wb') as f:
+                    f.write(tar.extractfile(members[a]).read())
+    for p in owned['ui'] + owned['bff']:
+        src = os.path.join(ui_dir, p)
+        if p.endswith('/'):
+            if not os.path.isdir(src):
+                raise ModuleError('%s is not in the UI package' % p)
+            _copy_tree(src, os.path.join(stage, 'ui', p))
+        else:
+            if not os.path.exists(src):
+                raise ModuleError('%s is not in the UI package' % p)
+            for f in (src, src + '.map'):
+                if os.path.exists(f):
+                    _copy(f, os.path.join(stage, 'ui', os.path.relpath(f, ui_dir)))
+
+
+def _jars(stage):
+    return sorted(glob.glob(os.path.join(stage, 'mn', 'WEB-INF', 'lib', '*.jar')))
+
+
+def _missing(jars, platform_lib, tmp):
+    """What the jars refer to that neither they nor the platform's jars have (zpkg_tool's member level check)."""
+    check = tempfile.mkdtemp(dir=tmp)
+    os.makedirs(os.path.join(check, 'lib'))
+    for j in jars:
+        os.symlink(j, os.path.join(check, 'lib', '%d-%s' % (len(os.listdir(os.path.join(check, 'lib'))),
+                                                          os.path.basename(j))))
+    return set(zpkg_tool.missing_members(check, platform_lib))
+
+
+def _requires(stages, platform_lib, tmp):
+    """{module: [modules whose new jars it needs]}: a module referring to classes or members the base platform lacks
+    needs the module packed with it that has them."""
+    requires = {}
+    for name, stage in sorted(stages.items()):
+        alone = _missing(_jars(stage), platform_lib, tmp)
+        needed = []
+        for other, other_stage in sorted(stages.items()):
+            if other != name and alone and len(_missing(_jars(stage) + _jars(other_stage), platform_lib, tmp)) < len(alone):
+                needed.append(other)
+        rest = _missing(_jars(stage) + sum((_jars(stages[o]) for o in needed), []), platform_lib, tmp)
+        if rest:
+            raise ModuleError('module %s refers to what neither the platform nor the packed modules have: %s'
+                              % (name, ', '.join(sorted(rest))))
+        requires[name] = needed
+    for name, needed in requires.items():
+        for other in needed:
+            if name in requires.get(other, []):
+                raise ModuleError('modules %s and %s refer to each other\'s new code; release them with the platform'
+                                  % (name, other))
+    return requires
+
+
+def _pack_stage(stage, out, key=None):
+    """A .zpkg of the stage with the manifest zstack-ctl verifies (zpkg_tool.pack's rule), signed with key."""
+    files = []
+    for dirpath, _, names in os.walk(stage):
+        for n in names:
+            files.append(os.path.relpath(os.path.join(dirpath, n), stage).replace(os.sep, '/'))
+    files.sort()
+    with open(os.path.join(stage, zpkg_tool.DESCRIPTOR)) as f:
+        desc = yaml.safe_load(f)
+    manifest = ''.join('%s  %s\n' % (zpkg_tool.sha256_of(os.path.join(stage, n)), n) for n in files).encode('utf-8')
+    path = os.path.join(out, '%s-%s.zpkg' % (desc['id'], desc['version']))
+    with tarfile.open(path, 'w:gz') as tar:
+        for n in files:
+            tar.add(os.path.join(stage, n), arcname=n)
+        zpkg_tool._add_bytes(tar, zpkg_tool.MANIFEST, manifest)
+    if key:
+        zpkg_tool.sign(path, key)
+    return path
+
+
+def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, seq, out, key=None):
+    """One package per module of names, holding every platform file the module owns in the new build, bound to the
+    base platform build. Returns (package paths, report lines)."""
+    base = read_platform_commits(platform_war)
+    heads = dict((r, _git(os.path.join(workspace, d), 'rev-parse', 'HEAD').strip()) for r, d in REPO_DIRS.items())
+    if read_platform_commits(new_war) != heads:
+        raise ModuleError('the new war is not built from the heads of the workspace')
+    unknown = [n for n in names if n not in modules['modules']]
+    if unknown:
+        raise ModuleError('no module %s in the module definitions' % ', '.join(unknown))
+    platform_build = zpkg_tool.platform_build_id(platform_war)
+    report, refused = [], []
+    for path in changes(workspace, base):
+        owner = owner_of(modules, workspace, path)
+        if owner in names:
+            continue
+        if owner == RELEASE_ONLY:
+            report.append('takes effect with the next platform release, not packed: %s' % path)
+        elif owner == UI_SHARED:
+            owned_apps = set(a for n in names for a in modules['modules'][n].get('ui') or [])
+            others = [a for a in _affected_apps(workspace, path) if a not in owned_apps]
+            if others:
+                report.append('%s is compiled into apps not packed here, they see it with their module\'s next '
+                              'package or the platform release: %s' % (path, ', '.join(others)))
+        elif owner:
+            refused.append('%s belongs to module %s, pack it too' % (path, owner))
+        else:
+            refused.append('%s is in the core, it changes only with a platform release' % path)
+    if refused:
+        raise ModuleError('cannot pack %s: %s' % (', '.join(names), '; '.join(refused)))
+
+    owned = ownership(modules, workspace, new_war, zpkg_tool.platform_build_id(new_war))['modules']
+    source = {}
+    for repo, d in sorted(REPO_DIRS.items()):
+        source[repo] = {'base': base[repo], 'head': heads[repo],
+                        'changes': change_ids(os.path.join(workspace, d), base[repo], heads[repo])}
+    version = '%s.%d' % (platform_build.split('@')[0], seq)
+    tmp = tempfile.mkdtemp()
+    try:
+        ui_dir = os.path.join(tmp, 'ui')
+        os.makedirs(ui_dir)
+        with tarfile.open(ui_package, 'r:gz') as tar:
+            for m in tar.getmembers():
+                if m.name.startswith('/') or '..' in m.name.split('/'):
+                    raise ModuleError('the UI package contains unsafe path %s' % m.name)
+            tar.extractall(ui_dir)
+        stages = {}
+        for name in names:
+            stage = os.path.join(tmp, 'stage', name)
+            _stage_module(stage, owned[name], new_war, ui_dir)
+            problems = zpkg_tool.restart_migration_problems(stage)
+            for sql in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
+                with open(sql) as f:
+                    problems += ['not repeatable: %s: %s' % (os.path.basename(sql), t) for t in
+                                 non_idempotent_statements(f.read())]
+            if problems:
+                raise ModuleError('migrations of module %s: %s' % (name, '; '.join(problems)))
+            stages[name] = stage
+        requires = _requires(stages, os.path.join(platform_war, 'WEB-INF', 'lib'), tmp)
+        paths = []
+        for name in names:
+            desc = {'id': '%s-module' % name, 'type': 'module', 'module': name,
+                    'name': modules['modules'][name].get('name') or name, 'version': version, 'activation': 'R',
+                    'platform': {'builds': [platform_build]}, 'owns': owned[name], 'source': source}
+            if requires[name]:
+                desc['requires'] = {'modules': [{'module': r, 'version': '>=%s' % version} for r in requires[name]]}
+            with open(os.path.join(stages[name], zpkg_tool.DESCRIPTOR), 'w') as f:
+                yaml.safe_dump(desc, f, allow_unicode=True, default_flow_style=False)
+            paths.append(_pack_stage(stages[name], out, key))
+            report.append('%s: %d files' % (os.path.basename(paths[-1]), sum(len(fs) for _, _, fs in os.walk(stages[name]))))
+        return paths, report
+    finally:
+        shutil.rmtree(tmp)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='module packages of the platform')
     sub = parser.add_subparsers(dest='command')
@@ -167,6 +433,12 @@ def main(argv=None):
     own.add_argument('--modules', required=True)
     own.add_argument('--workspace', required=True)
     own.add_argument('--war', required=True)
+    pk = sub.add_parser('pack', help='build module packages from a new build, bound to the base build')
+    for a in ('--modules', '--workspace', '--platform', '--war', '--ui', '--out'):
+        pk.add_argument(a, required=True)
+    pk.add_argument('--module', action='append', required=True)
+    pk.add_argument('--seq', type=int, required=True)
+    pk.add_argument('--key')
     args = parser.parse_args(argv)
     if args.command == 'ownership':
         table = ownership(load_modules(args.modules), args.workspace, args.war, zpkg_tool.platform_build_id(args.war))
@@ -177,6 +449,12 @@ def main(argv=None):
             json.dump(table, f, indent=1, sort_keys=True)
         print('%s: %s' % (path, ', '.join('%s %d files' % (n, sum(len(v) for v in p.values()))
                                          for n, p in sorted(table['modules'].items()))))
+    elif args.command == 'pack':
+        paths, report = pack_modules(load_modules(args.modules), args.workspace, args.platform, args.war, args.ui,
+                                     args.module, args.seq, args.out, args.key)
+        with open(os.path.join(args.out, 'report.txt'), 'w') as f:
+            f.write('\n'.join(report) + '\n')
+        print('\n'.join(report))
     else:
         parser.print_help()
         return 2

@@ -1,13 +1,19 @@
+import io
 import json
 import os
 import shutil
+import subprocess
+import tarfile
 import tempfile
 import unittest
+import zipfile
 
 import yaml
 
 import module_tool
-from module_tool import ModuleError, RELEASE_ONLY, UI_SHARED, load_modules, owner_of, ownership
+from module_tool import (ModuleError, RELEASE_ONLY, UI_SHARED, change_ids, load_modules, non_idempotent_statements,
+                         owner_of, ownership, pack_modules)
+from test_zpkg_tool import compile_jar
 
 POM = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
     <parent><artifactId>%s</artifactId><version>5.5.0</version></parent>
@@ -147,6 +153,229 @@ class TestOwnership(unittest.TestCase):
             own = json.load(f)
         self.assertEqual('5.5.48@ffffffffffff', own['platformBuild'])
         self.assertEqual(['compute', 'iam2'], sorted(own['modules']))
+
+
+GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+REPOS = {'zstack': 'zstack', 'premium': 'zstack/premium', 'zstack-utility': 'zstack-utility',
+         'zstack-ui-next': 'zstack-ui-next'}
+UI = 'zstack-ui-next/packages/products/cloud/'
+VM_BASE = {'org/zstack/compute/Vm.java': 'package org.zstack.compute;\npublic class Vm { }\n'}
+VM_NEW = {'org/zstack/compute/Vm.java': 'package org.zstack.compute;\npublic class Vm { }\n',
+          'org/zstack/compute/Helper.java': 'package org.zstack.compute;\npublic class Helper { public static void help() {} }\n'}
+API_BASE = {'org/zstack/mevoco/Api.java': 'package org.zstack.mevoco;\npublic class Api { }\n'}
+API_NEW = {'org/zstack/mevoco/Api.java': 'package org.zstack.mevoco;\n'
+                                          'public class Api { void f() { org.zstack.compute.Helper.help(); } }\n'}
+
+
+def git(repo, *args):
+    return subprocess.check_output(GIT + list(args), cwd=repo).decode()
+
+
+def tgz_members(path, members):
+    with tarfile.open(path, 'w:gz') as tar:
+        for name, text in sorted(members.items()):
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(data))
+
+
+class TestPack(unittest.TestCase):
+    """Four git repos at a base commit, the war of that commit, and a new build of the commits made by a test."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.ws, self.base_war = workspace(self.tmp)
+        self.modules = json.loads(json.dumps(MODULES))
+        self.modules['modules']['mevoco'] = {'name': 'mevoco', 'maven': ['zstack/premium/mevoco']}
+        ws = self.ws
+        write(os.path.join(ws, 'zstack/.gitignore'), 'premium/\n')
+        write(os.path.join(ws, 'zstack/premium/mevoco/pom.xml'), POM % ('premium', 'mevoco'))
+        for f in ('zstack/compute/src/main/java/A.java', 'zstack/header/src/main/java/H.java',
+                  'zstack/sdk/src/main/java/S.java', 'zstack/premium/iam2/src/main/java/I.java',
+                  'zstack-utility/kvmagent/kvmagent/plugins/vm_plugin.py',
+                  'zstack-utility/kvmagent/kvmagent/plugins/host_plugin.py',
+                  UI + 'apps/virtual-orchestration/src/a.tsx', UI + 'shared/gql/src/vm.ts', UI + 'bff/src/virtual-resource/a.ts'):
+            write(os.path.join(ws, f), 'base\n')
+        for app in ('virtual-orchestration', 'network-resource'):
+            write(os.path.join(ws, UI + 'apps', app, 'package.json'),
+                  json.dumps({'name': app, 'dependencies': {'@zstack/gql-cloud': 'workspace:*'}}))
+        for repo in ('zstack/premium', 'zstack', 'zstack-utility', 'zstack-ui-next'):
+            git(os.path.join(ws, repo), 'init', '-q')
+            git(os.path.join(ws, repo), 'add', '-A')
+            git(os.path.join(ws, repo), 'commit', '-q', '-m', 'base')
+        lib = os.path.join(self.base_war, 'WEB-INF/lib')
+        compile_jar(self.tmp, VM_BASE, os.path.join(lib, 'compute-5.5.0.jar'))
+        compile_jar(self.tmp, API_BASE, os.path.join(lib, 'mevoco-5.5.0.jar'))
+        write(os.path.join(self.base_war, 'VERSION'), 'ZStack 5.5.48.157\n')
+        write(os.path.join(self.base_war, 'platform-commits'), self.heads())
+        self.agent = {'kvmagent-5.5.0/setup.py': 'setup\n', 'kvmagent-5.5.0/kvmagent/plugins/vm_plugin.py': 'base\n',
+                      'kvmagent-5.5.0/kvmagent/plugins/host_plugin.py': 'base\n'}
+        os.makedirs(os.path.join(self.base_war, 'WEB-INF/classes/ansible/kvm'))
+        tgz_members(os.path.join(self.base_war, 'WEB-INF/classes/ansible/kvm/kvmagent-5.5.0.tar.gz'), self.agent)
+        self.out = os.path.join(self.tmp, 'out')
+        os.makedirs(self.out)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def heads(self):
+        return ''.join('%s %s\n' % (r, git(os.path.join(self.ws, d), 'rev-parse', 'HEAD').strip())
+                       for r, d in sorted(REPOS.items()))
+
+    def commit(self, files, message='change'):
+        """Writes {workspace path: text} and commits each repo they are in."""
+        touched = set()
+        for path, text in files.items():
+            write(os.path.join(self.ws, path), text)
+            repo = 'zstack/premium' if path.startswith('zstack/premium/') else path.split('/')[0]
+            touched.add(repo)
+        for repo in touched:
+            git(os.path.join(self.ws, repo), 'add', '-A')
+            git(os.path.join(self.ws, repo), 'commit', '-q', '-m', message)
+
+    def build(self, compute=None, mevoco=None, agent=None, migration=None):
+        """The new war of the workspace heads: the base war with the given jars, kvmagent files and iam2 migration;
+        and the UI package of the new build."""
+        war = os.path.join(self.tmp, 'new-war')
+        shutil.rmtree(war, ignore_errors=True)
+        shutil.copytree(self.base_war, war)
+        lib = os.path.join(war, 'WEB-INF/lib')
+        if compute:
+            compile_jar(self.tmp, compute, os.path.join(lib, 'compute-5.5.0.jar'), classpath=None)
+        if mevoco:
+            classes = os.path.join(self.tmp, 'cp')
+            shutil.rmtree(classes, ignore_errors=True)
+            with zipfile.ZipFile(os.path.join(lib, 'compute-5.5.0.jar')) as z:
+                z.extractall(classes)
+            compile_jar(self.tmp, mevoco, os.path.join(lib, 'mevoco-5.5.0.jar'), classpath=classes)
+        members = dict(self.agent)
+        members.update(dict(('kvmagent-5.5.0/' + k, v) for k, v in (agent or {}).items()))
+        tgz_members(os.path.join(war, 'WEB-INF/classes/ansible/kvm/kvmagent-5.5.0.tar.gz'), members)
+        if migration:
+            write(os.path.join(war, 'WEB-INF/classes/db/modules/iam2/V1__x.sql'), migration)
+        write(os.path.join(war, 'platform-commits'), self.heads())
+        ui = os.path.join(self.tmp, 'ui.tgz')
+        tgz_members(ui, {'zstack-ui/virtual-orchestration/index.js': 'new\n',
+                         'zstack-ui/network-resource/index.js': 'new\n',
+                         'zstack-ui/tenant-management/index.js': 'new\n',
+                         'zstack-ui-server/advanced/project-management/a.js': 'new\n',
+                         'zstack-ui-server/virtual-resource/a.js': 'new\n',
+                         'zstack-ui-server/virtual-resource/a.js.map': '{}\n',
+                         'zstack-ui-server/api/zstack/SetVmCleanTrafficAction.js': 'new\n',
+                         'zstack-ui-server/main.js': 'new\n'})
+        return war, ui
+
+    def pack(self, names, war, ui):
+        return pack_modules(self.modules, self.ws, self.base_war, war, ui, names, 1, self.out)
+
+    @staticmethod
+    def package(path):
+        with tarfile.open(path, 'r:gz') as tar:
+            files = dict((m.name, tar.extractfile(m).read()) for m in tar.getmembers() if m.isfile())
+        return yaml.safe_load(files['plugin.yaml']), files
+
+    def test_change_outside_module_is_refused(self):
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/header/src/main/java/H.java': 'x\n'})
+        with self.assertRaises(ModuleError) as e:
+            self.pack(['compute'], *self.build())
+        self.assertIn('zstack/header/src/main/java/H.java', str(e.exception))
+
+    def test_change_of_other_module_needs_its_package(self):
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/iam2/src/main/java/I.java': 'x\n'})
+        with self.assertRaises(ModuleError) as e:
+            self.pack(['compute'], *self.build())
+        self.assertIn('iam2', str(e.exception))
+
+    def test_release_only_change_is_reported_not_packed(self):
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/sdk/src/main/java/S.java': 'x\n'})
+        (path,), report = self.pack(['compute'], *self.build())
+        self.assertTrue(any('zstack/sdk/src/main/java/S.java' in r for r in report))
+        _, files = self.package(path)
+        self.assertFalse([n for n in files if 'sdk' in n])
+
+    def test_ui_shared_change_lists_apps_of_other_modules(self):
+        self.commit({UI + 'shared/gql/src/vm.ts': 'x\n'})
+        _, report = self.pack(['compute'], *self.build())
+        self.assertTrue(any('network-resource' in r for r in report))
+        self.assertFalse(any('virtual-orchestration' in r for r in report))
+
+    def test_package_carries_all_owned_files(self):
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n'}, 'compute change\n\nChange-Id: I%s' % ('1' * 40))
+        (path,), _ = self.pack(['compute'], *self.build(compute=VM_NEW))
+        desc, files = self.package(path)
+        self.assertIn('mn/WEB-INF/lib/kvm-5.5.0.jar', files)
+        self.assertIn('mn/WEB-INF/lib/compute-5.5.0.jar', files)
+        self.assertIn('mn/WEB-INF/classes/springConfigXml/Kvm.xml', files)
+        self.assertIn('ui/zstack-ui/virtual-orchestration/index.js', files)
+        self.assertIn('ui/zstack-ui-server/virtual-resource/a.js.map', files)
+        self.assertIn('ui/zstack-ui-server/api/zstack/SetVmCleanTrafficAction.js', files)
+        self.assertNotIn('ui/zstack-ui-server/main.js', files)
+        self.assertNotIn('ui/zstack-ui/network-resource/index.js', files)
+        self.assertEqual(('compute-module', 'module', 'compute', '5.5.48.157.1', 'R'),
+                         (desc['id'], desc['type'], desc['module'], desc['version'], desc['activation']))
+        with open(os.path.join(self.base_war, 'platform-commits')) as f:
+            base = dict(l.split() for l in f.read().splitlines())
+        self.assertEqual([module_tool.zpkg_tool.platform_commits_build('5.5.48.157', ''.join(
+            '%s %s\n' % kv for kv in base.items()))], desc['platform']['builds'])
+        self.assertEqual(['I' + '1' * 40], desc['source']['zstack']['changes'])
+        self.assertEqual(base['zstack'], desc['source']['zstack']['base'])
+        self.assertIn('WEB-INF/lib/compute-5.5.0.jar', desc['owns']['mn'])
+        self.assertEqual(path, os.path.join(self.out, 'compute-module-5.5.48.157.1.zpkg'))
+
+    def test_agent_files_taken_from_war_kvmagent_tarball(self):
+        self.commit({'zstack-utility/kvmagent/kvmagent/plugins/vm_plugin.py': 'new\n'})
+        (path,), _ = self.pack(['compute'], *self.build(agent={'kvmagent/plugins/vm_plugin.py': 'new\n'}))
+        _, files = self.package(path)
+        self.assertEqual(b'new\n', files['agent/kvmagent/plugins/vm_plugin.py'])
+        self.assertFalse([n for n in files if 'host_plugin' in n])
+
+    def test_change_ids_and_patch_ids(self):
+        repo = os.path.join(self.ws, 'zstack-ui-next')
+        base = git(repo, 'rev-parse', 'HEAD').strip()
+        self.commit({UI + 'apps/virtual-orchestration/src/a.tsx': 'one\n'}, 'with id\n\nChange-Id: I%s' % ('a' * 40))
+        self.commit({UI + 'apps/virtual-orchestration/src/a.tsx': 'two\n'}, 'without id')
+        head = git(repo, 'rev-parse', 'HEAD').strip()
+        patch = subprocess.check_output('git show HEAD | git patch-id --stable', shell=True, cwd=repo).decode().split()[0]
+        self.assertEqual(['I' + 'a' * 40, 'patch:' + patch], change_ids(repo, base, head))
+
+    def test_non_idempotent_migration_is_refused(self):
+        self.assertEqual([], non_idempotent_statements(
+            'CALL ADD_COLUMN(\'A\', \'b\', \'int\', 1, NULL); CREATE TABLE IF NOT EXISTS `A` (x int);'))
+        self.assertEqual(2, len(non_idempotent_statements('ALTER TABLE A ADD COLUMN b int; CREATE TABLE B (x int);')))
+        self.commit({'zstack/conf/db/modules/iam2/V1__x.sql': 'CREATE TABLE B (x int);\n'})
+        with self.assertRaises(ModuleError) as e:
+            self.pack(['iam2'], *self.build(migration='CREATE TABLE B (x int);\n'))
+        self.assertIn('CREATE TABLE B', str(e.exception))
+
+    def test_requires_module_whose_new_members_are_used(self):
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})
+        paths, _ = self.pack(['compute', 'mevoco'], *self.build(compute=VM_NEW, mevoco=API_NEW))
+        descs = dict((self.package(p)[0]['module'], self.package(p)[0]) for p in paths)
+        self.assertEqual([{'module': 'compute', 'version': '>=5.5.48.157.1'}], descs['mevoco']['requires']['modules'])
+        self.assertFalse((descs['compute'].get('requires') or {}).get('modules'))
+
+    def test_modules_requiring_each_other_are_refused(self):
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})
+        war, ui = self.build()
+        # compute's new jar refers to a class only mevoco's new jar has, and mevoco's to one only compute's has
+        compile_jar(self.tmp, {'org/zstack/mevoco/Tool.java': 'package org.zstack.mevoco;\npublic class Tool { public static void t() {} }\n',
+                               'org/zstack/mevoco/Api.java': 'package org.zstack.mevoco;\npublic class Api { }\n'},
+                    os.path.join(self.tmp, 'tool.jar'))
+        classes = os.path.join(self.tmp, 'cp2')
+        for jar in (os.path.join(self.tmp, 'tool.jar'),):
+            with zipfile.ZipFile(jar) as z:
+                z.extractall(classes)
+        compile_jar(self.tmp, dict(VM_NEW, **{'org/zstack/compute/Use.java': 'package org.zstack.compute;\n'
+                                              'public class Use { void u() { org.zstack.mevoco.Tool.t(); } }\n'}),
+                    os.path.join(war, 'WEB-INF/lib/compute-5.5.0.jar'), classpath=classes)
+        compile_jar(self.tmp, dict(API_NEW, **{'org/zstack/mevoco/Tool.java': 'package org.zstack.mevoco;\n'
+                                               'public class Tool { public static void t() {} }\n'}),
+                    os.path.join(war, 'WEB-INF/lib/mevoco-5.5.0.jar'), classpath=os.path.join(war, 'WEB-INF/lib/compute-5.5.0.jar'))
+        with self.assertRaises(ModuleError) as e:
+            self.pack(['compute', 'mevoco'], war, ui)
+        self.assertIn('each other', str(e.exception))
 
 
 if __name__ == '__main__':
