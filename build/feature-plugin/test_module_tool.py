@@ -12,7 +12,7 @@ import yaml
 
 import module_tool
 from module_tool import (ModuleError, RELEASE_ONLY, UI_SHARED, change_ids, load_modules, non_idempotent_statements,
-                         owner_of, ownership, pack_modules)
+                         owner_of, ownership, pack_modules, register, release_check)
 from test_zpkg_tool import compile_jar
 
 POM = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -181,7 +181,7 @@ def tgz_members(path, members):
             tar.addfile(info, io.BytesIO(data))
 
 
-class TestPack(unittest.TestCase):
+class FourRepos(unittest.TestCase):
     """Four git repos at a base commit, the war of that commit, and a new build of the commits made by a test."""
 
     def setUp(self):
@@ -276,6 +276,9 @@ class TestPack(unittest.TestCase):
             files = dict((m.name, tar.extractfile(m).read()) for m in tar.getmembers() if m.isfile())
         return yaml.safe_load(files['plugin.yaml']), files
 
+
+
+class TestPack(FourRepos):
     def test_change_outside_module_is_refused(self):
         self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/header/src/main/java/H.java': 'x\n'})
         with self.assertRaises(ModuleError) as e:
@@ -376,6 +379,77 @@ class TestPack(unittest.TestCase):
         with self.assertRaises(ModuleError) as e:
             self.pack(['compute', 'mevoco'], war, ui)
         self.assertIn('each other', str(e.exception))
+
+
+class TestRelease(FourRepos):
+    def entry_package(self, changes, base=None):
+        """A module package whose source lists the changes {repo: [change]}."""
+        source = {}
+        for repo, d in REPOS.items():
+            head = git(os.path.join(self.ws, d), 'rev-parse', 'HEAD').strip()
+            source[repo] = {'base': (base or {}).get(repo, head), 'head': head, 'changes': changes.get(repo, [])}
+        desc = {'id': 'compute-module', 'type': 'module', 'module': 'compute', 'version': '5.5.48.157.1',
+                'platform': {'builds': ['5.5.48.157@aaaaaaaaaaaa']}, 'source': source}
+        path = os.path.join(self.out, 'compute-module-%d.zpkg' % len(os.listdir(self.out)))
+        tgz_members(path, {'plugin.yaml': yaml.safe_dump(desc)})
+        return path
+
+    def refs(self):
+        return dict((r, 'HEAD') for r in REPOS)
+
+    def test_register_is_idempotent(self):
+        registry = os.path.join(self.tmp, 'delivered.yaml')
+        path = self.entry_package({})
+        self.assertTrue(register(registry, path, 'acme'))
+        self.assertFalse(register(registry, path, 'acme'))
+        with open(registry) as f:
+            entries = yaml.safe_load(f)['packages']
+        self.assertEqual(1, len(entries))
+        self.assertEqual(('compute', '5.5.48.157.1', 'acme', module_tool.zpkg_tool.sha256_of(path)),
+                         (entries[0]['module'], entries[0]['version'], entries[0]['customer'], entries[0]['sha256']))
+
+    def test_release_check_passes_when_change_ids_present(self):
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n'}, 'compute\n\nChange-Id: I%s' % ('2' * 40))
+        registry = os.path.join(self.tmp, 'delivered.yaml')
+        register(registry, self.entry_package({'zstack': ['I' + '2' * 40]}), 'acme')
+        included, missing = release_check(registry, self.ws, self.refs())
+        self.assertEqual([], missing)
+        self.assertEqual(['compute'], [p['module'] for p in included])
+
+    def test_cherry_picked_ui_commit_matches_by_patch_id(self):
+        repo = os.path.join(self.ws, 'zstack-ui-next')
+        base = git(repo, 'rev-parse', 'HEAD').strip()
+        git(repo, 'checkout', '-q', '-b', 'dev')
+        self.commit({UI + 'apps/virtual-orchestration/src/a.tsx': 'page\n'}, 'feat: page')
+        picked = git(repo, 'rev-parse', 'HEAD').strip()
+        ids = change_ids(repo, base, picked)
+        git(repo, 'checkout', '-q', '-')
+        self.commit({UI + 'shared/gql/src/vm.ts': 'other\n'}, 'other change first')
+        git(repo, *['cherry-pick', picked])
+        self.assertNotEqual(picked, git(repo, 'rev-parse', 'HEAD').strip())
+        registry = os.path.join(self.tmp, 'delivered.yaml')
+        register(registry, self.entry_package({'zstack-ui-next': ids}, base={'zstack-ui-next': base}), 'acme')
+        included, missing = release_check(registry, self.ws, self.refs())
+        self.assertEqual([], missing)
+        self.assertEqual(1, len(included))
+
+    def test_missing_change_fails_and_names_package(self):
+        registry = os.path.join(self.tmp, 'delivered.yaml')
+        register(registry, self.entry_package({'premium': ['I' + '3' * 40]}), 'acme')
+        included, missing = release_check(registry, self.ws, self.refs())
+        self.assertEqual([], included)
+        self.assertEqual(1, len(missing))
+        for word in ('compute', '5.5.48.157.1', 'acme', 'premium', 'I' + '3' * 40):
+            self.assertIn(word, missing[0])
+
+    def test_unmerged_module_migration_fails(self):
+        self.commit({'zstack/conf/db/modules/iam2/V1__x.sql': 'CREATE TABLE IF NOT EXISTS `A` (\n  `x` int\n);\n'})
+        registry = os.path.join(self.tmp, 'delivered.yaml')
+        _, missing = release_check(registry, self.ws, self.refs())
+        self.assertEqual(1, len(missing))
+        self.assertIn('V1__x.sql', missing[0])
+        self.commit({'zstack/conf/db/upgrade/V5.5.48.4__schema.sql': 'CREATE TABLE IF NOT EXISTS `A` ( `x` int );\n'})
+        self.assertEqual(([], []), release_check(registry, self.ws, self.refs()))
 
 
 if __name__ == '__main__':

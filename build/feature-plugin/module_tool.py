@@ -10,8 +10,12 @@ table generated from it ships in the war (WEB-INF/classes/modules/ownership.json
   module_tool.py pack --modules <modules.yaml> --workspace <dir> --platform <unpacked war of the base build>
                       --war <unpacked war of the new build> --ui <UI package of the new build>
                       --module <name> [--module <name> ...] --seq <n> --out <dir> [--key <private key>]
+  module_tool.py register --registry <delivered.yaml> --package <zpkg> --customer <name>
+  module_tool.py release-check --registry <delivered.yaml> --workspace <dir> --refs zstack=HEAD,premium=HEAD,...
+                               --out <unpacked war>/WEB-INF/classes/modules/included.json
 """
 import argparse
+import datetime
 import fnmatch
 import glob
 import json
@@ -206,6 +210,7 @@ def change_ids(repo_dir, base, head):
             continue
         show = subprocess.Popen(['git', 'show', commit], cwd=repo_dir, stdout=subprocess.PIPE)
         patch = subprocess.check_output(['git', 'patch-id', '--stable'], cwd=repo_dir, stdin=show.stdout)
+        show.stdout.close()
         show.wait()
         ids.append('patch:' + patch.decode('utf-8').split()[0])
     return ids
@@ -396,7 +401,8 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
             for m in tar.getmembers():
                 if m.name.startswith('/') or '..' in m.name.split('/'):
                     raise ModuleError('the UI package contains unsafe path %s' % m.name)
-            tar.extractall(ui_dir)
+            # paths were checked above; newer Pythons also want the extraction filter named
+            tar.extractall(ui_dir, **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))
         stages = {}
         for name in names:
             stage = os.path.join(tmp, 'stage', name)
@@ -426,6 +432,90 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
         shutil.rmtree(tmp)
 
 
+def _read_registry(registry):
+    if not os.path.exists(registry):
+        return {'packages': []}
+    with open(registry) as f:
+        return yaml.safe_load(f) or {'packages': []}
+
+
+def register(registry, package, customer):
+    """Records a module package delivered to a customer; False when the same package is already recorded."""
+    with tarfile.open(package, 'r:gz') as tar:
+        desc = yaml.safe_load(tar.extractfile(zpkg_tool.DESCRIPTOR).read())
+    sha = zpkg_tool.sha256_of(package)
+    data = _read_registry(registry)
+    if any(p['sha256'] == sha for p in data['packages']):
+        return False
+    data['packages'].append({'module': desc['module'], 'version': str(desc['version']), 'sha256': sha,
+                             'platformBuild': desc['platform']['builds'][0], 'source': desc['source'],
+                             'customer': customer, 'date': datetime.date.today().isoformat()})
+    tmp = registry + '.tmp'
+    with open(tmp, 'w') as f:
+        yaml.safe_dump(data, f, allow_unicode=True, default_flow_style=False)
+    os.rename(tmp, registry)
+    return True
+
+
+def _patch_ids(repo_dir, start, ref):
+    """The patch ids of the commits after start up to ref."""
+    log = subprocess.Popen(['git', 'log', '-p', '--no-merges', '%s..%s' % (start, ref)], cwd=repo_dir,
+                           stdout=subprocess.PIPE)
+    out = subprocess.check_output(['git', 'patch-id', '--stable'], cwd=repo_dir, stdin=log.stdout)
+    log.stdout.close()
+    log.wait()
+    return set(l.split()[0] for l in out.decode('utf-8').splitlines() if l)
+
+
+def _normalized(sql):
+    return [re.sub(r'\s+', ' ', re.sub(r'\s*([(),;])\s*', r'\1', text)).strip()
+            for text, _ in zpkg_tool.sql_statements(sql)]
+
+
+def release_check(registry, workspace, refs):
+    """Whether a release keeps what was delivered: every change of every registered package is in the release refs
+    (a Change-Id in a commit message, or the same patch id after the package's base), and the statements of every
+    module migration are in the platform's upgrade scripts. Returns (included packages, what is missing)."""
+    change_ids_in, patches = {}, {}
+    included, missing = [], []
+    for p in _read_registry(registry)['packages']:
+        lacks = []
+        for repo, src in sorted(p['source'].items()):
+            repo_dir = os.path.join(workspace, REPO_DIRS[repo])
+            for change in src.get('changes') or []:
+                if change.startswith('patch:'):
+                    start = _git(repo_dir, 'merge-base', src['base'], refs[repo]).strip()
+                    key = (repo, start)
+                    if key not in patches:
+                        patches[key] = _patch_ids(repo_dir, start, refs[repo])
+                    found = change[len('patch:'):] in patches[key]
+                else:
+                    if repo not in change_ids_in:
+                        change_ids_in[repo] = set(re.findall(r'^Change-Id: (I[0-9a-f]{40})\s*$',
+                                                             _git(repo_dir, 'log', '--format=%B', refs[repo]), re.M))
+                    found = change in change_ids_in[repo]
+                if not found:
+                    lacks.append('%s %s' % (repo, change))
+        if lacks:
+            missing.append('%s %s (%s, delivered %s) lacks %s' % (p['module'], p['version'], p['customer'], p['date'],
+                                                                  ', '.join(lacks)))
+        else:
+            included.append({'module': p['module'], 'version': p['version'], 'sha256': p['sha256']})
+
+    zstack = os.path.join(workspace, REPO_DIRS['zstack'])
+    files = _git(zstack, 'ls-tree', '-r', '--name-only', refs['zstack'], '--', 'conf/db/').splitlines()
+    upgrade = set()
+    for f in files:
+        if re.match(r'conf/db/upgrade/V[^/]*__schema\.sql$', f):
+            upgrade.update(_normalized(_git(zstack, 'show', '%s:%s' % (refs['zstack'], f))))
+    for f in files:
+        if re.match(r'conf/db/modules/[^/]+/[^/]+\.sql$', f):
+            lost = [s for s in _normalized(_git(zstack, 'show', '%s:%s' % (refs['zstack'], f))) if s not in upgrade]
+            if lost:
+                missing.append('module migration %s is not in the upgrade scripts: %s' % (f, lost[0]))
+    return included, missing
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='module packages of the platform')
     sub = parser.add_subparsers(dest='command')
@@ -439,6 +529,12 @@ def main(argv=None):
     pk.add_argument('--module', action='append', required=True)
     pk.add_argument('--seq', type=int, required=True)
     pk.add_argument('--key')
+    rg = sub.add_parser('register', help='record a module package delivered to a customer')
+    for a in ('--registry', '--package', '--customer'):
+        rg.add_argument(a, required=True)
+    rc = sub.add_parser('release-check', help='check that a release keeps every delivered module package')
+    for a in ('--registry', '--workspace', '--refs', '--out'):
+        rc.add_argument(a, required=True)
     args = parser.parse_args(argv)
     if args.command == 'ownership':
         table = ownership(load_modules(args.modules), args.workspace, args.war, zpkg_tool.platform_build_id(args.war))
@@ -455,6 +551,20 @@ def main(argv=None):
         with open(os.path.join(args.out, 'report.txt'), 'w') as f:
             f.write('\n'.join(report) + '\n')
         print('\n'.join(report))
+    elif args.command == 'register':
+        print('registered' if register(args.registry, args.package, args.customer) else 'already registered')
+    elif args.command == 'release-check':
+        refs = dict(r.split('=', 1) for r in args.refs.split(','))
+        included, missing = release_check(args.registry, args.workspace, refs)
+        for m in missing:
+            print('missing: %s' % m)
+        if missing:
+            return 1
+        if not os.path.isdir(os.path.dirname(os.path.abspath(args.out))):
+            os.makedirs(os.path.dirname(os.path.abspath(args.out)))
+        with open(args.out, 'w') as f:
+            json.dump(included, f, indent=1)
+        print('%d delivered packages are kept by this release' % len(included))
     else:
         parser.print_help()
         return 2
