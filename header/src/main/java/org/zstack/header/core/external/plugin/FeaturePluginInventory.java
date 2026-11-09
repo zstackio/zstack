@@ -23,6 +23,10 @@ public class FeaturePluginInventory {
     public static final String PENDING_UPGRADE = "upgrade";
     public static final String PENDING_UNINSTALL = "uninstall";
 
+    // a feature plugin adds what the platform lacks; a module package replaces the files of a platform module
+    public static final String TYPE_PLUGIN = "plugin";
+    public static final String TYPE_MODULE = "module";
+
     private String id;
     private String name;
     private String category;
@@ -35,8 +39,27 @@ public class FeaturePluginInventory {
     private Integer deployingHosts;
     private String activation;
     private String pendingAction;
+    private String type;
+    // the platform module a module package replaces the files of
+    private String module;
     // PendingRestart on some management nodes only: the nodes that already run the change, restarted on their own
     private List<String> appliedNodes;
+
+    public String getType() {
+        return type;
+    }
+
+    public void setType(String type) {
+        this.type = type;
+    }
+
+    public String getModule() {
+        return module;
+    }
+
+    public void setModule(String module) {
+        this.module = module;
+    }
 
     public String getActivation() {
         return activation;

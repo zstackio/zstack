@@ -78,4 +78,16 @@ doc {
 		type "String"
 		since "5.5.48"
 	}
+	field {
+		name "type"
+		desc "类型：plugin（功能插件）、module（模块包，替换平台某个模块的文件）"
+		type "String"
+		since "5.5.48"
+	}
+	field {
+		name "module"
+		desc "模块包替换的平台模块，功能插件为空"
+		type "String"
+		since "5.5.48"
+	}
 }

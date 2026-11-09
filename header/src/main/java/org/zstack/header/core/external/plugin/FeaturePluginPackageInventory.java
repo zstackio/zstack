@@ -15,6 +15,8 @@ public class FeaturePluginPackageInventory {
     private Boolean desired;
     private String licenseAddon;
     private String activation;
+    private String type;
+    private String module;
     private String error;
 
     public String getActivation() {
@@ -125,4 +127,20 @@ public class FeaturePluginPackageInventory {
         this.licenseAddon = licenseAddon;
     }
 
+
+    public String getType() {
+        return type;
+    }
+
+    public void setType(String type) {
+        this.type = type;
+    }
+
+    public String getModule() {
+        return module;
+    }
+
+    public void setModule(String module) {
+        this.module = module;
+    }
 }

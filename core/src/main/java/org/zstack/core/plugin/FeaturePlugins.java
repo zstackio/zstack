@@ -56,6 +56,8 @@ public class FeaturePlugins {
         private String name;
         private String category;
         private String version;
+        // set for a module package: the platform module whose files it replaced
+        private String module;
 
         public String getSha256() {
             return sha256;
@@ -92,6 +94,8 @@ public class FeaturePlugins {
             inv.setSha256(r.getSha256());
             inv.setLicenseAddon(r.getLicenseAddon());
             inv.setActivation(r.getActivation());
+            inv.setType(r.getType());
+            inv.setModule(r.getModule());
             inv.setStatus(r.getStatus());
             inv.setError(r.getError());
             BootRecord boot = boots.remove(r.getId());
@@ -115,6 +119,8 @@ public class FeaturePlugins {
             inv.setVersion(boot.version);
             inv.setSha256(boot.sha256);
             inv.setActivation(FeaturePluginInventory.ACTIVATION_RESTART);
+            inv.setType(boot.module == null ? FeaturePluginInventory.TYPE_PLUGIN : FeaturePluginInventory.TYPE_MODULE);
+            inv.setModule(boot.module);
             inv.setStatus(FeaturePluginInventory.STATUS_PENDING_RESTART);
             inv.setPendingAction(FeaturePluginInventory.PENDING_UNINSTALL);
             ret.add(inv);
@@ -341,6 +347,9 @@ public class FeaturePlugins {
             inv.setVersion(String.valueOf(desc.get("version")));
             inv.setSha256((String) desc.get("sha256"));
             inv.setActivation(desc.get("activation") == null ? FeaturePluginInventory.ACTIVATION_HOT : String.valueOf(desc.get("activation")));
+            boolean module = FeaturePluginInventory.TYPE_MODULE.equals(desc.get("type"));
+            inv.setType(module ? FeaturePluginInventory.TYPE_MODULE : FeaturePluginInventory.TYPE_PLUGIN);
+            inv.setModule(module ? String.valueOf(desc.get("module")) : null);
             if (desc.get("mn") != null) {
                 withMn.add(inv.getId());
             }

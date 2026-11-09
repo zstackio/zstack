@@ -100,4 +100,21 @@ public class FeaturePluginInventory  {
         return this.appliedNodes;
     }
 
+
+    public java.lang.String type;
+    public void setType(java.lang.String type) {
+        this.type = type;
+    }
+    public java.lang.String getType() {
+        return this.type;
+    }
+
+    public java.lang.String module;
+    public void setModule(java.lang.String module) {
+        this.module = module;
+    }
+    public java.lang.String getModule() {
+        return this.module;
+    }
+
 }
