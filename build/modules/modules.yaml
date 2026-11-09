@@ -111,7 +111,6 @@ modules:
     ui:
       - zwatch-alarm
       - zwatch-alarm-message
-      - zwatch-alarm-orchestration
       - zwatch-endpoint
       - zwatch-monitor-group
       - zwatch-monitor-template
