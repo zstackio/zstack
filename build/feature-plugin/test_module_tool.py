@@ -181,6 +181,14 @@ def tgz_members(path, members):
             tar.addfile(info, io.BytesIO(data))
 
 
+def compile_bytes(tmp):
+    """org.zstack.compute.Gone without the method an older compile of it had."""
+    jar = os.path.join(tmp, 'gone.jar')
+    compile_jar(tmp, {'org/zstack/compute/Gone.java': 'package org.zstack.compute;\npublic class Gone { }\n'}, jar)
+    with zipfile.ZipFile(jar) as z:
+        return z.read('org/zstack/compute/Gone.class')
+
+
 class FourRepos(unittest.TestCase):
     """Four git repos at a base commit, the war of that commit, and a new build of the commits made by a test."""
 
@@ -345,6 +353,25 @@ class TestPack(FourRepos):
         _, files = self.package(path)
         self.assertIn('ui/zstack-ui/virtual-orchestration/index.js', files)
         self.assertFalse([n for n in files if 'node_modules' in n])
+
+    def test_references_inside_a_module_are_not_checked(self):
+        # AspectJ leaves inner classes of the javac pass in the jar, referring to accessors the woven outer class no
+        # longer has; they are never loaded, only references out of the module matter
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n'})
+        war, ui = self.build(compute=VM_NEW)
+        old = os.path.join(self.tmp, 'old.jar')
+        compile_jar(self.tmp, {'org/zstack/compute/Gone.java': 'package org.zstack.compute;\n'
+                                                               'public class Gone { public static void gone() {} }\n',
+                               'org/zstack/compute/Stale.java': 'package org.zstack.compute;\n'
+                                                                'class Stale { void s() { Gone.gone(); } }\n'}, old)
+        jar = os.path.join(war, 'WEB-INF/lib/compute-5.5.0.jar')
+        with zipfile.ZipFile(old) as z:
+            stale = z.read('org/zstack/compute/Stale.class')
+        with zipfile.ZipFile(jar, 'a') as z:
+            z.writestr('org/zstack/compute/Stale.class', stale)
+            z.writestr('org/zstack/compute/Gone.class', compile_bytes(self.tmp))
+        (path,), _ = self.pack(['compute'], war, ui)
+        self.assertTrue(path.endswith('compute-module-5.5.48.157.1.zpkg'))
 
     def test_agent_files_taken_from_war_kvmagent_tarball(self):
         self.commit({'zstack-utility/kvmagent/kvmagent/plugins/vm_plugin.py': 'new\n'})

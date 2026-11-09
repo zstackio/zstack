@@ -27,6 +27,7 @@ import sys
 import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 
 import yaml
 
@@ -323,31 +324,52 @@ def _jars(stage):
     return sorted(glob.glob(os.path.join(stage, 'mn', 'WEB-INF', 'lib', '*.jar')))
 
 
+def _classes(jars):
+    names = set()
+    for jar in jars:
+        try:
+            with zipfile.ZipFile(jar) as z:
+                names.update(n[:-len('.class')].replace('/', '.') for n in z.namelist() if n.endswith('.class'))
+        except zipfile.BadZipfile:
+            continue
+    return names
+
+
+def _owner(problem):
+    """The class a missing-class or missing-member problem of zpkg_tool is about."""
+    ref = problem.split(': ', 1)[1]
+    return ref if problem.startswith('missing-class') else ref.split('(')[0].rsplit('.', 1)[0]
+
+
 def _missing(jars, platform_lib, tmp):
-    """What the jars refer to that neither they nor the platform's jars have (zpkg_tool's member level check)."""
+    """What the jars refer to outside themselves that the platform's jars lack (zpkg_tool's member level check).
+    References inside the jars are not checked: AspectJ leaves inner classes of the javac pass in a woven jar,
+    referring to accessors the woven outer class no longer has, and they are never loaded."""
     check = tempfile.mkdtemp(dir=tmp)
     os.makedirs(os.path.join(check, 'lib'))
-    for j in jars:
-        os.symlink(j, os.path.join(check, 'lib', '%d-%s' % (len(os.listdir(os.path.join(check, 'lib'))),
-                                                          os.path.basename(j))))
-    return set(zpkg_tool.missing_members(check, platform_lib))
+    for i, j in enumerate(jars):
+        os.symlink(j, os.path.join(check, 'lib', '%d-%s' % (i, os.path.basename(j))))
+    own = _classes(jars)
+    return set(p for p in zpkg_tool.missing_members(check, platform_lib) if _owner(p) not in own)
 
 
 def _requires(stages, platform_lib, tmp):
     """{module: [modules whose new jars it needs]}: a module referring to classes or members the base platform lacks
-    needs the module packed with it that has them."""
+    needs the module packed with it whose jars have those classes; the modules of one build were compiled together."""
+    classes = dict((name, _classes(_jars(stage))) for name, stage in stages.items())
     requires = {}
     for name, stage in sorted(stages.items()):
-        alone = _missing(_jars(stage), platform_lib, tmp)
-        needed = []
-        for other, other_stage in sorted(stages.items()):
-            if other != name and alone and len(_missing(_jars(stage) + _jars(other_stage), platform_lib, tmp)) < len(alone):
-                needed.append(other)
-        rest = _missing(_jars(stage) + sum((_jars(stages[o]) for o in needed), []), platform_lib, tmp)
+        needed, rest = set(), []
+        for problem in sorted(_missing(_jars(stage), platform_lib, tmp)):
+            owners = [o for o in sorted(stages) if o != name and _owner(problem) in classes[o]]
+            if owners:
+                needed.update(owners)
+            else:
+                rest.append(problem)
         if rest:
             raise ModuleError('module %s refers to what neither the platform nor the packed modules have: %s'
-                              % (name, ', '.join(sorted(rest))))
-        requires[name] = needed
+                              % (name, ', '.join(rest)))
+        requires[name] = sorted(needed)
     for name, needed in requires.items():
         for other in needed:
             if name in requires.get(other, []):
