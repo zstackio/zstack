@@ -71,9 +71,51 @@ build is refused there (`missing-member`, `missing-class`); zstack-ctl installs 
   `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared), then `zstack-ctl start_node`
   (`zsha2 start-node` on a zsha2 pair) on each node.
 
+## Module packages
+
+A module package (`type: module` in `plugin.yaml`) delivers a change to a released platform module, e.g. a
+customer requirement, to a cloud running a given platform build, before the next release. It replaces every
+file the module owns with the files of a newer build of the same branch: the module's jars and configuration in
+the war, its files in the war's kvmagent package, its UI apps and BFF files, and its own database migrations.
+It always takes effect with a restart (`R`).
+
+- `build/modules/modules.yaml` defines the modules and the sources each owns (Maven modules, conf files,
+  kvmagent files, UI apps, BFF files); a module's migrations live in `conf/db/modules/<module>/` and may only
+  create tables (`CREATE TABLE IF NOT EXISTS`) or add columns and indexes with `CALL ADD_COLUMN` /
+  `CALL CREATE_INDEX`. A source no module owns is the core and changes only with a platform release, as do the
+  `releaseOnly` paths. The build writes the table generated from it into the war:
+  `module_tool.py ownership` (`WEB-INF/classes/modules/ownership.json`).
+- Pack: build the war and the UI package from the branch with the change, then
+  ```
+  python3 build/feature-plugin/module_tool.py pack --modules build/modules/modules.yaml \
+      --workspace <dir holding zstack/, zstack-utility/, zstack-ui-next/> \
+      --platform <unpacked war of the customer's build> --war <unpacked war of the new build> \
+      --ui <zstack_ui.tgz of the new build> --module <name> [--module <name> ...] --seq <n> \
+      --key <private key> --out <dir>
+  ```
+  It refuses a change to the core or to a module not packed, and adds to `requires.modules` the packed modules
+  whose new classes another module uses (packing one of them alone is refused). The package id is
+  `<module>-module`, its version `<platform version>.<seq>`; it installs only on the build of `--platform`.
+- Install, uninstall and "立即重启生效" on the License page, as for `R` plugins. At the restart each node backs up
+  the files it replaces (`<dataDir>/feature-plugins/modules/<module>/backup/`) and lays in the package's files;
+  hosts take the new kvmagent files when they reconnect. Uninstalling restores the backup. A package another
+  installed package requires is uninstalled after it.
+- Data the module writes must stay readable by the platform's own version of the module, or the nodes cannot start
+  after the package is uninstalled (plugin apply then undoes the uninstall): put new data in new tables or attributes
+  rather than new values of fields the platform already reads.
+- Register each package delivered to a customer:
+  `module_tool.py register --registry <delivered.yaml> --package <zpkg> --customer <name>`.
+- A release must keep what was delivered: `module_tool.py release-check --registry <delivered.yaml>
+  --workspace <dir> --refs zstack=HEAD,premium=HEAD,zstack-utility=HEAD,zstack-ui-next=HEAD
+  --out <unpacked war>/WEB-INF/classes/modules/included.json` fails when a change of a registered package
+  (its Change-Id, or the patch id of a commit without one) is not in the release, or when a statement of a module
+  migration is not in `conf/db/upgrade/`; a package's migration is merged into the upgrade script of the release.
+  `included.json` lists the packages the release replaces: after upgrading to it, zstack-ctl drops them and their
+  backups (`plugin upgrade-check` names them).
+
 ## Test
 
-- zpkg_tool: `python3 -m unittest test_zpkg_tool` in this directory.
+- zpkg_tool and module_tool: `python3 -m unittest test_zpkg_tool test_module_tool` in this directory.
 - kvmagent part of the example:
   `PYTHONPATH=src/main/zpkg/agent/kvmagent python3 -m unittest discover -s src/test/python` in `examples/net-probe`.
 - On a test environment: a package signed with a key whose public key is not in the war's
