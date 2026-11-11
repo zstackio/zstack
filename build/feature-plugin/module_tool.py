@@ -416,7 +416,7 @@ def _groovy_reads(jars):
     return found
 
 
-def _requires(stages, platform_lib, tmp):
+def _requires(stages, platform_lib, tmp, declared=None):
     """{module: [modules whose new jars it needs]}: a module referring to classes or members the base platform lacks
     needs the module packed with it whose jars have those classes; the modules of one build were compiled together.
     A Groovy class reading by name a property that a class of another module has only in its new jar needs that
@@ -441,6 +441,12 @@ def _requires(stages, platform_lib, tmp):
             raise ModuleError('module %s refers to what neither the platform nor the packed modules have: %s'
                               % (name, ', '.join(rest)))
         requires[name] = sorted(needed)
+    # what no scan sees, a Groovy def or a property of a super class, the author declares: {module: [modules]}
+    for name, needed in sorted((declared or {}).items()):
+        unpacked = [m for m in [name] + list(needed) if m not in stages]
+        if unpacked:
+            raise ModuleError('declared requirement %s:%s: pack %s too' % (name, ','.join(needed), ', '.join(unpacked)))
+        requires[name] = sorted(set(requires[name]) | set(needed))
     for name, needed in requires.items():
         for other in needed:
             if name in requires.get(other, []):
@@ -493,7 +499,7 @@ def _pack_stage(stage, out, key=None):
     return path
 
 
-def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, seq, out, key=None):
+def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, seq, out, key=None, declared=None):
     """One package per module of names, holding every platform file the module owns in the new build, bound to the
     base platform build. Returns (package paths, report lines)."""
     base = read_platform_commits(platform_war)
@@ -548,7 +554,7 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
                 raise ModuleError('migrations of module %s: %s' % (name, '; '.join(problems)))
             stages[name] = stage
             lifecycles[name] = _lifecycle(stage, name)
-        requires = _requires(stages, os.path.join(platform_war, 'WEB-INF', 'lib'), tmp)
+        requires = _requires(stages, os.path.join(platform_war, 'WEB-INF', 'lib'), tmp, declared)
         paths = []
         for name in names:
             desc = {'id': '%s-module' % name, 'type': 'module', 'module': name,
@@ -664,6 +670,8 @@ def main(argv=None):
     pk.add_argument('--module', action='append', required=True)
     pk.add_argument('--seq', type=int, required=True)
     pk.add_argument('--key')
+    pk.add_argument('--require', action='append', default=[],
+                    help='<module>:<module>[,<module>] a requirement no scan finds, both packed in this run')
     rg = sub.add_parser('register', help='record a module package delivered to a customer')
     for a in ('--registry', '--package', '--customer'):
         rg.add_argument(a, required=True)
@@ -681,8 +689,12 @@ def main(argv=None):
         print('%s: %s' % (path, ', '.join('%s %d files' % (n, sum(len(v) for v in p.values()))
                                          for n, p in sorted(table['modules'].items()))))
     elif args.command == 'pack':
+        declared = {}
+        for r in args.require:
+            name, _, needed = r.partition(':')
+            declared.setdefault(name, []).extend(n for n in needed.split(',') if n)
         paths, report = pack_modules(load_modules(args.modules), args.workspace, args.platform, args.war, args.ui,
-                                     args.module, args.seq, args.out, args.key)
+                                     args.module, args.seq, args.out, args.key, declared)
         with open(os.path.join(args.out, 'report.txt'), 'w') as f:
             f.write('\n'.join(report) + '\n')
         print('\n'.join(report))

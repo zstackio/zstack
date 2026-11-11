@@ -100,7 +100,8 @@ It always takes effect with a restart (`R`).
   ```
   It refuses a change to the core or to a module not packed, and adds to `requires.modules` the packed modules
   whose new classes another module uses, also a field or getter a Groovy class reads by name (packing one of them
-  alone is refused). The package id is
+  alone is refused). A requirement no scan finds (a Groovy `def`, a property of a super class) is declared with
+  `--require <module>:<module>`; both modules are packed in the same run. The package id is
   `<module>-module`, its version `<platform version>.<seq>`; it installs only on the build of `--platform`.
 - Install, uninstall and "立即重启生效" on the License page, as for `R` plugins. At the restart each node backs up
   the files it replaces (`<dataDir>/feature-plugins/modules/<module>/backup/`) and lays in the package's files;

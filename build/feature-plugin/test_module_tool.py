@@ -461,6 +461,20 @@ class TestPack(FourRepos):
                 self.pack_iam2_with_uninstall(spec)
             self.assertIn('uninstall.yaml', str(e.exception))
 
+    def test_requires_module_the_author_declares(self):
+        # what no scan sees (a Groovy def, a property of a super class) is declared when packing
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})
+        war, ui = self.build(compute=VM_NEW)
+        paths, _ = pack_modules(self.modules, self.ws, self.base_war, war, ui, ['compute', 'mevoco'], 1, self.out,
+                                declared={'mevoco': ['compute']})
+        descs = dict((self.package(p)[0]['module'], self.package(p)[0]) for p in paths)
+        self.assertEqual([{'module': 'compute', 'version': '>=5.5.48.157.1'}], descs['mevoco']['requires']['modules'])
+        for declared in ({'mevoco': ['iam2']}, {'iam2': ['compute']}):
+            with self.assertRaises(ModuleError) as e:
+                pack_modules(self.modules, self.ws, self.base_war, war, ui, ['compute', 'mevoco'], 1, self.out,
+                             declared=declared)
+            self.assertIn('pack', str(e.exception))
+
     def test_modules_requiring_each_other_are_refused(self):
         self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})
         war, ui = self.build()
