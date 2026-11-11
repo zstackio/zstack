@@ -40,6 +40,8 @@ UI_APPS = 'zstack-ui-next/packages/products/cloud/apps/'
 BFF_SRC = 'zstack-ui-next/packages/products/cloud/bff/src/'
 KVMAGENT = 'zstack-utility/kvmagent/'
 DB_MODULES = 'zstack/conf/db/modules/'
+# the uninstall checks and cleanup of a module, beside its migrations
+UNINSTALL = 'uninstall.yaml'
 CONF_ROOTS = ('zstack/conf/', 'zstack/premium/conf/')
 OWNERSHIP = 'WEB-INF/classes/modules/ownership.json'
 KVMAGENT_PACKAGE = 'WEB-INF/classes/ansible/kvm/kvmagent-*.tar.gz'
@@ -371,13 +373,64 @@ def _signature_classes(jars):
     return names
 
 
+def _property_names(jars, cls):
+    """What Groovy reads as properties of class cls in the first of jars having it: its fields, and n of its
+    get<N>/is<N> methods; empty when no jar has it."""
+    path = cls.replace('.', '/') + '.class'
+    for jar in jars:
+        try:
+            with zipfile.ZipFile(jar) as z:
+                if path not in z.namelist():
+                    continue
+                members = zpkg_tool.class_members(z.read(path))[2]
+        except zipfile.BadZipfile:
+            continue
+        names = set()
+        for name, descriptor in members:
+            getter = re.match(r'(get|is)([A-Z]\w*)$', name) if descriptor.startswith('()') else None
+            if not descriptor.startswith('('):
+                names.add(name)
+            elif getter:
+                names.add(getter.group(2)[0].lower() + getter.group(2)[1:])
+        return names
+    return set()
+
+
+def _groovy_reads(jars):
+    """(zstack classes referred to, names read at run time) of each Groovy class of the jars with call sites."""
+    found = []
+    for jar in jars:
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        data = z.read(n)
+                        names = zpkg_tool.groovy_member_names(data)
+                        if names:
+                            refs = set(c for c in zpkg_tool._class_names(data) if c.startswith('org.zstack.'))
+                            refs.update(m.decode('utf-8').replace('/', '.')
+                                        for m in re.findall(rb'L(org/zstack/[\w/$]+);', data))
+                            found.append((refs, names))
+        except zipfile.BadZipfile:
+            continue
+    return found
+
+
 def _requires(stages, platform_lib, tmp):
     """{module: [modules whose new jars it needs]}: a module referring to classes or members the base platform lacks
-    needs the module packed with it whose jars have those classes; the modules of one build were compiled together."""
+    needs the module packed with it whose jars have those classes; the modules of one build were compiled together.
+    A Groovy class reading by name a property that a class of another module has only in its new jar needs that
+    module too."""
     classes = dict((name, _classes(_jars(stage))) for name, stage in stages.items())
+    platform_jars = sorted(glob.glob(os.path.join(platform_lib, '*.jar')))
     requires = {}
     for name, stage in sorted(stages.items()):
         needed, rest = set(), []
+        for refs, names in _groovy_reads(_jars(stage)):
+            for other in sorted(stages):
+                for c in refs & classes[other] if other != name else ():
+                    if (_property_names(_jars(stages[other]), c) - _property_names(platform_jars, c)) & names:
+                        needed.add(other)
         for problem in sorted(_missing(_jars(stage), platform_lib, tmp)):
             owners = [o for o in sorted(stages) if o != name and _owner(problem) in classes[o]]
             if owners:
@@ -394,6 +447,30 @@ def _requires(stages, platform_lib, tmp):
                 raise ModuleError('modules %s and %s refer to each other\'s new code; release them with the platform'
                                   % (name, other))
     return requires
+
+
+def _single_statement(sql, verb):
+    # zstack-ctl's rule (feature_plugin.single_statement): the mysql client gets it in a double-quoted shell argument
+    text = re.sub(r'--[^\n]*|/\*.*?\*/', ' ', str(sql or ''), flags=re.S).strip()
+    return re.match(r'%s\b' % verb, text, re.I) is not None and not re.search(r'[;"`$\\]', text)
+
+
+def _lifecycle(stage, name):
+    """The lifecycle of the module's descriptor, from conf/db/modules/<module>/uninstall.yaml: inUseQueries, each
+    one SELECT and a message whose {rows} lists rows found, and cleanup, DELETE statements; None without the file."""
+    path = os.path.join(stage, 'mn', 'WEB-INF', 'classes', 'db', 'modules', name, UNINSTALL)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        spec = yaml.safe_load(f) or {}
+    if not isinstance(spec, dict) or set(spec) - set(['inUseQueries', 'cleanup']):
+        raise ModuleError('%s of module %s may hold inUseQueries and cleanup only' % (UNINSTALL, name))
+    problems = ['%s is not one SELECT with a message' % q for q in spec.get('inUseQueries') or []
+                if not isinstance(q, dict) or not q.get('message') or not _single_statement(q.get('sql'), 'SELECT')]
+    problems += ['%s is not one DELETE' % sql for sql in spec.get('cleanup') or [] if not _single_statement(sql, 'DELETE')]
+    if problems:
+        raise ModuleError('%s of module %s, without ; " ` $ \\: %s' % (UNINSTALL, name, '; '.join(problems)))
+    return spec
 
 
 def _pack_stage(stage, out, key=None):
@@ -458,7 +535,7 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
         ui_dir = os.path.join(tmp, 'ui')
         os.makedirs(ui_dir)
         _extract_ui(ui_package, ui_dir, [p for n in names for part in ('ui', 'bff') for p in owned[n][part]])
-        stages = {}
+        stages, lifecycles = {}, {}
         for name in names:
             stage = os.path.join(tmp, 'stage', name)
             _stage_module(stage, owned[name], new_war, ui_dir)
@@ -470,6 +547,7 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
             if problems:
                 raise ModuleError('migrations of module %s: %s' % (name, '; '.join(problems)))
             stages[name] = stage
+            lifecycles[name] = _lifecycle(stage, name)
         requires = _requires(stages, os.path.join(platform_war, 'WEB-INF', 'lib'), tmp)
         paths = []
         for name in names:
@@ -478,6 +556,8 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
                     'platform': {'builds': [platform_build]}, 'owns': owned[name], 'source': source}
             if requires[name]:
                 desc['requires'] = {'modules': [{'module': r, 'version': '>=%s' % version} for r in requires[name]]}
+            if lifecycles[name]:
+                desc['lifecycle'] = lifecycles[name]
             with open(os.path.join(stages[name], zpkg_tool.DESCRIPTOR), 'w') as f:
                 yaml.safe_dump(desc, f, allow_unicode=True, default_flow_style=False)
             paths.append(_pack_stage(stages[name], out, key))

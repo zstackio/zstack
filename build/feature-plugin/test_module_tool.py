@@ -13,7 +13,7 @@ import yaml
 import module_tool
 from module_tool import (ModuleError, RELEASE_ONLY, UI_SHARED, change_ids, load_modules, non_idempotent_statements,
                          owner_of, ownership, pack_modules, register, release_check)
-from test_zpkg_tool import compile_jar
+from test_zpkg_tool import compile_jar, groovy_jar
 
 POM = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
     <parent><artifactId>%s</artifactId><version>5.5.0</version></parent>
@@ -413,6 +413,53 @@ class TestPack(FourRepos):
         paths, _ = self.pack(['compute', 'mevoco'], *self.build(compute=VM_NEW, mevoco=signature))
         descs = dict((self.package(p)[0]['module'], self.package(p)[0]) for p in paths)
         self.assertEqual([{'module': 'compute', 'version': '>=5.5.48.157.1'}], descs['mevoco']['requires']['modules'])
+
+    def pack_groovy_reader(self, prop):
+        """compute's Data gains accountUuid; mevoco's Groovy Reader reads data.<prop>. The descriptors by module."""
+        if not groovy_jar():
+            self.skipTest('no groovy-all under ZPKG_TEST_M2_REPO')
+        old_data = {'org/zstack/compute/Data.java': 'package org.zstack.compute;\npublic class Data {\n'
+                    '    public String name;\n}\n'}
+        new_data = {'org/zstack/compute/Data.java': 'package org.zstack.compute;\npublic class Data {\n'
+                    '    public String name;\n    private String accountUuid;\n'
+                    '    public String getAccountUuid() { return accountUuid; }\n}\n'}
+        compile_jar(self.tmp, dict(VM_BASE, **old_data), os.path.join(self.base_war, 'WEB-INF/lib/compute-5.5.0.jar'))
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})
+        reader = {'org/zstack/mevoco/Reader.groovy': 'package org.zstack.mevoco\nimport org.zstack.compute.Data\n'
+                  'class Reader {\n    String read(Data data) { return data.%s }\n}\n' % prop}
+        paths, _ = self.pack(['compute', 'mevoco'], *self.build(compute=dict(VM_BASE, **new_data), mevoco=reader))
+        return dict((self.package(p)[0]['module'], self.package(p)[0]) for p in paths)
+
+    def test_requires_module_whose_new_field_a_groovy_class_reads(self):
+        # a Groovy class reads a property by name at run time: data.accountUuid needs compute's new Data
+        descs = self.pack_groovy_reader('accountUuid')
+        self.assertEqual([{'module': 'compute', 'version': '>=5.5.48.157.1'}], descs['mevoco']['requires']['modules'])
+
+    def test_groovy_class_reading_a_property_the_platform_has_requires_nothing(self):
+        self.assertFalse((self.pack_groovy_reader('name')['mevoco'].get('requires') or {}).get('modules'))
+
+    UNINSTALL = {'inUseQueries': [{'sql': "SELECT name FROM IAM2ProjectVO WHERE retire LIKE '% lifetime %'",
+                                   'message': 'change the policy of {rows} first'}],
+                 'cleanup': ["DELETE FROM EventSubscriptionVO WHERE name = 'project retire'"]}
+
+    def pack_iam2_with_uninstall(self, spec):
+        self.commit({'zstack/conf/db/modules/iam2/uninstall.yaml': yaml.safe_dump(spec)})
+        war, ui = self.build()
+        write(os.path.join(war, 'WEB-INF/classes/db/modules/iam2/uninstall.yaml'), yaml.safe_dump(spec))
+        return self.pack(['iam2'], war, ui)
+
+    def test_module_uninstall_yaml_goes_into_lifecycle(self):
+        paths, _ = self.pack_iam2_with_uninstall(self.UNINSTALL)
+        self.assertEqual(self.UNINSTALL, self.package(paths[0])[0]['lifecycle'])
+
+    def test_bad_uninstall_yaml_refuses_pack(self):
+        for spec in (dict(self.UNINSTALL, cleanup=["UPDATE EventSubscriptionVO SET name = 'x'"]),
+                     dict(self.UNINSTALL, inUseQueries=[{'sql': 'DELETE FROM IAM2ProjectVO', 'message': 'm'}]),
+                     dict(self.UNINSTALL, inUseQueries=[{'sql': 'SELECT `name` FROM IAM2ProjectVO', 'message': 'm'}]),
+                     {'inUse': ['IAM2ProjectVO']}):
+            with self.assertRaises(ModuleError) as e:
+                self.pack_iam2_with_uninstall(spec)
+            self.assertIn('uninstall.yaml', str(e.exception))
 
     def test_modules_requiring_each_other_are_refused(self):
         self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/mevoco/src/main/java/M.java': 'x\n'})

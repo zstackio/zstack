@@ -1,3 +1,4 @@
+import glob
 import hashlib
 import io
 import os
@@ -325,14 +326,24 @@ DROP PROCEDURE IF EXISTS addTpm;
         self.assertIn('jar-conflict: gson-2.8.9.jar', self.run_check(plugin_jars=['gson-2.8.9.jar']))
 
 
+def groovy_jar():
+    """groovy-all of ZPKG_TEST_M2_REPO, which compiles Groovy without other jars; None without it."""
+    found = sorted(glob.glob(os.path.join(os.environ.get('ZPKG_TEST_M2_REPO') or '/nonexistent',
+                                          'org/codehaus/groovy/groovy-all/*/groovy-all-*[0-9].jar')))
+    return found[-1] if found else None
+
+
 def compile_jar(tmp, sources, jar, classpath=None):
-    """Compiles {path: java source} with javac into the jar."""
+    """Compiles {path: java source} with javac into the jar; .groovy sources with groovy_jar()'s compiler."""
     src, out = tempfile.mkdtemp(dir=tmp), tempfile.mkdtemp(dir=tmp)
     for path, text in sources.items():
         os.makedirs(os.path.dirname(os.path.join(src, path)), exist_ok=True)
         with open(os.path.join(src, path), 'w') as f:
             f.write(text)
     cmd = [shutil.which('javac'), '-d', out] + (['-cp', classpath] if classpath else [])
+    if any(p.endswith('.groovy') for p in sources):
+        cmd = [shutil.which('java'), '-cp', groovy_jar(), 'org.codehaus.groovy.tools.FileSystemCompiler', '-d', out] + \
+              (['-cp', classpath] if classpath else [])
     subprocess.check_call(cmd + [os.path.join(src, p) for p in sources])
     os.makedirs(os.path.dirname(jar), exist_ok=True)
     with zipfile.ZipFile(jar, 'w') as z:
