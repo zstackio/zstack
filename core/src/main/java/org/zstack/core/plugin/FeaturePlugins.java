@@ -111,6 +111,11 @@ public class FeaturePlugins {
                 inv.setStatus(state[0]);
                 inv.setError(state[1]);
             }
+            // a change undone on a node it did not restart: the state of the package it booted with was cleared when
+            // the change came, the node still runs that package
+            if (inv.getStatus() == null && isRestart(r) && booted(r.getId(), r.getSha256())) {
+                inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
+            }
             ret.add(inv);
         }
         // uninstalled since the node started, it runs until the next restart
