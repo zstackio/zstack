@@ -26,6 +26,8 @@ public class FeaturePlugins {
     private static final String ROOT = "feature-plugins";
 
     private static List<FeaturePluginInventory> records;
+    // when the records folder last changed as the records were read; zstack-ctl also changes them on its own
+    private static long recordsStamp;
     // ids of the recorded plugins with a management node part; drivers and agent parts have nothing to load here
     private static volatile Set<String> mnParts = Collections.emptySet();
     // plugin id -> {status, error} of loading it; a record's own status (left by zstack-ctl) comes first
@@ -80,7 +82,8 @@ public class FeaturePlugins {
     }
 
     public static synchronized List<FeaturePluginInventory> installed() {
-        if (records == null) {
+        // a rolling apply that undoes its changes reconciles a node it did not restart
+        if (records == null || recordDir().lastModified() != recordsStamp) {
             records = load();
         }
         List<FeaturePluginInventory> ret = new ArrayList<>();
@@ -322,6 +325,7 @@ public class FeaturePlugins {
     }
 
     private static List<FeaturePluginInventory> load() {
+        recordsStamp = recordDir().lastModified();
         List<FeaturePluginInventory> ret = new ArrayList<>();
         Set<String> withMn = new HashSet<>();
         File[] files = recordDir().listFiles((d, n) -> n.endsWith(".yaml"));
