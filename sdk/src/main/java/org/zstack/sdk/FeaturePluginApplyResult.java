@@ -52,4 +52,28 @@ public class FeaturePluginApplyResult  {
         return this.undonePlugins;
     }
 
+    public java.lang.String mode;
+    public void setMode(java.lang.String mode) {
+        this.mode = mode;
+    }
+    public java.lang.String getMode() {
+        return this.mode;
+    }
+
+    public java.lang.String step;
+    public void setStep(java.lang.String step) {
+        this.step = step;
+    }
+    public java.lang.String getStep() {
+        return this.step;
+    }
+
+    public java.util.List keptPlugins;
+    public void setKeptPlugins(java.util.List keptPlugins) {
+        this.keptPlugins = keptPlugins;
+    }
+    public java.util.List getKeptPlugins() {
+        return this.keptPlugins;
+    }
+
 }

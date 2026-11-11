@@ -45,4 +45,22 @@ doc {
 		since "5.5.48"
 		clz FeaturePluginInventory.class
 	}
+	field {
+		name "mode"
+		desc "生效方式：rolling 逐个重启管理节点、界面保持可用；full 全部停止后再启动"
+		type "String"
+		since "5.5.48"
+	}
+	field {
+		name "step"
+		desc "当前进行的步骤，结束后为空"
+		type "String"
+		since "5.5.48"
+	}
+	field {
+		name "keptPlugins"
+		desc "生效前因出现数据而取消卸载、继续保留的插件：每项含 id、version、reason"
+		type "List"
+		since "5.5.48"
+	}
 }

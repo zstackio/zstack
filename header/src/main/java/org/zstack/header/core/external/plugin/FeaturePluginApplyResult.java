@@ -16,6 +16,12 @@ public class FeaturePluginApplyResult {
     private String undoneNode;
     private String undoneReason;
     private List<FeaturePluginInventory> undonePlugins;
+    // rolling: one node at a time, the UI kept up; full: all nodes stopped, then started
+    private String mode;
+    // what the restart is doing now, null once it finished
+    private String step;
+    // uninstalls refused just before the restart, as data appeared: id, version and reason of each
+    private List<Map<String, String>> keptPlugins;
 
     public String getStartedAt() {
         return startedAt;
@@ -63,5 +69,29 @@ public class FeaturePluginApplyResult {
 
     public void setUndonePlugins(List<FeaturePluginInventory> undonePlugins) {
         this.undonePlugins = undonePlugins;
+    }
+
+    public String getMode() {
+        return mode;
+    }
+
+    public void setMode(String mode) {
+        this.mode = mode;
+    }
+
+    public String getStep() {
+        return step;
+    }
+
+    public void setStep(String step) {
+        this.step = step;
+    }
+
+    public List<Map<String, String>> getKeptPlugins() {
+        return keptPlugins;
+    }
+
+    public void setKeptPlugins(List<Map<String, String>> keptPlugins) {
+        this.keptPlugins = keptPlugins;
     }
 }

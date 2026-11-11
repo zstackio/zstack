@@ -382,6 +382,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             handle((APIInstallFeaturePluginMsg) msg);
         } else if (msg instanceof APIUninstallFeaturePluginMsg) {
             handle((APIUninstallFeaturePluginMsg) msg);
+        } else if (msg instanceof APICheckFeaturePluginUninstallMsg) {
+            handle((APICheckFeaturePluginUninstallMsg) msg);
         } else if (msg instanceof APIApplyFeaturePluginsMsg) {
             handle((APIApplyFeaturePluginsMsg) msg);
         } else {
@@ -834,6 +836,28 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             }
             return null;
         });
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handle(APICheckFeaturePluginUninstallMsg msg) {
+        APICheckFeaturePluginUninstallReply reply = new APICheckFeaturePluginUninstallReply();
+        try {
+            // what the uninstall would refuse here, then what zstack-ctl refuses and what the plugin's checks find
+            List<String> refusals = new ArrayList<>();
+            try {
+                checkUninstallable(msg.getPluginId());
+            } catch (OperationFailureException e) {
+                refusals.add(e.getErrorCode().getDetails());
+            }
+            Map<String, Object> ret = coordinator.runCtlJson(String.format("uninstall %s --check --json", msg.getPluginId()));
+            refusals.addAll((List<String>) ret.get("refusals"));
+            reply.setRefusals(refusals);
+            reply.setChecks(JSONObjectUtil.toCollection(JSONObjectUtil.toJsonString(ret.get("checks")), ArrayList.class,
+                    FeaturePluginUninstallCheck.class));
+        } catch (OperationFailureException e) {
+            reply.setError(e.getErrorCode());
+        }
+        bus.reply(msg, reply);
     }
 
     private void handle(APIApplyFeaturePluginsMsg msg) {
