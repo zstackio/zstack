@@ -54,8 +54,13 @@ build is refused there (`missing-member`, `missing-class`); zstack-ctl installs 
 ## Plugins taking effect with a restart
 
 - Installing, upgrading or uninstalling an `R` plugin marks it `PendingRestart`; the management nodes take it
-  when they restart: "立即重启生效" on the License page or `zstack-ctl plugin apply` on a node stops all nodes,
-  starts them again and records the result in `<dataDir>/feature-plugins/apply-result.json`.
+  when they restart: "立即重启生效" on the License page or `zstack-ctl plugin apply` on a node restarts them and
+  records the result in `<dataDir>/feature-plugins/apply-result.json` (`mode`, `step`, nodes, changes undone,
+  uninstalls kept), on both nodes of a pair. On a zsha2 pair whose two nodes run, the nodes restart one at a time
+  (`mode: rolling`): the node without the VIP first while the VIP node serves; then the VIP node's nginx sends UI
+  requests to the other node while the VIP node restarts, and back when its UI is ready. Otherwise all nodes stop
+  and start again (`mode: full`). The License page shows the progress at the top and asks to reload when done.
+  The REST API on the VIP (port 8080) is not moved: it does not answer while the VIP node restarts.
 - Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
   by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
   page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
@@ -94,7 +99,8 @@ It always takes effect with a restart (`R`).
       --key <private key> --out <dir>
   ```
   It refuses a change to the core or to a module not packed, and adds to `requires.modules` the packed modules
-  whose new classes another module uses (packing one of them alone is refused). The package id is
+  whose new classes another module uses, also a field or getter a Groovy class reads by name (packing one of them
+  alone is refused). The package id is
   `<module>-module`, its version `<platform version>.<seq>`; it installs only on the build of `--platform`.
 - Install, uninstall and "立即重启生效" on the License page, as for `R` plugins. At the restart each node backs up
   the files it replaces (`<dataDir>/feature-plugins/modules/<module>/backup/`) and lays in the package's files;
@@ -102,7 +108,22 @@ It always takes effect with a restart (`R`).
   installed package requires is uninstalled after it.
 - Data the module writes must stay readable by the platform's own version of the module, or the nodes cannot start
   after the package is uninstalled (plugin apply then undoes the uninstall): put new data in new tables or attributes
-  rather than new values of fields the platform already reads.
+  rather than new values of fields the platform already reads. Where that cannot be done, declare a check for it in
+  `uninstall.yaml` (below); reviews look for one.
+- `conf/db/modules/<module>/uninstall.yaml` goes into the package's `lifecycle`:
+  ```
+  inUseQueries:      # data that keeps the package installed; {rows} lists up to ten rows found
+    - sql: "SELECT p.name FROM IAM2ProjectVO p, IAM2ProjectAttributeVO a WHERE ..."
+      message: "以下项目使用了…，请先…：{rows}"
+  cleanup:           # data of the module deleted when the package is uninstalled
+    - "DELETE FROM EventSubscriptionVO WHERE uuid IN ('…')"
+  ```
+  Each entry is one statement (`SELECT` or `DELETE`) without `; " ` $ \`, the mysql command line gets it inside a
+  double-quoted shell argument; packing and installing refuse others. The checks run when the uninstall is asked
+  for (the License page's confirmation, `GET /feature-plugins/{id}/uninstall-check`,
+  `zstack-ctl plugin uninstall <id> --check`) and again before a restart takes it: data found then keeps the package
+  installed this time (`keptPlugins`), the other changes go ahead. The cleanup runs when a node restores the
+  platform's files of a package uninstalled, not upgraded; a statement that fails is only reported.
 - Register each package delivered to a customer:
   `module_tool.py register --registry <delivered.yaml> --package <zpkg> --customer <name>`.
 - A release must keep what was delivered: `module_tool.py release-check --registry <delivered.yaml>
