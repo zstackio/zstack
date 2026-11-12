@@ -71,6 +71,18 @@ the plugin requires at a version it accepts (`module-package-not-required`) and 
 that version, restores the module package only after the plugin is uninstalled, and does not lay the plugin into
 the war when the module package is not laid.
 
+A SUG that changes what a released module does is delivered this way: a hook version of the module (an
+extension point or a page slot, nothing else changes) and the SUG itself as a plugin requiring it, installed,
+upgraded and uninstalled on its own. A plugin's `lifecycle.inUseQueries` and `lifecycle.cleanup` work as a module
+package's (see Module packages); the cleanup runs when the plugin is uninstalled, not when it is upgraded or
+skipped. The hook versions so far (`5.5.48.157.1`):
+
+| module package | hooks | changes with no plugin |
+| --- | --- | --- |
+| compute-module | `VmNicCleanTrafficIpExtensionPoint` (plugin/kvm); page slot `detail.tab` of `VmInstance` | kvmagent puts every IPv4 of a NIC into clean traffic, not only the first |
+| iam2-module | page slot `detail.tab` of `IAM2Project` | none |
+| zwatch-module | `EventFamily.Event` owner account; `NamespaceEventExtensionPoint` adds plugin events to existing namespaces | none |
+
 ## Plugins taking effect with a restart
 
 - Installing, upgrading or uninstalling an `R` plugin marks it `PendingRestart`; the management nodes take it
