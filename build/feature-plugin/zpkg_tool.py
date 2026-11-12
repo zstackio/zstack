@@ -44,7 +44,12 @@ PACKAGE_ROOTS = ('lib/', 'classes/', 'db/', 'drivers/', 'agent/', 'ui/')
 UI_PATHS = {'remote': 'ui/remote/', 'routes': 'ui/routes.json', 'menus': 'ui/menus.json', 'slots': 'ui/slots.json',
             'i18n': 'ui/locale/'}
 UI_LOCALES = ('zh-CN', 'en-US')
+# the page slots of the platform itself; a module package adds those its module declares (provides.uiSlots)
 UI_SLOTS = (('detail.tab', 'Host'),)
+SLOT_KINDS = ('detail.tab',)
+# where a module package carries the jars it puts in place of the platform's
+MODULE_LIB = 'mn/WEB-INF/lib/'
+_CONSTRAINT = re.compile(r'^(>=|<=|==|>|<)?(\d+(\.\d+)*)$')
 # what the kvmagent part of a plugin may import besides the standard library; its own modules are imported
 # relatively (SDK spec 5.3)
 AGENT_ALLOWED_MODULES = ('zstacklib.utils.jsonobject', 'zstacklib.utils.http', 'zstacklib.utils.log', 'zstacklib.utils.shell',
@@ -447,10 +452,66 @@ def platform_problems(stage, classes, platform_lib):
     return problems
 
 
-def check(stage, platforms, hot_list, jdeps_outputs=None):
+def version_satisfies(version, spec):
+    """Every part of a module package version counts (<platform version>.<n>), as zstack-ctl compares it."""
+    for constraint in str(spec).split():
+        m = _CONSTRAINT.match(constraint)
+        if not m:
+            return False
+        a, b = [int(x) for x in str(version).split('.')], [int(x) for x in m.group(2).split('.')]
+        width = max(len(a), len(b))
+        a, b = a + [0] * (width - len(a)), b + [0] * (width - len(b))
+        if not {'>=': a >= b, '<=': a <= b, '==': a == b, '>': a > b, '<': a < b}[m.group(1) or '==']:
+            return False
+    return True
+
+
+def read_module_package(path):
+    with tarfile.open(path, 'r:gz') as tar:
+        return yaml.safe_load(tar.extractfile(DESCRIPTOR).read())
+
+
+def module_lib(platform_lib, module_packages, tmp):
+    """The platform's WEB-INF/lib as it is with the module packages installed: links to the platform's jars, those
+    a module package carries in their place."""
+    lib = tempfile.mkdtemp(dir=tmp)
+    for jar in os.listdir(platform_lib):
+        os.symlink(os.path.join(platform_lib, jar), os.path.join(lib, jar))
+    for path in module_packages:
+        with tarfile.open(path, 'r:gz') as tar:
+            for m in tar.getmembers():
+                rest = m.name[len(MODULE_LIB):]
+                if m.isfile() and m.name.startswith(MODULE_LIB) and rest.endswith('.jar') and '/' not in rest:
+                    target = os.path.join(lib, rest)
+                    if os.path.lexists(target):
+                        os.remove(target)
+                    with open(target, 'wb') as f:
+                        f.write(tar.extractfile(m).read())
+    return lib
+
+
+def module_package_problems(desc, modules, builds):
+    """A module package a plugin is checked with must be one it requires, at a version it accepts, bound to every
+    platform build it is checked against."""
+    required = {}
+    for dep in (desc.get('requires') or {}).get('plugins') or []:
+        dep_id, spec = (dep.get('id'), dep.get('version')) if isinstance(dep, dict) else (dep, None)
+        required[dep_id] = spec
+    problems = []
+    for m in modules:
+        if m['id'] not in required or (required[m['id']] and not version_satisfies(m['version'], required[m['id']])):
+            problems.append('module-package-not-required: %s' % m['id'])
+        if [b for b in builds if b not in ((m.get('platform') or {}).get('builds') or [])]:
+            problems.append('module-package-build-mismatch: %s' % m['id'])
+    return problems
+
+
+def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     """platforms: platform build -> the root of its war, the plugin is checked against each and must declare
     exactly these as platform.builds; with more than one, a problem of one build is prefixed with it.
     jdeps_outputs: platform build -> a file of `jdeps -verbose:class` output to use instead of running jdeps.
+    module_packages: paths of the module packages the plugin requires, installed on each build; their jars stand in
+    for the platform's and their page slots add to the platform's.
     Returns (problems, activation, reasons); a plugin is R if it is on any of the builds."""
     with open(os.path.join(stage, DESCRIPTOR)) as f:
         desc = yaml.safe_load(f)
@@ -458,20 +519,28 @@ def check(stage, platforms, hot_list, jdeps_outputs=None):
     declared = sorted(set((desc.get('platform') or {}).get('builds') or []))
     if declared != sorted(platforms):
         problems.append('platform-builds-mismatch: declared %s checked %s' % (','.join(declared), ','.join(sorted(platforms))))
+    modules = [read_module_package(p) for p in module_packages]
+    problems += module_package_problems(desc, modules, platforms)
 
     classes = sorted(plugin_classes(stage))
     hot = load_allowlist(hot_list)
     reasons = set()
-    for build, war in sorted(platforms.items()):
-        platform_lib = os.path.join(war, 'WEB-INF', 'lib')
-        if jdeps_outputs:
-            with open(jdeps_outputs[build]) as f:
-                output = f.read()
-        else:
-            output = run_jdeps(stage, platform_lib)
-        reasons.update(activation_reasons(jdeps_references(output, set(os.listdir(platform_lib))), classes, hot))
-        mark = '[%s] ' % build if len(platforms) > 1 else ''
-        problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
+    tmp = tempfile.mkdtemp()
+    try:
+        for build, war in sorted(platforms.items()):
+            platform_lib = os.path.join(war, 'WEB-INF', 'lib')
+            if module_packages:
+                platform_lib = module_lib(platform_lib, module_packages, tmp)
+            if jdeps_outputs:
+                with open(jdeps_outputs[build]) as f:
+                    output = f.read()
+            else:
+                output = run_jdeps(stage, platform_lib)
+            reasons.update(activation_reasons(jdeps_references(output, set(os.listdir(platform_lib))), classes, hot))
+            mark = '[%s] ' % build if len(platforms) > 1 else ''
+            problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
+    finally:
+        shutil.rmtree(tmp)
     reasons = sorted(reasons)
     activation = 'R' if reasons else 'H'
     # drivers are loaded by the running management node only
@@ -504,7 +573,10 @@ def check(stage, platforms, hot_list, jdeps_outputs=None):
     size = agent_archive_size(stage)
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
-    return problems + ui_problems(stage, desc), activation, reasons
+    slots = set(UI_SLOTS)
+    for m in modules:
+        slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
+    return problems + ui_problems(stage, desc, slots), activation, reasons
 
 
 def sql_statements(sql):
@@ -619,8 +691,9 @@ def agent_archive_size(stage):
     return len(buf.getvalue())
 
 
-def ui_problems(stage, desc):
-    """Format problems of the ui part, the same rules zstack-ctl applies before installing."""
+def ui_problems(stage, desc, slots=UI_SLOTS):
+    """Format problems of the ui part, the same rules zstack-ctl applies before installing. slots: the page slots
+    the plugin may use, the platform's and those of the module packages it is checked with."""
     ui = desc.get('ui') or {}
     if not ui:
         # zstack-ctl deploys ui/ files by their path, undeclared they would skip every check below
@@ -646,7 +719,7 @@ def ui_problems(stage, desc):
     problems += ['ui-menu: %s' % m['key'] for m in load('ui/menus.json', [])
                  if not m['key'].startswith(pid + '.') or m['route'] not in paths]
     problems += ['ui-slot: %s %s' % (s['slot'], s['resource']) for s in load('ui/slots.json', [])
-                 if (s['slot'], s['resource']) not in UI_SLOTS]
+                 if (s['slot'], s['resource']) not in slots]
 
     messages = [load('ui/locale/%s.json' % l, {}) for l in UI_LOCALES]
     keys = set().union(*messages)
@@ -757,6 +830,8 @@ def main():
                    help='the unpacked war of a platform build the plugin is for, once for each build')
     b.add_argument('--key', help='private key to sign the package with; unsigned without it')
     b.add_argument('--mvn-args', default='', help='more arguments of mvn, e.g. "-o -Dmaven.repo.local=DIR"')
+    b.add_argument('--module-package', action='append', default=[],
+                   help='a module package the plugin requires, installed on the platform builds; once for each')
     c = sub.add_parser('check')
     c.add_argument('--plugin-dir', required=True)
     c.add_argument('--ui-dir')
@@ -764,6 +839,8 @@ def main():
                    help='the unpacked war of a platform build the plugin is for, once for each build')
     c.add_argument('--jdeps-output', help='use this jdeps -verbose:class output instead of running jdeps, one war only')
     c.add_argument('--hot-list', default=HOTLOAD_LIST, help='platform classes hot loading is verified with')
+    c.add_argument('--module-package', action='append', default=[],
+                   help='a module package the plugin requires, installed on the platform builds; once for each')
     p = sub.add_parser('pack')
     p.add_argument('--plugin-dir', required=True)
     p.add_argument('--ui-dir')
@@ -792,7 +869,8 @@ def main():
             if jdeps and len(platforms) > 1:
                 parser.error('--jdeps-output goes with one --platform-war')
             problems, activation, reasons = check(stage, platforms, getattr(args, 'hot_list', None) or HOTLOAD_LIST,
-                                                  dict((b, jdeps) for b in platforms) if jdeps else None)
+                                                  dict((b, jdeps) for b in platforms) if jdeps else None,
+                                                  args.module_package)
             print('activation: %s' % activation)
             for reason in reasons:
                 print('  %s' % reason)

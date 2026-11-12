@@ -509,6 +509,11 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
     unknown = [n for n in names if n not in modules['modules']]
     if unknown:
         raise ModuleError('no module %s in the module definitions' % ', '.join(unknown))
+    for name in names:
+        for s in modules['modules'][name].get('uiSlots') or []:
+            if not isinstance(s, dict) or s.get('slot') not in zpkg_tool.SLOT_KINDS or not s.get('resource'):
+                raise ModuleError('uiSlots of module %s take {slot, resource} with a slot of %s: %s'
+                                  % (name, ', '.join(zpkg_tool.SLOT_KINDS), s))
     platform_build = zpkg_tool.platform_build_id(platform_war)
     report, refused = [], []
     for path in changes(workspace, base):
@@ -562,6 +567,9 @@ def pack_modules(modules, workspace, platform_war, new_war, ui_package, names, s
                     'platform': {'builds': [platform_build]}, 'owns': owned[name], 'source': source}
             if requires[name]:
                 desc['requires'] = {'modules': [{'module': r, 'version': '>=%s' % version} for r in requires[name]]}
+            # the page slots plugins may put pages into once this package is installed
+            if modules['modules'][name].get('uiSlots'):
+                desc['provides'] = {'uiSlots': modules['modules'][name]['uiSlots']}
             if lifecycles[name]:
                 desc['lifecycle'] = lifecycles[name]
             with open(os.path.join(stages[name], zpkg_tool.DESCRIPTOR), 'w') as f:

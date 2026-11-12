@@ -51,6 +51,26 @@ A package is bound to the platform builds it was checked against. `plugin.yaml` 
 the methods and fields the plugin uses from each build's classes, so a package that would fail to link on a
 build is refused there (`missing-member`, `missing-class`); zstack-ctl installs it only on a listed build.
 
+### Plugins building on a module package
+
+A plugin may hook into what a module package adds to its module (an extension point, a page slot) before the
+platform ships it. It requires the module package like a plugin, with the lowest version that has the hook:
+
+```
+requires:
+  plugins:
+    - {id: compute-module, version: ">=5.5.48.157.1"}
+```
+
+Ids ending with `-module` are module packages'; their versions compare by every part (`5.5.48.157.1` is lower
+than `5.5.48.157.4`), a plugin's by the first three. Build and check the plugin with each such package:
+`--module-package <zpkg>` (once for each). Its jars stand in for the platform's in the check, and the page slots
+it declares (`provides.uiSlots`) add to the platform's own (`detail.tab` of `Host`). A package given must be one
+the plugin requires at a version it accepts (`module-package-not-required`) and bound to the checked builds
+(`module-package-build-mismatch`). zstack-ctl installs the plugin only while the module package is installed at
+that version, restores the module package only after the plugin is uninstalled, and does not lay the plugin into
+the war when the module package is not laid.
+
 ## Plugins taking effect with a restart
 
 - Installing, upgrading or uninstalling an `R` plugin marks it `PendingRestart`; the management nodes take it
@@ -61,6 +81,10 @@ build is refused there (`missing-member`, `missing-class`); zstack-ctl installs 
   requests to the other node while the VIP node restarts, and back when its UI is ready. Otherwise all nodes stop
   and start again (`mode: full`). The License page shows the progress at the top and asks to reload when done.
   The REST API on the VIP (port 8080) is not moved: it does not answer while the VIP node restarts.
+- A plugin's `lifecycle` takes the same `inUseQueries` and `cleanup` as a module package's `uninstall.yaml`
+  (below): the checks keep it installed while its data is in use, the cleanup deletes the data it made for itself
+  when it is uninstalled (not upgraded): an `R` plugin's when its files leave the war at the restart, an `H`
+  plugin's when it is removed.
 - Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
   by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
   page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
@@ -90,6 +114,9 @@ It always takes effect with a restart (`R`).
   `CALL CREATE_INDEX`. A source no module owns is the core and changes only with a platform release, as do the
   `releaseOnly` paths. The build writes the table generated from it into the war:
   `module_tool.py ownership` (`WEB-INF/classes/modules/ownership.json`).
+- A module lists the page slots its pages offer plugins as `uiSlots` (e.g. `{slot: detail.tab, resource:
+  VmInstance}`); its packages carry them as `provides.uiSlots`, and plugins may use them while such a package is
+  installed (see "Plugins building on a module package").
 - Pack: build the war and the UI package from the branch with the change, then
   ```
   python3 build/feature-plugin/module_tool.py pack --modules build/modules/modules.yaml \

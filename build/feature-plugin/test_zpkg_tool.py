@@ -45,6 +45,24 @@ def make_class(name, strings=(), supers=()):
         struct.pack('>H', len(interfaces)) + b''.join(struct.pack('>H', i) for i in interfaces) + b'\x00' * 6
 
 
+def module_package(tmp, files=None, slots=None, builds=(BUILD,), version='5.5.48.157.1', name='compute'):
+    """A module package: its plugin.yaml and {path in the package: bytes}, e.g. mn/WEB-INF/lib/<jar>."""
+    desc = {'id': '%s-module' % name, 'type': 'module', 'module': name, 'version': version, 'activation': 'R',
+            'platform': {'builds': list(builds)}, 'owns': {'mn': [], 'agent': [], 'ui': [], 'bff': []}}
+    if slots:
+        desc['provides'] = {'uiSlots': slots}
+    path = os.path.join(tmp, '%s-%s.zpkg' % (desc['id'], version))
+    with tarfile.open(path, 'w:gz') as tar:
+        for n, data in sorted(dict(files or {}, **{'plugin.yaml': yaml.safe_dump(desc).encode()}).items()):
+            info = tarfile.TarInfo(n)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+REQUIRES_COMPUTE = {'sdk': '>=1.0 <2', 'plugins': [{'id': 'compute-module', 'version': '>=5.5.48.157.1'}]}
+
+
 class CheckCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -67,8 +85,9 @@ class CheckCase(unittest.TestCase):
         return self.run_full(*args, **kwargs)[0]
 
     def run_full(self, refs=(), classes=None, desc=None, plugin_jars=(), global_configs=None, supers=None,
-                 class_files=None, drivers=False, agent=False, migrations=None):
+                 class_files=None, drivers=False, agent=False, migrations=None, module_packages=()):
         stage = os.path.join(self.tmp, 'stage')
+        shutil.rmtree(stage, ignore_errors=True)
         os.makedirs(os.path.join(stage, 'lib'))
         d = {'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'}, 'mn': {'entities': []},
              'platform': {'builds': [BUILD]}}
@@ -105,7 +124,7 @@ class CheckCase(unittest.TestCase):
             for r in refs:
                 jar = 'compute-5.5.0.jar' if r.startswith('org.zstack.compute') else 'header-5.5.0.jar'
                 f.write('      -> %s    %s\n' % (r, jar))
-        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})
+        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps}, module_packages)
 
 
 class TestCheck(CheckCase):
@@ -449,10 +468,46 @@ class TestPlatformBuild(unittest.TestCase):
         self.assertEqual(['missing-member: org.zstack.plugin.tpm.MyApi.ping(Ljava/lang/String;)V'],
                          zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
 
+    def test_plugin_using_a_class_only_in_a_module_package_needs_it(self):
+        # the extension point a plugin implements is in the module's hook version, not in the platform
+        platform = self.war('platform', {'org/zstack/fake/Base.java': BASE})
+        compile_jar(self.tmp, {'org/zstack/fake/Old.java': 'package org.zstack.fake;\npublic class Old { }\n'},
+                    os.path.join(platform, 'WEB-INF', 'lib', 'compute-5.5.0.jar'))
+        hooks = os.path.join(self.tmp, 'hooks-compute-5.5.0.jar')
+        compile_jar(self.tmp, {'org/zstack/fake/Api.java': API_WITH_PING}, hooks,
+                    os.path.join(platform, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+        with open(hooks, 'rb') as f:
+            pkg = module_package(self.tmp, {'mn/WEB-INF/lib/compute-5.5.0.jar': f.read()})
+        stage = self.plugin('api.ping("x");', self.war('build', {'org/zstack/fake/Base.java': BASE,
+                                                                 'org/zstack/fake/Api.java': API_WITH_PING}))
+        with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': REQUIRES_COMPUTE, 'mn': {'entities': []},
+                            'platform': {'builds': [BUILD]}}, f)
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+        self.assertIn('missing-class: org.zstack.fake.Api',
+                      zpkg_tool.check(stage, {BUILD: platform}, HOT_LIST, {BUILD: jdeps})[0])
+        self.assertEqual([], zpkg_tool.check(stage, {BUILD: platform}, HOT_LIST, {BUILD: jdeps}, [pkg])[0])
+
     def test_inherited_member_is_found(self):
         war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
         stage = self.plugin('api.hello(); api.toString();', war)
         self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(war, 'WEB-INF', 'lib')))
+
+
+class TestModulePackages(CheckCase):
+    def test_module_package_must_be_required_by_the_plugin(self):
+        pkg = module_package(self.tmp)
+        self.assertEqual([], self.run_check(desc={'requires': REQUIRES_COMPUTE}, module_packages=[pkg]))
+        self.assertIn('module-package-not-required: compute-module', self.run_check(module_packages=[pkg]))
+        later = {'sdk': '>=1.0 <2', 'plugins': [{'id': 'compute-module', 'version': '>=5.5.48.157.2'}]}
+        self.assertIn('module-package-not-required: compute-module',
+                      self.run_check(desc={'requires': later}, module_packages=[pkg]))
+
+    def test_module_package_must_be_bound_to_the_checked_build(self):
+        pkg = module_package(self.tmp, builds=['5.5.0@000000000001'])
+        self.assertIn('module-package-build-mismatch: compute-module',
+                      self.run_check(desc={'requires': REQUIRES_COMPUTE}, module_packages=[pkg]))
 
 
 class TestBuildsMatch(CheckCase):
@@ -511,10 +566,11 @@ UI_PART = {'remote': 'ui/remote/', 'routes': 'ui/routes.json', 'menus': 'ui/menu
 
 
 class TestUiCheck(CheckCase):
-    def ui_stage(self, ui=None, files=None):
+    def ui_stage(self, ui=None, files=None, module_packages=(), requires=None):
         stage = os.path.join(self.tmp, 'ui-stage')
+        shutil.rmtree(stage, ignore_errors=True)
         with open(os.path.join(self.tmp, 'plugin.yaml'), 'w') as f:
-            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'},
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': requires or {'sdk': '>=1.0 <2'},
                             'ui': ui if ui is not None else dict(UI_PART), 'platform': {'builds': [BUILD]}}, f)
         content = {
             'ui/remote/mf-manifest.json': '{}',
@@ -535,7 +591,7 @@ class TestUiCheck(CheckCase):
         shutil.copy(os.path.join(self.tmp, 'plugin.yaml'), stage)
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         open(jdeps, 'w').close()
-        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps}, module_packages)[0]
 
     def test_valid_ui_part(self):
         self.assertEqual([], self.ui_stage())
@@ -563,6 +619,15 @@ class TestUiCheck(CheckCase):
     def test_unsupported_slot(self):
         self.assertIn('ui-slot: detail.tab VmInstance', self.ui_stage(files={
             'ui/slots.json': '[{"slot": "detail.tab", "resource": "VmInstance", "module": "./Tab", "title": "tpm.tab"}]'}))
+
+    def test_plugin_may_use_a_slot_of_a_module_package_it_is_checked_with(self):
+        vm_tab = {'ui/slots.json': '[{"slot": "detail.tab", "resource": "VmInstance", "module": "./Tab", "title": "tpm.tab"}]'}
+        pkg = module_package(self.tmp, slots=[{'slot': 'detail.tab', 'resource': 'VmInstance'}])
+        self.assertEqual([], self.ui_stage(files=vm_tab, module_packages=[pkg], requires=REQUIRES_COMPUTE))
+        self.assertIn('ui-slot: detail.tab VmInstance', self.ui_stage(files=vm_tab, requires=REQUIRES_COMPUTE))
+        other = module_package(self.tmp, name='iam2', slots=[{'slot': 'detail.tab', 'resource': 'IAM2Project'}])
+        requires = {'sdk': '>=1.0 <2', 'plugins': [{'id': 'iam2-module', 'version': '>=5.5.48.157.1'}]}
+        self.assertIn('ui-slot: detail.tab VmInstance', self.ui_stage(files=vm_tab, module_packages=[other], requires=requires))
 
     def test_locales_must_match(self):
         self.assertIn('ui-i18n: tpm.a', self.ui_stage(files={

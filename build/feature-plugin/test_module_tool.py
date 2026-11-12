@@ -335,6 +335,18 @@ class TestPack(FourRepos):
         self.assertIn('WEB-INF/lib/compute-5.5.0.jar', desc['owns']['mn'])
         self.assertEqual(path, os.path.join(self.out, 'compute-module-5.5.48.157.1.zpkg'))
 
+    def test_module_package_carries_the_ui_slots_its_module_declares(self):
+        self.modules['modules']['compute']['uiSlots'] = [{'slot': 'detail.tab', 'resource': 'VmInstance'}]
+        self.commit({'zstack/compute/src/main/java/A.java': 'x\n', 'zstack/premium/iam2/src/main/java/I.java': 'x\n'})
+        paths, _ = self.pack(['compute', 'iam2'], *self.build(compute=VM_NEW))
+        descs = dict((d['module'], d) for d in (self.package(p)[0] for p in paths))
+        self.assertEqual({'uiSlots': [{'slot': 'detail.tab', 'resource': 'VmInstance'}]}, descs['compute']['provides'])
+        self.assertNotIn('provides', descs['iam2'])
+        self.modules['modules']['compute']['uiSlots'] = [{'slot': 'detail.tab'}]
+        with self.assertRaises(ModuleError) as e:
+            self.pack(['compute'], *self.build(compute=VM_NEW))
+        self.assertIn('uiSlots', str(e.exception))
+
     def test_ui_package_links_and_unowned_files_are_left_alone(self):
         # the product UI package is made with tar -C root ., and carries node_modules links pointing outside it
         self.commit({'zstack/compute/src/main/java/A.java': 'x\n'})
