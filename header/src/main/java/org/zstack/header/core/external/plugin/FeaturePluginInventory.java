@@ -1,6 +1,7 @@
 package org.zstack.header.core.external.plugin;
 
 import java.util.List;
+import java.util.Map;
 
 public class FeaturePluginInventory {
     public static final String STATUS_LOADED = "Loaded";
@@ -44,6 +45,8 @@ public class FeaturePluginInventory {
     private String module;
     // PendingRestart on some management nodes only: the nodes that already run the change, restarted on their own
     private List<String> appliedNodes;
+    // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
+    private List<Map<String, String>> requires;
 
     public String getType() {
         return type;
@@ -155,5 +158,13 @@ public class FeaturePluginInventory {
 
     public void setAppliedNodes(List<String> appliedNodes) {
         this.appliedNodes = appliedNodes;
+    }
+
+    public List<Map<String, String>> getRequires() {
+        return requires;
+    }
+
+    public void setRequires(List<Map<String, String>> requires) {
+        this.requires = requires;
     }
 }

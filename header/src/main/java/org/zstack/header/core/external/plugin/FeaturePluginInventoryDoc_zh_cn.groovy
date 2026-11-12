@@ -90,4 +90,10 @@ doc {
 		type "String"
 		since "5.5.48"
 	}
+	field {
+		name "requires"
+		desc "插件依赖的插件或模块包：每项含 id、version（版本要求，如 >=5.5.48.157.1，可为空）；模块包的 id 以 -module 结尾"
+		type "List"
+		since "5.5.48"
+	}
 }

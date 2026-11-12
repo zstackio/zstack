@@ -99,6 +99,7 @@ public class FeaturePlugins {
             inv.setActivation(r.getActivation());
             inv.setType(r.getType());
             inv.setModule(r.getModule());
+            inv.setRequires(r.getRequires());
             inv.setStatus(r.getStatus());
             inv.setError(r.getError());
             BootRecord boot = boots.remove(r.getId());
@@ -344,6 +345,32 @@ public class FeaturePlugins {
         return ret;
     }
 
+    /**
+     * requires.plugins of a descriptor, each written as an id or {id, version}, as [{id, version}].
+     */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, String>> requiredPlugins(Map<String, Object> desc) {
+        List<Map<String, String>> ret = new ArrayList<>();
+        Map<String, Object> requires = (Map<String, Object>) desc.get("requires");
+        Object plugins = requires == null ? null : requires.get("plugins");
+        if (!(plugins instanceof List)) {
+            return ret;
+        }
+        for (Object dep : (List<Object>) plugins) {
+            Map<String, String> req = new HashMap<>();
+            if (dep instanceof Map) {
+                Map<String, Object> m = (Map<String, Object>) dep;
+                req.put("id", String.valueOf(m.get("id")));
+                req.put("version", m.get("version") == null ? null : String.valueOf(m.get("version")));
+            } else {
+                req.put("id", String.valueOf(dep));
+                req.put("version", null);
+            }
+            ret.add(req);
+        }
+        return ret;
+    }
+
     @SuppressWarnings("unchecked")
     private static FeaturePluginInventory loadRecord(File file, Set<String> withMn) {
         FeaturePluginInventory inv = new FeaturePluginInventory();
@@ -360,6 +387,7 @@ public class FeaturePlugins {
             boolean module = FeaturePluginInventory.TYPE_MODULE.equals(desc.get("type"));
             inv.setType(module ? FeaturePluginInventory.TYPE_MODULE : FeaturePluginInventory.TYPE_PLUGIN);
             inv.setModule(module ? String.valueOf(desc.get("module")) : null);
+            inv.setRequires(requiredPlugins(desc));
             if (desc.get("mn") != null) {
                 withMn.add(inv.getId());
             }

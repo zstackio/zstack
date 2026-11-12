@@ -125,4 +125,12 @@ public class FeaturePluginPackageInventory  {
         return this.incompatible;
     }
 
+    public java.util.List requires;
+    public void setRequires(java.util.List requires) {
+        this.requires = requires;
+    }
+    public java.util.List getRequires() {
+        return this.requires;
+    }
+
 }

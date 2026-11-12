@@ -1,5 +1,8 @@
 package org.zstack.header.core.external.plugin;
 
+import java.util.List;
+import java.util.Map;
+
 public class FeaturePluginPackageInventory {
     public static final String SOURCE_UPLOAD = "upload";
     public static final String SOURCE_ISO = "iso";
@@ -20,6 +23,8 @@ public class FeaturePluginPackageInventory {
     private String error;
     // why the package cannot be installed on this platform build, e.g. one uploaded before a platform upgrade
     private String incompatible;
+    // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
+    private List<Map<String, String>> requires;
 
     public String getActivation() {
         return activation;
@@ -152,5 +157,13 @@ public class FeaturePluginPackageInventory {
 
     public void setIncompatible(String incompatible) {
         this.incompatible = incompatible;
+    }
+
+    public List<Map<String, String>> getRequires() {
+        return requires;
+    }
+
+    public void setRequires(List<Map<String, String>> requires) {
+        this.requires = requires;
     }
 }
