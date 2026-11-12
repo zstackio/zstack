@@ -4637,7 +4637,20 @@ public class KVMHost extends HostBase implements Host {
 
         String tagValue = VmSystemTags.CLEAN_TRAFFIC.getTokenByResourceUuid(nic.getVmInstanceUuid(), VmSystemTags.CLEAN_TRAFFIC_TOKEN);
         if (Boolean.parseBoolean(tagValue) || (tagValue == null && VmGlobalConfig.VM_CLEAN_TRAFFIC.value(Boolean.class))) {
-            return VmNicHelper.getIpAddresses(nic);
+            List<String> ips = VmNicHelper.getIpAddresses(nic);
+            for (VmNicCleanTrafficIpExtensionPoint ext : pluginRgty.getExtensionList(VmNicCleanTrafficIpExtensionPoint.class)) {
+                // an extension that fails leaves the nic with the IPs it has, the vm still starts
+                try {
+                    List<String> extra = ext.getExtraCleanTrafficIps(nic);
+                    if (extra != null) {
+                        extra.stream().filter(ip -> !ips.contains(ip)).forEach(ips::add);
+                    }
+                } catch (Throwable t) {
+                    logger.warn(String.format("%s failed to give the clean traffic IPs of nic[uuid:%s], they are left out",
+                            ext.getClass().getName(), nic.getUuid()), t);
+                }
+            }
+            return ips;
         }
 
         return null;
