@@ -8,6 +8,7 @@
 #   agent: kvmagent files, replaced in the war's kvmagent package
 #   ui:    UI apps under packages/products/cloud/apps, each replaced as a whole folder
 #   bff:   BFF sources under packages/products/cloud/bff/src: a folder, or a file of the shared API client
+#   uiSlots: the page slots the module's pages offer feature plugins ({slot, resource}); its packages declare them
 # Each module also owns its migrations in zstack/conf/db/modules/<module>/.
 
 # changes that take effect with the next platform release only, left out of module packages
@@ -40,6 +41,9 @@ modules:
       - zstack/conf/globalConfig/vmNicLifecycle.xml
     agent: [zstack-utility/kvmagent/kvmagent/plugins/vm_plugin.py]
     ui: [virtual-orchestration, virtual-shared]
+    # page slots plugins may put pages into (virtual-orchestration's VM detail page)
+    uiSlots:
+      - {slot: detail.tab, resource: VmInstance}
     bff: [virtual-resource/, api/zstack/SetVmCleanTrafficAction.ts]
 
   mevoco:
@@ -99,6 +103,9 @@ modules:
       - zstack/premium/conf/globalConfig/iam2.xml
     ui: [tenant-management, tenant-management-shared]
     bff: [advanced/project-management/]
+    # page slots plugins may put pages into (tenant-management's project detail page)
+    uiSlots:
+      - {slot: detail.tab, resource: IAM2Project}
 
   zwatch:
     name: 监控告警
