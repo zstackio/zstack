@@ -127,6 +127,62 @@ org.zstack.utils.DebugUtils
 org.zstack.utils.CollectionUtils
 org.zstack.utils.function.*
 
+# M4: what the SUG plugins (trusted-ip, project-retire-notice, vm-lifetime-retire) use, verified hot loaded
+# reading the platform's VM, nic, IP range and project tables and a foreign key to the VM table; plugins write only
+# their own tables
+org.zstack.header.vm.VmInstanceVO
+org.zstack.header.vm.VmInstanceVO_
+org.zstack.header.vm.VmInstanceAO_
+org.zstack.header.vm.VmInstanceEO
+org.zstack.header.vm.VmNicVO
+org.zstack.header.vm.VmNicVO_
+org.zstack.header.network.l3.IpRangeVO
+org.zstack.header.network.l3.IpRangeAO_
+org.zstack.header.network.l3.UsedIpVO
+org.zstack.header.network.l3.UsedIpVO_
+org.zstack.iam2.entity.IAM2ProjectAttributeVO
+org.zstack.iam2.entity.IAM2ProjectAttributeVO_
+org.zstack.iam2.entity.IAM2AttributeAO_
+org.zstack.iam2.entity.IAM2AttributeInventory
+org.zstack.iam2.entity.IAM2ProjectAccountRefVO
+org.zstack.iam2.entity.IAM2ProjectAccountRefVO_
+# a project's retire policy as the platform parses it, and the relative dates its retire tasks hold (read only)
+org.zstack.iam2.attribute.project.Retire
+org.zstack.iam2.attribute.project.RetirePolicy
+org.zstack.iam2.attribute.project.RetirePolicyType
+org.zstack.iam2.attribute.project.RetireWorker
+# queries: Q.orderBy() takes SimpleQuery.Od, SQL.New() returns UpdateQuery
+org.zstack.core.db.SimpleQuery
+org.zstack.core.db.SimpleQuery$Od
+org.zstack.core.db.UpdateQuery
+# which management node handles a resource
+org.zstack.core.cloudbus.ResourceDestinationMaker
+# messages a plugin sends: stop or delete a VM, apply a nic's rules on its host
+org.zstack.header.vm.StopVmInstanceMsg
+org.zstack.header.vm.VmInstanceDeletionMsg
+org.zstack.header.vm.VmUpdateNicOnHypervisorMsg
+# the loader calls it when a plugin is loaded on a ready node
+org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint
+# compute module package: read on each clean traffic setup (KVMHost)
+org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint
+# zwatch module package 5.5.48.157.5 or later adds and drops a hot loaded plugin's events, their names and its preset
+# alarms; a plugin using these requires it
+org.zstack.zwatch.namespace.NamespaceEventExtensionPoint
+org.zstack.zwatch.namespace.IAM2ProjectNamespace
+org.zstack.zwatch.namespace.VmNamespace
+org.zstack.zwatch.datatype.EventFamily
+org.zstack.zwatch.datatype.EventFamily$EmergencyLevel
+org.zstack.zwatch.datatype.EventFamily$Event
+org.zstack.zwatch.datatype.EventFamily$EventCollector3
+org.zstack.zwatch.datatype.EmergencyLevel
+org.zstack.zwatch.alarm.system.SystemAlarmDefinitionExtensionPoint
+org.zstack.zwatch.alarm.system.PredefinedEventSubscriptionBuilder
+org.zstack.zwatch.alarm.system.PredefinedSystemAlarmBuilder
+org.zstack.utils.CollectionDSL
+org.zstack.utils.TimeUtils
+org.zstack.utils.network.NetworkUtils
+org.zstack.utils.network.IPv6Constants
+
 # third-party libraries the platform provides
 org.springframework.*
 javax.persistence.*
