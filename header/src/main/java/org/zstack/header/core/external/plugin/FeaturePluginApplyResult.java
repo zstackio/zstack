@@ -1,5 +1,8 @@
 package org.zstack.header.core.external.plugin;
 
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 
@@ -22,6 +25,24 @@ public class FeaturePluginApplyResult {
     private String step;
     // uninstalls refused just before the restart, as data appeared: id, version and reason of each
     private List<Map<String, String>> keptPlugins;
+
+    /**
+     * Whether this restart still goes on at nowMillis: it started, has not finished and started less than maxSeconds ago;
+     * an older record is from a restart that never finished.
+     */
+    public boolean isRunning(long nowMillis, int maxSeconds) {
+        if (startedAt == null || finishedAt != null || "done".equals(step)) {
+            return false;
+        }
+        try {
+            // zstack-ctl writes the offset as +0800
+            long started = OffsetDateTime.parse(startedAt, DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxx"))
+                    .toInstant().toEpochMilli();
+            return nowMillis - started < maxSeconds * 1000L;
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
 
     public String getStartedAt() {
         return startedAt;

@@ -78,6 +78,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private static final String APPLY_UNIT = "zstack-feature-plugin-apply";
     // what restarting one management node is expected to take
     private static final int APPLY_SECONDS_PER_NODE = 180;
+    // an apply record older than this without an end is from a restart that never finished
+    private static final int APPLY_RUNNING_MAX_SECONDS = 1800;
 
     @Autowired
     private DatabaseFacade dbf;
@@ -863,6 +865,12 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private void handle(APIApplyFeaturePluginsMsg msg) {
         APIApplyFeaturePluginsEvent event = new APIApplyFeaturePluginsEvent(msg.getId());
         submitFeaturePluginOperation(msg, event, "apply-feature-plugins", () -> {
+            // the restart goes on in a unit after the API returned, possibly started from another node
+            FeaturePluginApplyResult last = FeaturePlugins.lastApply();
+            if (last != null && last.isRunning(System.currentTimeMillis(), APPLY_RUNNING_MAX_SECONDS)) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10004,
+                        "another feature plugin operation is in progress, try again later"));
+            }
             // a node restarted on its own may run what the others wait for
             if (coordinator.installedOnAllNodes().stream().noneMatch(p -> FeaturePluginInventory.STATUS_PENDING_RESTART.equals(p.getStatus()))) {
                 throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10007,
