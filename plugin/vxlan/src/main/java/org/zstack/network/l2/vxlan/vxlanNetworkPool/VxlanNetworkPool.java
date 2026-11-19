@@ -30,6 +30,7 @@ import org.zstack.header.core.WhileCompletion;
 import org.zstack.header.core.workflow.*;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
+import org.zstack.header.errorcode.ErrorableValue;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.host.*;
 import org.zstack.header.message.APIDeleteMessage;
@@ -37,7 +38,9 @@ import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.network.l2.*;
+import org.zstack.kvm.KVMAgentCommands;
 import org.zstack.kvm.KVMHostAsyncHttpCallMsg;
+import org.zstack.kvm.KVMHostAsyncHttpCallReply;
 import org.zstack.network.l2.L2NetworkExtensionPointEmitter;
 import org.zstack.network.l2.L2NetworkGlobalConfig;
 import org.zstack.network.l2.L2NetworkManager;
@@ -67,6 +70,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 @Configurable(preConstruction = true, autowire = Autowire.BY_TYPE)
 public class VxlanNetworkPool extends L2NoVlanNetwork implements L2VxlanNetworkPoolManager {
     private static final CLogger logger = Utils.getLogger(VxlanNetworkPool.class);
+    private static final int HOST_FDB_SYNC_CONCURRENCY = 5;
 
     @Autowired
     private PluginRegistry pluginRgty;
@@ -229,28 +233,28 @@ public class VxlanNetworkPool extends L2NoVlanNetwork implements L2VxlanNetworkP
         final PopulateVtepPeersReply reply = new PopulateVtepPeersReply();
 
         List<VtepVO> vteps = Q.New(VtepVO.class).eq(VtepVO_.poolUuid, msg.getPoolUuid()).list();
-        if (vteps == null || vteps.size() <= 1) {
-            logger.debug("no need to populate fdb since there are only one vtep or less");
+        if (vteps == null || vteps.isEmpty()) {
+            logger.debug("no need to populate fdb since there is no vtep in pool");
             bus.reply(msg, reply);
             return;
-        }
-
-        List<HostInventory> targets = msg.getHosts();
-        if (targets.isEmpty()) {
-            List<String> hostUuids = vteps.stream().map(VtepVO::getHostUuid).collect(Collectors.toList());
-            Set<String> clusterUuids = vteps.stream().map(VtepVO::getClusterUuid).collect(Collectors.toSet());
-            targets = HostInventory.valueOf(Q.New(HostVO.class)
-                    .in(HostVO_.uuid, hostUuids).in(HostVO_.clusterUuid, clusterUuids).list());
         }
 
         List<String> vxlanNetworkUuids = Q.New(VxlanNetworkVO.class)
                 .select(VxlanNetworkVO_.uuid)
                 .eq(VxlanNetworkVO_.poolUuid, msg.getPoolUuid())
                 .listValues();
-        if(vxlanNetworkUuids.isEmpty()){
+        if (vxlanNetworkUuids.isEmpty()) {
             logger.debug("no need to populate fdb because there is no vxlannetwork");
             bus.reply(msg, reply);
             return;
+        }
+
+        List<HostInventory> targets = msg.getHosts();
+        if (targets == null || targets.isEmpty()) {
+            List<String> hostUuids = vteps.stream().map(VtepVO::getHostUuid).collect(Collectors.toList());
+            Set<String> clusterUuids = vteps.stream().map(VtepVO::getClusterUuid).collect(Collectors.toSet());
+            targets = HostInventory.valueOf(Q.New(HostVO.class)
+                    .in(HostVO_.uuid, hostUuids).in(HostVO_.clusterUuid, clusterUuids).list());
         }
 
         int step = L2NetworkGlobalConfig.RealizeL2NetworkBatchCount.value(Integer.class);
@@ -263,29 +267,47 @@ public class VxlanNetworkPool extends L2NoVlanNetwork implements L2VxlanNetworkP
         Map<String, Set<String>> remoteVtepsByCluster = new HashMap<>();
         if (allRemoteVteps != null) {
             for (RemoteVtepVO rvo : allRemoteVteps) {
-                remoteVtepsByCluster.computeIfAbsent(rvo.getClusterUuid(), k -> new HashSet<>()).add(rvo.getVtepIp());
+                remoteVtepsByCluster.computeIfAbsent(rvo.getClusterUuid(), k -> new LinkedHashSet<>()).add(rvo.getVtepIp());
             }
         }
 
-        new While<>(targets).all((host, completion1) -> {
+        new While<>(targets).step((host, completion1) -> {
+            Set<String> selfIps = vteps.stream()
+                    .filter(v -> host.getUuid().equals(v.getHostUuid()))
+                    .map(VtepVO::getVtepIp)
+                    .collect(Collectors.toSet());
+            if (selfIps.isEmpty()) {
+                completion1.done();
+                return;
+            }
+
             Set<String> peers = vteps.stream()
                     .filter(v -> !host.getUuid().equals(v.getHostUuid()))
                     .map(VtepVO::getVtepIp)
-                    .collect(Collectors.toSet());
-
-            logger.info(String.format("populate fdb to host[ip:%s] for vxlan network pool %s with vxlan network[uuids:%s] to host[uuid:%s]",
-                    host.getManagementIp(), msg.getPoolUuid(), vxlanNetworkUuids, host.getUuid()));
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
 
             String clusterUuid = host.getClusterUuid();
             if (clusterUuid == null) {
                 clusterUuid = Q.New(HostVO.class).select(HostVO_.clusterUuid).eq(HostVO_.uuid, host.getUuid()).findValue();
             }
-            Set<String> gwpeers = remoteVtepsByCluster.get(clusterUuid);
-            if (gwpeers != null && !gwpeers.isEmpty()) {
-                peers.addAll(gwpeers);
+            if (clusterUuid != null) {
+                Set<String> gwpeers = remoteVtepsByCluster.get(clusterUuid);
+                if (gwpeers != null && !gwpeers.isEmpty()) {
+                    peers.addAll(gwpeers);
+                }
             }
-            List<String> peerList = new ArrayList<>(peers);
+            peers.removeAll(selfIps);
+            if (peers.isEmpty()) {
+                logger.debug(String.format("no peer vtep or remote vtep to populate fdb for host[uuid:%s] in pool[uuid:%s]",
+                        host.getUuid(), msg.getPoolUuid()));
+                completion1.done();
+                return;
+            }
 
+            logger.info(String.format("populate fdb to host[ip:%s] for vxlan network pool %s with vxlan network[uuids:%s] to host[uuid:%s]",
+                    host.getManagementIp(), msg.getPoolUuid(), vxlanNetworkUuids, host.getUuid()));
+
+            List<String> peerList = new ArrayList<>(peers);
             new While<>(uuidBatches).each((batchUuids, batchCompletion) -> {
                 VxlanKvmAgentCommands.PopulateVxlanNetworksFdbCmd cmd = new VxlanKvmAgentCommands.PopulateVxlanNetworksFdbCmd();
                 cmd.setPeers(peerList);
@@ -312,7 +334,7 @@ public class VxlanNetworkPool extends L2NoVlanNetwork implements L2VxlanNetworkP
                     completion1.done();
                 }
             });
-        }).run(new WhileDoneCompletion(msg) {
+        }, HOST_FDB_SYNC_CONCURRENCY).run(new WhileDoneCompletion(msg) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
                 bus.reply(msg, reply);
@@ -480,27 +502,22 @@ public class VxlanNetworkPool extends L2NoVlanNetwork implements L2VxlanNetworkP
         }
 
 
-        List<String> ips = Q.New(RemoteVtepVO.class)
-                .select(RemoteVtepVO_.vtepIp).eq(RemoteVtepVO_.poolUuid, msg.getL2NetworkUuid())
+        RemoteVtepVO vo = Q.New(RemoteVtepVO.class).eq(RemoteVtepVO_.poolUuid, msg.getL2NetworkUuid())
                 .eq(RemoteVtepVO_.clusterUuid, msg.getClusterUuid())
-                .eq(RemoteVtepVO_.vtepIp, msg.getRemoteVtepIp()).listValues();
-
-        if (ips.isEmpty()) {
+                .eq(RemoteVtepVO_.vtepIp, msg.getRemoteVtepIp()).find();
+        if (vo == null) {
             logger.info(String.format("there are no remote vtep ip for vxlanpool:[%s]", msg.getL2NetworkUuid()));
             bus.publish(evt);
             return;
         }
         logger.info(String.format("delete remote vtep ip for vxlanpool:[%s]", msg.getL2NetworkUuid()));
-        RemoteVtepVO vo = Q.New(RemoteVtepVO.class).eq(RemoteVtepVO_.poolUuid, msg.getL2NetworkUuid())
-                    .eq(RemoteVtepVO_.clusterUuid, msg.getClusterUuid())
-                    .eq(RemoteVtepVO_.vtepIp, msg.getRemoteVtepIp()).find();
 
         List<String> vxlanNetworkUuids = Q.New(VxlanNetworkVO.class)
                 .select(VxlanNetworkVO_.uuid)
                 .eq(VxlanNetworkVO_.poolUuid, msg.getL2NetworkUuid())
                 .listValues();
         // no br based vxlan, delete db only
-        if (vxlanNetworkUuids.size() == 0) {
+        if (vxlanNetworkUuids.isEmpty()) {
             dbf.remove(vo);
             bus.publish(evt);
             return;
@@ -520,14 +537,9 @@ public class VxlanNetworkPool extends L2NoVlanNetwork implements L2VxlanNetworkP
             return;
         }
 
-        ErrorCodeList errList = new ErrorCodeList();
         new While<>(hvinvs).step((host, completion1) -> {
-
             VxlanKvmAgentCommands.DeleteVxlanNetworksFdbCmd cmd = new VxlanKvmAgentCommands.DeleteVxlanNetworksFdbCmd();
-            List<String> peers = new ArrayList<>();
-            peers.add(msg.getRemoteVtepIp());
-
-            cmd.setPeers(peers);
+            cmd.setPeers(Collections.singletonList(msg.getRemoteVtepIp()));
             cmd.setNetworkUuids(vxlanNetworkUuids);
 
             KVMHostAsyncHttpCallMsg kmsg = new KVMHostAsyncHttpCallMsg();
@@ -541,23 +553,32 @@ public class VxlanNetworkPool extends L2NoVlanNetwork implements L2VxlanNetworkP
                 public void run(MessageReply reply) {
                     if (!reply.isSuccess()) {
                         logger.warn(reply.getError().toString());
-                        errList.getCauses().add(reply.getError());
+                        completion1.addError(reply.getError());
+                    } else {
+                        KVMHostAsyncHttpCallReply hreply = reply.castReply();
+                        if (hreply.getResponse() != null) {
+                            ErrorableValue<KVMAgentCommands.AgentResponse> ret = KVMHostAsyncHttpCallReply.unwrap(reply);
+                            if (!ret.isSuccess()) {
+                                logger.warn(ret.error.toString());
+                                completion1.addError(ret.error);
+                            }
+                        }
                     }
                     completion1.done();
                 }
             });
-       }, 5).run(new WhileDoneCompletion(msg) {
+        }, HOST_FDB_SYNC_CONCURRENCY).run(new WhileDoneCompletion(msg) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
-                if (!errList.getCauses().isEmpty()) {
-                    evt.setError(errList.getCauses().get(0));
-                } else {
-                    dbf.remove(vo);
+                if (!errorCodeList.getCauses().isEmpty()) {
+                    evt.setError(errorCodeList.getCauses().get(0));
+                    bus.publish(evt);
+                    return;
                 }
+                dbf.remove(vo);
+                bus.publish(evt);
             }
         });
-
-        bus.publish(evt);
     }
 
     private void syncVxlanPoolRemoteVtepDataBase(final APICreateVxlanPoolRemoteVtepMsg msg, APICreateVxlanPoolRemoteVtepEvent evt) {
