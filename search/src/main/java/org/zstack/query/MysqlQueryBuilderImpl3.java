@@ -26,6 +26,7 @@ import org.zstack.utils.*;
 import org.zstack.utils.function.Function;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
+import org.zstack.zql.AuditSessionResourceFields;
 
 import static org.zstack.core.Platform.argerr;
 
@@ -711,7 +712,7 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
                     String selector = null;
                     if (msg.isFieldQuery()) {
                         List<String> ss = new ArrayList<String>();
-                        for (String f : msg.getFields()) {
+                        for (String f : auditQueryFields(info.inventoryClass, msg)) {
                             ss.add(String.format("%s.%s", entityName, f));
                         }
                         selector = StringUtils.join(ss, ",");
@@ -753,6 +754,13 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
                 }
             }
         }
+    }
+
+    private List<String> auditQueryFields(Class inventoryClass, APIQueryMessage query) {
+        if (query.getGroupBy() != null) {
+            return query.getFields();
+        }
+        return AuditSessionResourceFields.selectFields(inventoryClass, query.getFields());
     }
 
     private class QueryContext {
@@ -1018,19 +1026,27 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
             }
 
             EntityInfo info = entityInfos.get(inventoryClass);
+            List<String> requested = msg.getFields();
+            List<String> selected = auditQueryFields(inventoryClass, msg);
             List ret = new ArrayList(fieldTuple.size());
             for (Object t : fieldTuple) {
                 Tuple tuple = (Tuple) t;
-                Object inv = info.objectInstantiator.newInstance();
-                for (int i = 0; i < msg.getFields().size(); i++) {
-                    String fname = msg.getFields().get(i);
+                Object[] row = new Object[selected.size()];
+                for (int i = 0; i < selected.size(); i++) {
                     Object value = tuple.get(i);
-                    Field f = info.allFieldsMap.get(fname);
+                    Field declared = info.allFieldsMap.get(selected.get(i));
+                    if (value != null && declared != null && String.class.isAssignableFrom(declared.getType())) {
+                        value = value.toString();
+                    }
+                    row[i] = value;
+                }
+                Map<String, Object> pub = AuditSessionResourceFields.toPublicFields(
+                        inventoryClass, requested, selected, row);
+                Object inv = info.objectInstantiator.newInstance();
+                for (Map.Entry<String, Object> entry : pub.entrySet()) {
+                    Field f = info.allFieldsMap.get(entry.getKey());
                     try {
-                        if (value != null && String.class.isAssignableFrom(f.getType())) {
-                            value = value.toString();
-                        }
-                        f.set(inv, value);
+                        f.set(inv, entry.getValue());
                     } catch (IllegalAccessException e) {
                         throw new CloudRuntimeException(e);
                     }
