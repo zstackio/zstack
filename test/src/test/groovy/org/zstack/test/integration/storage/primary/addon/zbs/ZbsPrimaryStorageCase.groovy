@@ -1,5 +1,6 @@
 package org.zstack.test.integration.storage.primary.addon.zbs
 
+import groovy.json.JsonOutput
 import org.springframework.http.HttpEntity
 import org.zstack.core.Platform
 import org.zstack.core.cloudbus.CloudBus
@@ -614,6 +615,16 @@ class ZbsPrimaryStorageCase extends SubCase {
         assert JSONObjectUtil.toObject(deduplicated, Config.class).mdsUrls == mdsUrls :
                 "config must retain the first URL for each MDS IP in request order: actual=${deduplicated}"
 
+        [omitted: [:], explicitNull: [mdsUrls: null]].each { alias, fields ->
+            updateExternalPrimaryStorage {
+                uuid = ps.uuid
+                config = JsonOutput.toJson([pools: [[logicalName: "lpool1", aliasName: alias]]] + fields)
+            }
+            Config saved = JSONObjectUtil.toObject(storedZbsConfig(ps.uuid), Config.class)
+            assert saved.pools*.aliasName == [alias]
+            assert saved.mdsUrls == mdsUrls
+        }
+
         expect(AssertionError.class) {
             updateExternalPrimaryStorage {
                 uuid = ps.uuid
@@ -631,7 +642,7 @@ class ZbsPrimaryStorageCase extends SubCase {
 
         def removed = updateExternalPrimaryStorage {
             uuid = ps.uuid
-            config = "{\"mdsUrls\":[\"root:password@127.0.1.1\",\"root:password@127.0.1.2\"],\"logicalPoolName\":\"lpool1\"}"
+            config = mdsConfigFor(["root@127.0.1.1", "root:undefined@127.0.1.2"])
         }
         assert removed.addonInfo.mdsInfos*.addr == ["127.0.1.1", "127.0.1.2"] :
                 "update event must remove MDS .3: expected=2 actual=${removed.addonInfo.mdsInfos*.addr}"
@@ -644,8 +655,10 @@ class ZbsPrimaryStorageCase extends SubCase {
 
         updateExternalPrimaryStorage {
             uuid = ps.uuid
-            config = "{\"mdsUrls\":[\"root:password@127.0.1.1:33\",\"root:password@127.0.1.2\"],\"logicalPoolName\":\"lpool1\"}"
+            config = mdsConfigFor(["operator@127.0.1.2:44", "root@127.0.1.1:33"])
         }
+        assert JSONObjectUtil.toObject(storedZbsConfig(ps.uuid), Config.class).mdsUrls ==
+                ["operator:undefined@127.0.1.2:44", "root:password@127.0.1.1:33"]
 
         addonInfo = Q.New(ExternalPrimaryStorageVO.class)
                 .select(ExternalPrimaryStorageVO_.addonInfo)
@@ -1189,6 +1202,10 @@ class ZbsPrimaryStorageCase extends SubCase {
                     "host must be Disconnected when all storage is unavailable"
 
             env.cleanAfterSimulatorHandlers()
+            retryInSecs {
+                def statuses = mdsInfos()*.status
+                assert statuses && statuses.every { it == MdsStatus.Connected } : "MDS statuses: ${statuses}"
+            }
             reconnectPrimaryStorage { uuid = ps.uuid }
             reconnectHost { uuid = kvm.uuid }
             assertZbsHostStatus(PrimaryStorageHostStatus.Connected)
