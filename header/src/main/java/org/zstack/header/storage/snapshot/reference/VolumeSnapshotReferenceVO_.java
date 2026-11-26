@@ -12,6 +12,7 @@ public class VolumeSnapshotReferenceVO_ {
     public static volatile SingularAttribute<VolumeSnapshotBackupStorageRefVO, Long> parentId;
     public static volatile SingularAttribute<VolumeSnapshotBackupStorageRefVO, String> volumeUuid;
     public static volatile SingularAttribute<VolumeSnapshotBackupStorageRefVO, String> volumeSnapshotUuid;
+    public static volatile SingularAttribute<VolumeSnapshotReferenceVO, String> directSnapshotUuid;
     public static volatile SingularAttribute<VolumeSnapshotBackupStorageRefVO, String> volumeSnapshotInstallUrl;
     public static volatile SingularAttribute<VolumeSnapshotBackupStorageRefVO, String> treeUuid;
     public static volatile SingularAttribute<VolumeSnapshotBackupStorageRefVO, String> referenceUuid;

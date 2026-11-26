@@ -12,6 +12,15 @@ public class DeleteVolumeSnapshotGroupInnerMsg extends NeedReplyMessage implemen
     private String deletionMode;
     private String direction;
     private String scope;
+    private boolean explicitDeletion;
+
+    public boolean isExplicitDeletion() {
+        return explicitDeletion;
+    }
+
+    public void setExplicitDeletion(boolean explicitDeletion) {
+        this.explicitDeletion = explicitDeletion;
+    }
 
     public String getUuid() {
         return uuid;
