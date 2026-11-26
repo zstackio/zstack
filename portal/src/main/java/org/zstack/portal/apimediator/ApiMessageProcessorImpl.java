@@ -12,6 +12,7 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
+import org.zstack.header.apimediator.ApiMessageInterceptionFailureExtensionPoint;
 import org.zstack.header.apimediator.ApiMessageInterceptor;
 import org.zstack.header.apimediator.GlobalApiMessageInterceptor;
 import org.zstack.header.apimediator.GlobalApiMessageInterceptor.InterceptorPosition;
@@ -257,8 +258,22 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
             throw new CloudRuntimeException(String.format("Message[%s] has no ApiMessageDescriptor", msg.getClass().getName()));
         }
 
+        long startTime = System.currentTimeMillis();
         for (ApiMessageInterceptor ic : desc.getInterceptors()) {
-            msg = ic.intercept(msg);
+            try {
+                msg = ic.intercept(msg);
+            } catch (ApiMessageInterceptionException e) {
+                // Notify observers only on rejection, then preserve the original API error.
+                for (ApiMessageInterceptionFailureExtensionPoint ext : pluginRgty.getExtensionList(ApiMessageInterceptionFailureExtensionPoint.class)) {
+                    try {
+                        ext.afterApiMessageInterceptionFailure(msg, ic, e.getError(), startTime);
+                    } catch (Throwable t) {
+                        logger.trace(String.format("failed to notify %s of API[%s, id:%s] interception failure",
+                                ext.getClass().getName(), msg.getClass().getName(), msg.getId()), t);
+                    }
+                }
+                throw e;
+            }
         }
 
         return msg;
