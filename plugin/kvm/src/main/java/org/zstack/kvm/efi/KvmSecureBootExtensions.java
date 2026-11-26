@@ -816,7 +816,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
     public void afterVolumeLiveSnapshotGroupCreatedOnBackend(CreateVolumesSnapshotOverlayInnerMsg msg,
                                                              TakeVolumesSnapshotOnKvmReply treply,
                                                              Completion completion) {
-        if (treply == null || !treply.isSuccess()) {
+        if (treply == null || !treply.isSuccess() || treply.getHostBackupError() != null) {
             completion.success();
             return;
         }
@@ -863,13 +863,15 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         bus.send(syncMsg, new CloudBusCallBack(completion) {
             @Override
             public void run(MessageReply reply) {
+                // The sync can persist one file before reporting an error on the other.
+                treply.setHostBackupTempResourceUuid(tempResourceUuid);
                 if (reply.isSuccess()) {
-                    treply.setHostBackupTempResourceUuid(tempResourceUuid);
                     logger.debug(String.format("synced backup host files for vm[uuid:%s] to VmHostBackupFileVO[resourceUuid:%s]",
                             vmUuid, tempResourceUuid));
                 } else {
-                    logger.warn(String.format("failed to sync backup host files for vm[uuid:%s] during online snapshot, " +
-                            "but tolerated: %s", vmUuid, reply.getError().getReadableDetails()));
+                    treply.setHostBackupError(reply.getError());
+                    logger.warn(String.format("failed to sync backup host files for vm[uuid:%s] during online snapshot: %s",
+                            vmUuid, reply.getError().getReadableDetails()));
                 }
                 completion.success();
             }
