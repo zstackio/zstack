@@ -71,6 +71,7 @@ public class IdentityZQLExtension implements MarshalZQLASTTreeExtensionPoint, Re
             throw new SkipThisRestrictExprException();
         }
 
+        String accountScope = getAccountScope(context.getAPISession());
         ZQLMetadata.InventoryMetadata src = ZQLMetadata.getInventoryMetadataByName(context.getQueryTargetInventoryName());
         if (!acntMgr.isResourceHavingAccountReference(src.inventoryAnnotation.mappingVOClass())) {
             throw new SkipThisRestrictExprException();
@@ -78,7 +79,7 @@ public class IdentityZQLExtension implements MarshalZQLASTTreeExtensionPoint, Re
 
         String primaryKey = EntityMetadata.getPrimaryKeyField(src.inventoryAnnotation.mappingVOClass()).getName();
 
-        return getAccountResourceSql(src.simpleInventoryName(), primaryKey, getAccountScope(context.getAPISession()));
+        return getAccountResourceSql(src.simpleInventoryName(), primaryKey, accountScope);
     }
 
     protected String getAccountResourceSql(String inventoryName, String primaryKey, String accountStr) {
