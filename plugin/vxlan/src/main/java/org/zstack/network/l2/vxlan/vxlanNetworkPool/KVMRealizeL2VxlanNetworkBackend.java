@@ -41,6 +41,7 @@ import org.zstack.tag.SystemTagCreator;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.Tuple;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -73,6 +74,27 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
     @Override
     public void realize(final L2NetworkInventory l2Network, final String hostUuid, final Completion completion) {
         realize(l2Network, hostUuid, false, completion);
+    }
+
+    private List<String> getPeersFromTopology(String hostUuid, String clusterUuid, List<VtepVO> vteps,
+                                              Map<String, Set<String>> remoteVtepsByCluster) {
+        Set<String> selfVtepIps = new HashSet<>();
+        Set<String> peerSet = new LinkedHashSet<>();
+        for (VtepVO v : vteps) {
+            if (hostUuid.equals(v.getHostUuid())) {
+                selfVtepIps.add(v.getVtepIp());
+            } else {
+                peerSet.add(v.getVtepIp());
+            }
+        }
+        if (clusterUuid != null) {
+            Set<String> remotePeers = remoteVtepsByCluster.get(clusterUuid);
+            if (remotePeers != null && !remotePeers.isEmpty()) {
+                peerSet.addAll(remotePeers);
+            }
+        }
+        peerSet.removeAll(selfVtepIps);
+        return new ArrayList<>(peerSet);
     }
 
     private List<String> getPeers(String poolUuid, String hostUuid) {
@@ -359,8 +381,34 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
                     return;
                 }
 
+                Set<String> hostUuids = vteps.stream()
+                        .map(VtepVO::getHostUuid)
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toSet());
+                Map<String, String> clusterByHost = new HashMap<>();
+                if (!hostUuids.isEmpty()) {
+                    List<Tuple> hostClusters = Q.New(HostVO.class)
+                            .select(HostVO_.uuid, HostVO_.clusterUuid)
+                            .in(HostVO_.uuid, hostUuids)
+                            .listTuple();
+                    for (Tuple tuple : hostClusters) {
+                        clusterByHost.put(tuple.get(0, String.class), tuple.get(1, String.class));
+                    }
+                }
+
+                List<RemoteVtepVO> allRemoteVteps = Q.New(RemoteVtepVO.class)
+                        .eq(RemoteVtepVO_.poolUuid, l2vxlan.getPoolUuid())
+                        .list();
+                Map<String, Set<String>> remoteVtepsByCluster = new HashMap<>();
+                if (allRemoteVteps != null) {
+                    for (RemoteVtepVO rvo : allRemoteVteps) {
+                        remoteVtepsByCluster.computeIfAbsent(rvo.getClusterUuid(), k -> new LinkedHashSet<>()).add(rvo.getVtepIp());
+                    }
+                }
+
                 new While<>(vteps).step((vtep, completion1) -> {
-                    List<String> peers = getPeers(l2vxlan.getPoolUuid(), vtep.getHostUuid());
+                    String targetClusterUuid = clusterByHost.get(vtep.getHostUuid());
+                    List<String> peers = getPeersFromTopology(vtep.getHostUuid(), targetClusterUuid, vteps, remoteVtepsByCluster);
                     if (peers.isEmpty()) {
                         completion1.done();
                         return;

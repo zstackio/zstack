@@ -1,10 +1,14 @@
 package org.zstack.test.integration.network.vxlanNetwork
 
 import org.springframework.http.HttpEntity
+import org.zstack.core.cloudbus.CloudBus
 import org.zstack.core.db.Q
 import org.zstack.header.Constants
+import org.zstack.header.message.BeforeDeliveryMessageInterceptor
+import org.zstack.header.message.Message
 import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMConstant
+import org.zstack.network.l2.vxlan.vtep.PopulateVtepPeersMsg
 import org.zstack.network.l2.vxlan.vtep.RemoteVtepVO
 import org.zstack.network.l2.vxlan.vtep.RemoteVtepVO_
 import org.zstack.network.l2.vxlan.vtep.VtepVO
@@ -32,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference
  * 2. [T-C701] ChangeL2NetworkVlanId (updateVni) and realize include RemoteVtepVO peers (deduplicated with VtepVO peers, excluding self VTEP IP).
  * 3. [T-C702] DeleteVxlanPoolRemoteVtep preserves RemoteVtepVO in DB when KVM deletefdbs fails (retryable).
  * 4. [T-C702] DeleteVxlanPoolRemoteVtep strictly waits for async KVM deletefdbs completion before removing RemoteVtepVO from DB and completing API event.
+ * 5. [T-C702] DeleteVxlanPoolRemoteVtep and ReconnectHost PopulateVtepPeersMsg are serialized per pool so populate cannot write back a peer being deleted.
  */
 class TestZnsVxlanRemoteVtepFixCase extends SubCase {
     private static final String HOST1_VTEP_IP = "192.168.100.10"
@@ -106,6 +111,7 @@ class TestZnsVxlanRemoteVtepFixCase extends SubCase {
             testUpdateVniAndRealizeIncludeRemoteVtepPeers()
             testDeleteRemoteVtepFailurePreservesDb()
             testDeleteRemoteVtepWaitsForAsyncDeleteFdbs()
+            testDeleteRemoteVtepSerializesWithReconnectPopulate()
         }
     }
 
@@ -381,6 +387,115 @@ class TestZnsVxlanRemoteVtepFixCase extends SubCase {
                 .eq(RemoteVtepVO_.vtepIp, REMOTE_VTEP_VIP)
                 .isExists()
         assert Q.New(RemoteVtepVO.class)
+                .eq(RemoteVtepVO_.poolUuid, pool.uuid)
+                .eq(RemoteVtepVO_.clusterUuid, cluster2.uuid)
+                .eq(RemoteVtepVO_.vtepIp, REMOTE_VTEP_VIP)
+                .isExists()
+    }
+
+    void testDeleteRemoteVtepSerializesWithReconnectPopulate() {
+        CountDownLatch deleteFdbEntered = new CountDownLatch(1)
+        CountDownLatch releaseDeleteFdb = new CountDownLatch(1)
+        CountDownLatch populateMsgDelivered = new CountDownLatch(1)
+        CountDownLatch populateFdbEntered = new CountDownLatch(1)
+        CountDownLatch deleteCompleted = new CountDownLatch(1)
+        CountDownLatch reconnectCompleted = new CountDownLatch(1)
+        AtomicInteger orderSeq = new AtomicInteger(0)
+        AtomicInteger deleteFdbDoneOrder = new AtomicInteger(0)
+        AtomicInteger populateFdbStartOrder = new AtomicInteger(0)
+        AtomicReference<DeleteVxlanPoolRemoteVtepAction.Result> deleteResultRef = new AtomicReference<>()
+        AtomicReference<ReconnectHostAction.Result> reconnectResultRef = new AtomicReference<>()
+
+        populateFdbsRecords.clear()
+
+        CloudBus bus = bean(CloudBus.class)
+        AtomicBoolean interceptorActive = new AtomicBoolean(true)
+        BeforeDeliveryMessageInterceptor populateInterceptor = new BeforeDeliveryMessageInterceptor() {
+            @Override
+            int orderOfBeforeDeliveryMessageInterceptor() {
+                return 0
+            }
+
+            @Override
+            void beforeDeliveryMessage(Message msg) {
+                if (interceptorActive.get() && msg instanceof PopulateVtepPeersMsg && ((PopulateVtepPeersMsg) msg).poolUuid == pool.uuid) {
+                    populateMsgDelivered.countDown()
+                }
+            }
+        }
+        bus.installBeforeDeliveryMessageInterceptor(populateInterceptor, PopulateVtepPeersMsg.class)
+
+        env.simulator(VxlanNetworkPoolConstant.VXLAN_KVM_DELETE_FDB_L2VXLAN_NETWORKS_PATH) { HttpEntity<String> entity, EnvSpec spec ->
+            deleteFdbEntered.countDown()
+            assert releaseDeleteFdb.await(10, TimeUnit.SECONDS)
+            deleteFdbDoneOrder.set(orderSeq.incrementAndGet())
+            return new VxlanKvmAgentCommands.DeleteVxlanNetworksFdbResponse()
+        }
+
+        env.simulator(VxlanNetworkPoolConstant.VXLAN_KVM_POPULATE_FDB_L2VXLAN_NETWORKS_PATH) { HttpEntity<String> entity, EnvSpec spec ->
+            def hostUuid = entity.getHeaders().getFirst(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID)
+            def cmd = JSONObjectUtil.toObject(entity.body, VxlanKvmAgentCommands.PopulateVxlanNetworksFdbCmd.class)
+            populateFdbStartOrder.compareAndSet(0, orderSeq.incrementAndGet())
+            populateFdbEntered.countDown()
+            populateFdbsRecords.add([hostUuid: hostUuid, cmd: cmd])
+            return new VxlanKvmAgentCommands.PopulateVxlanNetworksFdbResponse()
+        }
+
+        DeleteVxlanPoolRemoteVtepAction deleteAction = new DeleteVxlanPoolRemoteVtepAction()
+        deleteAction.l2NetworkUuid = pool.uuid
+        deleteAction.clusterUuid = cluster2.uuid
+        deleteAction.remoteVtepIp = REMOTE_VTEP_VIP
+        deleteAction.sessionId = adminSession()
+        deleteAction.pollingInterval = 50L
+
+        ReconnectHostAction reconnectAction = new ReconnectHostAction()
+        reconnectAction.uuid = host2.uuid
+        reconnectAction.sessionId = adminSession()
+        reconnectAction.pollingInterval = 50L
+
+        try {
+            deleteAction.call(new Completion<DeleteVxlanPoolRemoteVtepAction.Result>() {
+                @Override
+                void complete(DeleteVxlanPoolRemoteVtepAction.Result ret) {
+                    deleteResultRef.set(ret)
+                    deleteCompleted.countDown()
+                }
+            })
+
+            assert deleteFdbEntered.await(10, TimeUnit.SECONDS)
+
+            reconnectAction.call(new Completion<ReconnectHostAction.Result>() {
+                @Override
+                void complete(ReconnectHostAction.Result ret) {
+                    reconnectResultRef.set(ret)
+                    reconnectCompleted.countDown()
+                }
+            })
+
+            assert populateMsgDelivered.await(10, TimeUnit.SECONDS)
+            assert !populateFdbEntered.await(300, TimeUnit.MILLISECONDS)
+        } finally {
+            interceptorActive.set(false)
+            releaseDeleteFdb.countDown()
+        }
+
+        assert deleteCompleted.await(10, TimeUnit.SECONDS)
+        assert reconnectCompleted.await(10, TimeUnit.SECONDS)
+        assert deleteResultRef.get() != null
+        assert deleteResultRef.get().error == null
+        assert reconnectResultRef.get() != null
+        assert reconnectResultRef.get().error == null
+        assert deleteFdbDoneOrder.get() > 0
+        assert populateFdbStartOrder.get() > deleteFdbDoneOrder.get()
+
+        def host2Populate = populateFdbsRecords.findAll { it.hostUuid == host2.uuid }
+        assert !host2Populate.isEmpty()
+        host2Populate.each { rec ->
+            def cmd = rec.cmd as VxlanKvmAgentCommands.PopulateVxlanNetworksFdbCmd
+            assert cmd.peers == [HOST1_VTEP_IP]
+            assert !cmd.peers.contains(REMOTE_VTEP_VIP)
+        }
+        assert !Q.New(RemoteVtepVO.class)
                 .eq(RemoteVtepVO_.poolUuid, pool.uuid)
                 .eq(RemoteVtepVO_.clusterUuid, cluster2.uuid)
                 .eq(RemoteVtepVO_.vtepIp, REMOTE_VTEP_VIP)
