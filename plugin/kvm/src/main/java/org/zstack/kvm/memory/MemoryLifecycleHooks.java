@@ -485,7 +485,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     private void lifecycleBinding(VmInstanceInventory inv, String action) {
         String host = inv.getHostUuid() == null ? inv.getLastHostUuid() : inv.getHostUuid();
-        if (host == null) { return; }
+        if (host == null || !lifecycleOptimizationEnabled(host)) { return; }
         String operation = "vm-lifecycle-" + action + "-" + inv.getUuid();
         Map<String, Object> query = new LinkedHashMap<>();
         query.put("hostUuid", host); query.put("operationUuid", operation);
@@ -526,7 +526,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     private void snapshotLifecycleGeneration(VmInstanceInventory inv) {
         String host = inv.getHostUuid() == null ? inv.getLastHostUuid() : inv.getHostUuid();
-        if (host == null) { return; }
+        if (host == null || !lifecycleOptimizationEnabled(host)) { return; }
         Map<String, Object> query = new LinkedHashMap<>();
         query.put("hostUuid", host); query.put("operationUuid", "vm-lifecycle-snapshot-" + inv.getUuid());
         query.put("resourceUuid", inv.getUuid());
@@ -541,6 +541,21 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     : identity.authoritative ? "VM_INSTANCE_NOT_FOUND"
                     : "VM_IDENTITY_UNKNOWN: " + MemoryOptimizationManager.failure(response));
         });
+    }
+
+    /**
+     * VM lifecycle notifications are only relevant while a configured memory feature can run.
+     * Missing rows/configuration and explicit unsupported verdicts are safe to skip; unknown
+     * capability fields retain the legacy notification behavior for older Agents.
+     */
+    private boolean lifecycleOptimizationEnabled(String host) {
+        MemoryStateVO hostState = state(host);
+        if (hostState == null) { return false; }
+        Map<String, Object> observed = hostState.getState() == null ? null
+                : MemoryObservationRules.readJson(hostState.getState(), Map.class,
+                String.format("Host[%s] stored memory observation is unreadable", host));
+        return MemoryRepository.lifecycleOptimizationEnabled(hostState,
+                observed == null ? Collections.emptyMap() : observed);
     }
 
     /** Unknown holds being reconciled on this management node, by hold operation. */

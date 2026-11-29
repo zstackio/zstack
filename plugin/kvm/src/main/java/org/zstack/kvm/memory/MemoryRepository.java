@@ -706,6 +706,18 @@ public class MemoryRepository {
                 "Host[%s] stored memory configuration is unreadable; it is planned again", state.getHostUuid()));
     }
 
+    /** Whether VM lifecycle updates can affect an enabled memory feature on this Host. */
+    static boolean lifecycleOptimizationEnabled(MemoryStateVO state, Map<String, Object> observed) {
+        Map<String, Object> desired = storedDesired(state);
+        if (desired == null || !"active".equals(desired.get("control"))) { return false; }
+        boolean ksmEnabled = Boolean.TRUE.equals(field(desired.get("ksm"), "enabled"));
+        boolean zramEnabled = Boolean.TRUE.equals(field(desired.get("zram"), "enabled"));
+        if (!ksmEnabled && !zramEnabled) { return false; }
+        if (Boolean.FALSE.equals(field(observed.get("capabilities"), "supported"))) { return false; }
+        return ksmEnabled && !Boolean.FALSE.equals(field(observed.get("capabilities"), "ksm"))
+                || zramEnabled && zramSupported(observed);
+    }
+
     /** A Host that reports it cannot run ZRAM runs without it; the Agent leaves it unmanaged. */
     static boolean zramSupported(Map<String, Object> observed) {
         Object capabilities = observed.get("capabilities");

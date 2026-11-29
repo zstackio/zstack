@@ -495,6 +495,73 @@ public class MemoryLifecycleHooksCallbackTest {
         assertEquals(Arrays.asList("instance-1", "instance-1"), revoked);
     }
 
+    @Test public void lifecycleNotificationsSkipHostsWithoutAnEnabledSupportedFeature() throws Exception {
+        assertNoLifecycleRequests(null);
+        assertNoLifecycleRequests(hostState(
+                "{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":false}}",
+                "{\"capabilities\":{\"supported\":true,\"ksm\":true,\"zram\":true}}"));
+        assertNoLifecycleRequests(hostState(
+                "{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}",
+                "{\"capabilities\":{\"supported\":false,\"ksm\":false,\"zram\":false}}"));
+        assertNoLifecycleRequests(hostState(
+                "{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}",
+                "{\"capabilities\":{\"supported\":true,\"ksm\":false,\"zram\":true}}"));
+    }
+
+    @Test public void lifecycleNotificationsKeepKsmOnlyAndUnknownZramCapabilityBehavior() throws Exception {
+        assertLifecycleRequest(
+                "{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}",
+                "{\"capabilities\":{\"supported\":true,\"ksm\":true,\"zram\":false}}");
+        assertLifecycleRequest(
+                "{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":true}}",
+                "{\"capabilities\":{\"supported\":true,\"ksm\":false,\"zram\":false,\"zramReasonCode\":\"SERVICE_RECLAIM_CAPABILITY_UNKNOWN\"}}");
+    }
+
+    private static void assertLifecycleRequest(String desired, String observed) throws Exception {
+        FakeRepository repository = new FakeRepository() {
+            @Override public MemoryStateVO state(String host) { return hostState(desired, observed); }
+        };
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("state".equals(action)) {
+                    calls.add(host + ":" + action);
+                    callback.accept(response(host, "instance-1"));
+                } else { super.call(host, action, command, callback); }
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        hooks.afterStartVm(vm);
+        assertEquals(Arrays.asList("host-a:state", "host-a:vm-efficiency"), manager.calls);
+    }
+
+    private static void assertNoLifecycleRequests(MemoryStateVO hostState) throws Exception {
+        FakeRepository repository = new FakeRepository() {
+            @Override public MemoryStateVO state(String host) { return hostState; }
+        };
+        FakeManager manager = new FakeManager();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+
+        hooks.afterStartVm(vm);
+        hooks.failedToStartVm(vm, null);
+        hooks.beforeStopVm(vm);
+        hooks.afterStopVm(vm);
+        hooks.afterDestroyVm(vm);
+
+        assertTrue("VM lifecycle does not call the memory Agent for a host without an active supported feature",
+                manager.calls.isEmpty());
+    }
+
+    private static MemoryStateVO hostState(String desired, String observed) {
+        MemoryStateVO state = new MemoryStateVO();
+        state.setHostUuid("host-a"); state.setDesired(desired); state.setState(observed);
+        return state;
+    }
+
     private static FakeRepository heldMigration() {
         FakeRepository repository = new FakeRepository();
         MemoryMigrationVO hold = new MemoryMigrationVO();
@@ -606,10 +673,12 @@ public class MemoryLifecycleHooksCallbackTest {
     }
 
     private static class FakeManager extends MemoryOptimizationManager {
+        final List<String> calls = new ArrayList<>();
         Map<String, Object> bindCommand;
         Map<String, Object> revokeCommand;
         @Override void later(Runnable task, long seconds) { task.run(); }
         @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+            calls.add(host + ":" + action);
             if ("state".equals(action)) {
                 callback.accept(response(host, "host-b".equals(host) ? "instance-target" : null));
             } else if ("vm-efficiency".equals(action)) {
@@ -666,6 +735,7 @@ public class MemoryLifecycleHooksCallbackTest {
         @Override public MemoryStateVO state(String host) {
             MemoryStateVO state = new MemoryStateVO(); state.setHostUuid("host-a");
             state.setStatus("Succeeded"); state.setDesiredRevision(1L); state.setAppliedRevision(1L);
+            state.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}");
             state.setState(hostsWithoutPool.contains(host) ? "{}" : "{\"zram\":{\"poolGeneration\":\"pool-1\"}}");
             return state;
         }
