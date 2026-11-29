@@ -93,14 +93,11 @@ public class ZQLMetadata {
 
         public Object toInventoryFieldObject(String fieldName, Object value) {
             FieldTypeMapping mapping = typeMappingMap.get(fieldName);
-            if (mapping != null && mapping.voFieldType == String.class && value instanceof String) {
-                // A list or map the VO keeps as JSON, which the inventory's valueOf parses the same way.
-                if (List.class.isAssignableFrom(mapping.inventoryFieldType)) {
-                    return JSONObjectUtil.toList((String) value, mapping.inventoryFieldGenericType);
-                }
-                if (Collection.class.isAssignableFrom(mapping.inventoryFieldType) || Map.class.isAssignableFrom(mapping.inventoryFieldType)) {
-                    return JSONObjectUtil.toObject((String) value, mapping.inventoryFieldType);
-                }
+            if ("org.zstack.kvm.memory.HostMemoryStateInventory".equals(fullInventoryName())
+                    && "allowedActions".equals(fieldName) && mapping != null
+                    && mapping.inventoryFieldType == List.class && mapping.voFieldType == String.class
+                    && value instanceof String) {
+                return JSONObjectUtil.toList((String) value, mapping.inventoryFieldGenericType);
             }
             if (mapping == null || TypeUtils.isZstackBeanPrimitive(mapping.voFieldType)) {
                 return value;
