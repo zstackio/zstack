@@ -122,6 +122,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     static final String SERVICE_ID = "memoryOptimization";
     static final String PAUSE = "pause", RESUME = "resume", DRAIN = "drain";
+    private static final String PREPARATION_AWAITING_SERVICE_READBACK = "AWAITING_SERVICE_READBACK";
+    private static final String PREPARATION_FINALIZING = "FINALIZING";
+    private static final Set<String> IN_PROGRESS_PREPARATION_STAGES = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(PREPARATION_AWAITING_SERVICE_READBACK, PREPARATION_FINALIZING)));
     /** A Host step replies this long before its timeout, and waits at least HOST_STEP_MIN_WAIT. */
     private static final long HOST_STEP_REPLY_MARGIN = TimeUnit.SECONDS.toMillis(30);
     private static final long HOST_STEP_MIN_WAIT = TimeUnit.MINUTES.toMillis(1);
@@ -132,16 +136,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /**
      * Supplies memory defaults during GlobalConfig initialization on management
-     * node startup. The legacy host.ksm row identifies an existing cloud even
-     * without KVM Hosts; an existing cloud keeps its stored values and code defaults,
+     * node startup. Any existing GlobalConfigVO row identifies an existing cloud,
+     * even without KVM Hosts; an existing cloud keeps its stored values and code defaults,
      * and starts with zero-page scanning off until an operator sets it.
      */
     @Override
     public List<GlobalConfig> getGenerationGlobalConfig() {
-        GlobalConfigVO hostKsm = Q.New(GlobalConfigVO.class)
-                .eq(GlobalConfigVO_.category, KVMGlobalConfig.CATEGORY)
-                .eq(GlobalConfigVO_.name, KVMGlobalConfig.HOST_KSM.getName()).find();
-        if (hostKsm != null) {
+        if (Q.New(GlobalConfigVO.class).isExists()) {
             List<GlobalConfig> existing = new ArrayList<>();
             preserveExisting(existing, KVMGlobalConfig.HOST_KSM);
             if (!preserveExisting(existing, MemoryStandardGlobalConfig.KSM_ZERO_PAGES)) {
@@ -151,7 +152,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return existing;
         }
 
-        // A new cloud enables KSM; an upgraded cloud keeps the legacy host.ksm default (none).
+        // A new cloud (no GlobalConfigVO rows) enables KSM; an upgraded cloud keeps its stored host.ksm value,
+        // which is unset when it has no row.
         List<GlobalConfig> configs = new ArrayList<>();
         configs.add(config(KVMGlobalConfig.HOST_KSM, "enable host ksm", "true"));
         configs.add(config(MemoryStandardGlobalConfig.KSM_ZERO_PAGES,
@@ -199,6 +201,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             @Override public Void call() {
                 planConnected(hostUuid);
                 observe(hostUuid);
+                finishInterruptedPreparations(hostUuid);
                 return null;
             }
         });
@@ -600,9 +603,16 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             delivering.remove(host);
             round.finished(host, "DELIVERY_NOT_SENT");
         });
-        if (preparing.contains(host)) { delivering.remove(host); round.finished(host, null); return; }
+        boolean preparationRunning = preparing.contains(host)
+                || !repository.runningTasks(Collections.singletonList(host), MemoryBackendPreparationRules.ACTION).isEmpty();
         MemoryRepository.Delivery delivery = repository.pending(host);
         if (delivery == null) { delivering.remove(host); round.finished(host, null); return; }
+        Object writeback = delivery.desired.get("writeback");
+        if (preparationRunning && writeback instanceof Map
+                && Boolean.TRUE.equals(((Map<?, ?>) writeback).get("enabled"))
+                && !repository.writebackAlreadyUsesConfiguredBackend(host)) {
+            delivering.remove(host); round.finished(host, null); return;
+        }
         // A disconnected Host is sent its generation when it reconnects, as by the scan.
         if (!repository.isConnected(host)) { delivering.remove(host); round.finished(host, null); return; }
         Map<String, Object> command = command(host, Platform.getUuid());
@@ -635,11 +645,22 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         // A preparation that does not start leaves the Host free for the next one.
         Defer.guard(() -> preparing.remove(host));
+        if (!repository.runningTasks(Collections.singletonList(host), MemoryBackendPreparationRules.ACTION).isEmpty()) {
+            throw new MemoryOperationException("MEMORY_HOST_BUSY",
+                    "A writeback backend preparation on this Host still has an unconfirmed result");
+        }
         long generation = repository.plan(host, null, "connect", actor, License.VALID, Origin.SYSTEM).generation;
         String task = repository.startTask(host, MemoryBackendPreparationRules.ACTION, actor, generation);
         AtomicBoolean answered = new AtomicBoolean();
         Consumer<String> done = outcome -> {
             if (!answered.compareAndSet(false, true)) { return; }
+            if ("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED".equals(outcome)) {
+                // The Agent may have applied the disk change before the reply was lost. Keep the durable task
+                // RUNNING for the next read-only receipt check; don't race it with a configuration delivery.
+                preparing.remove(host);
+                finish.accept(outcome);
+                return;
+            }
             // Recorded before the Host is free, so a scan never takes this task for an interrupted one.
             recordPreparation(host, task, outcome);
             preparing.remove(host);
@@ -647,12 +668,12 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             // A result the platform has not recorded is unknown to the caller; the next scans record it.
             finish.accept(unrecordedPreparations.containsKey(task) ? "MEMORY_RESULT_UNKNOWN: OPERATION_STATUS_UNRECORDED" : outcome);
         };
-        afterApplyInFlight(host, deadline, () -> preparationCommand(host, generation, candidateId, done,
+        afterApplyInFlight(host, deadline, () -> preparationCommand(host, generation, candidateId, task, done,
                 (command, capacity) -> sendPrepare(host, command, capacity, actor, deadline, 0, done)), done);
     }
 
     /** The Host's boot, pool and disk size for the candidate, read just before the disk is reset. */
-    private void preparationCommand(String host, long generation, String candidateId, Consumer<String> done,
+    private void preparationCommand(String host, long generation, String candidateId, String task, Consumer<String> done,
                                     java.util.function.BiConsumer<Map<String, Object>, Long> then) {
         call(host, "writeback-backends", command(host, Platform.getUuid()), response -> {
             if (response == null || !response.isSuccess() || response.state == null) {
@@ -667,7 +688,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             }
             long capacity = ((Number) MemoryBackendPreparationRules.candidate(response.state, candidateId)
                     .get("capacityBytes")).longValue();
-            Map<String, Object> command = command(host, Platform.getUuid());
+            Map<String, Object> command = command(host, task);
             command.put("action", "prepare");
             command.put("generation", generation);
             command.put("candidateId", candidateId);
@@ -699,21 +720,149 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     }
 
     /**
-     * A running preparation of a Host this node manages that no preparation of this node owns was interrupted, by a
-     * restart or a takeover; its result is unknown. Each observation ends such tasks, so one not written now is
-     * tried again, and keeps the ones whose result waits to be written again.
+     * A running preparation of a Host this node manages that no preparation of this node owns was interrupted by a
+     * restart or takeover. A proven receipt can finish it; a missing task row is recorded as unknown. An unreadable
+     * or still-progressing receipt stays RUNNING and is checked again on a later observation.
      */
     @ExceptionSafe @Deferred
     void finishInterruptedPreparations() {
         Defer.guard(() -> logger.error("Unable to finish the interrupted backend preparations; the next observation tries again"));
-        Map<String, String> running = repository.runningTasks(repository.hostsWithState().stream()
-                .filter(destMaker::isManagedByUs).collect(Collectors.toList()), MemoryBackendPreparationRules.ACTION);
-        // Checked after the tasks are read: a preparation that started before holds its Host by now, since it holds the
-        // Host before it creates its task, and one that starts later is not among the tasks read.
-        List<String> interrupted = running.entrySet().stream()
-                .filter(task -> !preparing.contains(task.getValue()) && !unrecordedPreparations.containsKey(task.getKey()))
-                .map(Map.Entry::getKey).collect(Collectors.toList());
-        repository.failRunningTasks(interrupted, "MEMORY_RESULT_UNKNOWN: PREPARATION_INTERRUPTED");
+        finishInterruptedPreparations(repository.hostsWithState().stream()
+                .filter(destMaker::isManagedByUs).collect(Collectors.toList()));
+    }
+
+    @ExceptionSafe @Deferred
+    void finishInterruptedPreparations(String host) {
+        Defer.guard(() -> logger.error(String.format(
+                "Unable to finish the interrupted backend preparation of Host[%s]; the next scan tries again", host)));
+        if (host != null && destMaker.isManagedByUs(host)) {
+            finishInterruptedPreparations(Collections.singletonList(host));
+        }
+    }
+
+    private void finishInterruptedPreparations(Collection<String> hosts) {
+        Map<String, String> running = repository.runningTasks(hosts, MemoryBackendPreparationRules.ACTION);
+        Map<String, MemoryTaskVO> tasks = repository.tasks(running.keySet());
+        // Task UUID and revision identify the Agent receipt. Read it before ending a task: the Host may have
+        // completed the disk preparation even though the manager restart lost its final reply.
+        running.forEach((uuid, host) -> {
+            if (preparing.contains(host) || unrecordedPreparations.containsKey(uuid)) { return; }
+            MemoryTaskVO task = tasks.get(uuid);
+            if (task == null) {
+                repository.failRunningTasks(Collections.singletonList(uuid),
+                        "MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE");
+                return;
+            }
+            reconcileInterruptedPreparation(task, host);
+        });
+    }
+
+    @ExceptionSafe @Deferred
+    private void reconcileInterruptedPreparation(MemoryTaskVO task, String host) {
+        if (!preparing.add(host)) { return; }
+        Defer.guard(() -> preparing.remove(host));
+        MemoryTaskVO current = repository.tasks(Collections.singletonList(task.getUuid())).get(task.getUuid());
+        if (current == null || !MemoryRepository.RUNNING.equals(current.getStatus())) {
+            preparing.remove(host);
+            return;
+        }
+        MemoryTaskVO runningTask = current;
+        try {
+            call(host, "writeback-backends", command(host, runningTask.getUuid()), response -> {
+                try {
+                    if (response == null || !response.isSuccess() || response.state == null) { return; }
+                    String outcome = interruptedPreparationOutcome(runningTask, host, response);
+                    if (outcome == null) { return; } // The same in-progress receipt is checked again next observation.
+                    if (outcome.startsWith("MEMORY_RESULT_UNKNOWN:")) {
+                        logger.warn(String.format("Writeback preparation task[%s] on Host[%s] remains running because its "
+                                + "receipt cannot prove a terminal result: %s", runningTask.getUuid(), host, outcome));
+                        return;
+                    }
+                    if ("success".equals(outcome)) {
+                        Map<?, ?> receipt = (Map<?, ?>) response.state.get("maintenance");
+                        String resource = (String) receipt.get("backend_resource_uuid");
+                        Map<?, ?> identity = (Map<?, ?>) receipt.get("target_identity");
+                        long capacity = MemoryObservationRules.exactLong(identity.get("capacity_bytes"));
+                        repository.recordPreparedBackend(host, resource, capacity);
+                        repository.planAfterBackendPreparation(host, MemoryBackendPreparationRules.ACTION,
+                                runningTask.getActorUuid(), license());
+                        recordPreparation(host, runningTask.getUuid(), "success");
+                    } else {
+                        recordPreparation(host, runningTask.getUuid(), outcome);
+                    }
+                } catch (Exception e) {
+                    logger.error(String.format("Unable to reconcile writeback preparation task[%s] on Host[%s]; "
+                            + "its receipt will be checked again: %s", runningTask.getUuid(), host, e.getMessage()));
+                } finally {
+                    preparing.remove(host);
+                }
+            });
+        } catch (Exception e) {
+            preparing.remove(host);
+            logger.warn(String.format("Unable to read the writeback preparation receipt for task[%s] on Host[%s]; "
+                    + "the next observation retries: %s", task.getUuid(), host, e.getMessage()));
+        }
+    }
+
+    /** Returns success, a final unknown result, or null while the same durable Agent receipt is still progressing. */
+    static String interruptedPreparationOutcome(MemoryTaskVO task, String host, MemoryAgentResponse response) {
+        if (task == null || task.getUuid() == null || task.getUuid().length() < 16
+                || !host.equals(response.hostUuid) || response.state == null
+                || !host.equals(response.state.get("hostUuid"))) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_HOST_MISMATCH";
+        }
+        Object raw = response.state.get("maintenance");
+        if (!(raw instanceof Map)) { return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_MISSING"; }
+        Map<?, ?> receipt = (Map<?, ?>) raw;
+        String expectedRequest = "backend-" + task.getDesiredRevision() + "-" + task.getUuid().substring(0, 16);
+        if (!expectedRequest.equals(receipt.get("request_id"))) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_MISMATCH";
+        }
+        String stage = receipt.get("stage") instanceof String ? (String) receipt.get("stage") : null;
+        if ("FAILED_REQUIRES_REVIEW".equals(stage)) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_REQUIRES_REVIEW";
+        }
+        if (!"APPLIED".equals(stage) && !IN_PROGRESS_PREPARATION_STAGES.contains(stage)) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN";
+        }
+        String boot = receipt.get("host_boot_id") instanceof String ? (String) receipt.get("host_boot_id") : null;
+        String observedBoot = response.state.get("bootId") instanceof String ? (String) response.state.get("bootId") : null;
+        String candidateId = receipt.get("candidate_id") instanceof String ? (String) receipt.get("candidate_id") : null;
+        String poolGeneration = receipt.get("pool_generation") instanceof String ? (String) receipt.get("pool_generation") : null;
+        Map<?, ?> target = receipt.get("target_identity") instanceof Map ? (Map<?, ?>) receipt.get("target_identity") : null;
+        Long capacity = target == null ? null : MemoryObservationRules.exactLong(target.get("capacity_bytes"));
+        String targetDevice = target != null && target.get("canonical_device") instanceof String
+                ? (String) target.get("canonical_device") : null;
+        String targetPath = target != null && target.get("file_path") instanceof String
+                ? (String) target.get("file_path") : null;
+        if (boot == null || !boot.equals(observedBoot) || candidateId == null || poolGeneration == null || poolGeneration.isEmpty()
+                || capacity == null || capacity <= 0 || targetDevice == null && targetPath == null) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN";
+        }
+        Object rawCandidates = response.state.get("candidates");
+        if (!(rawCandidates instanceof List)) { return "MEMORY_RESULT_UNKNOWN: PREPARATION_CANDIDATE_UNREADABLE"; }
+        Map<?, ?> current = null;
+        for (Object item : (List<?>) rawCandidates) {
+            if (!(item instanceof Map)) { continue; }
+            Map<?, ?> candidate = (Map<?, ?>) item;
+            boolean sameDevice = targetDevice != null && targetDevice.equals(candidate.get("device"));
+            boolean samePath = targetPath != null && targetPath.equals(candidate.get("path"));
+            if ((sameDevice || samePath)
+                    && Objects.equals(capacity, MemoryObservationRules.exactLong(candidate.get("capacityBytes")))) {
+                current = candidate; break;
+            }
+        }
+        if (current == null) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_CANDIDATE_CHANGED";
+        }
+        if (IN_PROGRESS_PREPARATION_STAGES.contains(stage)) { return null; }
+        String resource = receipt.get("backend_resource_uuid") instanceof String
+                ? (String) receipt.get("backend_resource_uuid") : null;
+        if (resource == null || !resource.equals(current.get("resourceUuid"))
+                || !("ACTIVE".equals(current.get("state")) || "PREPARED".equals(current.get("state")))) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_BACKEND_NOT_CURRENT";
+        }
+        return "success";
     }
 
     /** An apply sent before the preparation registered finishes first; the Agent would interleave the two. */
@@ -744,16 +893,19 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             }
             repository.recordPreparedBackend(host, (String) resource, capacity);
             // The preparation reset the drained pool; a Host whose configuration still wants ZRAM activates it.
-            boolean resume = repository.isDrained(host) && repository.wantsZram(host);
-            repository.plan(host, resume ? "active" : null, MemoryBackendPreparationRules.ACTION, actor, license(), Origin.SYSTEM);
+            repository.planAfterBackendPreparation(host, MemoryBackendPreparationRules.ACTION, actor, license());
             done.accept("success");
             return;
         }
         boolean converging = response != null && response.isSuccess() && MemoryRepository.CONVERGING.equals(response.status);
         boolean unreachable = response == null || response.status == null;
         if (!converging && !(unreachable && failures + 1 < MemoryRepository.FAILURES_BEFORE_FAILED)) {
+            if (unreachable) {
+                done.accept("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED");
+                return;
+            }
             // The Agent refused this request on this Host; a step it could not complete is a failure.
-            boolean refused = !unreachable && MemoryRepository.FAILED.equals(response.status)
+            boolean refused = MemoryRepository.FAILED.equals(response.status)
                     && response.reasonCode != null && !"BACKEND_MAINTENANCE_FAILED".equals(response.reasonCode);
             done.accept(refused ? "MEMORY_BACKEND_PREPARATION_INVALID: " + response.reasonCode
                     : "Failed: " + (response == null ? "AGENT_UNREACHABLE"
@@ -763,7 +915,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         long delay = converging ? TimeUnit.SECONDS.toMillis(response.retryAfterSeconds == null ? 5
                 : Math.max(1, response.retryAfterSeconds)) : MemoryRepository.retryDelay(failures + 1);
         if (System.currentTimeMillis() + delay > deadline) {
-            done.accept("MEMORY_RESULT_CONVERGING: " + (response == null ? null : response.reasonCode));
+            done.accept("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED");
             return;
         }
         thdf.submitTimeoutTask(() -> sendPrepare(host, command, capacity, actor, deadline,
@@ -964,10 +1116,12 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             round.finished(host, failure[0]);
         });
         if (response == null || !response.isSuccess() || response.state == null) { failure[0] = failure(response); return; }
-        repository.observe(host, response);
-        syncCapabilityTags(host, response.state);
-        lifecycleHooks.reconcileObservedBindings(host, response);
-        lifecycleHooks.reconcileUnknownMigrationHolds(host);
+        boolean accepted = repository.observe(host, response);
+        if (accepted) {
+            syncCapabilityTags(host, response.state);
+            lifecycleHooks.reconcileObservedBindings(host, response);
+            lifecycleHooks.reconcileUnknownMigrationHolds(host);
+        }
         failure[0] = incompleteSample(response.state);
     }
 

@@ -2819,7 +2819,7 @@
   "ORG_ZSTACK_MEMORY_11004": "Migration Hold Pending in memory optimization: %s",
   "ORG_ZSTACK_MEMORY_11006": "Result Unknown in memory optimization: %s",
   "ORG_ZSTACK_MEMORY_11008": "Invalid Runtime Setting in memory optimization: %s",
-  "ORG_ZSTACK_MEMORY_11009": "Backend Query Unavailable in memory optimization: %s",
+  "ORG_ZSTACK_MEMORY_11009": "Backend Query Unavailable in memory optimization: %s. Make sure the host is connected and check the zram-memory service on the host (systemctl status zram-memory); reconnect the host after it recovers",
   "ORG_ZSTACK_MEMORY_11011": "Instance Changed in memory optimization: %s",
   "ORG_ZSTACK_MEMORY_11012": "Invalid Request in memory optimization: %s",
   "ORG_ZSTACK_MEMORY_11013": "License Unavailable in memory optimization: %s",

@@ -117,12 +117,16 @@ public class MemoryOperationExceptionI18nTest {
         Path mapping = productRoot.resolve("conf/i18n/globalErrorCodeMapping/global-error-zh_CN.json");
         assertTrue("Chinese global error mapping not found", Files.isRegularFile(mapping));
         String json = new String(Files.readAllBytes(mapping), StandardCharsets.UTF_8);
-        Pattern entry = Pattern.compile("\\\"ORG_ZSTACK_MEMORY_(?:1[1][0-4][0-9]{2}|11999)\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
+        Pattern entry = Pattern.compile("\\\"ORG_ZSTACK_MEMORY_((?:1[1][0-4][0-9]{2}|11999))\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
         Matcher matcher = entry.matcher(json);
         int count = 0;
         while (matcher.find()) {
-            String value = matcher.group(1).replace("%s", "").replace("%d", "");
+            String code = matcher.group(1);
+            String value = matcher.group(2).replace("%s", "").replace("%d", "");
             value = value.replace("ZRAM", "");
+            if ("11009".equals(code)) {
+                value = value.replace("systemctl status zram-memory", "").replace("zram-memory", "");
+            }
             assertFalse("English category text remains in Chinese mapping: " + value,
                     Pattern.compile("(?i)\\b[a-z]{2,}\\b").matcher(value).find());
             count++;

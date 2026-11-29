@@ -14,6 +14,8 @@ import javax.persistence.LockModeType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.Assert.*;
@@ -67,13 +69,274 @@ public class MemoryLifecycleHooksCallbackTest {
         assertTrue(done.done);
         assertEquals("host-b", manager.bindCommand.get("hostUuid"));
         assertEquals("instance-target", manager.bindCommand.get("expectedInstanceGeneration"));
-        assertEquals("host-a", manager.revokeCommand.get("hostUuid"));
+        assertNull("migration does not issue a VM revoke", manager.revokeCommand);
         assertEquals("Released", repository.hold.status);
+    }
+
+    @Test
+    public void laterMigrationDoesNotUseAStaleRecordedTargetAsTheCurrentHost() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.vmHost = "host-c";
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                calls.add(host + ":" + action);
+                if (!"state".equals(action)) {
+                    fail("the stale recorded target must not authorize a bind or release");
+                }
+                MemoryAgentResponse answer = response(host,
+                        "host-b".equals(host) ? "instance-target" : null);
+                answer.state.put("hostUuid", host);
+                answer.state.put("poolGeneration", "pool-1");
+                callback.accept(answer);
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+
+        hooks.afterMigrateVm(vm, "host-b", done);
+
+        assertEquals("the migration completion callback is answered once", 1, done.calls);
+        assertEquals("a stale B inventory leaves the old hold unknown", "Unknown", repository.hold.status);
+        assertTrue("only the original source and target are inspected", manager.calls.contains("host-a:state"));
+        assertTrue(manager.calls.contains("host-b:state"));
+        assertEquals("no bind or release is authorized by B while the platform places the VM on C",
+                2, manager.calls.size());
+    }
+
+    @Test public void laterMigrationCallbackAndObservationShareTheSameHoldClaim() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.vmHost = "host-c";
+        AtomicReference<Consumer<MemoryAgentResponse>> delayedSource = new AtomicReference<>();
+        PlacementManager manager = new PlacementManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("host-a".equals(host) && "state".equals(action) && delayedSource.get() == null) {
+                    stateCalls.add(host);
+                    delayedSource.set(callback);
+                    return;
+                }
+                super.call(host, action, command, callback);
+            }
+        };
+        manager.instances.put("host-c", "instance-c");
+        manager.throwingHosts.add("host-b");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+
+        hooks.afterMigrateVm(vm, "host-b", done);
+        assertNotNull("the migration callback should own the claim while Agent state is pending", delayedSource.get());
+        List<String> readsBeforeObservation = new ArrayList<>(manager.stateCalls);
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertEquals("periodic recovery must not start a second query while callback owns the claim",
+                readsBeforeObservation, manager.stateCalls);
+
+        delayedSource.get().accept(response("host-a", null));
+
+        assertEquals(1, done.calls);
+        assertEquals("only the claim owner binds C", 1, manager.calls.stream()
+                .filter(call -> call.equals("host-c:bind")).count());
+        assertEquals("only the claim owner releases A", 1, manager.releaseCalls);
+        assertTrue("the claim is released after the callback finishes",
+                !((Set<?>) privateField(hooks, "reconcilingHolds")).contains(repository.hold.operationUuid));
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void sameHopMigrationCallbackAndObservationShareTheSameHoldClaim() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.vmHost = "host-b";
+        AtomicReference<Consumer<MemoryAgentResponse>> delayedSource = new AtomicReference<>();
+        PlacementManager manager = new PlacementManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("host-a".equals(host) && "state".equals(action) && delayedSource.get() == null) {
+                    stateCalls.add(host);
+                    delayedSource.set(callback);
+                    return;
+                }
+                super.call(host, action, command, callback);
+            }
+        };
+        manager.instances.put("host-b", "instance-target");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+
+        hooks.afterMigrateVm(vm, "host-a", done);
+        assertNotNull(delayedSource.get());
+        List<String> readsBeforeObservation = new ArrayList<>(manager.stateCalls);
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertEquals("periodic recovery must share the same-hop callback claim",
+                readsBeforeObservation, manager.stateCalls);
+
+        delayedSource.get().accept(response("host-a", null));
+
+        assertEquals(1, done.calls);
+        assertEquals("release calls=" + manager.calls + ", bind=" + manager.bindCommand + ", state=" + manager.stateCalls
+                + ", hold=" + repository.hold.status + "/" + repository.hold.reason,
+                1, manager.releaseCalls);
+        assertEquals("Released", repository.hold.status);
+        assertFalse(((Set<?>) privateField(hooks, "reconcilingHolds")).contains(repository.hold.operationUuid));
+    }
+
+    @Test public void targetIdentityConsumerIsNotRetriedAfterItsOwnFailure() throws Exception {
+        FakeRepository repository = heldMigration();
+        FakeManager manager = new FakeManager();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        java.lang.reflect.Method inspect = MemoryLifecycleHooks.class.getDeclaredMethod("inspectMigrationIdentities",
+                MemoryMigrationVO.class, java.util.function.BiConsumer.class, Runnable.class);
+        inspect.setAccessible(true);
+        AtomicInteger calls = new AtomicInteger();
+
+        inspect.invoke(hooks, repository.hold, (java.util.function.BiConsumer<MemoryLifecycleHooks.VmIdentity,
+                MemoryLifecycleHooks.VmIdentity>) (source, target) -> {
+            calls.incrementAndGet();
+            throw new IllegalStateException("simulated consumer failure");
+        }, (Runnable) () -> fail("a valid target response must reach the consumer"));
+
+        assertEquals("a target-result exception must not call the business consumer again", 1, calls.get());
+    }
+
+    @Test public void reconcileConsumerFailureCompletesAndReleasesItsClaim() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.hold.poolGeneration = null;
+        repository.hold.sourceInstanceGeneration = null;
+        repository.failTargetQueries = true;
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("state".equals(action)) {
+                    callback.accept("host-a".equals(host) ? response(host, "instance-source") : response(host, null));
+                } else { super.call(host, action, command, callback); }
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+
+        hooks.reconcileUnknownMigrationHolds("host-a");
+
+        assertEquals("the failing reconciliation lookup ran once", 1, repository.targetQueries);
+        assertEquals("Unknown", repository.hold.status);
+        assertFalse("the completion fallback must release the periodic claim",
+                ((Set<?>) privateField(hooks, "reconcilingHolds")).contains(repository.hold.operationUuid));
+    }
+
+    @Test public void incompleteLifecycleInventoryCannotAuthorizeVmBinding() throws Exception {
+        FakeRepository repository = new FakeRepository() {
+            @Override public MemoryStateVO state(String host) {
+                MemoryStateVO state = new MemoryStateVO();
+                state.setHostUuid(host);
+                state.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":true}}");
+                state.setState("{\"capabilities\":{\"supported\":true,\"zram\":true}}");
+                return state;
+            }
+        };
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("state".equals(action)) {
+                    MemoryAgentResponse partial = response(host, "instance-1");
+                    partial.state.put("inventoryComplete", false);
+                    callback.accept(partial);
+                } else { super.call(host, action, command, callback); }
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+
+        hooks.afterStartVm(vm);
+
+        assertFalse("a generation from a partial inventory cannot authorize a VM bind",
+                manager.calls.contains("host-a:vm-efficiency"));
+        assertNull(manager.bindCommand);
+    }
+
+    @Test public void partialRecordedTargetPresenceBlocksLaterCurrentHostRecovery() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown"; repository.vmHost = "host-c";
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-c", "instance-c");
+        manager.instances.put("host-b", "instance-target"); manager.incompleteHosts.add("host-b");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+
+        assertFalse("a partial inventory's positive VM entry contradicts recovery on C",
+                recover(hooks, "host-c", failure));
+
+        assertNotNull(failure[0]);
+        assertEquals("Unknown", repository.hold.status);
+        assertTrue(manager.stateCalls.toString(), manager.stateCalls.contains("host-a"));
+        assertTrue(manager.stateCalls.toString(), manager.stateCalls.contains("host-b"));
+        assertFalse(manager.calls.toString(), manager.calls.contains("host-c:bind"));
+        assertFalse(manager.calls.toString(), manager.calls.contains("host-a:release"));
+    }
+
+    @Test
+    public void targetRebindUsesFreshGenerationWhenTheHoldDidNotRecordOne() throws Exception {
+        MemoryMigrationVO hold = new MemoryMigrationVO();
+        hold.vmUuid = "vm-1"; hold.operationUuid = "op-1"; hold.sourceHostUuid = "host-a";
+        hold.targetHostUuid = "host-b"; hold.poolGeneration = "pool-1";
+        hold.sourceInstanceGeneration = "instance-source";
+        FakeManager manager = new FakeManager();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "manager", manager);
+        Class<?> sideType = Class.forName(MemoryLifecycleHooks.class.getName() + "$Side");
+        Object targetSide = Enum.valueOf((Class<Enum>) sideType, "TARGET");
+        java.lang.reflect.Method rebind = MemoryLifecycleHooks.class.getDeclaredMethod(
+                "rebind", MemoryMigrationVO.class, sideType, java.util.function.Consumer.class);
+        rebind.setAccessible(true);
+        final boolean[] rebound = {false};
+
+        rebind.invoke(hooks, hold, targetSide, (java.util.function.Consumer<Boolean>) value -> rebound[0] = value);
+
+        assertTrue(rebound[0]);
+        assertEquals("fresh target inventory replaces the source-generation fallback",
+                "instance-target", manager.bindCommand.get("expectedInstanceGeneration"));
+    }
+
+    @Test public void cachedNoPoolObservationAllowsOrdinaryMigrationWithoutASecondAgentRequest() throws Exception {
+        FakeRepository repository = new FakeRepository();
+        repository.sourceState = "{\"zram\":{\"poolGeneration\":\"none\"}}";
+        FakeManager manager = new FakeManager() {
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        AtomicInteger successes = new AtomicInteger();
+
+        hooks.preMigrateVm(vm, "host-b", new org.zstack.header.core.Completion(
+                new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { successes.incrementAndGet(); }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail(errorCode.getDetails());
+            }
+        });
+
+        assertTrue("cached no-pool state preserves the existing direct-migration path", manager.calls.isEmpty());
+        assertEquals(1, successes.get());
+        assertNull("no migration hold is created for the cached no-pool state", repository.hold);
     }
 
     private static void inject(Object target, String name, Object value) throws Exception {
         Field field = MemoryLifecycleHooks.class.getDeclaredField(name);
         field.setAccessible(true); field.set(target, value);
+    }
+
+    private static Object privateField(Object target, String name) throws Exception {
+        Field field = MemoryLifecycleHooks.class.getDeclaredField(name);
+        field.setAccessible(true); return field.get(target);
     }
 
     @Test public void expiredLicenseDoesNotPreventConfirmedMigrationRebind() throws Exception {
@@ -100,8 +363,31 @@ public class MemoryLifecycleHooksCallbackTest {
         };
         migrate(repository, manager);
         assertNull(manager.bindCommand);
-        assertNotNull(manager.revokeCommand);
+        assertNull(manager.revokeCommand);
         assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void targetVmMustStillBePresentWhenTheFreshReadProvesThereIsNoPool() throws Exception {
+        FakeRepository repository = heldMigration();
+        AtomicInteger targetReads = new AtomicInteger();
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("host-b".equals(host) && "state".equals(action)) {
+                    MemoryAgentResponse answer = targetReads.incrementAndGet() == 1
+                            ? response(host, "instance-target") : response(host, null);
+                    answer.state.put("managed", false);
+                    answer.state.put("capabilities", Collections.singletonMap("service", false));
+                    callback.accept(answer);
+                } else { super.call(host, action, command, callback); }
+            }
+        };
+
+        migrate(repository, manager);
+
+        assertEquals(2, targetReads.get());
+        assertNull("a vanished target VM is not treated as an unmanaged success", manager.bindCommand);
+        assertEquals("the source hold remains until the VM identity is proven", "Held", repository.hold.status);
     }
 
     @Test public void completeKsmOnlyDestinationSkipsZramBindingWithoutNativeGeneration() throws Exception {
@@ -122,8 +408,44 @@ public class MemoryLifecycleHooksCallbackTest {
         };
         migrate(repository, manager);
         assertNull(manager.bindCommand);
-        assertNotNull(manager.revokeCommand);
+        assertNull(manager.revokeCommand);
         assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void unreadableActivePoolOnTheSecondTargetReadDoesNotReleaseTheSourceHold() throws Exception {
+        FakeRepository repository = heldMigration();
+        AtomicInteger targetReads = new AtomicInteger();
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("host-b".equals(host) && "state".equals(action)) {
+                    if (targetReads.incrementAndGet() == 1) {
+                        MemoryAgentResponse answer = response(host, "instance-target");
+                        answer.state.put("poolGeneration", "pool-target");
+                        callback.accept(answer);
+                        return;
+                    }
+                    MemoryAgentResponse answer = response(host, "instance-target");
+                    answer.state.put("zram", Collections.singletonMap("serviceState", "active"));
+                    Map<String, Object> capabilities = new HashMap<>();
+                    capabilities.put("service", true); capabilities.put("zram", false);
+                    capabilities.put("zramReasonCode", "UNSUPPORTED_RECLAIM_KERNEL");
+                    answer.state.put("capabilities", capabilities);
+                    callback.accept(answer);
+                    return;
+                }
+                super.call(host, action, command, callback);
+            }
+        };
+
+        migrate(repository, manager);
+
+        assertEquals("identity verification and bind each read the target", 2, targetReads.get());
+        assertNull("the unreadable active pool must not be accepted as an unsupported no-pool target",
+                manager.bindCommand);
+        assertNull("the source hold remains until the current target pool is proven", manager.revokeCommand);
+        assertNotEquals("the hold must not be released from a contradictory second sample", "Released",
+                repository.hold.status);
     }
 
     @Test public void completeZramServiceWithoutGenerationRemainsUnknown() throws Exception {
@@ -288,18 +610,42 @@ public class MemoryLifecycleHooksCallbackTest {
     /** Agent replies by Host: the VM instance each Host reports, and the bind, revoke and hold calls made. */
     private static class PlacementManager extends FakeManager {
         final Map<String, String> instances = new HashMap<>();
+        final Map<String, String> poolGenerations = new HashMap<>();
         final Set<String> listedWithoutGeneration = new HashSet<>();
+        final Set<String> incompleteHosts = new HashSet<>();
+        final Set<String> unreachableHosts = new HashSet<>();
+        final Set<String> throwingHosts = new HashSet<>();
+        final Set<String> noPoolHosts = new HashSet<>();
         final List<String> calls = new ArrayList<>();
+        final List<String> stateCalls = new ArrayList<>();
+        Map<String, Object> releaseCommand;
+        int releaseCalls;
+        boolean duplicateBindCallback;
+        boolean duplicateHoldCallback;
         @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
             if ("state".equals(action)) {
+                stateCalls.add(host);
+                if (throwingHosts.contains(host)) { throw new RuntimeException("simulated Host unavailable"); }
+                if (unreachableHosts.contains(host)) { callback.accept(new MemoryAgentResponse()); return; }
                 MemoryAgentResponse answer = response(host, instances.get(host));
+                answer.state.put("poolGeneration", poolGenerations.getOrDefault(host, "pool-" + host));
+                if (incompleteHosts.contains(host)) { answer.state.put("inventoryComplete", false); }
+                if (noPoolHosts.contains(host)) {
+                    answer.state.put("poolGeneration", "none"); answer.state.put("managed", false);
+                    Map<String, Object> capabilities = new HashMap<>();
+                    capabilities.put("service", false); capabilities.put("zram", false);
+                    capabilities.put("zramReasonCode", "UNSUPPORTED_ARCHITECTURE");
+                    answer.state.put("capabilities", capabilities);
+                }
                 if (listedWithoutGeneration.contains(host)) {
                     ((Map<String, Object>) answer.state.get("vms")).put("vm-1", new HashMap<>());
                 }
                 callback.accept(answer);
                 return;
             }
-            calls.add(host + ":" + ("migration-hold".equals(action) ? command.get("holdAction") : command.get("action")));
+            if (!("migration-hold".equals(action) && "release".equals(command.get("holdAction")))) {
+                calls.add(host + ":" + ("migration-hold".equals(action) ? command.get("holdAction") : command.get("action")));
+            }
             if ("vm-efficiency".equals(action)) {
                 // The Agent journals each operation UUID; the hold's UUID was already used by the migration's bind.
                 MemoryAgentResponse answer = response(host, null);
@@ -309,6 +655,16 @@ public class MemoryLifecycleHooksCallbackTest {
                 }
                 if ("bind".equals(command.get("action"))) { bindCommand = new HashMap<>(command); }
                 callback.accept(answer);
+                if (duplicateBindCallback && "bind".equals(command.get("action"))) { callback.accept(answer); }
+                return;
+            }
+            if ("migration-hold".equals(action) && "release".equals(command.get("holdAction"))) {
+                releaseCalls++; releaseCommand = new HashMap<>(command);
+                calls.add(host + ":release");
+                MemoryAgentResponse answer = response(host, null);
+                answer.operationUuid = String.valueOf(command.get("operationUuid"));
+                callback.accept(answer);
+                if (duplicateHoldCallback) { callback.accept(answer); }
                 return;
             }
             super.call(host, action, command, callback);
@@ -322,6 +678,203 @@ public class MemoryLifecycleHooksCallbackTest {
             @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) { failure[0] = errorCode.getDetails(); }
         });
         return success[0];
+    }
+
+    @Test public void automaticRecoveryFollowsCurrentHostAfterMultipleMigrationsAndHostRestart() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.hold.targetInstanceGeneration = "instance-before-c-restart";
+        repository.vmHost = "host-c";
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-c", "instance-after-c-restart");
+        manager.poolGenerations.put("host-c", "pool-c-after-restart");
+        manager.throwingHosts.add("host-b");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        final int[] completions = {0};
+
+        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(
+                new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { completions[0]++; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail(errorCode.getDetails());
+            }
+        });
+
+        assertEquals(Arrays.asList("host-c:bind", "host-a:release"), manager.calls);
+        assertEquals("the live generation from C is bound after the restart", "instance-after-c-restart",
+                manager.bindCommand.get("expectedInstanceGeneration"));
+        assertEquals("host-c", manager.bindCommand.get("hostUuid"));
+        assertEquals("release uses the original source operation", "op-1", manager.releaseCommand.get("operationUuid"));
+        assertEquals("release uses the original source pool", "pool-1", manager.releaseCommand.get("poolGeneration"));
+        assertEquals(1, completions[0]);
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void manualRecoveryAcceptsOnlyTheVerifiedCurrentHostBeyondTheRecordedPair() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.vmHost = "host-c";
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-c", "instance-c");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+
+        assertTrue(failure[0], recover(hooks, "host-c", failure));
+
+        assertEquals(Arrays.asList("host-c:bind", "host-a:release"), manager.calls);
+        assertEquals("instance-c", manager.bindCommand.get("expectedInstanceGeneration"));
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void currentHostRecoveryKeepsHoldWhenSourceIsUnreachableOrCurrentInventoryIsIncomplete() throws Exception {
+        FakeRepository unreachableRepository = heldMigration();
+        unreachableRepository.hold.status = "Unknown"; unreachableRepository.vmHost = "host-c";
+        PlacementManager unreachable = new PlacementManager();
+        unreachable.instances.put("host-c", "instance-c"); unreachable.unreachableHosts.add("host-a");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", unreachableRepository); inject(hooks, "manager", unreachable);
+        String[] failure = {null};
+        assertFalse(recover(hooks, "host-c", failure));
+        assertTrue(unreachable.calls.isEmpty());
+        assertEquals("Unknown", unreachableRepository.hold.status);
+
+        FakeRepository incompleteRepository = heldMigration();
+        incompleteRepository.hold.status = "Unknown"; incompleteRepository.vmHost = "host-c";
+        PlacementManager incomplete = new PlacementManager();
+        incomplete.instances.put("host-c", "instance-c"); incomplete.incompleteHosts.add("host-c");
+        inject(hooks, "repository", incompleteRepository); inject(hooks, "manager", incomplete);
+        failure[0] = null;
+        assertFalse(recover(hooks, "host-c", failure));
+        assertTrue(incomplete.calls.isEmpty());
+        assertEquals("Unknown", incompleteRepository.hold.status);
+
+        FakeRepository noPoolRepository = heldMigration();
+        noPoolRepository.hold.status = "Unknown"; noPoolRepository.vmHost = "host-c";
+        PlacementManager noPool = new PlacementManager();
+        noPool.instances.put("host-c", "instance-c"); noPool.noPoolHosts.add("host-c");
+        inject(hooks, "repository", noPoolRepository); inject(hooks, "manager", noPool);
+        failure[0] = null;
+        assertFalse("a known no-pool skip is not treated as the required C bind", recover(hooks, "host-c", failure));
+        assertTrue(noPool.calls.isEmpty());
+        assertEquals("Unknown", noPoolRepository.hold.status);
+    }
+
+    @Test public void currentHostRecoveryReleasesLocallyOnlyWhenAcquireWasProvenUnsent() throws Exception {
+        FakeRepository preflightRepository = heldMigration();
+        preflightRepository.hold.status = "Unknown";
+        preflightRepository.hold.poolGeneration = null; preflightRepository.hold.sourceInstanceGeneration = null;
+        preflightRepository.vmHost = "host-c";
+        PlacementManager preflight = new PlacementManager();
+        preflight.instances.put("host-c", "instance-c");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", preflightRepository); inject(hooks, "manager", preflight);
+        String[] failure = {null};
+
+        assertTrue(failure[0], recover(hooks, "host-c", failure));
+
+        assertEquals(Collections.singletonList("host-c:bind"), preflight.calls);
+        assertEquals("the preflight hold was closed locally without a native release", 0, preflight.releaseCalls);
+        assertEquals("Released", preflightRepository.hold.status);
+
+        for (boolean missingPoolGeneration : Arrays.asList(true, false)) {
+            FakeRepository partialRepository = heldMigration();
+            partialRepository.hold.status = "Unknown"; partialRepository.vmHost = "host-c";
+            partialRepository.hold.poolGeneration = missingPoolGeneration ? null : "pool-1";
+            partialRepository.hold.sourceInstanceGeneration = missingPoolGeneration ? "instance-source" : null;
+            PlacementManager partial = new PlacementManager();
+            partial.instances.put("host-c", "instance-c");
+            inject(hooks, "repository", partialRepository); inject(hooks, "manager", partial);
+            failure[0] = null;
+
+            assertFalse("a single missing identity cannot prove the source acquire was not sent",
+                    recover(hooks, "host-c", failure));
+
+            assertEquals(Collections.singletonList("host-c:bind"), partial.calls);
+            assertEquals("an incomplete source hold identity is never sent to the Agent", 0, partial.releaseCalls);
+            assertEquals("Unknown", partialRepository.hold.status);
+        }
+    }
+
+    @Test public void deletedSourceHostDoesNotReceiveRecoveryReleaseAfterCurrentHostBind() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown"; repository.vmHost = "host-c";
+        repository.deletedHosts.add("host-a");
+        PlacementManager manager = new PlacementManager(); manager.instances.put("host-c", "instance-c");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+
+        assertTrue(failure[0], recover(hooks, "host-c", failure));
+
+        assertEquals(Collections.singletonList("host-c:bind"), manager.calls);
+        assertEquals(0, manager.releaseCalls);
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void successfulMigrationClosesNeverSentAcquireWithoutNullGenerationRelease() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.hold.poolGeneration = null; repository.hold.sourceInstanceGeneration = null;
+        FakeManager manager = new FakeManager();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+
+        hooks.afterMigrateVm(vm, "host-a", done);
+
+        assertEquals(1, done.calls);
+        assertEquals("the unissued acquire is closed locally", "Released", repository.hold.status);
+        assertFalse("never-sent acquire must not trigger a native release", manager.calls.contains("host-a:migration-hold"));
+    }
+
+    @Test public void targetRebindFailureCompletesUnknownRecoveryAndReleasesItsClaim() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown"; repository.vmHost = "host-c";
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("vm-efficiency".equals(action)) { throw new RuntimeException("simulated bind dispatch failure"); }
+                if ("state".equals(action) && "host-c".equals(host)) {
+                    callback.accept(response(host, "instance-c"));
+                } else { super.call(host, action, command, callback); }
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+
+        assertFalse(recover(hooks, "host-c", failure));
+
+        assertNotNull(failure[0]);
+        assertEquals("Unknown", repository.hold.status);
+        assertFalse("the failed asynchronous bind frees the reconciliation claim",
+                ((Set<String>) privateField(hooks, "reconcilingHolds")).contains(repository.hold.operationUuid));
+    }
+
+    @Test public void repeatedAgentCallbacksBindAndReleaseTheOriginalHoldOnlyOnce() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown"; repository.vmHost = "host-c";
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-c", "instance-c");
+        manager.duplicateBindCallback = true; manager.duplicateHoldCallback = true;
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        final int[] completions = {0};
+
+        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(
+                new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { completions[0]++; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail(errorCode.getDetails());
+            }
+        });
+
+        assertEquals("duplicate bind replies do not send duplicate releases", 1, manager.releaseCalls);
+        assertEquals("duplicate Agent replies complete the caller once", 1, completions[0]);
+        assertEquals("Released", repository.hold.status);
     }
 
     @Test public void operatorRecoversAHoldWhoseVmRestartedOnTheSource() throws Exception {
@@ -363,7 +916,7 @@ public class MemoryLifecycleHooksCallbackTest {
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
         String[] failure = {null};
         assertTrue(failure[0], recover(hooks, "host-b", failure));
-        assertEquals(Arrays.asList("host-b:bind", "host-a:revoke", "host-a:release"), manager.calls);
+        assertEquals(Arrays.asList("host-b:bind", "host-a:release"), manager.calls);
         assertEquals("Released", repository.hold.status);
 
         FakeRepository stopped = heldMigration();
@@ -420,7 +973,7 @@ public class MemoryLifecycleHooksCallbackTest {
         assertTrue(failure[0], failure[0].contains("no unresolved memory migration hold"));
     }
 
-    @Test public void preMigrateRequiresCompleteSourceInventoryBeforeAcquire() throws Exception {
+    @Test public void incompleteSourceInventoryAllowsOrdinaryMigrationAndLeavesUnknownHold() throws Exception {
         FakeRepository repository = new FakeRepository();
         FakeManager manager = new FakeManager() {
             @Override void call(String host, String action, Map<String, Object> command,
@@ -438,18 +991,73 @@ public class MemoryLifecycleHooksCallbackTest {
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
         VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
-        final boolean[] failed = {false};
+        final boolean[] completed = {false};
         hooks.preMigrateVm(vm, "host-b", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
-            @Override public void success() { org.junit.Assert.fail("incomplete inventory must not pass pre-migration"); }
+            @Override public void success() { completed[0] = true; }
             @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
-                assertEquals("MEMORY_RESULT_UNKNOWN", errorCode.getCode());
-                assertEquals("ORG_ZSTACK_MEMORY_" + MemoryErrors.fromBusinessCode("MEMORY_RESULT_UNKNOWN").getId(),
-                        errorCode.getGlobalErrorCode());
-                failed[0] = true;
+                org.junit.Assert.fail("memory preflight must not block ordinary migration: " + errorCode.getDetails());
             }
         });
-        assertTrue(failed[0]);
+        assertTrue(completed[0]);
         assertEquals("Unknown", repository.hold.status);
+    }
+
+    @Test public void aSourceStateDatabaseReadFailureDoesNotBlockOrdinaryMigration() throws Exception {
+        FakeRepository repository = new FakeRepository() {
+            @Override public MemoryStateVO state(String host) {
+                throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
+            }
+        };
+        FakeManager manager = new FakeManager();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        final int[] completions = {0};
+
+        hooks.preMigrateVm(vm, "host-b", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { completions[0]++; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail("state read failure must fail open: " + errorCode.getDetails());
+            }
+        });
+
+        assertEquals(1, completions[0]);
+        assertTrue(manager.calls.isEmpty());
+    }
+
+    @Test public void aMigrationWithAnActivePriorHoldLeavesItUntouched() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Held";
+        FakeManager manager = new FakeManager();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        AtomicDone done = new AtomicDone();
+
+        hooks.preMigrateVm(vm, "host-c", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { done.done(); }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail("ordinary migration must proceed: " + errorCode.getDetails());
+            }
+        });
+
+        assertTrue(done.done);
+        assertEquals("Held", repository.hold.status);
+        assertEquals("op-1", repository.hold.operationUuid);
+        assertTrue("a rejected reservation must not touch the active Agent hold", manager.calls.isEmpty());
+    }
+
+    @Test public void migrationCompletionIsAnsweredOnceWhenHoldReadFails() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.failedTransactions = 1;
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", new FakeManager());
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+
+        hooks.afterMigrateVm(vm, "host-a", done);
+
+        assertEquals(1, done.calls);
     }
 
     @Test public void aHoldTheBusyHostIsStillDecidingIsAskedAgain() throws Exception {
@@ -469,30 +1077,24 @@ public class MemoryLifecycleHooksCallbackTest {
         assertEquals("Released", repository.hold.status);
     }
 
-    @Test public void aFailedRevokeKeepsTheGenerationToRevokeAgain() throws Exception {
-        List<Object> revoked = new ArrayList<>();
-        FakeManager manager = new FakeManager() {
-            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
-                if ("state".equals(action)) {
-                    // Present before the stop, then authoritatively gone.
-                    MemoryAgentResponse answer = response(host, revoked.isEmpty() && bindCommand == null ? "instance-1" : null);
-                    bindCommand = new HashMap<>();
-                    callback.accept(answer);
-                    return;
-                }
-                revoked.add(command.get("expectedInstanceGeneration"));
-                MemoryAgentResponse answer = response(host, null);
-                if (revoked.size() == 1) { answer.status = "Failed"; }
-                callback.accept(answer);
-            }
-        };
+    @Test public void vmStopDestroyAndFailedStartDoNotIssueMemoryAgentCalls() throws Exception {
+        FakeManager manager = new FakeManager();
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
-        inject(hooks, "repository", new FakeRepository()); inject(hooks, "manager", manager);
+        inject(hooks, "repository", new FakeRepository() {
+            @Override public MemoryStateVO state(String host) {
+                return hostState("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}",
+                        "{\"capabilities\":{\"supported\":true,\"ksm\":true,\"zram\":true}}");
+            }
+        });
+        inject(hooks, "manager", manager);
         VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+
+        hooks.failedToStartVm(vm, null);
         hooks.beforeStopVm(vm);
         hooks.afterStopVm(vm);
-        hooks.afterStopVm(vm);
-        assertEquals(Arrays.asList("instance-1", "instance-1"), revoked);
+        hooks.afterDestroyVm(vm);
+
+        assertTrue("only start binds; stop/destroy and failed start do not revoke", manager.calls.isEmpty());
     }
 
     @Test public void lifecycleNotificationsSkipHostsWithoutAnEnabledSupportedFeature() throws Exception {
@@ -591,8 +1193,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     // The target lists the VM from libvirt; its stopped ZRAM service gives no generation.
                     MemoryAgentResponse answer = response(host, null);
                     ((Map<String, Object>) answer.state.get("vms")).put("vm-1", new HashMap<>());
+                    answer.state.put("managed", false);
                     Map<String, Object> capabilities = new HashMap<>(); answer.state.put("capabilities", capabilities);
-                    capabilities.put("zram", false); capabilities.put("zramReasonCode", "SERVICE_UNAVAILABLE");
+                    capabilities.put("service", false);
                     callback.accept(answer);
                 } else { super.call(host, action, command, callback); }
             }
@@ -600,7 +1203,57 @@ public class MemoryLifecycleHooksCallbackTest {
         migrate(repository, manager);
         assertEquals("Released", repository.hold.status);
         assertNull("nothing is bound on a target without a pool", manager.bindCommand);
-        assertNotNull("the source binding is revoked", manager.revokeCommand);
+        assertNull("migration does not issue a VM revoke", manager.revokeCommand);
+    }
+
+    @Test public void targetPoolIsCheckedFreshWhenManagementNodeHasNoCachedPool() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hostsWithoutPool.add("host-b");
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("host-b".equals(host) && "state".equals(action)) {
+                    MemoryAgentResponse answer = response(host, "instance-target");
+                    answer.state.put("managed", true);
+                    Map<String, Object> zram = new HashMap<>();
+                    zram.put("serviceState", "active"); zram.put("poolGeneration", "pool-target");
+                    zram.put("pool", Collections.singletonMap("pool_generation", "pool-target"));
+                    answer.state.put("zram", zram);
+                    answer.state.put("capabilities", Collections.singletonMap("service", true));
+                    callback.accept(answer);
+                } else { super.call(host, action, command, callback); }
+            }
+        };
+        migrate(repository, manager);
+        assertNotNull("the fresh target pool requires a VM bind", manager.bindCommand);
+        assertEquals("host-b", manager.bindCommand.get("hostUuid"));
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void anUnreadTargetPoolIsNotAcceptedDuringManualRecovery() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.vmHost = "host-b";
+        PlacementManager manager = new PlacementManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("state".equals(action) && "host-b".equals(host)) {
+                    MemoryAgentResponse answer = response(host, "instance-target");
+                    answer.state.put("managed", true);
+                    answer.state.put("zram", Collections.singletonMap("serviceState", "active"));
+                    callback.accept(answer);
+                } else if ("state".equals(action) && "host-a".equals(host)) {
+                    callback.accept(response(host, null));
+                } else { super.call(host, action, command, callback); }
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+        assertFalse(recover(hooks, "host-b", failure));
+        assertNotNull(failure[0]);
+        assertTrue(manager.calls.isEmpty());
+        assertEquals("Unknown", repository.hold.status);
     }
 
     @Test public void aTargetWhoseRunningServiceCannotBeReadKeepsTheHold() throws Exception {
@@ -630,7 +1283,7 @@ public class MemoryLifecycleHooksCallbackTest {
         hooks.reconcileUnknownMigrationHolds("host-a");
         assertEquals("Unknown", repository.hold.status);
         assertNull(manager.bindCommand);
-        assertNull("the source binding stays until the target instance is known", manager.revokeCommand);
+        assertNull("management-node migration hooks never issue VM revoke", manager.revokeCommand);
     }
 
     @Test public void existingVmBindingsSkipAlreadyBoundInstances() throws Exception {
@@ -684,7 +1337,9 @@ public class MemoryLifecycleHooksCallbackTest {
             } else if ("vm-efficiency".equals(action)) {
                 if ("bind".equals(command.get("action"))) { bindCommand = new HashMap<>(command); }
                 if ("revoke".equals(command.get("action"))) { revokeCommand = new HashMap<>(command); }
-                callback.accept(response(host, null));
+                MemoryAgentResponse answer = response(host, null);
+                answer.operationUuid = String.valueOf(command.get("operationUuid"));
+                callback.accept(answer);
             } else if ("migration-hold".equals(action)) {
                 callback.accept(response(host, null));
             } else { callback.accept(null); }
@@ -694,6 +1349,9 @@ public class MemoryLifecycleHooksCallbackTest {
     private static class FakeRepository extends MemoryRepository {
         MemoryMigrationVO hold;
         int failedMerges;
+        int failedTransactions;
+        int targetQueries;
+        boolean failTargetQueries;
         private final EntityManager entityManager = (EntityManager) Proxy.newProxyInstance(
                 EntityManager.class.getClassLoader(), new Class[]{EntityManager.class}, (proxy, method, args) -> {
                     if ("find".equals(method.getName()) && args != null && args.length >= 2
@@ -719,6 +1377,11 @@ public class MemoryLifecycleHooksCallbackTest {
             return vmDeleted ? null : new VmPlacement(org.zstack.header.vm.VmInstanceState.valueOf(vmState), vmHost);
         }
         @Override public boolean hostExists(String host) { return !deletedHosts.contains(host); }
+        @Override public List<String> targets(String scope, String resource) {
+            targetQueries++;
+            if (failTargetQueries) { throw new IllegalStateException("simulated target lookup failure"); }
+            return Collections.emptyList();
+        }
         @Override public List<MemoryMigrationVO> unknownOrOrphanedHolds(String sourceHost) {
             boolean listed = hold != null && ("Unknown".equals(hold.status) || vmDeleted && !"Released".equals(hold.status));
             return listed && hold.sourceHostUuid.equals(sourceHost) ? Collections.singletonList(hold) : Collections.emptyList();
@@ -729,41 +1392,43 @@ public class MemoryLifecycleHooksCallbackTest {
             return settled && hold.sourceHostUuid.equals(sourceHost) ? Collections.singletonList(hold) : Collections.emptyList();
         }
         @Override protected <T> T transaction(java.util.function.Function<EntityManager, T> function) {
+            if (failedTransactions > 0) {
+                failedTransactions--;
+                throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
+            }
             return function.apply(entityManager);
         }
         final Set<String> hostsWithoutPool = new HashSet<>();
+        String sourceState = "{\"zram\":{\"poolGeneration\":\"pool-1\"}}";
         @Override public MemoryStateVO state(String host) {
             MemoryStateVO state = new MemoryStateVO(); state.setHostUuid("host-a");
             state.setStatus("Succeeded"); state.setDesiredRevision(1L); state.setAppliedRevision(1L);
             state.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}");
-            state.setState(hostsWithoutPool.contains(host) ? "{}" : "{\"zram\":{\"poolGeneration\":\"pool-1\"}}");
+            state.setState(hostsWithoutPool.contains(host) ? "{}" : sourceState);
             return state;
         }
     }
 
     private static class AtomicDone extends NoErrorCompletion {
         boolean done;
+        int calls;
         AtomicDone() { super(); }
-        @Override public void done() { done = true; }
+        @Override public void done() { done = true; calls++; }
     }
 
     @Test public void aLifecycleBindingWithoutAGenerationIsAFailureUnlessTheVmIsProvenAbsent() {
         MemoryAgentResponse absent = response("host-a", null);
-        assertNull("a VM proven absent has nothing to revoke",
-                MemoryLifecycleHooks.lifecycleFailure("revoke", MemoryLifecycleHooks.vmIdentity(absent, "vm-1"), absent));
         assertEquals("VM_INSTANCE_NOT_FOUND",
-                MemoryLifecycleHooks.lifecycleFailure("bind", MemoryLifecycleHooks.vmIdentity(absent, "vm-1"), absent));
+                MemoryLifecycleHooks.lifecycleFailure(MemoryLifecycleHooks.vmIdentity(absent, "vm-1"), absent));
         // The complete inventory lists the VM but not its instance generation.
         MemoryAgentResponse listed = response("host-a", null);
         ((Map<String, Object>) listed.state.get("vms")).put("vm-1", new HashMap<>());
-        for (String action : Arrays.asList("revoke", "bind")) {
-            String failure = MemoryLifecycleHooks.lifecycleFailure(action, MemoryLifecycleHooks.vmIdentity(listed, "vm-1"), listed);
-            assertTrue("a present VM without a generation is unknown for " + action + ", got " + failure,
-                    failure.startsWith("VM_IDENTITY_UNKNOWN: "));
-        }
+        String failure = MemoryLifecycleHooks.lifecycleFailure(MemoryLifecycleHooks.vmIdentity(listed, "vm-1"), listed);
+        assertTrue("a present VM without a generation is unknown, got " + failure,
+                failure.startsWith("VM_IDENTITY_UNKNOWN: "));
         MemoryAgentResponse partial = response("host-a", null);
         partial.state.put("inventoryComplete", false);
-        assertTrue(MemoryLifecycleHooks.lifecycleFailure("revoke", MemoryLifecycleHooks.vmIdentity(partial, "vm-1"), partial)
+        assertTrue(MemoryLifecycleHooks.lifecycleFailure(MemoryLifecycleHooks.vmIdentity(partial, "vm-1"), partial)
                 .startsWith("VM_IDENTITY_UNKNOWN: "));
     }
 

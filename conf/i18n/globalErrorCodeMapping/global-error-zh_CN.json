@@ -2819,7 +2819,7 @@
   "ORG_ZSTACK_MEMORY_11004": "内存优化迁移保护仍未解除：%s",
   "ORG_ZSTACK_MEMORY_11006": "内存优化操作结果未知：%s",
   "ORG_ZSTACK_MEMORY_11008": "内存优化运行参数无效：%s",
-  "ORG_ZSTACK_MEMORY_11009": "内存优化后端状态查询失败：%s",
+  "ORG_ZSTACK_MEMORY_11009": "内存优化后端状态查询失败：%s。请确认物理机已连接，并在物理机上检查 zram-memory 服务状态（systemctl status zram-memory），恢复后重新连接物理机",
   "ORG_ZSTACK_MEMORY_11011": "内存优化虚拟机实例已变化：%s",
   "ORG_ZSTACK_MEMORY_11012": "内存优化请求无效：%s",
   "ORG_ZSTACK_MEMORY_11013": "内存优化云授权不可用：%s",

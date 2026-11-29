@@ -179,6 +179,28 @@ public class MemoryRepository {
         return transaction(em -> em.find(MemoryStateVO.class, host));
     }
 
+    /** Whether a full desired snapshot can retain writeback without changing its prepared backend. */
+    boolean writebackAlreadyUsesConfiguredBackend(String host) {
+        return transaction(em -> {
+            MemoryStateVO state = em.find(MemoryStateVO.class, host);
+            if (state == null || state.getState() == null) { return false; }
+            Object backend = effectiveValues(em, host, hostCluster(host))
+                    .get(MemoryStandardField.WRITEBACK_BACKEND_RESOURCE);
+            return writebackAlreadyUsesConfiguredBackend(state, backend);
+        });
+    }
+
+    static boolean writebackAlreadyUsesConfiguredBackend(MemoryStateVO state, Object configuredBackend) {
+        if (state == null || state.getState() == null || !(configuredBackend instanceof String)) { return false; }
+        Map<String, Object> observed = MemoryObservationRules.readJson(state.getState(), LinkedHashMap.class,
+                String.format("Host[%s] stored memory observation is unreadable", state.getHostUuid()));
+        Object writeback = observed == null ? null : observed.get("writeback");
+        Object backend = writeback instanceof Map ? ((Map<?, ?>) writeback).get("backend") : null;
+        Object resource = backend instanceof Map ? ((Map<?, ?>) backend).get("resource_uuid") : null;
+        return writeback instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) writeback).get("enabled"))
+                && configuredBackend.equals(resource);
+    }
+
     // ------------------------------------------------------- standard config
 
     /** Standard memory configuration is stored by GlobalConfig (no resource) or a Host/Cluster ResourceConfig. */
@@ -344,26 +366,49 @@ public class MemoryRepository {
             validateResource(em, "Host", host);
             MemoryStateVO state = lockState(em, host);
             if (control != null) { state.setControl(control); }
-            String desired = GSON.toJson(desired(em, host, state.getControl(), license));
-            boolean changed = !desired.equals(state.getDesired());
-            if (changed) {
-                long generation = state.getDesiredRevision() + 1;
-                state.setDesiredRevision(generation); state.setDesired(desired);
-                state.setStatus(CONVERGING); state.setReason(null); state.setFailures(0);
-                state.setNextAttemptAt(System.currentTimeMillis());
-                finishTasks(em, host, generation - 1, SUPERSEDED, "Superseded by generation " + generation);
-            } else if (origin == Origin.OPERATOR && !CONVERGING.equals(state.getStatus())) {
-                // An operator asking again resends the current generation, also to a Host that gave up.
-                state.setStatus(CONVERGING); state.setFailures(0); state.setNextAttemptAt(System.currentTimeMillis());
-            }
-            String task = null;
-            if (changed || origin == Origin.OPERATOR) {
-                task = newTask(em, host, action, actor, state.getDesiredRevision(), CONVERGING);
-            }
-            em.flush();
-            refreshHostState(em, state);
-            return new Planned(state.getDesiredRevision(), task);
+            return planLocked(em, host, state, action, actor, license, origin);
         });
+    }
+
+    /** A completed backend preparation resumes only a still-drained Host whose current config wants ZRAM. */
+    Planned planAfterBackendPreparation(String host, String action, String actor, License license) {
+        return transaction(em -> {
+            validateResource(em, "Host", host);
+            MemoryStateVO state = lockState(em, host);
+            boolean wantsZram = Boolean.TRUE.equals(
+                    effectiveValues(em, host, hostCluster(host)).get(MemoryStandardField.ZRAM_ENABLED));
+            if (shouldResumeAfterBackendPreparation(state.getControl(), wantsZram)) {
+                state.setControl("active");
+            }
+            return planLocked(em, host, state, action, actor, license, Origin.SYSTEM);
+        });
+    }
+
+    static boolean shouldResumeAfterBackendPreparation(String control, boolean wantsZram) {
+        return "drained".equals(control) && wantsZram;
+    }
+
+    private Planned planLocked(EntityManager em, String host, MemoryStateVO state, String action,
+                               String actor, License license, Origin origin) {
+        String desired = GSON.toJson(desired(em, host, state.getControl(), license));
+        boolean changed = !desired.equals(state.getDesired());
+        if (changed) {
+            long generation = state.getDesiredRevision() + 1;
+            state.setDesiredRevision(generation); state.setDesired(desired);
+            state.setStatus(CONVERGING); state.setReason(null); state.setFailures(0);
+            state.setNextAttemptAt(System.currentTimeMillis());
+            finishTasks(em, host, generation - 1, SUPERSEDED, "Superseded by generation " + generation);
+        } else if (origin == Origin.OPERATOR && !CONVERGING.equals(state.getStatus())) {
+            // An operator asking again resends the current generation, also to a Host that gave up.
+            state.setStatus(CONVERGING); state.setFailures(0); state.setNextAttemptAt(System.currentTimeMillis());
+        }
+        String task = null;
+        if (changed || origin == Origin.OPERATOR) {
+            task = newTask(em, host, action, actor, state.getDesiredRevision(), CONVERGING);
+        }
+        em.flush();
+        refreshHostState(em, state);
+        return new Planned(state.getDesiredRevision(), task);
     }
 
     private static String newTask(EntityManager em, String host, String action, String actor, long generation, String status) {
@@ -489,7 +534,7 @@ public class MemoryRepository {
             if (fromEarlierBoot(state, response)) { return null; }
             long now = System.currentTimeMillis();
             // An apply reply is a sample too: a service the apply started again is reported like an observed one.
-            serviceEvents.add(observe(state, response, now));
+            serviceEvents.add(observe(state, response, now).serviceEvents);
             String status = response == null ? null : response.status;
             String reason = response == null ? "AGENT_UNREACHABLE"
                     : response.reasonCode != null ? response.reasonCode : response.reason;
@@ -548,15 +593,20 @@ public class MemoryRepository {
     }
 
     /** Stores a read-only Agent observation; a newer generation on the Host triggers a resend. */
-    public void observe(String host, MemoryAgentResponse response) {
+    public boolean observe(String host, MemoryAgentResponse response) {
         List<Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents = new ArrayList<>();
+        boolean[] capabilitiesAccepted = {false};
         transaction(em -> {
             MemoryStateVO state = em.find(MemoryStateVO.class, host, LockModeType.PESSIMISTIC_WRITE);
-            if (state == null) { return null; }
-            serviceEvents.add(observe(state, response, System.currentTimeMillis()));
-            followPreparedBackend(em, host, response);
+            // Without a stored sample there is no stale-order comparison to reject the response against.
+            if (state == null) { capabilitiesAccepted[0] = true; return null; }
+            Observation observation = observe(state, response, System.currentTimeMillis());
+            capabilitiesAccepted[0] = observation.capabilitiesAccepted;
+            serviceEvents.add(observation.serviceEvents);
+            if (observation.accepted) { followPreparedBackend(em, host, response); }
             Object applied = response == null || response.state == null ? null : response.state.get("appliedGeneration");
-            if (SUCCEEDED.equals(state.getStatus()) && response != null && response.isSuccess() && response.state != null
+            if (observation.accepted && SUCCEEDED.equals(state.getStatus())
+                    && response != null && response.isSuccess() && response.state != null
                     && (!(applied instanceof Number && ((Number) applied).longValue() == state.getDesiredRevision())
                     || drifted(desired(state), response.state))) {
                 // The Host no longer reports the delivered generation (e.g. it was reinstalled)
@@ -568,38 +618,57 @@ public class MemoryRepository {
             return null;
         });
         fire(serviceEvents);
+        return capabilitiesAccepted[0];
     }
 
     /**
      * Stores the sample under the Host's row lock. The service changes from the sample it replaces are worked
      * out after the commit, so a failure there or in sending them reaches the caller and keeps the sample.
      */
-    private static Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> observe(
+    private static final class Observation {
+        final boolean accepted;
+        final boolean capabilitiesAccepted;
+        final Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents;
+        Observation(boolean accepted, boolean capabilitiesAccepted,
+                    Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents) {
+            this.accepted = accepted; this.capabilitiesAccepted = capabilitiesAccepted; this.serviceEvents = serviceEvents;
+        }
+    }
+
+    private static Observation observe(
             MemoryStateVO state, MemoryAgentResponse response, long now) {
         // Only a sample carries its time; a reply whose observation failed (only a reason) keeps the last sample.
         Object sampled = response == null || response.state == null ? null : response.state.get("sampleTime");
-        if (!(sampled instanceof Number)) { return Collections::emptyList; }
-        // A sample older than the stored one, e.g. a reply delivered late, does not replace it.
-        if (state.getLastSampleTime() != null && ((Number) sampled).longValue() < state.getLastSampleTime()) {
-            return Collections::emptyList;
+        if (!(sampled instanceof Number)) { return new Observation(false, true, Collections::emptyList); }
+        Map<String, Object> previousObservation = state.getState() == null ? null : MemoryObservationRules.readJson(
+                state.getState(), LinkedHashMap.class, String.format(
+                        "Host[%s] stored memory observation is unreadable; its sample order is not checked",
+                        state.getHostUuid()));
+        Long previousSampleTime = previousObservation == null ? null
+                : MemoryObservationRules.exactLong(previousObservation.get("sampleTime"));
+        // The Host clock orders its own samples; lastSampleTime is the management node's receive time.
+        if (previousSampleTime != null && ((Number) sampled).longValue() < previousSampleTime) {
+            return new Observation(false, false, Collections::emptyList);
         }
         String previous = state.getState();
         state.setState(GSON.toJson(response.state));
-        state.setLastSampleTime(((Number) sampled).longValue());
+        state.setLastSampleTime(now);
         Object capabilities = response.state.get("capabilities");
         if (capabilities instanceof Map) { state.setCapabilities(GSON.toJson(capabilities)); }
-        return () -> MemoryObservationRules.serviceEvents(state.getHostUuid(), response, state, previous, now);
+        return new Observation(true, true,
+                () -> MemoryObservationRules.serviceEvents(state.getHostUuid(), response, state, previous, now));
     }
 
     /** A sample older than the stored one and not of its boot: the Host rebooted after it was taken. */
     @SuppressWarnings("unchecked")
     private static boolean fromEarlierBoot(MemoryStateVO state, MemoryAgentResponse response) {
         Object sampled = response == null || response.state == null ? null : response.state.get("sampleTime");
-        if (!(sampled instanceof Number) || state.getLastSampleTime() == null
-                || ((Number) sampled).longValue() >= state.getLastSampleTime()) { return false; }
+        if (!(sampled instanceof Number)) { return false; }
         Map<String, Object> stored = state.getState() == null ? null : MemoryObservationRules.readJson(state.getState(),
                 LinkedHashMap.class, String.format("Host[%s] stored memory observation is unreadable", state.getHostUuid()));
-        return stored == null || !Objects.equals(stored.get("bootId"), response.state.get("bootId"));
+        Long previousSampleTime = stored == null ? null : MemoryObservationRules.exactLong(stored.get("sampleTime"));
+        return previousSampleTime != null && ((Number) sampled).longValue() < previousSampleTime
+                && (stored == null || !Objects.equals(stored.get("bootId"), response.state.get("bootId")));
     }
 
     private void fire(List<Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents) {
