@@ -6,6 +6,7 @@ import org.junit.Test;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
+import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.componentloader.ComponentLoader;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.errorcode.ErrorFacade;
@@ -22,8 +23,15 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
 
@@ -117,7 +125,8 @@ public class MemoryWritebackManagerCallbackTest {
             state.put("hostUuid", mode == 1 ? "foreign-host" : HOST);
             state.put("status", "AVAILABLE");
             if (mode == 2) {
-                state.put("zramPoolPreparationObservedAt", Double.NaN);
+                // Malformed but still valid JSON reaches the manager callback and inventory decoder.
+                state.put("candidates", "not-a-list");
             }
             capture.callback.get().run(agentReply(mode == 0 ? null : HOST, state));
             assertEquals("invalid/missing inventory must return one API error", 1, capture.errors.get());
@@ -128,6 +137,194 @@ public class MemoryWritebackManagerCallbackTest {
             assertEquals(1, capture.sends.get());
             assertEquals("/memory/optimization/writeback-backends", capture.request.get().getPath());
         }
+    }
+
+    @Test
+    public void backendPreparationReusesItsPersistentTaskUuidForAgentReceiptIdentity() throws Exception {
+        Capture capture = new Capture();
+        MemoryOptimizationManager manager = manager(capture);
+        String candidateId = "candidate:" + String.join("", Collections.nCopies(64, "a"));
+        String taskUuid = "11111111111111111111111111111111";
+        AtomicReference<Map<String, Object>> prepared = new AtomicReference<>();
+        Method method = MemoryOptimizationManager.class.getDeclaredMethod("preparationCommand", String.class,
+                long.class, String.class, String.class, Consumer.class, BiConsumer.class);
+        method.setAccessible(true);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            method.invoke(manager, HOST, 7L, candidateId, taskUuid, (Consumer<String>) outcome -> fail(outcome),
+                    (BiConsumer<Map<String, Object>, Long>) (command, capacity) -> prepared.set(command));
+            assertEquals("/memory/optimization/writeback-backends", capture.request.get().getPath());
+            Map<String, Object> candidate = new LinkedHashMap<>();
+            candidate.put("identity", candidateId); candidate.put("state", "NEEDS_OFFLINE_PREPARATION");
+            candidate.put("capacityBytes", 8192L);
+            Map<String, Object> inventory = new LinkedHashMap<>();
+            inventory.put("hostUuid", HOST); inventory.put("status", "AVAILABLE");
+            inventory.put("bootId", "boot-1"); inventory.put("poolGeneration", "none");
+            inventory.put("preparationReasons", Collections.emptyList());
+            inventory.put("candidates", Collections.singletonList(candidate));
+            capture.callback.get().run(agentReply(HOST, inventory));
+            assertNotNull(prepared.get());
+            assertEquals(taskUuid, prepared.get().get("operationUuid"));
+        }
+        String requestId = "backend-7-" + taskUuid.substring(0, 16);
+        assertEquals("the same durable task replays the same Agent receipt", requestId,
+                "backend-7-" + prepared.get().get("operationUuid").toString().substring(0, 16));
+    }
+
+    @Test
+    public void interruptedPreparationClaimsOnlyTheMatchingAppliedReceiptForTheCurrentDisk() {
+        MemoryTaskVO task = preparationTask("11111111111111111111111111111111", 7L);
+        String candidate = "candidate:" + String.join("", Collections.nCopies(64, "a"));
+        MemoryAgentResponse response = preparationReceipt(task, "APPLIED", HOST, candidate);
+
+        assertEquals("success", MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+    }
+
+    @Test
+    public void interruptedPreparationDoesNotClaimAnOlderAppliedReceiptForTheSameDisk() {
+        MemoryTaskVO task = preparationTask("11111111111111111111111111111111", 7L);
+        MemoryAgentResponse response = preparationReceipt(task, "APPLIED", HOST, "candidate:" + String.join("", Collections.nCopies(64, "a")));
+        ((Map<String, Object>) response.state.get("maintenance")).put("request_id", "backend-6-" + task.getUuid().substring(0, 16));
+
+        assertEquals("MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_MISMATCH",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+    }
+
+    @Test
+    public void aLostPrepareReplyStaysRunningUntilTheSameTasksAppliedReceiptIsRead() throws Exception {
+        Capture capture = new Capture();
+        MemoryOptimizationManager manager = manager(capture);
+        String taskUuid = "11111111111111111111111111111111";
+        String candidateId = "candidate:" + String.join("", Collections.nCopies(64, "a"));
+        MemoryTaskVO task = preparationTask(taskUuid, 7L);
+        AtomicReference<String> outcome = new AtomicReference<>();
+        CountDownLatch outcomeReady = new CountDownLatch(1);
+        CountDownLatch taskFinished = new CountDownLatch(1);
+        AtomicReference<String> taskStatus = new AtomicReference<>();
+        MemoryRepository repository = new MemoryRepository() {
+            @Override public Planned plan(String host, String control, String action, String actor, License license, Origin origin) {
+                return new Planned(7L, null);
+            }
+            @Override public String startTask(String host, String action, String actor, long generation) {
+                taskStatus.set(MemoryRepository.RUNNING); return taskUuid;
+            }
+            @Override public void finishTask(String uuid, String status, String reason) {
+                taskStatus.set(status); taskFinished.countDown();
+            }
+            @Override public java.util.List<String> hostsWithState() { return Collections.singletonList(HOST); }
+            @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
+                return MemoryRepository.RUNNING.equals(taskStatus.get())
+                        ? Collections.singletonMap(taskUuid, HOST) : Collections.emptyMap();
+            }
+            @Override public Map<String, MemoryTaskVO> tasks(java.util.Collection<String> uuids) {
+                return Collections.singletonMap(taskUuid, task);
+            }
+            @Override public void recordPreparedBackend(String host, String resource, long capacity) {
+                assertEquals(String.join("", Collections.nCopies(32, "f")), resource);
+                assertEquals(8192L, capacity);
+            }
+            @Override public boolean isDrained(String host) { return false; }
+            @Override public boolean wantsZram(String host) { return false; }
+        };
+        set(manager, "repository", repository);
+        set(manager, "pluginRgty", Proxy.newProxyInstance(PluginRegistry.class.getClassLoader(),
+                new Class<?>[]{PluginRegistry.class}, (proxy, method, args) -> "getExtensionList".equals(method.getName())
+                        ? Collections.singletonList((MemoryLicenseExtensionPoint) () -> System.currentTimeMillis() + 60_000L)
+                        : null));
+        set(manager, "destMaker", Proxy.newProxyInstance(ResourceDestinationMaker.class.getClassLoader(),
+                new Class<?>[]{ResourceDestinationMaker.class}, (proxy, method, args) ->
+                        "isManagedByUs".equals(method.getName()) ? true : null));
+
+        Method prepare = MemoryOptimizationManager.class.getDeclaredMethod("prepareBackend", String.class, String.class,
+                String.class, long.class, Consumer.class);
+        prepare.setAccessible(true);
+        prepare.invoke(manager, HOST, candidateId, "account:user", System.currentTimeMillis() - 1L,
+                (Consumer<String>) value -> { outcome.set(value); outcomeReady.countDown(); });
+
+        Map<String, Object> preflight = new LinkedHashMap<>();
+        preflight.put("hostUuid", HOST); preflight.put("status", "AVAILABLE");
+        String poolGeneration = String.join("", Collections.nCopies(64, "b"));
+        preflight.put("bootId", "boot-1"); preflight.put("poolGeneration", poolGeneration);
+        preflight.put("preparationReasons", Collections.emptyList());
+        Map<String, Object> unprepared = new LinkedHashMap<>();
+        unprepared.put("identity", candidateId); unprepared.put("state", "NEEDS_OFFLINE_PREPARATION");
+        unprepared.put("capacityBytes", 8192L); preflight.put("candidates", Collections.singletonList(unprepared));
+        capture.nextSend = new CountDownLatch(1);
+        capture.callback.get().run(agentReply(HOST, preflight));
+        assertTrue("the prepare request was dispatched", capture.awaitNextSend());
+        Map<?, ?> prepareCommand = org.zstack.utils.gson.JSONObjectUtil.toObject(
+                capture.request.get().getCommand(), Map.class);
+        assertEquals("prepare", prepareCommand.get("action"));
+
+        // The request was dispatched, but its reply did not arrive before the operation deadline.
+        capture.nextSend = new CountDownLatch(1);
+        capture.callback.get().run(agentReply(HOST, Collections.emptyMap()));
+        assertTrue("the caller gets the unknown outcome", outcomeReady.await(5, TimeUnit.SECONDS));
+        assertEquals("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED", outcome.get());
+        assertEquals("a lost reply is not a completed failure", MemoryRepository.RUNNING, taskStatus.get());
+
+        try {
+            prepare.invoke(manager, HOST, candidateId, "account:user", System.currentTimeMillis() + 60_000L,
+                    (Consumer<String>) ignored -> fail("a second prepare must not replace the unconfirmed task"));
+            fail("an unconfirmed preparation must reserve the Host against duplicate writes");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            assertEquals("MEMORY_HOST_BUSY", ((MemoryOperationException) e.getCause()).getCode());
+        }
+        assertEquals("the duplicate request was rejected before another Agent call", 2, capture.sends.get());
+
+        // The next ownership scan performs only a read; the exact durable Agent receipt completes the task.
+        capture.nextSend = new CountDownLatch(1);
+        manager.finishInterruptedPreparations();
+        assertTrue("recovery reads the receipt without dispatching another write", capture.awaitNextSend());
+        capture.callback.get().run(agentReply(HOST, preparationReceipt(task, "APPLIED", HOST, candidateId).state));
+        assertTrue("the same task is recorded after APPLIED is confirmed", taskFinished.await(5, TimeUnit.SECONDS));
+        assertEquals(MemoryRepository.SUCCEEDED, taskStatus.get());
+    }
+
+    @Test
+    public void interruptedPreparationWaitsOnlyOnAProvenInProgressReceipt() {
+        MemoryTaskVO task = preparationTask("11111111111111111111111111111111", 7L);
+        String candidate = "candidate:" + String.join("", Collections.nCopies(64, "a"));
+        MemoryAgentResponse response = preparationReceipt(task, "AWAITING_SERVICE_READBACK", HOST, candidate);
+
+        assertNull(MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        ((Map<String, Object>) response.state.get("maintenance")).put("host_boot_id", "other-boot");
+        assertEquals("MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        ((Map<String, Object>) response.state.get("maintenance")).put("host_boot_id", "boot-1");
+        ((Map<String, Object>) response.state.get("maintenance")).remove("pool_generation");
+        assertEquals("MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+    }
+
+    private static MemoryTaskVO preparationTask(String uuid, long generation) {
+        MemoryTaskVO task = new MemoryTaskVO();
+        task.setUuid(uuid); task.setHostUuid(HOST); task.setDesiredRevision(generation); task.setActorUuid("account:user");
+        return task;
+    }
+
+    private static MemoryAgentResponse preparationReceipt(MemoryTaskVO task, String stage, String host, String candidateId) {
+        String resource = String.join("", Collections.nCopies(32, "f"));
+        Map<String, Object> target = new LinkedHashMap<>();
+        target.put("canonical_device", "/dev/vdb"); target.put("capacity_bytes", 8192L);
+        Map<String, Object> receipt = new LinkedHashMap<>();
+        receipt.put("stage", stage);
+        receipt.put("request_id", "backend-" + task.getDesiredRevision() + "-" + task.getUuid().substring(0, 16));
+        String poolGeneration = String.join("", Collections.nCopies(64, "b"));
+        receipt.put("host_boot_id", "boot-1"); receipt.put("pool_generation", poolGeneration);
+        receipt.put("candidate_id", candidateId); receipt.put("target_identity", target);
+        receipt.put("backend_resource_uuid", resource);
+        Map<String, Object> candidate = new LinkedHashMap<>();
+        // The prepared inventory may replace the original candidate: ID with the service's fingerprint.
+        candidate.put("identity", "prepared-fingerprint"); candidate.put("resourceUuid", resource);
+        candidate.put("device", "/dev/vdb"); candidate.put("path", "/dev/vdb");
+        candidate.put("capacityBytes", 8192L); candidate.put("state", "ACTIVE");
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("hostUuid", host); state.put("bootId", "boot-1"); state.put("status", "AVAILABLE");
+        state.put("poolGeneration", poolGeneration);
+        state.put("candidates", Collections.singletonList(candidate)); state.put("maintenance", receipt);
+        MemoryAgentResponse response = new MemoryAgentResponse();
+        response.hostUuid = host; response.state = state; response.setSuccess(true);
+        return response;
     }
 
     @Test
@@ -200,6 +397,9 @@ public class MemoryWritebackManagerCallbackTest {
         final AtomicInteger sends = new AtomicInteger();
         final AtomicInteger replies = new AtomicInteger();
         final AtomicInteger errors = new AtomicInteger();
+        volatile CountDownLatch nextSend = new CountDownLatch(1);
+
+        boolean awaitNextSend() throws InterruptedException { return nextSend.await(5, TimeUnit.SECONDS); }
     }
 
     private static MemoryOptimizationManager manager(Capture capture) throws Exception {
@@ -226,6 +426,7 @@ public class MemoryWritebackManagerCallbackTest {
                         capture.sends.incrementAndGet();
                         capture.request.set((KVMHostAsyncHttpCallMsg) args[0]);
                         capture.callback.set((CloudBusCallBack) args[1]);
+                        capture.nextSend.countDown();
                     } else if ("reply".equals(method.getName()) && args != null && args.length == 2
                             && args[1] instanceof APIGetHostMemoryWritebackBackendsReply) {
                         capture.replies.incrementAndGet();

@@ -61,16 +61,21 @@ public class MemoryObservationRulesTest {
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, null, null, now).size());
     }
 
-    @Test public void serviceEventsRejectStaleForeignAndPausedSamples() {
+    @Test public void serviceEventsUseReceiveTimeAndRejectMissingForeignAndPausedSamples() {
         long now = System.currentTimeMillis();
         MemoryStateVO policy = desired(KSM_ENABLED);
         MemoryAgentResponse response = serviceObservation(now);
         response.state.put("ksm", Collections.singletonMap("serviceState", "failed"));
         assertEquals(1, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
         response.state.put("sampleTime", now - MemoryOptimizationGlobalConfig.displayTtlMillis());
-        assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
+        assertEquals("a slow Host clock does not suppress an alert received now", 1,
+                MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
         response.state.put("sampleTime", now + 6000);
+        assertEquals("a fast Host clock does not suppress an alert received now", 1,
+                MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
+        response.state.remove("sampleTime");
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
+        response.state.put("sampleTime", now);
         response.state.put("sampleTime", now); response.hostUuid = "other-host";
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
         response.hostUuid = "host"; response.state.put("control", "paused");
@@ -99,6 +104,24 @@ public class MemoryObservationRulesTest {
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
         status(response).put("observed_at", "2026-10-13T00:00:00Z"); status(response).put("resource_authorized", false);
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
+    }
+
+    @Test public void writebackAlertsUseHostRelativeNativeAgeUnderFastAndSlowHostClocks() {
+        long receiveTime = OffsetDateTime.parse("2026-10-13T00:00:00Z").toInstant().toEpochMilli();
+        MemoryStateVO policy = desired("{\"control\":\"active\",\"zram\":{\"enabled\":true},\"writeback\":{\"enabled\":true}}");
+        for (long skew : new long[]{10000L, -120000L}) {
+            long hostSample = receiveTime + skew;
+            MemoryAgentResponse response = writebackObservation(hostSample);
+            Map<String, Object> health = new LinkedHashMap<>();
+            health.put("state", "DEGRADED"); health.put("reason", "NATIVE_BACKEND_IO_ERROR_BACKOFF");
+            health.put("new_io_permitted_by_backend_health", false);
+            status(response).put("backend_health", health);
+            assertEquals("host skew " + skew + " must not suppress a newly received failure", 1,
+                    MemoryObservationRules.serviceEvents("host", response, policy, null, receiveTime).size());
+            status(response).put("observed_at", timestamp(hostSample - MemoryOptimizationGlobalConfig.displayTtlMillis() - 1));
+            assertEquals("a genuinely stale native sample is still rejected", 0,
+                    MemoryObservationRules.serviceEvents("host", response, policy, null, receiveTime).size());
+        }
     }
 
     @Test public void writebackRecoveryRequiresSuccessfulIoAfterBackoffNotIdleOrElapsedTimeAlone() {
@@ -155,9 +178,13 @@ public class MemoryObservationRulesTest {
     private static MemoryAgentResponse writebackObservation(long now) {
         MemoryAgentResponse response = serviceObservation(now);
         Map<String, Object> status = new LinkedHashMap<>();
-        status.put("resource_authorized", true); status.put("observed_at", "2026-10-13T00:00:00Z");
+        status.put("resource_authorized", true); status.put("observed_at", timestamp(now));
         response.state.put("zram", new LinkedHashMap<>(Collections.singletonMap("status", status)));
         return response;
+    }
+
+    private static String timestamp(long value) {
+        return OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(value), java.time.ZoneOffset.UTC).toString();
     }
 
     @Test public void exactLongAcceptsOnlyExactIntegersWithoutThrowing() {

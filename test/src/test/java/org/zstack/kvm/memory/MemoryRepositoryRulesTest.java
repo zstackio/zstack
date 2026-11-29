@@ -137,6 +137,55 @@ public class MemoryRepositoryRulesTest {
         assertEquals("the reply still counts for the configuration", MemoryRepository.CONVERGING, stored.getStatus());
     }
 
+    @Test public void aHostClockTenSecondsAheadDoesNotSuppressServiceAlertsOrMakeTheStateUnknown() {
+        long receiveTime = System.currentTimeMillis();
+        MemoryAgentResponse response = ksmSample(3, "failed");
+        response.state.put("sampleTime", receiveTime + 10000);
+        ((Map<String, Object>) response.state.get("ksm")).put("enabled", true);
+
+        repository.observe("host1", response);
+
+        assertEquals(1, fired.size());
+        assertEquals(Long.valueOf(receiveTime + 10000), MemoryObservationRules.exactLong(
+                MemoryObservationRules.readJson(stored.getState(), LinkedHashMap.class, "test observation").get("sampleTime")));
+        assertNotNull(stored.getLastSampleTime());
+        assertTrue(Math.abs(stored.getLastSampleTime() - receiveTime) < 5000);
+        assertEquals(stored.getLastSampleTime(), publicState.getLastObservedAt());
+        assertEquals("Active", publicState.getFeatureState());
+    }
+
+    @Test public void aHostClockTwoMinutesBehindDoesNotSuppressServiceAlertsOrMakeTheStateUnknown() {
+        long receiveTime = System.currentTimeMillis();
+        MemoryAgentResponse response = ksmSample(3, "failed");
+        response.state.put("sampleTime", receiveTime - 120000);
+        ((Map<String, Object>) response.state.get("ksm")).put("enabled", true);
+
+        repository.observe("host1", response);
+
+        assertEquals(1, fired.size());
+        assertTrue(Math.abs(stored.getLastSampleTime() - receiveTime) < 5000);
+        assertEquals(stored.getLastSampleTime(), publicState.getLastObservedAt());
+        assertEquals("Active", publicState.getFeatureState());
+    }
+
+    @Test public void theFirstNewSampleReplacesAlegacyHostClockValueWithManagementReceiveTime() {
+        long oldHostSample = System.currentTimeMillis() - 120000;
+        stored.setState("{\"bootId\":\"same-boot\",\"sampleTime\":" + oldHostSample + "}");
+        stored.setLastSampleTime(oldHostSample);
+        MemoryAgentResponse response = ksmSample(3, "active");
+        response.state.put("bootId", "same-boot");
+        response.state.put("sampleTime", oldHostSample + 1);
+        long receiveTime = System.currentTimeMillis();
+
+        repository.observe("host1", response);
+
+        assertTrue(stored.getLastSampleTime() >= receiveTime);
+        assertEquals(Long.valueOf(oldHostSample + 1),
+                MemoryObservationRules.exactLong(MemoryObservationRules.readJson(
+                        stored.getState(), LinkedHashMap.class, "test observation").get("sampleTime")));
+        assertEquals(stored.getLastSampleTime(), publicState.getLastObservedAt());
+    }
+
     @Test public void aReplyFromTheBootBeforeARebootDoesNotReplaceTheNewBootsSample() {
         // Generation 4 was being applied when the Host rebooted; the new boot has not applied it.
         stored.setDesiredRevision(4); stored.setStatus(MemoryRepository.CONVERGING);
@@ -152,6 +201,25 @@ public class MemoryRepositoryRulesTest {
         assertEquals("its time does not go back", sampledAt, stored.getLastSampleTime());
         assertEquals("generation 4 is sent to the new boot again", MemoryRepository.CONVERGING, stored.getStatus());
         assertEquals(Long.valueOf(3), stored.getAppliedRevision());
+    }
+
+    @Test public void aStaleSampleCannotFollowAWritebackBackend() {
+        MemoryAgentResponse current = ksmSample(3, "active");
+        current.state.put("sampleTime", 200L);
+        repository.observe("host1", current);
+        String state = stored.getState();
+        Long sampledAt = stored.getLastSampleTime();
+
+        MemoryAgentResponse stale = ksmSample(3, "active");
+        stale.state.put("sampleTime", 100L);
+        Map<String, Object> backend = new HashMap<>();
+        backend.put("state", "ACTIVE"); backend.put("active", true);
+        backend.put("resource_uuid", "new-backend"); backend.put("capacity_bytes", 4096L);
+        stale.state.put("writeback", Collections.singletonMap("backend", backend));
+        repository.observe("host1", stale);
+
+        assertEquals("the late sample is not stored", state, stored.getState());
+        assertEquals("the sample clock does not move backward", sampledAt, stored.getLastSampleTime());
     }
 
     @Test public void anEventThatCannotBeFiredReachesTheCallerAndKeepsTheSample() {
