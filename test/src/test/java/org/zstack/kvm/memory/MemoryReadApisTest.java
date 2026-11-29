@@ -1,10 +1,36 @@
 package org.zstack.kvm.memory;
 
 import org.junit.Test;
+import org.zstack.header.search.Inventory;
+import org.zstack.network.hostNetworkInterface.HostNetworkInterfaceInventory;
+import org.zstack.zql.ast.ZQLMetadata;
+
+import java.lang.reflect.Method;
 import java.util.*;
 import static org.junit.Assert.*;
 
 public class MemoryReadApisTest {
+
+    @Test public void memoryStateProjectionDoesNotParseCsvFieldsFromOtherInventories() throws Exception {
+        ZQLMetadata.InventoryMetadata memoryState = projectionMetadata(HostMemoryStateInventory.class);
+        assertEquals(Arrays.asList("query", "pause"),
+                memoryState.toInventoryFieldObject("allowedActions", "[\"query\",\"pause\"]"));
+
+        ZQLMetadata.InventoryMetadata hostNetworkInterface = projectionMetadata(HostNetworkInterfaceInventory.class);
+        String ipAddresses = "192.0.2.1,192.0.2.2";
+        assertEquals("an unrelated CSV-backed inventory field is passed through unchanged", ipAddresses,
+                hostNetworkInterface.toInventoryFieldObject("ipAddresses", ipAddresses));
+    }
+
+    private static ZQLMetadata.InventoryMetadata projectionMetadata(Class<?> inventoryClass) throws Exception {
+        ZQLMetadata.InventoryMetadata metadata = new ZQLMetadata.InventoryMetadata();
+        metadata.selfInventoryClass = inventoryClass;
+        metadata.inventoryAnnotation = inventoryClass.getAnnotation(Inventory.class);
+        Method construct = ZQLMetadata.InventoryMetadata.class.getDeclaredMethod("constructFieldMapping");
+        construct.setAccessible(true);
+        construct.invoke(metadata);
+        return metadata;
+    }
 
     @Test public void allowedActionsFollowTheOperatorControlAndTheObservedHost() {
         java.util.Map<String, Object> observed = new java.util.LinkedHashMap<>();
