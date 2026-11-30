@@ -3218,6 +3218,13 @@ public class VmInstanceBase extends AbstractVmInstance {
     }
 
     protected void handle(final ChangeVmStateMsg msg) {
+        if (!msg.isQueuedInVm()) {
+            refreshVO();
+            changeVmStateInDb(VmInstanceStateEvent.valueOf(msg.getStateEvent()));
+            bus.reply(msg, new ChangeVmStateReply());
+            return;
+        }
+
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getName() {
