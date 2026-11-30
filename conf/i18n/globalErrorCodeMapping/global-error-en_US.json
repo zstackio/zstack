@@ -4883,5 +4883,6 @@
   "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10003": "invalid field[%s], native key provider[uuid:%s, name:%s] is not connected; check the native key provider service first",
   "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10004": "invalid field[%s], key management service[uuid:%s, name:%s] is not connected; check the connection to the key management service first",
   "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10005": "invalid field[%s], key management service[uuid:%s, name:%s] is not mutually trusted[trustState:%s]; complete the mutual trust with the key management service first",
-  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10006": "no rekeyable encrypted resource key ref is found for resources[type:%s, uuids:%s]"
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10006": "no rekeyable encrypted resource key ref is found for resources[type:%s, uuids:%s]",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10002": "Unable to check memory snapshot conflicts. See error details."
 }

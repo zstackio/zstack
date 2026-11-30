@@ -8,6 +8,7 @@ public enum VmInstanceStateEvent {
     migrated,
     destroying,
     rebooting,
+    recovering,
     destroyed,
     expunging,
     pausing,
