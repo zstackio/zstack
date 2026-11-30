@@ -34,5 +34,10 @@ public interface APIAuditor {
         }
     }
 
+    /** Opt in to auditing business interceptor failures after authentication. */
+    default boolean auditOnInterceptorFailure() {
+        return false;
+    }
+
     Result audit(APIMessage msg, APIEvent rsp);
 }
