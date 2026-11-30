@@ -10,6 +10,13 @@ import org.zstack.utils.logging.CLogger;
 /** Aggregate complete same-window Host samples; never join independent metric peaks. */
 public final class MemorySummaryRules {
     private static final CLogger logger = Utils.getLogger(MemorySummaryRules.class);
+    private static final int METRIC_KSM_ORDINARY = 0;
+    private static final int METRIC_KSM_ZERO = 1;
+    private static final int METRIC_KSM_TOTAL = 2;
+    private static final int METRIC_ZRAM = 3;
+    private static final int METRIC_ZRAM_NORMAL = 4;
+    private static final int METRIC_ZRAM_WRITEBACK = 5;
+    private static final int METRIC_DISK_SWAP = 6;
     private MemorySummaryRules() { }
     /** Per-Host savings use the Host state projection; a Host without state stays Unknown. */
     public static List<MemoryHostSavingsInventory> hostDetails(List<String> hosts, List<MemoryStateVO> states,
@@ -97,10 +104,15 @@ public final class MemorySummaryRules {
         int ordinaryDisabled = 0, zeroDisabled = 0, totalDisabled = 0, zramDisabled = 0;
         int zeroDisabledWithValue = 0, zramDisabledWithValue = 0, zeroUnsupported = 0;
         int zramNormalDisabled = 0, zramWritebackDisabled = 0;
+        int diskSwapDisabledWithValue = 0;
         long disabledZramValue = 0;
-        Aggregate aOrdinary = aggregate(samples, bucket, 0), aZero = aggregate(samples, bucket, 1);
-        Aggregate aTotal = aggregate(samples, bucket, 2), aZram = aggregate(samples, bucket, 3);
-        Aggregate aZramNormal = aggregate(samples, bucket, 4), aZramWriteback = aggregate(samples, bucket, 5);
+        Aggregate aOrdinary = aggregate(samples, bucket, METRIC_KSM_ORDINARY);
+        Aggregate aZero = aggregate(samples, bucket, METRIC_KSM_ZERO);
+        Aggregate aTotal = aggregate(samples, bucket, METRIC_KSM_TOTAL);
+        Aggregate aZram = aggregate(samples, bucket, METRIC_ZRAM);
+        Aggregate aDiskSwap = aggregate(samples, bucket, METRIC_DISK_SWAP);
+        Aggregate aZramNormal = aggregate(samples, bucket, METRIC_ZRAM_NORMAL);
+        Aggregate aZramWriteback = aggregate(samples, bucket, METRIC_ZRAM_WRITEBACK);
         ordinary = aOrdinary.value; ordinaryCount = aOrdinary.count;
         zero = aZero.value; zeroCount = aZero.count;
         subtotal = aTotal.value; totalCount = aTotal.count;
@@ -114,6 +126,9 @@ public final class MemorySummaryRules {
                 if (sample.zram != null && sample.zram == 0) { zramDisabledWithValue++; disabledZramValue += sample.zram; }
             }
             if (sample.zramSplitDisabled) { zramNormalDisabled++; zramWritebackDisabled++; }
+            if (sample.diskSwapDisabled && sample.diskSwap != null && sample.diskSwap == 0) {
+                diskSwapDisabledWithValue++;
+            }
         }
         Aggregate aSaved = new Aggregate();
         for (HostMetrics sample : samples.values()) {
@@ -130,7 +145,7 @@ public final class MemorySummaryRules {
             result.setSampleTime(bucket * windowMillis);
             result.setTotalSavedEstimateBytes(total);
             result.setQuality(count == expected.size() ? "Fresh" : "Partial");
-        } else if (ordinaryCount > 0 || zeroCount > 0 || totalCount > 0 || zramCount > 0
+        } else if (ordinaryCount > 0 || zeroCount > 0 || totalCount > 0 || zramCount > 0 || aDiskSwap.count > 0
                 || zeroDisabledWithValue > 0 || zramDisabledWithValue > 0) {
             result.setSampleTime(bucket * windowMillis);
             result.setQuality("Partial");
@@ -153,6 +168,8 @@ public final class MemorySummaryRules {
                 aZramNormal.count, zramNormalDisabled, aZramNormal));
         coverage.put("zramWritebackBytes", coverage(expected.size(), aZramWriteback.count + zramWritebackDisabled,
                 aZramWriteback.count, zramWritebackDisabled, aZramWriteback));
+        coverage.put("diskSwapBytes", coverage(expected.size(), aDiskSwap.count + diskSwapDisabledWithValue,
+                aDiskSwap.count, diskSwapDisabledWithValue, aDiskSwap));
         coverage.put("totalSavedEstimateBytes", coverage(expected.size(), count, count, 0, aSaved));
         result.setMetricCoverage(coverage);
         return result;
@@ -178,14 +195,18 @@ public final class MemorySummaryRules {
         Aggregate result = new Aggregate();
         for (HostMetrics sample : samples.values()) {
             if (sample.sampleTime / MemoryOptimizationGlobalConfig.summaryWindowMillis() != bucket) continue;
-            Long value = metric == 0 ? sample.ordinary : metric == 1 ? sample.zero
-                    : metric == 2 ? sample.total : metric == 3 ? sample.zram
-                    : metric == 4 ? sample.zramNormal : sample.zramWriteback;
-            boolean observed = metric == 0 ? sample.ordinaryObserved : metric == 1 ? sample.zeroObserved
-                    : metric == 2 ? sample.totalObserved : metric == 3 ? sample.zramObserved : sample.zramSplitObserved;
+            Long value = metric == METRIC_KSM_ORDINARY ? sample.ordinary : metric == METRIC_KSM_ZERO ? sample.zero
+                    : metric == METRIC_KSM_TOTAL ? sample.total : metric == METRIC_ZRAM ? sample.zram
+                    : metric == METRIC_ZRAM_NORMAL ? sample.zramNormal : metric == METRIC_ZRAM_WRITEBACK ? sample.zramWriteback
+                    : metric == METRIC_DISK_SWAP ? sample.diskSwap : null;
+            boolean observed = metric == METRIC_KSM_ORDINARY ? sample.ordinaryObserved : metric == METRIC_KSM_ZERO ? sample.zeroObserved
+                    : metric == METRIC_KSM_TOTAL ? sample.totalObserved : metric == METRIC_ZRAM ? sample.zramObserved
+                    : metric == METRIC_ZRAM_NORMAL || metric == METRIC_ZRAM_WRITEBACK ? sample.zramSplitObserved
+                    : metric == METRIC_DISK_SWAP ? sample.diskSwapObserved : false;
             // KSM counters cannot be negative. ZRAM estimates (including
             // resident savings) can be negative when allocation exceeds data.
-            if (value == null || !observed || (metric < 3 && value < 0)) continue;
+            if (value == null || !observed ||
+                    (metric == METRIC_KSM_ORDINARY || metric == METRIC_KSM_ZERO || metric == METRIC_KSM_TOTAL) && value < 0) continue;
             result.add(value);
         }
         return result;
@@ -202,10 +223,10 @@ public final class MemorySummaryRules {
 
     private static final class HostMetrics {
         long sampleTime, saved, bucket;
-        Long ordinary, zero, total, zram, zramNormal, zramWriteback;
-        boolean ordinaryObserved, zeroObserved, totalObserved, zramObserved, zramSplitObserved;
+        Long ordinary, zero, total, zram, zramNormal, zramWriteback, diskSwap;
+        boolean ordinaryObserved, zeroObserved, totalObserved, zramObserved, zramSplitObserved, diskSwapObserved;
         boolean totalSeries, metricQualityPresent;
-        boolean zeroDisabled, zeroUnsupported, zramDisabled, zramSplitDisabled;
+        boolean zeroDisabled, zeroUnsupported, zramDisabled, zramSplitDisabled, diskSwapDisabled;
     }
 
     private static HostMetrics parseMetrics(JsonObject s, long now) {
@@ -220,11 +241,14 @@ public final class MemorySummaryRules {
         m.ordinary = number(s, "ksmOrdinaryBytes"); m.zero = number(s, "ksmZeroBytes");
         m.total = number(s, "ksmTotalBytes"); m.zram = number(s, "zramBytes");
         m.zramNormal = number(s, "zramNormalBytes"); m.zramWriteback = number(s, "zramWritebackBytes");
+        m.diskSwap = number(s, "diskSwapBytes");
         m.metricQualityPresent = s.has("metricQuality");
         m.ordinaryObserved = usable(s, "ksm_ordinary", m.ordinary);
         m.zeroObserved = usable(s, "ksm_zero", m.zero);
         m.totalObserved = usable(s, "ksm_total", m.total);
         m.zramObserved = usable(s, "zram", m.zram);
+        m.diskSwapObserved = usable(s, "disk_swap", m.diskSwap);
+        m.diskSwapDisabled = "disabled".equalsIgnoreCase(quality(q, "disk_swap"));
         m.zeroDisabled = "disabled".equalsIgnoreCase(quality(q, "ksm_zero"));
         m.zeroUnsupported = m.zero == null && "unsupported".equalsIgnoreCase(quality(q, "ksm_zero"));
         m.zramDisabled = "disabled".equalsIgnoreCase(quality(q, "zram"));
@@ -234,12 +258,18 @@ public final class MemorySummaryRules {
                 && seriesUsable(s, "ksm_zero", m.zero)
                 && seriesUsable(s, "ksm_total", m.total)
                 && seriesUsable(s, "zram", m.zram)
+                && (!s.has("diskSwapBytes") || seriesUsable(s, "disk_swap", m.diskSwap))
                 && m.ordinary >= 0 && m.zero >= 0 && m.total >= 0;
         if (m.totalSeries) {
             Long ksm = addOrNull(m.ordinary, m.zero);
             Long saved = number(s, "totalSavedEstimateBytes");
             Long expected = addOrNull(m.total, m.zram);
-            if (ksm == null || !ksm.equals(m.total) || s.get("totalSavedEstimateBytes") == null || s.get("zramBytes") == null
+            if (expected != null && m.diskSwap != null) { expected = addOrNull(expected, m.diskSwap); }
+            // The Agent's VM/cgroup reconciliation can include shared pages
+            // that are no longer present in the instantaneous KSM counters.
+            // ksm_total is therefore an independent same-scrape total, but it
+            // must never be lower than the countable ordinary+zero subtotal.
+            if (ksm == null || m.total < ksm || s.get("totalSavedEstimateBytes") == null || s.get("zramBytes") == null
                     || saved == null || !saved.equals(expected)) { m.totalSeries = false; } else { m.saved = saved; }
         }
         Long split = m.zramNormal == null || m.zramWriteback == null ? null : addOrNull(m.zramNormal, m.zramWriteback);
