@@ -823,8 +823,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return;
         }
         MemoryTaskVO runningTask = current;
+        // The generation names the same request, so the Agent can report a step that refused it before any change.
+        Map<String, Object> query = command(host, runningTask.getUuid());
+        query.put("generation", runningTask.getDesiredRevision());
         try {
-            call(host, "writeback-backends", command(host, runningTask.getUuid()), response -> {
+            call(host, "writeback-backends", query, response -> {
                 try {
                     if (response == null || !response.isSuccess() || response.state == null) {
                         return;
@@ -881,6 +884,20 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         String stage = receipt.get("stage") instanceof String ? (String) receipt.get("stage") : null;
         if ("FAILED_REQUIRES_REVIEW".equals(stage)) {
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_REQUIRES_REVIEW";
+        }
+        if ("FAILED_BEFORE_CHANGE".equals(stage)) {
+            // This request's executor exited in this boot without a receipt: it refused before touching the disk.
+            Object reason = receipt.get("reason");
+            Object reasonBoot = receipt.get("host_boot_id");
+            if (!(reasonBoot instanceof String) || !reasonBoot.equals(response.state.get("bootId"))) {
+                return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN";
+            }
+            if (!(reason instanceof String) || ((String) reason).isEmpty()) {
+                return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN";
+            }
+            // The same failure an answered prepare records for this refusal.
+            return "BACKEND_MAINTENANCE_FAILED".equals(reason) ? "Failed: " + reason
+                    : "MEMORY_BACKEND_PREPARATION_INVALID: " + reason;
         }
         if (!"APPLIED".equals(stage) && !IN_PROGRESS_PREPARATION_STAGES.contains(stage)) {
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN";
