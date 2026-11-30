@@ -35,7 +35,9 @@ public enum MemoryStandardField {
     static {
         Map<String, MemoryStandardField> fields = new HashMap<>();
         for (MemoryStandardField field : values()) {
-            if (fields.put(field.path, field) != null) { throw new IllegalStateException("duplicate memory field " + field.path); }
+            if (fields.put(field.path, field) != null) {
+                throw new IllegalStateException("duplicate memory field " + field.path);
+            }
         }
         BY_PATH = Collections.unmodifiableMap(fields);
     }
@@ -58,33 +60,49 @@ public enum MemoryStandardField {
     public Set<Scope> scopes() { return Collections.unmodifiableSet(scopes); }
     public static MemoryStandardField forPath(String path) {
         MemoryStandardField field = BY_PATH.get(path);
-        if (field == null) { throw new IllegalArgumentException("field is not standard-backed: " + path); }
+        if (field == null) {
+            throw new IllegalArgumentException("field is not standard-backed: " + path);
+        }
         return field;
     }
 
     public static Scope scope(String resourceType) {
-        if (HostVO.class.getSimpleName().equals(resourceType)) { return Scope.HOST; }
-        if (ClusterVO.class.getSimpleName().equals(resourceType)) { return Scope.CLUSTER; }
+        if (HostVO.class.getSimpleName().equals(resourceType)) {
+            return Scope.HOST;
+        }
+        if (ClusterVO.class.getSimpleName().equals(resourceType)) {
+            return Scope.CLUSTER;
+        }
         throw new IllegalArgumentException("unsupported memory config resource type: " + resourceType);
     }
 
     Object normalize(Object value) {
-        if (value == null) { return null; }
+        if (value == null) {
+            return null;
+        }
         switch (kind) {
             case BOOLEAN:
-                if (!(value instanceof Boolean)) { throw incompatible(value); }
+                if (!(value instanceof Boolean)) {
+                    throw incompatible(value);
+                }
                 return value;
             case LONG:
                 Long number = MemoryObservationRules.exactLong(value);
-                if (number == null) { throw incompatible(value); }
+                if (number == null) {
+                    throw incompatible(value);
+                }
                 return number;
             case STRING:
-                if (!(value instanceof String)) { throw incompatible(value); }
+                if (!(value instanceof String)) {
+                    throw incompatible(value);
+                }
                 String text = (String) value;
                 if ("writeback.backendResourceUuid".equals(path) && !isBackendResource(text)) {
                     throw new IllegalArgumentException("writeback.backendResourceUuid must be a UUID");
                 }
-                if (text.length() > 128) { throw new IllegalArgumentException("memory config string exceeds 128 characters"); }
+                if (text.length() > 128) {
+                    throw new IllegalArgumentException("memory config string exceeds 128 characters");
+                }
                 return value;
             default: throw new IllegalStateException("unknown type " + kind);
         }

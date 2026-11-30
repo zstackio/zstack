@@ -1,13 +1,73 @@
 package org.zstack.kvm.memory;
 
 import org.junit.Test;
+import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.config.GlobalConfig;
+import org.zstack.core.config.GlobalConfigBeforeUpdateExtensionPoint;
+import org.zstack.core.config.GlobalConfigException;
+import org.zstack.core.thread.ThreadFacade;
+import org.zstack.resourceconfig.ResourceConfig;
+import org.zstack.resourceconfig.ResourceConfigFacade;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.lang.reflect.Proxy;
 
 import static org.junit.Assert.*;
 
 public class MemoryStandardConfigAdapterTest {
+    @Test public void blankGlobalCapacityResetIsLeftForTheAtomicApiInterceptor() throws Exception {
+        MemoryStandardField field = MemoryStandardField.ZRAM_LOGICAL_CAPACITY;
+        GlobalConfig config = field.config();
+        Field defaultValue = GlobalConfig.class.getDeclaredField("defaultValue");
+        defaultValue.setAccessible(true);
+        Object previousDefault = defaultValue.get(config);
+        List<GlobalConfigBeforeUpdateExtensionPoint> extensions = config.getLocalBeforeUpdateExtensions();
+        GlobalConfigBeforeUpdateExtensionPoint[] previousExtensions = extensions.toArray(new GlobalConfigBeforeUpdateExtensionPoint[0]);
+        final boolean[] checked = {false};
+        MemoryRepository repository = new MemoryRepository() {
+            @Override public String standardChangeRefusal(MemoryStandardField changed, String resourceUuid, String newValue) {
+                assertSame(field, changed);
+                assertNull(resourceUuid);
+                assertEquals("4096", newValue);
+                checked[0] = true;
+                return "capacity refusal";
+            }
+        };
+        PluginRegistry registry = (PluginRegistry) Proxy.newProxyInstance(PluginRegistry.class.getClassLoader(),
+                new Class<?>[]{PluginRegistry.class}, (proxy, method, args) ->
+                        "getExtensionList".equals(method.getName())
+                                ? Collections.singletonList((MemoryLicenseExtensionPoint) () -> Long.MAX_VALUE) : null);
+        ThreadFacade thdf = (ThreadFacade) Proxy.newProxyInstance(ThreadFacade.class.getClassLoader(),
+                new Class<?>[]{ThreadFacade.class}, (proxy, method, args) -> null);
+        ResourceConfig resource = new ResourceConfig();
+        ResourceConfigFacade rcf = (ResourceConfigFacade) Proxy.newProxyInstance(ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{ResourceConfigFacade.class}, (proxy, method, args) -> resource);
+
+        try {
+            defaultValue.set(config, "");
+            new MemoryStandardConfigurationCoordinator(repository, registry, thdf, (uuid, change) -> {}).install(rcf);
+            GlobalConfigBeforeUpdateExtensionPoint installed = config.getLocalBeforeUpdateExtensions()
+                    .get(config.getLocalBeforeUpdateExtensions().size() - 1);
+
+            installed.beforeUpdateExtensionPoint(config, "");
+            assertFalse("blank reset is validated atomically by the API interceptor, not this per-key callback", checked[0]);
+            try {
+                installed.beforeUpdateExtensionPoint(config, "4096");
+                fail("a non-default update must keep the normal capacity validation");
+            } catch (GlobalConfigException expected) {
+                assertTrue(expected.getMessage().contains("capacity refusal"));
+            }
+            assertTrue("the UpdateGlobalConfig local before-update path must still validate normal values", checked[0]);
+        } finally {
+            defaultValue.set(config, previousDefault);
+            extensions.clear();
+            extensions.addAll(Arrays.asList(previousExtensions));
+        }
+    }
+
     @Test public void resettingAGlobalSettingToItsDefaultIsAlwaysAllowed() throws Exception {
         MemoryStandardField field = MemoryStandardField.forPath("zram.logicalCapacityBytes");
         Field defaultValue = org.zstack.core.config.GlobalConfig.class.getDeclaredField("defaultValue");
