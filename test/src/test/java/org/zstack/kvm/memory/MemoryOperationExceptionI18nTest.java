@@ -1,7 +1,7 @@
 package org.zstack.kvm.memory;
 
-import org.junit.BeforeClass;
 import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.zstack.core.Platform;
 import org.zstack.core.componentloader.ComponentLoader;
@@ -9,14 +9,18 @@ import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.errorcode.ErrorFacadeImpl;
 import org.zstack.core.errorcode.GlobalErrorCodeI18nServiceImpl;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.SysErrors;
+import org.zstack.header.apimediator.ApiMessageInterceptionException;
+import org.zstack.kvm.KVMApiInterceptor;
+import org.zstack.resourceconfig.APIDeleteResourceConfigMsg;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.springframework.context.MessageSource;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.net.URLClassLoader;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -40,6 +44,13 @@ public class MemoryOperationExceptionI18nTest {
 
     @BeforeClass
     public static void initializePlatformErrorServices() throws Exception {
+        Field loaderField = Platform.class.getDeclaredField("loader");
+        loaderField.setAccessible(true);
+        previousLoader = loaderField.get(null);
+        Field messageSourceField = Platform.class.getDeclaredField("messageSource");
+        messageSourceField.setAccessible(true);
+        previousMessageSource = messageSourceField.get(null);
+
         addProductConfigToTestClasspath();
         errorFacade = new ErrorFacadeImpl();
         Method init = ErrorFacadeImpl.class.getDeclaredMethod("init");
@@ -50,9 +61,6 @@ public class MemoryOperationExceptionI18nTest {
         assertTrue(i18n.getAvailableLocales().contains("en_US"));
         assertTrue(i18n.getAvailableLocales().contains("zh_CN"));
 
-        Field loaderField = Platform.class.getDeclaredField("loader");
-        loaderField.setAccessible(true);
-        previousLoader = loaderField.get(null);
         ComponentLoader loader = (ComponentLoader) Proxy.newProxyInstance(
                 ComponentLoader.class.getClassLoader(), new Class<?>[]{ComponentLoader.class},
                 (proxy, method, args) -> {
@@ -64,9 +72,6 @@ public class MemoryOperationExceptionI18nTest {
                 });
         loaderField.set(null, loader);
 
-        Field messageSourceField = Platform.class.getDeclaredField("messageSource");
-        messageSourceField.setAccessible(true);
-        previousMessageSource = messageSourceField.get(null);
         MessageSource messageSource = (MessageSource) Proxy.newProxyInstance(
                 MessageSource.class.getClassLoader(), new Class<?>[]{MessageSource.class},
                 (proxy, method, args) -> {
@@ -113,18 +118,54 @@ public class MemoryOperationExceptionI18nTest {
     }
 
     @Test
+    public void deletingCapacityOverrideFromUnsupportedResourceIsAnArgumentError() throws Exception {
+        KVMApiInterceptor interceptor = new KVMApiInterceptor();
+        MemoryRepository repository = new MemoryRepository() {
+            @Override public String capacityOverrideDeleteRefusal(String category, String name, String resourceUuid) {
+                return MemoryRepository.NOT_HOST_OR_CLUSTER;
+            }
+        };
+        Field field = KVMApiInterceptor.class.getDeclaredField("memoryRepository");
+        field.setAccessible(true);
+        field.set(interceptor, repository);
+        APIDeleteResourceConfigMsg msg = new APIDeleteResourceConfigMsg();
+        msg.setCategory("kvm");
+        msg.setName("memory.zram.logicalCapacityBytes");
+        msg.setResourceUuid("non-kvm-resource");
+
+        try {
+            interceptor.intercept(msg);
+            fail("a capacity override cannot be deleted on an unsupported resource");
+        } catch (ApiMessageInterceptionException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(MemoryRepository.NOT_HOST_OR_CLUSTER));
+            assertEquals(SysErrors.INVALID_ARGUMENT_ERROR.toString(), expected.getError().getCode());
+            assertFalse(expected.getMessage(), expected.getMessage().contains("MemoryOperationException"));
+        }
+    }
+
+    @Test public void operationFailureCarriesItsResolvedErrorCodeFromConstruction() {
+        MemoryOperationException failure = new MemoryOperationException("MEMORY_INVALID_SCOPE", "invalid Host");
+        ErrorCode error = failure.getErrorCode();
+        assertNotNull(error);
+        assertSame(error, failure.toErrorCode());
+        assertSame(error, failure.getErrorCode());
+        assertEquals("MEMORY_INVALID_SCOPE", error.getCode());
+        assertEquals("invalid Host", failure.getMessage());
+    }
+
+    @Test
     public void everyMemoryErrorHasChineseCategoryWithoutEmbeddedEnglishLabels() throws Exception {
         Path mapping = productRoot.resolve("conf/i18n/globalErrorCodeMapping/global-error-zh_CN.json");
         assertTrue("Chinese global error mapping not found", Files.isRegularFile(mapping));
         String json = new String(Files.readAllBytes(mapping), StandardCharsets.UTF_8);
-        Pattern entry = Pattern.compile("\\\"ORG_ZSTACK_MEMORY_((?:1[1][0-4][0-9]{2}|11999))\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
+        Pattern entry = Pattern.compile("\\\"(ORG_ZSTACK_MEMORY_(?:1[1][0-4][0-9]{2}|11999))\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
         Matcher matcher = entry.matcher(json);
         int count = 0;
         while (matcher.find()) {
-            String code = matcher.group(1);
+            String errorCode = matcher.group(1);
             String value = matcher.group(2).replace("%s", "").replace("%d", "");
             value = value.replace("ZRAM", "");
-            if ("11009".equals(code)) {
+            if ("ORG_ZSTACK_MEMORY_11009".equals(errorCode)) {
                 value = value.replace("systemctl status zram-memory", "").replace("zram-memory", "");
             }
             assertFalse("English category text remains in Chinese mapping: " + value,
@@ -159,7 +200,10 @@ public class MemoryOperationExceptionI18nTest {
             assertEquals(expected[i][0], result.get("uuid"));
             assertEquals(expected[i][1] == null, result.get("success"));
             Map<?, ?> error = (Map<?, ?>) result.get("error");
-            if (expected[i][1] == null) { assertNull(error); continue; }
+            if (expected[i][1] == null) {
+                assertNull(error);
+                continue;
+            }
             assertEquals(expected[i][1], error.get("code"));
             assertEquals(expected[i][2], error.get("details"));
             assertNotNull(error.get("description"));
@@ -322,8 +366,12 @@ public class MemoryOperationExceptionI18nTest {
     }
 
     private String metadataDescription(int metadataId) {
-        if (metadataId == 11027) { return "Invalid Scope in memory optimization"; }
-        if (metadataId == 11045) { return "Memory Optimization Service Has Not Stopped"; }
+        if (metadataId == 11027) {
+            return "Invalid Scope in memory optimization";
+        }
+        if (metadataId == 11045) {
+            return "Memory Optimization Service Has Not Stopped";
+        }
         throw new AssertionError("unexpected metadata id " + metadataId);
     }
 }

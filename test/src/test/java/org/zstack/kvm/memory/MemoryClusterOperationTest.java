@@ -68,8 +68,8 @@ public class MemoryClusterOperationTest {
             return Arrays.asList("host1", "host2");
         }
         @Override public boolean isDrained(String host) { return drained.contains(host); }
-        final Set<String> withoutPool = new HashSet<>();
-        @Override public boolean hasPool(String host) { return !withoutPool.contains(host); }
+        final Set<String> provenWithoutPool = new HashSet<>();
+        @Override public boolean hasProvenNoPool(String host) { return provenWithoutPool.contains(host); }
         final Set<String> failingPlans = new HashSet<>();
         @Override public Planned plan(String host, String control, String action, String actor, License license, Origin origin) {
             if (failingPlans.contains(host)) { throw new RuntimeException("database unavailable"); }
@@ -379,13 +379,22 @@ public class MemoryClusterOperationTest {
 
     @Test public void aHostWithoutAPoolIsHeldPausedInsteadOfDrained() throws Exception {
         setup();
-        repository.withoutPool.add("host2");
+        repository.provenWithoutPool.add("host2");
         manager.script("host1", "apply", reply("Succeeded", null, null));
         manager.script("host2", "apply", reply("Succeeded", null, null));
         invoke(manager, cluster("drain"));
         assertEquals("drained", repository.controls.get("host1"));
         // Nothing to withdraw, and no pool forms while it is paused.
         assertEquals("paused", repository.controls.get("host2"));
+    }
+
+    @Test public void aHostWithUnknownPoolStateIsActuallyDrained() throws Exception {
+        setup();
+        manager.script("host1", "apply", reply("Succeeded", null, null));
+        manager.script("host2", "apply", reply("Succeeded", null, null));
+        invoke(manager, cluster("drain"));
+        assertEquals("drained", repository.controls.get("host1"));
+        assertEquals("drained", repository.controls.get("host2"));
     }
 
     @Test public void aHostWithAnApplyInFlightIsNotSentASecondOne() throws Exception {

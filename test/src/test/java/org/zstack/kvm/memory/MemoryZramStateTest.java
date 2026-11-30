@@ -6,11 +6,11 @@ import java.util.*;
 
 import static org.junit.Assert.*;
 
-/** ZSTAC-92147: the Host's ZRAM state on its own, apart from KSM and from the configuration delivery. */
+/** The Host's ZRAM state on its own, apart from KSM and from configuration delivery. */
 public class MemoryZramStateTest {
-    private static Map<String, Object> desired(Boolean zram) {
+    private static Map<String, Object> desired(Boolean zramEnabled) {
         Map<String, Object> desired = new LinkedHashMap<>();
-        desired.put("zram", Collections.singletonMap("enabled", zram));
+        desired.put("zram", Collections.singletonMap("enabled", zramEnabled));
         desired.put("ksm", Collections.singletonMap("enabled", true));
         return desired;
     }
@@ -42,7 +42,7 @@ public class MemoryZramStateTest {
     }
 
     @Test public void onlyKsmWorkingIsNotZramActive() {
-        // The case of ZSTAC-89836: KSM keeps the Host's feature state Active while ZRAM is off.
+        // KSM keeps the Host's overall feature state Active while ZRAM is off.
         Map<String, Object> observed = reclaiming();
         zram(observed).put("efficiencyEnabled", false);
         assertEquals("Active", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE));

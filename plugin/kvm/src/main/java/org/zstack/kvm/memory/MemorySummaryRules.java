@@ -54,9 +54,13 @@ public final class MemorySummaryRules {
         long bucket = -1;
         Map<String, MemoryStateVO> byHost = new HashMap<>();
         for (MemoryStateVO host : states) {
-            if (!expected.contains(host.getHostUuid())) { continue; }
+            if (!expected.contains(host.getHostUuid())) {
+                continue;
+            }
             byHost.put(host.getHostUuid(), host);
-            if (host.getState() == null) { continue; }
+            if (host.getState() == null) {
+                continue;
+            }
             JsonObject json = storedObject(host.getState());
             if (json == null) {
                 // A sample that cannot be read stays missing; the Host is named once for the summary's error.
@@ -65,21 +69,27 @@ public final class MemorySummaryRules {
             }
             JsonObject savings = object(json, "savings");
             // A POJO default must never turn an absent producer schema into a supported one.
-            if (savings == null || !savings.has("formulaVersion") || !savings.has("quality")) { continue; }
+            if (savings == null || !savings.has("formulaVersion") || !savings.has("quality")) {
+                continue;
+            }
             if (string(savings, "quality") == null) {
                 // A quality that is not a name cannot be read; the other Hosts are still summarized.
                 unreadable.putIfAbsent(host.getHostUuid(), UNREADABLE_SAMPLE);
                 continue;
             }
             HostMetrics sample = parseMetrics(savings, now);
-            if (sample == null) { continue; }
+            if (sample == null) {
+                continue;
+            }
             bucket = Math.max(bucket, sample.sampleTime / windowMillis);
             samples.put(host.getHostUuid(), sample);
         }
         MemorySummaryInventory result = new MemorySummaryInventory();
         result.setExpectedHosts(expected.size()); result.setQuality("Unknown");
         for (String host : expected) {
-            if (!byHost.containsKey(host)) { increment(currentStatus, "unknown"); }
+            if (!byHost.containsKey(host)) {
+                increment(currentStatus, "unknown");
+            }
             else { classifyCurrentStatus(byHost.get(host), now, currentStatus, unreadable); }
         }
         result.setCurrentStatus(currentStatus);
@@ -100,26 +110,51 @@ public final class MemorySummaryRules {
         subtotal = aTotal.value; totalCount = aTotal.count;
         zram = aZram.value; zramCount = aZram.count;
         for (HostMetrics sample : samples.values()) {
-            if (sample.sampleTime / windowMillis != bucket) continue;
-            if (sample.zeroDisabled) { zeroDisabled++; if (sample.zero != null && sample.zero == 0) zeroDisabledWithValue++; }
-            if (sample.zeroUnsupported) { zeroUnsupported++; }
+            if (sample.sampleTime / windowMillis != bucket) {
+                continue;
+            }
+            if (sample.zeroDisabled) {
+                zeroDisabled++;
+                if (sample.zero != null && sample.zero == 0) {
+                    zeroDisabledWithValue++;
+                }
+            }
+            if (sample.zeroUnsupported) {
+                zeroUnsupported++;
+            }
             if (sample.zramDisabled) {
                 zramDisabled++;
-                if (sample.zram != null && sample.zram == 0) { zramDisabledWithValue++; disabledZramValue += sample.zram; }
+                if (sample.zram != null && sample.zram == 0) {
+                    zramDisabledWithValue++;
+                    disabledZramValue += sample.zram;
+                }
             }
-            if (sample.zramSplitDisabled) { zramNormalDisabled++; zramWritebackDisabled++; }
+            if (sample.zramSplitDisabled) {
+                zramNormalDisabled++;
+                zramWritebackDisabled++;
+            }
         }
         Aggregate aSaved = new Aggregate();
         for (HostMetrics sample : samples.values()) {
-            if (sample.sampleTime / windowMillis == bucket && sample.totalSeries) { aSaved.add(sample.saved); }
+            if (sample.sampleTime / windowMillis == bucket && sample.totalSeries) {
+                aSaved.add(sample.saved);
+            }
         }
         zramNormal = aZramNormal.value; zramWriteback = aZramWriteback.value;
         total = aSaved.value; count = aSaved.count;
         result.setCoveredHosts(count);
-        if (ordinaryCount > 0 && !aOrdinary.overflow) result.setKsmOrdinaryBytes(ordinary);
-        if (zeroCount > 0 && !aZero.overflow) result.setKsmZeroBytes(zero);
-        if (totalCount > 0 && !aTotal.overflow) result.setKsmTotalBytes(subtotal);
-        if (zramCount > 0 && !aZram.overflow) result.setZramBytes(zram);
+        if (ordinaryCount > 0 && !aOrdinary.overflow) {
+            result.setKsmOrdinaryBytes(ordinary);
+        }
+        if (zeroCount > 0 && !aZero.overflow) {
+            result.setKsmZeroBytes(zero);
+        }
+        if (totalCount > 0 && !aTotal.overflow) {
+            result.setKsmTotalBytes(subtotal);
+        }
+        if (zramCount > 0 && !aZram.overflow) {
+            result.setZramBytes(zram);
+        }
         if (count > 0) {
             result.setSampleTime(bucket * windowMillis);
             result.setTotalSavedEstimateBytes(total);
@@ -129,16 +164,26 @@ public final class MemorySummaryRules {
             result.setSampleTime(bucket * windowMillis);
             result.setQuality("Partial");
         }
-        if (zramCount == 0 && zramDisabledWithValue > 0 && !aZram.overflow) result.setZramBytes(disabledZramValue);
-        if (zeroCount == 0 && zeroDisabledWithValue > 0 && !aZero.overflow) result.setKsmZeroBytes(0L);
-        if ((aZramNormal.count > 0 || zramNormalDisabled > 0) && !aZramNormal.overflow) result.setZramNormalBytes(zramNormal);
-        if ((aZramWriteback.count > 0 || zramWritebackDisabled > 0) && !aZramWriteback.overflow) result.setZramWritebackBytes(zramWriteback);
+        if (zramCount == 0 && zramDisabledWithValue > 0 && !aZram.overflow) {
+            result.setZramBytes(disabledZramValue);
+        }
+        if (zeroCount == 0 && zeroDisabledWithValue > 0 && !aZero.overflow) {
+            result.setKsmZeroBytes(0L);
+        }
+        if ((aZramNormal.count > 0 || zramNormalDisabled > 0) && !aZramNormal.overflow) {
+            result.setZramNormalBytes(zramNormal);
+        }
+        if ((aZramWriteback.count > 0 || zramWritebackDisabled > 0) && !aZramWriteback.overflow) {
+            result.setZramWritebackBytes(zramWriteback);
+        }
         Map<String, Map<String, Object>> coverage = new LinkedHashMap<>();
         coverage.put("ksmOrdinaryBytes", coverage(expected.size(), ordinaryCount, ordinaryCount, 0, aOrdinary));
         Map<String, Object> zeroCoverage = coverage(expected.size(), zeroCount + (aZero.overflow ? 0 : zeroDisabledWithValue),
                 zeroCount, zeroDisabledWithValue, aZero);
         // Every Host in scope has a kernel that cannot count zero pages: not a missing sample.
-        if (!expected.isEmpty() && zeroUnsupported == expected.size()) { zeroCoverage.put("quality", "Unsupported"); }
+        if (!expected.isEmpty() && zeroUnsupported == expected.size()) {
+            zeroCoverage.put("quality", "Unsupported");
+        }
         coverage.put("ksmZeroBytes", zeroCoverage);
         coverage.put("ksmTotalBytes", coverage(expected.size(), totalCount, totalCount, 0, aTotal));
         coverage.put("zramBytes", coverage(expected.size(), zramCount + (aZram.overflow ? 0 : zramDisabledWithValue),
@@ -157,9 +202,18 @@ public final class MemorySummaryRules {
 
         /** A sum that overflows is unknown: it reports no value and no covered Host. */
         void add(long next) {
-            if (overflow) { return; }
+            if (overflow) {
+                return;
+            }
             Long sum = addOrNull(value, next);
-            if (sum == null) { value = 0; count = 0; overflow = true; } else { value = sum; count++; }
+            if (sum == null) {
+                value = 0;
+                count = 0;
+                overflow = true;
+            } else {
+                value = sum;
+                count++;
+            }
         }
     }
 
@@ -171,7 +225,9 @@ public final class MemorySummaryRules {
     private static Aggregate aggregate(Map<String, HostMetrics> samples, long bucket, int metric) {
         Aggregate result = new Aggregate();
         for (HostMetrics sample : samples.values()) {
-            if (sample.sampleTime / MemoryOptimizationGlobalConfig.summaryWindowMillis() != bucket) continue;
+            if (sample.sampleTime / MemoryOptimizationGlobalConfig.summaryWindowMillis() != bucket) {
+                continue;
+            }
             Long value = metric == 0 ? sample.ordinary : metric == 1 ? sample.zero
                     : metric == 2 ? sample.total : metric == 3 ? sample.zram
                     : metric == 4 ? sample.zramNormal : sample.zramWriteback;
@@ -179,7 +235,9 @@ public final class MemorySummaryRules {
                     : metric == 2 ? sample.totalObserved : metric == 3 ? sample.zramObserved : sample.zramSplitObserved;
             // KSM counters cannot be negative. ZRAM estimates (including
             // resident savings) can be negative when allocation exceeds data.
-            if (value == null || !observed || (metric < 3 && value < 0)) continue;
+            if (value == null || !observed || (metric < 3 && value < 0)) {
+                continue;
+            }
             result.add(value);
         }
         return result;
@@ -207,9 +265,13 @@ public final class MemorySummaryRules {
                 || !s.has("sampleTime") || !s.get("sampleTime").isJsonPrimitive()
                 || !("Fresh".equals(string(s, "quality")) || "Partial".equals(string(s, "quality")))) return null;
         HostMetrics m = new HostMetrics(); Long timestamp = number(s, "sampleTime");
-        if (timestamp == null) return null;
+        if (timestamp == null) {
+            return null;
+        }
         m.sampleTime = timestamp;
-        if (m.sampleTime > now + 5000 || now - m.sampleTime >= MemoryOptimizationGlobalConfig.displayTtlMillis()) return null;
+        if (m.sampleTime > now + 5000 || now - m.sampleTime >= MemoryOptimizationGlobalConfig.displayTtlMillis()) {
+            return null;
+        }
         JsonObject q = object(s, "metricQuality");
         m.ordinary = number(s, "ksmOrdinaryBytes"); m.zero = number(s, "ksmZeroBytes");
         m.total = number(s, "ksmTotalBytes"); m.zram = number(s, "zramBytes");
@@ -245,7 +307,9 @@ public final class MemorySummaryRules {
         return m;
     }
     private static Long number(JsonObject o, String key) {
-        if (o == null || !o.has(key) || !o.get(key).isJsonPrimitive() || !o.getAsJsonPrimitive(key).isNumber()) return null;
+        if (o == null || !o.has(key) || !o.get(key).isJsonPrimitive() || !o.getAsJsonPrimitive(key).isNumber()) {
+            return null;
+        }
         return MemoryObservationRules.parseExactLong(o.get(key).getAsString());
     }
 
@@ -280,7 +344,10 @@ public final class MemorySummaryRules {
             increment(counts, "unknown"); return;
         }
         long sample = host.getLastSampleTime();
-        if (sample > now + 5000) { increment(counts, "unknown"); return; }
+        if (sample > now + 5000) {
+            increment(counts, "unknown");
+            return;
+        }
         if (now - sample >= MemoryOptimizationGlobalConfig.displayTtlMillis()) {
             // Expired data is evidence of staleness only. It must not be used
             // to claim that optimization is currently enabled or disabled.
@@ -310,7 +377,9 @@ public final class MemorySummaryRules {
             increment(hostCounts, "noRunningVms"); classified = true;
         }
         String reason = string(caps, "zramReasonCode");
-        if (reason == null) { reason = string(caps, "reasonCode"); }
+        if (reason == null) {
+            reason = string(caps, "reasonCode");
+        }
         boolean zramUnavailable = Boolean.FALSE.equals(boolObject(caps, "zram"));
         if (Boolean.FALSE.equals(boolObject(caps, "supported"))
                 || (zramUnavailable && reason != null && reason.startsWith("UNSUPPORTED_"))) {
@@ -345,7 +414,9 @@ public final class MemorySummaryRules {
                 && sampleTime <= now + 5000 && now - sampleTime < MemoryOptimizationGlobalConfig.displayTtlMillis()) {
             increment(hostCounts, saved <= 0L ? "enabledNoSavings" : "active"); classified = true;
         }
-        if (!classified) { increment(hostCounts, "unknown"); }
+        if (!classified) {
+            increment(hostCounts, "unknown");
+        }
         // Counted only once the whole sample is classified.
         hostCounts.forEach((key, value) -> counts.merge(key, value, Integer::sum));
     }

@@ -29,10 +29,14 @@ public final class MemoryStandardConfigurationCoordinator {
             GlobalConfig global = field.config();
             // ResourceConfig also runs the GlobalConfig validators, so keep them scope-free.
             global.installValidateExtension((category, name, oldValue, newValue) -> {
-                if (!restoresDefault(field, newValue)) { validateScalar(field, newValue); }
+                if (!restoresDefault(field, newValue) && !(isCapacityField(field) && isBlank(newValue))) {
+                    validateScalar(field, newValue);
+                }
             });
             global.installLocalBeforeUpdateExtension((oldConfig, newValue) -> {
-                if (!restoresDefault(field, newValue)) { validateChange(field, null, newValue); }
+                if (!restoresDefault(field, newValue) && !(isCapacityField(field) && isBlank(newValue))) {
+                    validateChange(field, null, newValue);
+                }
             });
             global.installLocalUpdateExtension((oldConfig, newConfig) -> changed(null, zramChange(field, newConfig.value())));
             ResourceConfig resource = rcf.getResourceConfig(global.getIdentity());
@@ -55,7 +59,9 @@ public final class MemoryStandardConfigurationCoordinator {
             throw new GlobalConfigException("Blank memory configuration is not an override; delete the resource override to inherit");
         }
         String problem = MemoryStandardConfigCodec.problem(field.path(), value);
-        if (problem != null) { throw new GlobalConfigException(problem); }
+        if (problem != null) {
+            throw new GlobalConfigException(problem);
+        }
         Object decoded = MemoryStandardConfigCodec.decode(field.path(), value);
         if (decoded instanceof Long && ((Long) decoded < 4096 || (Long) decoded % 4096 != 0)) {
             throw new GlobalConfigException(field.path() + " must be a positive 4KiB-aligned byte count");
@@ -67,13 +73,19 @@ public final class MemoryStandardConfigurationCoordinator {
      * service default, half of the Host's MemTotal; a blank RAM limit follows the logical capacity.
      */
     static String capacityRefusal(Long logical, Long ramLimit, Long hostMemory) {
-        if (ramLimit == null) { return null; }
+        if (ramLimit == null) {
+            return null;
+        }
         Long envelope = logical;
         if (envelope == null) {
-            if (hostMemory == null || hostMemory <= 0) { return null; }
+            if (hostMemory == null || hostMemory <= 0) {
+                return null;
+            }
             envelope = hostMemory / 2 / 4096 * 4096;
         }
-        if (ramLimit <= envelope) { return null; }
+        if (ramLimit <= envelope) {
+            return null;
+        }
         return String.format("%s (%d) cannot exceed the ZRAM logical capacity (%d%s)",
                 MemoryStandardField.ZRAM_RAM_LIMIT.path(), ramLimit, envelope,
                 logical == null ? ", the default half of the Host memory" : "");
@@ -97,7 +109,17 @@ public final class MemoryStandardConfigurationCoordinator {
             }
         }
         String refusal = repository.standardChangeRefusal(field, resourceUuid, newValue);
-        if (refusal != null) { throw new GlobalConfigException(refusal); }
+        if (refusal != null) {
+            throw new GlobalConfigException(refusal);
+        }
+    }
+
+    private static boolean isCapacityField(MemoryStandardField field) {
+        return field == MemoryStandardField.ZRAM_LOGICAL_CAPACITY || field == MemoryStandardField.ZRAM_RAM_LIMIT;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
     }
 
     /** Whether a committed change turns ZRAM back on: a drained Host resumes only for such a change. */

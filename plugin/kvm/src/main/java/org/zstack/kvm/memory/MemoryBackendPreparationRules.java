@@ -18,7 +18,9 @@ public final class MemoryBackendPreparationRules {
     /** The candidate of the Agent inventory with this id, or null. */
     static Map<?, ?> candidate(Map<String, Object> inventory, String candidateId) {
         Object candidates = inventory.get("candidates");
-        if (!(candidates instanceof List)) { return null; }
+        if (!(candidates instanceof List)) {
+            return null;
+        }
         for (Object candidate : (List<?>) candidates) {
             if (candidate instanceof Map && candidateId.equals(((Map<?, ?>) candidate).get("identity"))) {
                 return (Map<?, ?>) candidate;
@@ -30,11 +32,19 @@ public final class MemoryBackendPreparationRules {
     /** Why the disk cannot be prepared on the Host now, or null when it can. */
     static String refusal(Map<String, Object> inventory, String candidateId) {
         Map<?, ?> candidate = candidate(inventory, candidateId);
-        if (candidate == null) { return "CANDIDATE_NOT_FOUND"; }
-        if (!"NEEDS_OFFLINE_PREPARATION".equals(candidate.get("state"))) { return "CANDIDATE_NOT_AVAILABLE"; }
+        if (candidate == null) {
+            return "CANDIDATE_NOT_FOUND";
+        }
+        if (!"NEEDS_OFFLINE_PREPARATION".equals(candidate.get("state"))) {
+            return "CANDIDATE_NOT_AVAILABLE";
+        }
         Object reasons = inventory.get("preparationReasons");
-        if (!(reasons instanceof List)) { return "PREPARATION_STATE_UNKNOWN"; }
-        if (!((List<?>) reasons).isEmpty()) { return String.valueOf(((List<?>) reasons).get(0)); }
+        if (!(reasons instanceof List)) {
+            return "PREPARATION_STATE_UNKNOWN";
+        }
+        if (!((List<?>) reasons).isEmpty()) {
+            return String.valueOf(((List<?>) reasons).get(0));
+        }
         if (!(inventory.get("bootId") instanceof String)
                 || !String.valueOf(inventory.get("poolGeneration")).matches("none|[a-f0-9]{64}")) {
             return "HOST_IDENTITY_UNKNOWN";

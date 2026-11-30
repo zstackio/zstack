@@ -11,7 +11,9 @@ final class MemoryKylinFixture {
     private MemoryKylinFixture() { }
     static JsonObject nativeOff() throws Exception {
         try (InputStream stream = MemoryKylinFixture.class.getResourceAsStream("kylin-r8-native-off.json")) {
-            if (stream == null) throw new IllegalStateException("missing Kylin observation fixture");
+            if (stream == null) {
+                throw new IllegalStateException("missing Kylin observation fixture");
+            }
             return JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8)).getAsJsonObject();
         }
     }

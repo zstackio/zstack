@@ -62,20 +62,42 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             // migration record cannot serialize two first-time reservations.
             em.find(MemoryStateVO.class, hold.sourceHostUuid, LockModeType.PESSIMISTIC_WRITE);
             MemoryMigrationVO existing = em.find(MemoryMigrationVO.class, hold.vmUuid, LockModeType.PESSIMISTIC_WRITE);
-            if (existing != null && !"Released".equals(existing.status)) { return false; }
+            if (existing != null && !"Released".equals(existing.status)) {
+                return false;
+            }
             em.merge(hold); em.flush(); return true;
         });
     }
 
     static boolean hasPoolGeneration(String raw) {
-        if (raw == null || raw.trim().isEmpty()) { return false; }
+        if (raw == null || raw.trim().isEmpty()) {
+            return false;
+        }
         com.google.gson.JsonElement element = MemoryObservationRules.readJson(raw, com.google.gson.JsonElement.class,
                 "memory pool generation is unreadable");
         return element != null && hasPoolGeneration(element);
     }
 
+    static boolean hasProvenNoPoolGeneration(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return false;
+        }
+        Map<String, Object> observed = MemoryObservationRules.readJson(raw, LinkedHashMap.class,
+                "memory pool generation is unreadable");
+        if (observed == null) {
+            return false;
+        }
+        Object zram = observed.get("zram");
+        if (!(zram instanceof Map)) {
+            return false;
+        }
+        return "none".equals(((Map<?, ?>) zram).get("poolGeneration"));
+    }
+
     private static boolean hasPoolGeneration(com.google.gson.JsonElement element) {
-        if (element == null || element.isJsonNull()) { return false; }
+        if (element == null || element.isJsonNull()) {
+            return false;
+        }
         if (element.isJsonObject()) {
             for (Map.Entry<String, com.google.gson.JsonElement> entry : element.getAsJsonObject().entrySet()) {
                 String key = entry.getKey();
@@ -85,11 +107,15 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                         && !"none".equals(entry.getValue().getAsString().trim())) {
                     return true;
                 }
-                if (hasPoolGeneration(entry.getValue())) { return true; }
+                if (hasPoolGeneration(entry.getValue())) {
+                    return true;
+                }
             }
         } else if (element.isJsonArray()) {
             for (com.google.gson.JsonElement child : element.getAsJsonArray()) {
-                if (hasPoolGeneration(child)) { return true; }
+                if (hasPoolGeneration(child)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -106,7 +132,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     vm.getUuid(), e.getMessage()));
             allowMigration.run(); return;
         }
-        if (!managed) { allowMigration.run(); return; }
+        if (!managed) {
+            allowMigration.run();
+            return;
+        }
         MemoryMigrationVO hold = new MemoryMigrationVO();
         hold.vmUuid = vm.getUuid(); hold.operationUuid = Platform.getUuid();
         hold.sourceHostUuid = vm.getHostUuid(); hold.targetHostUuid = target; hold.status = "Preparing";
@@ -118,7 +147,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     vm.getUuid(), e.getMessage()));
             allowMigration.run(); return;
         }
-        if (!reserved) { recoverPriorHoldBeforeMigration(vm.getUuid(), allowMigration); return; }
+        if (!reserved) {
+            recoverPriorHoldBeforeMigration(vm.getUuid(), allowMigration);
+            return;
+        }
         Map<String, Object> query = command(hold);
         try {
             manager.call(hold.sourceHostUuid, "state", query, response -> {
@@ -260,7 +292,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     private void finishHold(AtomicBoolean completed, Consumer<Boolean> completion, boolean confirmed) {
-        if (completed.compareAndSet(false, true)) { completion.accept(confirmed); }
+        if (completed.compareAndSet(false, true)) {
+            completion.accept(confirmed);
+        }
     }
 
     @Override public void beforeMigrateVm(VmInstanceInventory vm, String target) { }
@@ -319,24 +353,35 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         Runnable finish = () -> {
             if (completed.compareAndSet(false, true)) {
                 String operation = claimedOperation.getAndSet(null);
-                if (operation != null) { reconcilingHolds.remove(operation); }
+                if (operation != null) {
+                    reconcilingHolds.remove(operation);
+                }
                 completion.done();
             }
         };
         safely(vm, "migration completion bookkeeping", () -> {
             MemoryMigrationVO hold = repository.transaction(em ->
                     em.find(MemoryMigrationVO.class, vm, LockModeType.PESSIMISTIC_WRITE));
-            if (hold == null || "Released".equals(hold.status)) { finish.run(); return; }
+            if (hold == null || "Released".equals(hold.status)) {
+                finish.run();
+                return;
+            }
             if (hold.operationUuid == null || !reconcilingHolds.add(hold.operationUuid)) {
                 // Another callback, observation, or operator recovery owns this hold.
                 finish.run(); return;
             }
             claimedOperation.set(hold.operationUuid);
             verifyMigrationIdentities(hold, result, safe -> safely(vm, "migration identity verification", () -> {
-                    if (!safe) { finish.run(); return; }
+                    if (!safe) {
+                        finish.run();
+                        return;
+                    }
                     if (result == MigrationResult.MIGRATED) {
                         rebind(recoveryOperation(hold), Side.TARGET, rebound -> safely(vm, "target VM rebinding", () -> {
-                                if (!rebound) { finish.run(); return; }
+                                if (!rebound) {
+                                    finish.run();
+                                    return;
+                                }
                                 releaseRecoveredHold(hold, new Completion(null) {
                                     @Override public void success() { finish.run(); }
                                     @Override public void fail(ErrorCode errorCode) { finish.run(); }
@@ -433,7 +478,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                                             Runnable onFailure) {
         AtomicBoolean delivered = new AtomicBoolean();
         BiConsumer<VmIdentity, VmIdentity> deliver = (source, target) -> {
-            if (delivered.compareAndSet(false, true)) { completion.accept(source, target); }
+            if (delivered.compareAndSet(false, true)) {
+                completion.accept(source, target);
+            }
         };
         safely(hold.vmUuid, "source VM identity request", () -> manager.call(hold.sourceHostUuid, "state",
                 command(hold, hold.sourceHostUuid), source -> safely(hold.vmUuid,
@@ -463,7 +510,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     private void rebind(MemoryMigrationVO hold, Side side, BindingRequirement requirement, Consumer<Boolean> completion) {
         AtomicBoolean completed = new AtomicBoolean();
         Consumer<Boolean> finish = rebound -> {
-            if (completed.compareAndSet(false, true)) { completion.accept(rebound); }
+            if (completed.compareAndSet(false, true)) {
+                completion.accept(rebound);
+            }
         };
         Runnable onFailure = () -> finish.accept(false);
         boolean target = side == Side.TARGET;
@@ -513,13 +562,19 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         Map<?, ?> vms = (Map<?, ?>) response.state.get("vms");
         Map<String, Map<String, Object>> candidates = new LinkedHashMap<>();
         for (Map.Entry<?, ?> item : vms.entrySet()) {
-            if (!(item.getKey() instanceof String) || !(item.getValue() instanceof Map)) { continue; }
+            if (!(item.getKey() instanceof String) || !(item.getValue() instanceof Map)) {
+                continue;
+            }
             String uuid = (String) item.getKey();
             String generation = instanceGeneration(response, uuid);
-            if (generation == null) { continue; }
+            if (generation == null) {
+                continue;
+            }
             Map<?, ?> vm = (Map<?, ?>) item.getValue();
             // The service reports its binding as binding_generation and binding_mode.
-            if (generation.equals(vm.get("binding_generation")) && "auto".equals(vm.get("binding_mode"))) { continue; }
+            if (generation.equals(vm.get("binding_generation")) && "auto".equals(vm.get("binding_mode"))) {
+                continue;
+            }
             Map<String, Object> command = new LinkedHashMap<>();
             command.put("hostUuid", host); command.put("operationUuid", UUID.randomUUID().toString().replace("-", ""));
             command.put("resourceUuid", uuid); command.put("scope", "VM"); command.put("action", "bind");
@@ -553,7 +608,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         }
 
         void finished(String resource, String failure) {
-            if (failure != null) { failures.put(resource, failure); }
+            if (failure != null) {
+                failures.put(resource, failure);
+            }
             if (pending.decrementAndGet() == 0 && !failures.isEmpty()) {
                 errors.accept(String.format("%s: %d failed and are tried again: %s",
                         what, failures.size(), new TreeMap<>(failures)));
@@ -562,10 +619,14 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     private static String stateString(MemoryAgentResponse response, String... keys) {
-        if (response == null || response.state == null) { return null; }
+        if (response == null || response.state == null) {
+            return null;
+        }
         for (String key : keys) {
             String value = findString(response.state, key);
-            if (value != null) { return value; }
+            if (value != null) {
+                return value;
+            }
         }
         return null;
     }
@@ -578,23 +639,33 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     return (String) entry.getValue();
                 }
                 String nested = findString(entry.getValue(), key);
-                if (nested != null) { return nested; }
+                if (nested != null) {
+                    return nested;
+                }
             }
         } else if (value instanceof Iterable) {
             for (Object item : (Iterable<?>) value) {
                 String nested = findString(item, key);
-                if (nested != null) { return nested; }
+                if (nested != null) {
+                    return nested;
+                }
             }
         }
         return null;
     }
 
     static String instanceGeneration(MemoryAgentResponse response, String vm) {
-        if (response == null || response.state == null || !(response.state.get("vms") instanceof Map)) { return null; }
+        if (response == null || response.state == null || !(response.state.get("vms") instanceof Map)) {
+            return null;
+        }
         Object value = ((Map<?, ?>) response.state.get("vms")).get(vm);
-        if (!(value instanceof Map)) { return null; }
+        if (!(value instanceof Map)) {
+            return null;
+        }
         Object generation = ((Map<?, ?>) value).get("instanceGeneration");
-        if (generation == null) { generation = ((Map<?, ?>) value).get("instance_generation"); }
+        if (generation == null) {
+            generation = ((Map<?, ?>) value).get("instance_generation");
+        }
         return generation instanceof String && !((String) generation).trim().isEmpty() ? (String) generation : null;
     }
 
@@ -605,7 +676,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     static VmIdentity vmIdentity(MemoryAgentResponse response, String vm) {
-        if (response == null || response.state == null) { return new VmIdentity(Presence.UNKNOWN, null, null); }
+        if (response == null || response.state == null) {
+            return new VmIdentity(Presence.UNKNOWN, null, null);
+        }
         Object raw = response.state.get("vms");
         // An empty vms map is only proof of absence when the Agent explicitly
         // declares that the inventory is complete. A partial/failed snapshot
@@ -620,21 +693,27 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     : new VmIdentity(Presence.UNKNOWN, null, response);
         }
         Object generation = ((Map<?, ?>) value).get("instanceGeneration");
-        if (generation == null) { generation = ((Map<?, ?>) value).get("instance_generation"); }
+        if (generation == null) {
+            generation = ((Map<?, ?>) value).get("instance_generation");
+        }
         return new VmIdentity(Presence.PRESENT, generation instanceof String && !((String) generation).trim().isEmpty()
                 ? (String) generation : null, response);
     }
 
     private static boolean targetHasNoZram(MemoryAgentResponse response) {
         Map<?, ?> capabilities = capabilities(response);
-        if (capabilities == null || !Boolean.FALSE.equals(capabilities.get("zram"))) { return false; }
+        if (capabilities == null || !Boolean.FALSE.equals(capabilities.get("zram"))) {
+            return false;
+        }
         // Agent discover_capabilities reports zram=false for both a known
         // unsupported platform and an unavailable/old service. Only the
         // former is an authoritative no-ZRAM result. In particular,
         // SERVICE_RECLAIM_CAPABILITY_UNKNOWN must remain Unknown when the
         // target still has a configured ZRAM service.
         Object rawReason = capabilities.get("zramReasonCode");
-        if (!(rawReason instanceof String)) { return false; }
+        if (!(rawReason instanceof String)) {
+            return false;
+        }
         String reason = (String) rawReason;
         return "UNSUPPORTED_ARCHITECTURE".equals(reason)
                 || "UNSUPPORTED_OS_RELEASE".equals(reason)
@@ -644,9 +723,13 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     private static boolean targetHasNoPool(MemoryAgentResponse response) {
-        if (response == null || response.state == null) { return false; }
+        if (response == null || response.state == null) {
+            return false;
+        }
         String generation = stateString(response, "poolGeneration", "pool_generation");
-        if ("none".equals(generation)) { return true; }
+        if ("none".equals(generation)) {
+            return true;
+        }
         Map<?, ?> caps = capabilities(response);
         return caps != null && Boolean.FALSE.equals(caps.get("service"))
                 && Boolean.FALSE.equals(response.state.get("managed"));
@@ -704,7 +787,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     private void lifecycleBinding(VmInstanceInventory inv) {
         String host = inv.getHostUuid() == null ? inv.getLastHostUuid() : inv.getHostUuid();
-        if (host == null || !lifecycleOptimizationEnabled(host)) { return; }
+        if (host == null || !lifecycleOptimizationEnabled(host)) {
+            return;
+        }
         String operation = "vm-lifecycle-bind-" + inv.getUuid();
         Map<String, Object> query = new LinkedHashMap<>();
         query.put("hostUuid", host); query.put("operationUuid", operation);
@@ -739,7 +824,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
      */
     private boolean lifecycleOptimizationEnabled(String host) {
         MemoryStateVO hostState = state(host);
-        if (hostState == null) { return false; }
+        if (hostState == null) {
+            return false;
+        }
         Map<String, Object> observed = hostState.getState() == null ? null
                 : MemoryObservationRules.readJson(hostState.getState(), Map.class,
                 String.format("Host[%s] stored memory observation is unreadable", host));
@@ -765,7 +852,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         holds.addAll(settledHoldsLeftBehind(sourceHost));
         List<MemoryMigrationVO> started = new ArrayList<>();
         for (MemoryMigrationVO hold : holds) {
-            if (reconcilingHolds.add(hold.operationUuid)) { started.add(hold); }
+            if (reconcilingHolds.add(hold.operationUuid)) {
+                started.add(hold);
+            }
         }
         Round round = new Round(String.format("Host[%s] migration holds", sourceHost), started.size());
         for (MemoryMigrationVO hold : started) {
@@ -797,7 +886,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         for (MemoryMigrationVO hold : settled) {
             String key = sourceHost + "/" + hold.operationUuid;
             current.add(key);
-            if (now - settledHolds.computeIfAbsent(key, ignored -> now) >= settledHoldGraceMillis) { leftBehind.add(hold); }
+            if (now - settledHolds.computeIfAbsent(key, ignored -> now) >= settledHoldGraceMillis) {
+                leftBehind.add(hold);
+            }
         }
         settledHolds.keySet().removeIf(key -> key.startsWith(sourceHost + "/") && !current.contains(key));
         return leftBehind;
@@ -865,7 +956,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     describe(source), describe(target))));
             return;
         }
-        if (!running) { releaseRecoveredHold(hold, done); return; }
+        if (!running) {
+            releaseRecoveredHold(hold, done);
+            return;
+        }
         if (confirmedHost.equals(hold.sourceHostUuid)) {
             hold.sourceInstanceGeneration = source.generation; record(hold);
             rebind(recoveryOperation(hold), Side.SOURCE, rebound -> {
@@ -873,7 +967,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             });
             return;
         }
-        if (target.generation != null) { hold.targetInstanceGeneration = target.generation; record(hold); }
+        if (target.generation != null) {
+            hold.targetInstanceGeneration = target.generation;
+            record(hold);
+        }
         // A target without a service-owned pool has nothing to bind.
         if (target.generation != null && !target.featureAbsent && !target.poolAbsent && !target.poolUnread) {
             rebind(recoveryOperation(hold), Side.TARGET, rebound -> {
@@ -895,10 +992,14 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         AtomicBoolean answered = new AtomicBoolean();
         Completion once = new Completion(completion) {
             @Override public void success() {
-                if (answered.compareAndSet(false, true)) { completion.success(); }
+                if (answered.compareAndSet(false, true)) {
+                    completion.success();
+                }
             }
             @Override public void fail(ErrorCode errorCode) {
-                if (!answered.compareAndSet(false, true)) { return; }
+                if (!answered.compareAndSet(false, true)) {
+                    return;
+                }
                 hold.status = "Unknown";
                 hold.reason = errorCode == null ? "Current-host migration hold recovery remains unknown" : errorCode.getDetails();
                 try { record(hold); } catch (Exception e) {
@@ -959,7 +1060,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement changed before source hold release"));
                     return;
                 }
-                if (!releaseStarted.compareAndSet(false, true)) { return; }
+                if (!releaseStarted.compareAndSet(false, true)) {
+                    return;
+                }
                 releaseRecoveredHold(hold, once);
             });
         });
@@ -995,7 +1098,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     private void identityOn(MemoryMigrationVO hold, String host, Consumer<VmIdentity> completion) {
-        if (!hostExists(host)) { completion.accept(new VmIdentity(Presence.ABSENT, null, null)); return; }
+        if (!hostExists(host)) {
+            completion.accept(new VmIdentity(Presence.ABSENT, null, null));
+            return;
+        }
         manager.call(host, "state", command(hold, host), response -> completion.accept(vmIdentity(response, hold.vmUuid)));
     }
 
@@ -1029,7 +1135,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             return;
         }
         hold(hold, "release", released -> {
-            if (released) { completion.success(); }
+            if (released) {
+                completion.success();
+            }
             else { completion.fail(error("MEMORY_RESULT_UNKNOWN", "Source migration hold release remains unknown")); }
         });
     }
@@ -1043,7 +1151,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             completion.fail(error("MEMORY_RESULT_UNKNOWN", "Migration hold could not be read"));
             return;
         }
-        if (hold == null || "Released".equals(hold.status)) { completion.success(); return; }
+        if (hold == null || "Released".equals(hold.status)) {
+            completion.success();
+            return;
+        }
         // No pool/instance identity means preflight failed before native
         // acquire was sent. It is safe to close only when authoritative
         // inventories and the platform still place the VM on the source.
@@ -1052,7 +1163,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         Completion once = new Completion(null) {
             @Override public void success() { if (completed.compareAndSet(false, true)) { completion.success(); } }
             @Override public void fail(ErrorCode errorCode) {
-                if (completed.compareAndSet(false, true)) { completion.fail(errorCode); }
+                if (completed.compareAndSet(false, true)) {
+                    completion.fail(errorCode);
+                }
             }
         };
         inspectMigrationIdentities(hold, (source, target) -> safely(vmUuid, "migration hold reconciliation", () -> {
@@ -1103,7 +1216,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 // the source hold; an unknown/both-present state stays held.
                 MemoryMigrationVO operation = recoveryOperation(hold);
                 rebind(operation, Side.TARGET, rebound -> {
-                    if (!rebound) { once.fail(error("MEMORY_RESULT_UNKNOWN", "Target VM binding remains unknown")); return; }
+                    if (!rebound) {
+                        once.fail(error("MEMORY_RESULT_UNKNOWN", "Target VM binding remains unknown"));
+                        return;
+                    }
                     releaseRecoveredHold(hold, once);
                 });
             } else if (sourceAbsent && targetAbsent && vmStoppedOrDeleted(vmUuid)) {

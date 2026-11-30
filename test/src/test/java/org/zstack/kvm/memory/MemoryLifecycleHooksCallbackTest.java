@@ -45,8 +45,20 @@ public class MemoryLifecycleHooksCallbackTest {
         init.setAccessible(true); init.invoke(null);
     }
     @After public void restoreWovenPersistenceAdvice() throws Exception {
-        if (registryField != null) registryField.set(encryptAspect, previousRegistry);
+        if (registryField != null) {
+            registryField.set(encryptAspect, previousRegistry);
+        }
     }
+
+    @Test
+    public void onlyAnExplicitNoneGenerationProvesThatTheHostHasNoPool() {
+        assertTrue(MemoryLifecycleHooks.hasProvenNoPoolGeneration("{\"zram\":{\"poolGeneration\":\"none\"}}"));
+        assertFalse(MemoryLifecycleHooks.hasProvenNoPoolGeneration("{\"zram\":{\"poolGeneration\":\"unknown\"}}"));
+        assertFalse(MemoryLifecycleHooks.hasProvenNoPoolGeneration("{\"zram\":{}}"));
+        assertFalse(MemoryLifecycleHooks.hasProvenNoPoolGeneration(null));
+        assertFalse(MemoryLifecycleHooks.hasProvenNoPoolGeneration("not-json"));
+    }
+
     @Test
     public void migratedVmUsesTargetHostAndDifferentTargetGeneration() throws Exception {
         FakeRepository repository = new FakeRepository();
@@ -625,11 +637,18 @@ public class MemoryLifecycleHooksCallbackTest {
         @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
             if ("state".equals(action)) {
                 stateCalls.add(host);
-                if (throwingHosts.contains(host)) { throw new RuntimeException("simulated Host unavailable"); }
-                if (unreachableHosts.contains(host)) { callback.accept(new MemoryAgentResponse()); return; }
+                if (throwingHosts.contains(host)) {
+                    throw new RuntimeException("simulated Host unavailable");
+                }
+                if (unreachableHosts.contains(host)) {
+                    callback.accept(new MemoryAgentResponse());
+                    return;
+                }
                 MemoryAgentResponse answer = response(host, instances.get(host));
                 answer.state.put("poolGeneration", poolGenerations.getOrDefault(host, "pool-" + host));
-                if (incompleteHosts.contains(host)) { answer.state.put("inventoryComplete", false); }
+                if (incompleteHosts.contains(host)) {
+                    answer.state.put("inventoryComplete", false);
+                }
                 if (noPoolHosts.contains(host)) {
                     answer.state.put("poolGeneration", "none"); answer.state.put("managed", false);
                     Map<String, Object> capabilities = new HashMap<>();
@@ -653,9 +672,13 @@ public class MemoryLifecycleHooksCallbackTest {
                 if ("op-1".equals(answer.operationUuid)) {
                     answer.status = "Failed"; answer.setSuccess(false); answer.reasonCode = "OPERATION_UUID_REUSE";
                 }
-                if ("bind".equals(command.get("action"))) { bindCommand = new HashMap<>(command); }
+                if ("bind".equals(command.get("action"))) {
+                    bindCommand = new HashMap<>(command);
+                }
                 callback.accept(answer);
-                if (duplicateBindCallback && "bind".equals(command.get("action"))) { callback.accept(answer); }
+                if (duplicateBindCallback && "bind".equals(command.get("action"))) {
+                    callback.accept(answer);
+                }
                 return;
             }
             if ("migration-hold".equals(action) && "release".equals(command.get("holdAction"))) {
@@ -664,7 +687,9 @@ public class MemoryLifecycleHooksCallbackTest {
                 MemoryAgentResponse answer = response(host, null);
                 answer.operationUuid = String.valueOf(command.get("operationUuid"));
                 callback.accept(answer);
-                if (duplicateHoldCallback) { callback.accept(answer); }
+                if (duplicateHoldCallback) {
+                    callback.accept(answer);
+                }
                 return;
             }
             super.call(host, action, command, callback);
@@ -836,7 +861,9 @@ public class MemoryLifecycleHooksCallbackTest {
         FakeManager manager = new FakeManager() {
             @Override void call(String host, String action, Map<String, Object> command,
                                 Consumer<MemoryAgentResponse> callback) {
-                if ("vm-efficiency".equals(action)) { throw new RuntimeException("simulated bind dispatch failure"); }
+                if ("vm-efficiency".equals(action)) {
+                    throw new RuntimeException("simulated bind dispatch failure");
+                }
                 if ("state".equals(action) && "host-c".equals(host)) {
                     callback.accept(response(host, "instance-c"));
                 } else { super.call(host, action, command, callback); }
@@ -1065,10 +1092,16 @@ public class MemoryLifecycleHooksCallbackTest {
         List<String> holds = new ArrayList<>();
         FakeManager manager = new FakeManager() {
             @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
-                if (!"migration-hold".equals(action)) { super.call(host, action, command, callback); return; }
+                if (!"migration-hold".equals(action)) {
+                    super.call(host, action, command, callback);
+                    return;
+                }
                 holds.add(String.valueOf(command.get("holdAction")));
                 MemoryAgentResponse answer = response(host, null);
-                if (holds.size() == 1) { answer.status = "Converging"; answer.reasonCode = "HOST_OPERATION_IN_PROGRESS"; }
+                if (holds.size() == 1) {
+                    answer.status = "Converging";
+                    answer.reasonCode = "HOST_OPERATION_IN_PROGRESS";
+                }
                 callback.accept(answer);
             }
         };
@@ -1318,7 +1351,9 @@ public class MemoryLifecycleHooksCallbackTest {
         MemoryAgentResponse response = new MemoryAgentResponse();
         response.operationUuid = "op-1"; response.status = "Succeeded";
         Map<String, Object> vms = new HashMap<>();
-        if (generation != null) { vms.put("vm-1", Collections.singletonMap("instanceGeneration", generation)); }
+        if (generation != null) {
+            vms.put("vm-1", Collections.singletonMap("instanceGeneration", generation));
+        }
         Map<String, Object> state = new HashMap<>();
         state.put("vms", vms); state.put("inventoryComplete", true);
         response.state = state;
@@ -1335,8 +1370,12 @@ public class MemoryLifecycleHooksCallbackTest {
             if ("state".equals(action)) {
                 callback.accept(response(host, "host-b".equals(host) ? "instance-target" : null));
             } else if ("vm-efficiency".equals(action)) {
-                if ("bind".equals(command.get("action"))) { bindCommand = new HashMap<>(command); }
-                if ("revoke".equals(command.get("action"))) { revokeCommand = new HashMap<>(command); }
+                if ("bind".equals(command.get("action"))) {
+                    bindCommand = new HashMap<>(command);
+                }
+                if ("revoke".equals(command.get("action"))) {
+                    revokeCommand = new HashMap<>(command);
+                }
                 MemoryAgentResponse answer = response(host, null);
                 answer.operationUuid = String.valueOf(command.get("operationUuid"));
                 callback.accept(answer);
@@ -1360,11 +1399,20 @@ public class MemoryLifecycleHooksCallbackTest {
                         failedMerges--;
                         throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
                     }
-                    if ("merge".equals(method.getName())) { hold = (MemoryMigrationVO) args[0]; return hold; }
-                    if ("flush".equals(method.getName())) { return null; }
+                    if ("merge".equals(method.getName())) {
+                        hold = (MemoryMigrationVO) args[0];
+                        return hold;
+                    }
+                    if ("flush".equals(method.getName())) {
+                        return null;
+                    }
                     if (method.getReturnType().isPrimitive()) {
-                        if (method.getReturnType() == boolean.class) return false;
-                        if (method.getReturnType() == int.class) return 0;
+                        if (method.getReturnType() == boolean.class) {
+                            return false;
+                        }
+                        if (method.getReturnType() == int.class) {
+                            return 0;
+                        }
                     }
                     return null;
                 });
@@ -1379,7 +1427,9 @@ public class MemoryLifecycleHooksCallbackTest {
         @Override public boolean hostExists(String host) { return !deletedHosts.contains(host); }
         @Override public List<String> targets(String scope, String resource) {
             targetQueries++;
-            if (failTargetQueries) { throw new IllegalStateException("simulated target lookup failure"); }
+            if (failTargetQueries) {
+                throw new IllegalStateException("simulated target lookup failure");
+            }
             return Collections.emptyList();
         }
         @Override public List<MemoryMigrationVO> unknownOrOrphanedHolds(String sourceHost) {

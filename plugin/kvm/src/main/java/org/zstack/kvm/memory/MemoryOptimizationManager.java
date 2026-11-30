@@ -224,7 +224,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             @Override public long getInterval() { return 5; }
             @Override public String getName() { return "memory-optimization-delivery"; }
             @Override public boolean run() {
-                if (stopped) { return true; }
+                if (stopped) {
+                    return true;
+                }
                 tick();
                 return false;
             }
@@ -236,11 +238,15 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (message instanceof APIMessage) {
             checkReadAuthorization((APIMessage) message);
         }
-        if (message instanceof APIGetHostMemoryWritebackBackendsMsg) { writebackBackends((APIGetHostMemoryWritebackBackendsMsg) message); }
-        else if (message instanceof APIGetMemorySummaryMsg) { summary((APIGetMemorySummaryMsg) message); }
-        else if (message instanceof MemoryClusterOperationMsg) { clusterOperation((MemoryClusterOperationMsg) message); }
-        else if (message instanceof MemoryHostOperationMsg) { hostOperation((MemoryHostOperationMsg) message); }
-        else if (message instanceof APIPrepareHostMemoryWritebackBackendMsg) {
+        if (message instanceof APIGetHostMemoryWritebackBackendsMsg) {
+            writebackBackends((APIGetHostMemoryWritebackBackendsMsg) message);
+        } else if (message instanceof APIGetMemorySummaryMsg) {
+            summary((APIGetMemorySummaryMsg) message);
+        } else if (message instanceof MemoryClusterOperationMsg) {
+            clusterOperation((MemoryClusterOperationMsg) message);
+        } else if (message instanceof MemoryHostOperationMsg) {
+            hostOperation((MemoryHostOperationMsg) message);
+        } else if (message instanceof APIPrepareHostMemoryWritebackBackendMsg) {
             APIPrepareHostMemoryWritebackBackendEvent event = new APIPrepareHostMemoryWritebackBackendEvent(message.getId());
             submitLongJob((APICreateMessage) message, ((APIPrepareHostMemoryWritebackBackendMsg) message).getUuid(), event, event::setInventory);
         } else if (message instanceof APIRecoverVmMemoryMigrationHoldMsg) {
@@ -248,8 +254,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             submitLongJob((APICreateMessage) message, ((APIRecoverVmMemoryMigrationHoldMsg) message).getUuid(), event, event::setInventory);
         } else if (message instanceof MemoryVmMigrationHoldRecoveryMsg) {
             recoverMigrationHold((MemoryVmMigrationHoldRecoveryMsg) message);
-        }
-        else if (message instanceof APIPauseMemoryOptimizationMsg) {
+        } else if (message instanceof APIPauseMemoryOptimizationMsg) {
             APIPauseMemoryOptimizationEvent event = new APIPauseMemoryOptimizationEvent(message.getId());
             submitLongJob((APICreateMessage) message, operationTarget((APIMemoryClusterOperationMsg) message), event, event::setInventory);
         } else if (message instanceof APIResumeMemoryOptimizationMsg) {
@@ -258,8 +263,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         } else if (message instanceof APIDrainMemoryOptimizationMsg) {
             APIDrainMemoryOptimizationEvent event = new APIDrainMemoryOptimizationEvent(message.getId());
             submitLongJob((APICreateMessage) message, operationTarget((APIMemoryClusterOperationMsg) message), event, event::setInventory);
+        } else {
+            bus.dealWithUnknownMessage(message);
         }
-        else { bus.dealWithUnknownMessage(message); }
     }
 
     /**
@@ -287,7 +293,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         pending.add(query);
         while (!pending.isEmpty()) {
             ASTNode node = pending.removeFirst();
-            if (!visited.add(node)) { continue; }
+            if (!visited.add(node)) {
+                continue;
+            }
             String entity = node instanceof ASTNode.QueryTarget ? ((ASTNode.QueryTarget) node).getEntity()
                     : node instanceof ASTNode.SubQueryTarget ? ((ASTNode.SubQueryTarget) node).getEntity()
                     : node instanceof ASTNode.RestrictExpr ? ((ASTNode.RestrictExpr) node).getEntity() : null;
@@ -300,13 +308,17 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             // Conditions/values are interface-typed and joins are lists: getChildren()
             // alone misses nested targets. Inspect parsed AST nodes, never query text.
             for (Field field : FieldUtils.getAllFields(node.getClass())) {
-                if (Modifier.isStatic(field.getModifiers())) { continue; }
+                if (Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
                 Object value = FieldUtils.getFieldValue(field.getName(), node);
                 if (value instanceof ASTNode) {
                     pending.add((ASTNode) value);
                 } else if (value instanceof Collection) {
                     for (Object child : (Collection<?>) value) {
-                        if (child instanceof ASTNode) { pending.add((ASTNode) child); }
+                        if (child instanceof ASTNode) {
+                            pending.add((ASTNode) child);
+                        }
                     }
                 }
             }
@@ -398,7 +410,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                 && ((MemoryClusterOperationReply) reply).getResults().containsKey(host)) {
             return ((MemoryClusterOperationReply) reply).getResults().get(host);
         }
-        if (reply.isSuccess()) { return "success"; }
+        if (reply.isSuccess()) {
+            return "success";
+        }
         return reply.getError() == null ? "Unknown: no reply" : reply.getError().getCode() + ": " + reply.getError().getDetails();
     }
 
@@ -426,7 +440,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         String host = msg.getHostUuid();
         String actor = msg.getAccountUuid() + ":" + msg.getUserUuid();
         Consumer<String> finish = outcome -> {
-            if (msg.getJobUuid() != null) { markActiveJob(host, null, msg.getJobUuid()); }
+            if (msg.getJobUuid() != null) {
+                markActiveJob(host, null, msg.getJobUuid());
+            }
             replyHostOperation(msg, outcome);
         };
         if (msg.getJobUuid() != null) {
@@ -445,9 +461,14 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         String control = PAUSE.equals(msg.getAction()) ? "paused" : RESUME.equals(msg.getAction()) ? "active"
                 : DRAIN.equals(msg.getAction()) ? "drained" : null;
-        if (control == null) { throw new MemoryOperationException("MEMORY_INVALID_ACTION", "Unknown Host operation " + msg.getAction()); }
-        // A Host without a pool has nothing to drain; holding it paused keeps one from forming.
-        if ("drained".equals(control) && !repository.hasPool(host)) { control = "paused"; }
+        if (control == null) {
+            throw new MemoryOperationException("MEMORY_INVALID_ACTION", "Unknown Host operation " + msg.getAction());
+        }
+        // Only a positive no-pool observation is enough to skip the drain. Missing or unreadable state
+        // is unknown, so the Agent must perform the drain and report its result.
+        if ("drained".equals(control) && repository.hasProvenNoPool(host)) {
+            control = "paused";
+        }
         MemoryRepository.Planned planned = repository.plan(host, control, msg.getAction(), actor, License.VALID, Origin.OPERATOR);
         waiters.put(planned.task, new Waiter(host, deadline, finish));
         deliver(host);
@@ -480,7 +501,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     }
 
     private void markActiveJob(String host, String job, String previous) {
-        if (job != null) { runningJobs.add(job); } else if (previous != null) { runningJobs.remove(previous); }
+        if (job != null) {
+            runningJobs.add(job);
+        } else if (previous != null) {
+            runningJobs.remove(previous);
+        }
         recordActiveJob(host, job, previous);
     }
 
@@ -509,7 +534,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** Finishes the operations whose task reached a final status, and sends again the replies that failed. */
     @ExceptionSafe @Deferred
     void completeWaiters() {
-        if (waiters.isEmpty()) { return; }
+        if (waiters.isEmpty()) {
+            return;
+        }
         long now = System.currentTimeMillis();
         Defer.defer(this::reportFailedReplies);
         // An operation past its deadline is still answered: its caller must not wait for the database.
@@ -532,12 +559,16 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         List<String> expired = waiters.values().stream().filter(w -> w.deadline <= now).map(w -> w.host)
                 .distinct().collect(Collectors.toList());
         for (MemoryStateVO state : repository.allStates(expired)) {
-            if (state.getReason() != null) { reasons.put(state.getHostUuid(), state.getReason()); }
+            if (state.getReason() != null) {
+                reasons.put(state.getHostUuid(), state.getReason());
+            }
         }
         for (String uuid : read) {
             MemoryTaskVO task = tasks.get(uuid);
             Waiter waiting = waiters.get(uuid);
-            if (waiting == null || waiting.unsent != null) { continue; }
+            if (waiting == null || waiting.unsent != null) {
+                continue;
+            }
             // A disconnected Host is sent its generation when it reconnects; do not hold the operation for it.
             String outcome = task == null ? "Failed: operation record not found"
                     : MemoryRepository.SUCCEEDED.equals(task.getStatus()) ? "success"
@@ -545,7 +576,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                     ? task.getStatus() + (task.getReason() == null ? "" : ": " + task.getReason())
                     : !connected.contains(waiting.host) ? "MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED"
                     : waiting.deadline <= now ? "MEMORY_RESULT_CONVERGING: " + reasons.getOrDefault(waiting.host, "APPLYING") : null;
-            if (outcome != null) { answer(uuid, outcome); }
+            if (outcome != null) {
+                answer(uuid, outcome);
+            }
         }
     }
 
@@ -553,7 +586,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private void sendUnsentReplies(long now) {
         for (String uuid : new ArrayList<>(waiters.keySet())) {
             Waiter waiting = waiters.get(uuid);
-            if (waiting == null || waiting.unsent == null) { continue; }
+            if (waiting == null || waiting.unsent == null) {
+                continue;
+            }
             if (now > waiting.deadline + HOST_STEP_REPLY_MARGIN && waiters.remove(uuid, waiting)) {
                 logger.error(String.format("Memory operation[%s] of Host[%s] could not be replied before its caller timed out",
                         uuid, waiting.host));
@@ -564,7 +599,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     }
 
     private void reportFailedReplies() {
-        if (failedReplies.isEmpty()) { return; }
+        if (failedReplies.isEmpty()) {
+            return;
+        }
         Map<String, String> failed = new TreeMap<>(failedReplies);
         failedReplies.keySet().removeAll(failed.keySet());
         logger.error(String.format("Memory operation replies: %d failed and are sent again as unknown at the next scan: %s",
@@ -578,7 +615,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     @ExceptionSafe @Deferred
     void answer(String uuid, String outcome) {
         Waiter waiter = waiters.remove(uuid);
-        if (waiter == null) { return; }
+        if (waiter == null) {
+            return;
+        }
         Defer.guard(() -> {
             failedReplies.put(uuid, outcome);
             waiters.put(uuid, waiter.unsent("MEMORY_RESULT_UNKNOWN: OPERATION_REPLY_FAILED"));
@@ -597,7 +636,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     @ExceptionSafe @Deferred
     void deliver(String host, MemoryLifecycleHooks.Round round) {
         // Registered before looking at preparing, as a preparation registers before looking at delivering.
-        if (!delivering.add(host)) { round.finished(host, null); return; }
+        if (!delivering.add(host)) {
+            round.finished(host, null);
+            return;
+        }
         // Until the Agent is called, a failure frees the Host for the next scan.
         Defer.guard(() -> {
             delivering.remove(host);
@@ -606,7 +648,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         boolean preparationRunning = preparing.contains(host)
                 || !repository.runningTasks(Collections.singletonList(host), MemoryBackendPreparationRules.ACTION).isEmpty();
         MemoryRepository.Delivery delivery = repository.pending(host);
-        if (delivery == null) { delivering.remove(host); round.finished(host, null); return; }
+        if (delivery == null) {
+            delivering.remove(host);
+            round.finished(host, null);
+            return;
+        }
         Object writeback = delivery.desired.get("writeback");
         if (preparationRunning && writeback instanceof Map
                 && Boolean.TRUE.equals(((Map<?, ?>) writeback).get("enabled"))
@@ -614,7 +660,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             delivering.remove(host); round.finished(host, null); return;
         }
         // A disconnected Host is sent its generation when it reconnects, as by the scan.
-        if (!repository.isConnected(host)) { delivering.remove(host); round.finished(host, null); return; }
+        if (!repository.isConnected(host)) {
+            delivering.remove(host);
+            round.finished(host, null);
+            return;
+        }
         Map<String, Object> command = command(host, Platform.getUuid());
         command.put("generation", delivery.generation);
         command.put("desired", delivery.desired);
@@ -653,7 +703,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         String task = repository.startTask(host, MemoryBackendPreparationRules.ACTION, actor, generation);
         AtomicBoolean answered = new AtomicBoolean();
         Consumer<String> done = outcome -> {
-            if (!answered.compareAndSet(false, true)) { return; }
+            if (!answered.compareAndSet(false, true)) {
+                return;
+            }
             if ("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED".equals(outcome)) {
                 // The Agent may have applied the disk change before the reply was lost. Keep the durable task
                 // RUNNING for the next read-only receipt check; don't race it with a configuration delivery.
@@ -746,7 +798,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         // Task UUID and revision identify the Agent receipt. Read it before ending a task: the Host may have
         // completed the disk preparation even though the manager restart lost its final reply.
         running.forEach((uuid, host) -> {
-            if (preparing.contains(host) || unrecordedPreparations.containsKey(uuid)) { return; }
+            if (preparing.contains(host) || unrecordedPreparations.containsKey(uuid)) {
+                return;
+            }
             MemoryTaskVO task = tasks.get(uuid);
             if (task == null) {
                 repository.failRunningTasks(Collections.singletonList(uuid),
@@ -759,7 +813,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     @ExceptionSafe @Deferred
     private void reconcileInterruptedPreparation(MemoryTaskVO task, String host) {
-        if (!preparing.add(host)) { return; }
+        if (!preparing.add(host)) {
+            return;
+        }
         Defer.guard(() -> preparing.remove(host));
         MemoryTaskVO current = repository.tasks(Collections.singletonList(task.getUuid())).get(task.getUuid());
         if (current == null || !MemoryRepository.RUNNING.equals(current.getStatus())) {
@@ -770,7 +826,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         try {
             call(host, "writeback-backends", command(host, runningTask.getUuid()), response -> {
                 try {
-                    if (response == null || !response.isSuccess() || response.state == null) { return; }
+                    if (response == null || !response.isSuccess() || response.state == null) {
+                        return;
+                    }
                     String outcome = interruptedPreparationOutcome(runningTask, host, response);
                     if (outcome == null) { return; } // The same in-progress receipt is checked again next observation.
                     if (outcome.startsWith("MEMORY_RESULT_UNKNOWN:")) {
@@ -812,7 +870,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_HOST_MISMATCH";
         }
         Object raw = response.state.get("maintenance");
-        if (!(raw instanceof Map)) { return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_MISSING"; }
+        if (!(raw instanceof Map)) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_MISSING";
+        }
         Map<?, ?> receipt = (Map<?, ?>) raw;
         String expectedRequest = "backend-" + task.getDesiredRevision() + "-" + task.getUuid().substring(0, 16);
         if (!expectedRequest.equals(receipt.get("request_id"))) {
@@ -840,10 +900,14 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN";
         }
         Object rawCandidates = response.state.get("candidates");
-        if (!(rawCandidates instanceof List)) { return "MEMORY_RESULT_UNKNOWN: PREPARATION_CANDIDATE_UNREADABLE"; }
+        if (!(rawCandidates instanceof List)) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_CANDIDATE_UNREADABLE";
+        }
         Map<?, ?> current = null;
         for (Object item : (List<?>) rawCandidates) {
-            if (!(item instanceof Map)) { continue; }
+            if (!(item instanceof Map)) {
+                continue;
+            }
             Map<?, ?> candidate = (Map<?, ?>) item;
             boolean sameDevice = targetDevice != null && targetDevice.equals(candidate.get("device"));
             boolean samePath = targetPath != null && targetPath.equals(candidate.get("path"));
@@ -855,7 +919,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (current == null) {
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_CANDIDATE_CHANGED";
         }
-        if (IN_PROGRESS_PREPARATION_STAGES.contains(stage)) { return null; }
+        if (IN_PROGRESS_PREPARATION_STAGES.contains(stage)) {
+            return null;
+        }
         String resource = receipt.get("backend_resource_uuid") instanceof String
                 ? (String) receipt.get("backend_resource_uuid") : null;
         if (resource == null || !resource.equals(current.get("resourceUuid"))
@@ -867,8 +933,14 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /** An apply sent before the preparation registered finishes first; the Agent would interleave the two. */
     private void afterApplyInFlight(String host, long deadline, Runnable then, Consumer<String> done) {
-        if (!delivering.contains(host)) { then.run(); return; }
-        if (System.currentTimeMillis() > deadline) { done.accept("MEMORY_RESULT_CONVERGING: APPLY_IN_FLIGHT"); return; }
+        if (!delivering.contains(host)) {
+            then.run();
+            return;
+        }
+        if (System.currentTimeMillis() > deadline) {
+            done.accept("MEMORY_RESULT_CONVERGING: APPLY_IN_FLIGHT");
+            return;
+        }
         later(() -> afterApplyInFlight(host, deadline, then, done), 1);
     }
 
@@ -954,19 +1026,26 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         repository.plan(host, resume ? "active" : null, resume ? RESUME : "configure",
                 "system:standard-config", license(), Origin.SYSTEM);
         unplannedHosts.remove(host);
-        if (destMaker.isManagedByUs(host)) { deliver(host); }
+        if (destMaker.isManagedByUs(host)) {
+            deliver(host);
+        }
     }
 
     /** A committed configuration change is planned by the next scans, not left for a Host reconnect. */
     void planLicenseChange() {
         License now = license();
-        if (lastLicense == null || lastLicense == now) { lastLicense = now; return; }
+        if (lastLicense == null || lastLicense == now) {
+            lastLicense = now;
+            return;
+        }
         // A plan carries the license; an expired or renewed one is planned again for the Hosts this node manages.
         // The change is taken only once its Hosts are known, so a failed read is retried at the next scan.
         List<String> hosts = repository.hostsWithState();
         lastLicense = now;
         for (String host : hosts) {
-            if (destMaker.isManagedByUs(host)) { planConfiguration(host, ZramChange.NONE); }
+            if (destMaker.isManagedByUs(host)) {
+                planConfiguration(host, ZramChange.NONE);
+            }
         }
     }
 
@@ -1037,7 +1116,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     @ExceptionSafe @Deferred
     void tick() {
-        if (!ticking.compareAndSet(false, true)) { return; }
+        if (!ticking.compareAndSet(false, true)) {
+            return;
+        }
         Defer.defer(() -> ticking.set(false));
         Defer.guard(() -> logger.error("Memory optimization scan failed; the next scan retries"));
         long now = System.currentTimeMillis();
@@ -1066,7 +1147,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             repository.purgeHistory(now);
         }
         // Last: a license that cannot be read skips only this scan's license change.
-        if (observation) { planLicenseChange(); }
+        if (observation) {
+            planLicenseChange();
+        }
     }
 
     private void observeRuntime(Set<String> connected) {
@@ -1084,9 +1167,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /** Why an Agent call did not succeed, for a round's failures; never null, as null is a success there. */
     static String failure(MemoryAgentResponse response) {
-        if (response == null) { return "AGENT_UNREACHABLE"; }
+        if (response == null) {
+            return "AGENT_UNREACHABLE";
+        }
         for (String reason : Arrays.asList(response.reasonCode, response.reason, response.getError(), response.status)) {
-            if (reason != null && !reason.trim().isEmpty()) { return reason; }
+            if (reason != null && !reason.trim().isEmpty()) {
+                return reason;
+            }
         }
         return "INVALID_AGENT_RESPONSE";
     }
@@ -1099,7 +1186,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     @ExceptionSafe @Deferred
     void observe(String host, MemoryLifecycleHooks.Round round) {
         // A Host already being observed is observed by that call.
-        if (host == null || host.trim().isEmpty() || !observingHosts.add(host)) { round.finished(host, null); return; }
+        if (host == null || host.trim().isEmpty() || !observingHosts.add(host)) {
+            round.finished(host, null);
+            return;
+        }
         Defer.guard(() -> {
             observingHosts.remove(host);
             round.finished(host, "OBSERVATION_NOT_SENT");
@@ -1115,7 +1205,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             observingHosts.remove(host);
             round.finished(host, failure[0]);
         });
-        if (response == null || !response.isSuccess() || response.state == null) { failure[0] = failure(response); return; }
+        if (response == null || !response.isSuccess() || response.state == null) {
+            failure[0] = failure(response);
+            return;
+        }
         boolean accepted = repository.observe(host, response);
         if (accepted) {
             syncCapabilityTags(host, response.state);
@@ -1127,7 +1220,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /** A sample the Agent could not complete counts as a failed observation; the Agent log names the cause. */
     static String incompleteSample(Map<String, Object> state) {
-        if (Boolean.FALSE.equals(state.get("inventoryComplete"))) { return "VM_INVENTORY_INCOMPLETE"; }
+        if (Boolean.FALSE.equals(state.get("inventoryComplete"))) {
+            return "VM_INVENTORY_INCOMPLETE";
+        }
         Object zram = state.get("zram");
         return zram instanceof Map && "unknown".equals(((Map<?, ?>) zram).get("serviceState")) ? "SERVICE_STATE_UNKNOWN" : null;
     }
@@ -1135,7 +1230,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** The capabilities a sample reports as supported, or null when the Agent could not discover them. */
     static Set<String> supportedCapabilities(Map<String, Object> state) {
         Object value = state == null ? null : state.get("capabilities");
-        if (!(value instanceof Map) || ((Map<?, ?>) value).get("supported") == null) { return null; }
+        if (!(value instanceof Map) || ((Map<?, ?>) value).get("supported") == null) {
+            return null;
+        }
         Map<?, ?> capabilities = (Map<?, ?>) value;
         return CAPABILITY_TAGS.keySet().stream().filter(key -> Boolean.TRUE.equals(capabilities.get(key)))
                 .collect(Collectors.toCollection(TreeSet::new));
@@ -1144,7 +1241,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** A Host has the tag of each capability it supports; unknown capabilities keep the tags as they are. */
     private void syncCapabilityTags(String host, Map<String, Object> state) {
         Set<String> supported = supportedCapabilities(state);
-        if (supported == null || supported.equals(capabilityTags.get(host))) { return; }
+        if (supported == null || supported.equals(capabilityTags.get(host))) {
+            return;
+        }
         CAPABILITY_TAGS.forEach((key, tag) -> {
             if (supported.contains(key)) {
                 SystemTagCreator creator = tag.newSystemTagCreator(host);

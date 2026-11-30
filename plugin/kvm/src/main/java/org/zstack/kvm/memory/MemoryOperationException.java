@@ -10,14 +10,14 @@ public class MemoryOperationException extends OperationFailureException {
     private final String code;
     private final String detail;
     public MemoryOperationException(String code, String detail) {
-        super(null);
+        super(toErrorCode(code, detail));
         this.code = code;
         this.detail = detail;
     }
     public String getCode() { return code; }
     @Override public String getMessage() { return detail; }
-    @Override public ErrorCode getErrorCode() { return toErrorCode(); }
-    public ErrorCode toErrorCode() {
+    public ErrorCode toErrorCode() { return getErrorCode(); }
+    private static ErrorCode toErrorCode(String code, String detail) {
         MemoryErrors metadata = MemoryErrors.fromBusinessCode(code);
         int metadataId = metadata.getId();
         String globalErrorCode = GLOBAL_ERROR_PREFIX + metadataId;
