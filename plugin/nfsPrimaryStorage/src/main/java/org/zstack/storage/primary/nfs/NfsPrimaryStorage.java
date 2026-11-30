@@ -51,6 +51,7 @@ import org.zstack.storage.primary.*;
 import org.zstack.storage.snapshot.reference.VolumeSnapshotReferenceUtils;
 import org.zstack.storage.volume.VolumeErrors;
 import org.zstack.storage.volume.VolumeSystemTags;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.tag.SystemTagCreator;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.DebugUtils;
@@ -1187,6 +1188,17 @@ public class NfsPrimaryStorage extends PrimaryStorageBase {
             installPath = NfsPrimaryStorageKvmHelper.makeDataVolumeInstallUrl(getSelfInventory(), msg.getVolumeUuid());
         }
 
+        if (VolumeSystemTags.ENCRYPTED.hasTag(msg.getVolumeUuid())) {
+            createEncryptedDataVolumeFromTemplate(msg, installPath, reply);
+            return;
+        }
+        if (ImageEncryptionSystemTags.ENCRYPTED.hasTag(msg.getImage().getUuid())) {
+            reply.setError(operr(ORG_ZSTACK_STORAGE_PRIMARY_NFS_ENCRYPTION_10000,
+                    "encrypted image[uuid:%s] requires an encrypted NFS target volume[uuid:%s]",
+                    msg.getImage().getUuid(), msg.getVolumeUuid()));
+            bus.reply(msg, reply);
+            return;
+        }
         BackupStorageVO bsvo = dbf.findByUuid(msg.getBackupStorageRef().getBackupStorageUuid(), BackupStorageVO.class);
         NfsPrimaryToBackupStorageMediator mediator = factory.getPrimaryToBackupStorageMediator(
                 BackupStorageType.valueOf(bsvo.getType()),
@@ -1208,6 +1220,58 @@ public class NfsPrimaryStorage extends PrimaryStorageBase {
                         bus.reply(msg, reply);
                     }
                 });
+    }
+
+    private void createEncryptedDataVolumeFromTemplate(DownloadDataVolumeToPrimaryStorageMsg msg, String installPath,
+                                                       DownloadDataVolumeToPrimaryStorageReply reply) {
+        ImageInventory image = msg.getImage();
+        PrimaryStorageInventory primaryStorage = getSelfInventory();
+        ImageSpec spec = new ImageSpec();
+        spec.setInventory(image);
+        spec.setSelectedBackupStorage(msg.getBackupStorageRef());
+        NfsDownloadImageToCacheJob job = new NfsDownloadImageToCacheJob();
+        job.setImage(spec);
+        job.setPrimaryStorage(primaryStorage);
+        jobf.execute(NfsPrimaryStorageKvmHelper.makeDownloadImageJobName(image, primaryStorage),
+                NfsPrimaryStorageKvmHelper.makeJobOwnerName(primaryStorage), job,
+                new ReturnValueCompletion<ImageCacheInventory>(msg) {
+                    @Override
+                    public void success(ImageCacheInventory cache) {
+                        VolumeInventory volume = VolumeInventory.valueOf(dbf.findByUuid(msg.getVolumeUuid(), VolumeVO.class));
+                        volume.setInstallPath(installPath);
+                        NfsPrimaryStorageBackend backend = factory.getHypervisorBackend(
+                                nfsMgr.findHypervisorTypeByImageFormatAndPrimaryStorageUuid(image.getFormat(), self.getUuid()));
+                        ReturnValueCompletion<VolumeStats> completion =
+                                new ReturnValueCompletion<VolumeStats>(msg) {
+                                    @Override
+                                    public void success(VolumeStats stats) {
+                                        reply.setInstallPath(stats.getInstallPath());
+                                        reply.setFormat(VolumeConstant.VOLUME_FORMAT_QCOW2);
+                                        reply.setSize(stats.getSize());
+                                        reply.setActualSize(stats.getActualSize());
+                                        saveVolumeProvisioningStrategy(msg.getVolumeUuid(), VolumeProvisioningStrategy.ThinProvisioning);
+                                        bus.reply(msg, reply);
+                                    }
+
+                                    @Override
+                                    public void fail(ErrorCode errorCode) {
+                                        reply.setError(errorCode);
+                                        bus.reply(msg, reply);
+                                    }
+                                };
+                        try {
+                            backend.createVolumeFromImageCache(primaryStorage, image, cache, volume, completion);
+                        } catch (OperationFailureException e) {
+                            completion.fail(e.getErrorCode());
+                        }
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        reply.setError(errorCode);
+                        bus.reply(msg, reply);
+                    }
+                }, ImageCacheInventory.class);
     }
 
     @Override

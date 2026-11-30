@@ -40,6 +40,7 @@ import org.zstack.header.image.ImageConstant.ImageMediaType;
 import org.zstack.header.image.ImageInventory;
 import org.zstack.header.image.ImageStatus;
 import org.zstack.header.image.ImageVO;
+import org.zstack.header.log.NoLogging;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.rest.RESTFacade;
@@ -51,6 +52,11 @@ import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.volume.*;
+import org.zstack.header.volume.encryption.PrepareVolumeKeyForHostMsg;
+import org.zstack.header.volume.encryption.PrepareVolumeKeyForHostReply;
+import org.zstack.header.volume.encryption.RollbackVolumeKeyMsg;
+import org.zstack.header.volume.encryption.VolumeKeyPolicy;
+import org.zstack.header.volume.encryption.VolumeEncryptionConstant;
 import org.zstack.identity.AccountManager;
 import org.zstack.kvm.*;
 import org.zstack.storage.primary.*;
@@ -58,6 +64,7 @@ import org.zstack.storage.primary.local.LocalStorageKvmMigrateVmFlow.CopyBitsFro
 import org.zstack.storage.primary.local.MigrateBitsStruct.ResourceInfo;
 import org.zstack.storage.volume.VolumeErrors;
 import org.zstack.storage.volume.VolumeSystemTags;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.DebugUtils;
 import org.zstack.utils.Utils;
@@ -67,7 +74,10 @@ import org.zstack.utils.path.PathUtil;
 
 import javax.persistence.Tuple;
 import java.io.File;
+import java.io.Serializable;
 import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.inerr;
@@ -91,11 +101,26 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     @Autowired
     private PluginRegistry pluginRgty;
 
-    public static class AgentCommand extends KVMAgentCommands.PrimaryStorageCommand {
+    public static class AgentCommand extends KVMAgentCommands.PrimaryStorageCommand implements Serializable {
+        @GrayVersion(value = "5.7.10")
+        @NoLogging
+        private Map<String, Object> addons;
+
         @GrayVersion(value = "5.0.0")
         public String uuid;
         @GrayVersion(value = "5.0.0")
         public String storagePath;
+
+        public Map<String, Object> getAddons() {
+            if (addons == null) {
+                addons = new HashMap<>();
+            }
+            return addons;
+        }
+
+        public void setAddons(Map<String, Object> addons) {
+            this.addons = addons;
+        }
     }
 
     public static class AgentResponse {
@@ -204,7 +229,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         }
     }
 
-    public static class CreateEmptyVolumeCmd extends AgentCommand {
+    public static class CreateEmptyVolumeCmd extends AgentCommand implements Serializable {
         @GrayVersion(value = "5.0.0")
         private String installUrl;
         @GrayVersion(value = "5.0.0")
@@ -277,6 +302,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     }
 
     public static class CreateEmptyVolumeRsp extends AgentResponse {
+        public Boolean luksVerified;
         public Long actualSize;
         public Long size;
     }
@@ -294,7 +320,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         }
     }
 
-    public static class CreateVolumeFromCacheCmd extends AgentCommand {
+    public static class CreateVolumeFromCacheCmd extends AgentCommand implements Serializable {
         @GrayVersion(value = "5.0.0")
         private String templatePathInCache;
         @GrayVersion(value = "5.0.0")
@@ -338,6 +364,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     }
 
     public static class CreateVolumeFromCacheRsp extends AgentResponse {
+        public Boolean luksVerified;
         public Long actualSize;
         public Long size;
     }
@@ -1207,6 +1234,12 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     }
 
     protected <T extends AgentResponse> void httpCall(String path, final String hostUuid, AgentCommand cmd, boolean noCheckStatus, final Class<T> rspType, final ReturnValueCompletion<T> completion) {
+        httpCall(path, hostUuid, cmd, noCheckStatus, rspType, completion::fail, completion);
+    }
+
+    private <T extends AgentResponse> void httpCall(String path, String hostUuid, AgentCommand cmd, boolean noCheckStatus,
+                                                   Class<T> rspType, Consumer<ErrorCode> transportFailure,
+                                                   ReturnValueCompletion<T> completion) {
         cmd.uuid = self.getUuid();
         cmd.storagePath = self.getUrl();
         cmd.primaryStorageUuid = cmd.uuid;
@@ -1221,7 +1254,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
             @Override
             public void run(MessageReply reply) {
                 if (!reply.isSuccess()) {
-                    completion.fail(reply.getError());
+                    transportFailure.accept(reply.getError());
                     return;
                 }
 
@@ -1380,6 +1413,112 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         createEmptyVolumeWithBackingFile(volume, hostUuid, null, completion);
     }
 
+    private <T extends AgentResponse> void writeVolume(String path, String hostUuid, String volumeUuid, String imageUuid,
+                                                       String installPath, AgentCommand cmd, Class<T> responseType,
+                                                       Predicate<T> luksVerified, ReturnValueCompletion<T> completion) {
+        if (!VolumeSystemTags.ENCRYPTED.hasTag(volumeUuid)) {
+            httpCall(path, hostUuid, cmd, responseType, completion);
+            return;
+        }
+
+        PrepareVolumeKeyForHostMsg prepare = new PrepareVolumeKeyForHostMsg();
+        prepare.setHostUuid(hostUuid);
+        prepare.setTargetResourceType(VolumeVO.class.getSimpleName());
+        prepare.setTargetResourceUuid(volumeUuid);
+        prepare.setTargetFormat(VolumeConstant.VOLUME_FORMAT_QCOW2);
+        if (imageUuid != null) {
+            prepare.setSourceResourceType(ImageVO.class.getSimpleName());
+            prepare.setSourceResourceUuid(imageUuid);
+        }
+        prepare.setKeyPolicy(VolumeKeyPolicy.CREATE_OR_INHERIT);
+        bus.makeTargetServiceIdByResourceUuid(prepare, VolumeEncryptionConstant.SERVICE_ID, prepare.getTargetResourceUuid());
+        bus.send(prepare, new CloudBusCallBack(completion) {
+            @Override
+            public void run(MessageReply reply) {
+                if (!reply.isSuccess()) {
+                    completion.fail(reply.getError());
+                    return;
+                }
+
+                PrepareVolumeKeyForHostReply prepared = reply.castReply();
+                Map<String, Object> addons = prepared.getAddons();
+                if (!addons.isEmpty()) {
+                    cmd.getAddons().putAll(addons);
+                }
+                httpCall(path, hostUuid, cmd, false, responseType, error -> {
+                    if (addons.isEmpty()) {
+                        completion.fail(error);
+                        return;
+                    }
+
+                    deleteBits(installPath, hostUuid, false, new Completion(completion) {
+                        @Override
+                        public void success() {
+                            rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                        }
+
+                        @Override
+                        public void fail(ErrorCode cleanupError) {
+                            rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                        }
+                    }, volumeUuid);
+                }, new ReturnValueCompletion<T>(completion) {
+                    @Override
+                    public void success(T response) {
+                        if (addons.isEmpty() || luksVerified.test(response)) {
+                            completion.success(response);
+                            return;
+                        }
+
+                        ErrorCode error = operr(ORG_ZSTACK_STORAGE_PRIMARY_LOCAL_ENCRYPTION_10000,
+                                "LUKS verification failed for volume[uuid:%s] on host[uuid:%s]", volumeUuid, hostUuid);
+                        deleteBits(installPath, hostUuid, false, new Completion(completion) {
+                            @Override
+                            public void success() {
+                                rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                            }
+
+                            @Override
+                            public void fail(ErrorCode cleanupError) {
+                                logger.warn(String.format("failed to clean up volume[uuid:%s] at %s, %s",
+                                        volumeUuid, installPath, cleanupError));
+                                rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                            }
+                        }, volumeUuid);
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        rollbackVolumeWrite(hostUuid, prepared, errorCode, completion);
+                    }
+                });
+            }
+        });
+    }
+
+    private void rollbackVolumeWrite(String hostUuid, PrepareVolumeKeyForHostReply prepared, ErrorCode writeError,
+                                     ReturnValueCompletion<?> completion) {
+        if (prepared.getRollbackInfo() == null) {
+            completion.fail(writeError);
+            return;
+        }
+
+        RollbackVolumeKeyMsg rollback = new RollbackVolumeKeyMsg();
+        rollback.setHostUuid(hostUuid);
+        rollback.setRollbackInfo(prepared.getRollbackInfo());
+        bus.makeTargetServiceIdByResourceUuid(rollback, VolumeEncryptionConstant.SERVICE_ID, rollback.getRollbackInfo().getResourceUuid());
+        bus.send(rollback, new CloudBusCallBack(completion) {
+            @Override
+            public void run(MessageReply reply) {
+                if (!reply.isSuccess()) {
+                    logger.warn(String.format("failed to roll back encryption for volume[uuid:%s] on host[uuid:%s], %s",
+                            prepared.getRollbackInfo().getResourceUuid(), hostUuid, reply.getError()));
+                }
+                completion.fail(writeError);
+            }
+        });
+    }
+
     public void createEmptyVolumeWithBackingFile(final VolumeInventory volume, final String hostUuid, final String backingFile, final ReturnValueCompletion<VolumeStats> completion) {
         final CreateEmptyVolumeCmd cmd = new CreateEmptyVolumeCmd();
         cmd.setAccountUuid(acntMgr.getOwnerAccountUuidOfResource(volume.getUuid()));
@@ -1402,8 +1541,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         cmd.setSize(volume.getSize());
         cmd.setVolumeUuid(volume.getUuid());
         cmd.setBackingFile(backingFile);
-
-        httpCall(CREATE_EMPTY_VOLUME_PATH, hostUuid, cmd, CreateEmptyVolumeRsp.class, new ReturnValueCompletion<CreateEmptyVolumeRsp>(completion) {
+        writeVolume(CREATE_EMPTY_VOLUME_PATH, hostUuid, volume.getUuid(), null, cmd.getInstallUrl(), cmd,
+                CreateEmptyVolumeRsp.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified), new ReturnValueCompletion<CreateEmptyVolumeRsp>(completion) {
             @Override
             public void success(CreateEmptyVolumeRsp returnValue) {
                 final VolumeStats stats = new VolumeStats(cmd.getInstallUrl(), returnValue.actualSize, returnValue.size);
@@ -1860,8 +1999,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                         if (image.getSize() < volume.getSize()) {
                             cmd.setVirtualSize(volume.getSize());
                         }
-
-                        httpCall(CREATE_VOLUME_FROM_CACHE_PATH, hostUuid, cmd, CreateVolumeFromCacheRsp.class, new ReturnValueCompletion<CreateVolumeFromCacheRsp>(trigger) {
+                        writeVolume(CREATE_VOLUME_FROM_CACHE_PATH, hostUuid, volume.getUuid(), image.getUuid(), installPath, cmd,
+                                CreateVolumeFromCacheRsp.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified), new ReturnValueCompletion<CreateVolumeFromCacheRsp>(trigger) {
                             @Override
                             public void success(CreateVolumeFromCacheRsp returnValue) {
                                 actualSize = returnValue.actualSize;
@@ -1907,6 +2046,10 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     }
 
     public void deleteBits(final String path, final String hostUuid, boolean dir, final Completion completion) {
+        deleteBits(path, hostUuid, dir, completion, null);
+    }
+
+    private void deleteBits(String path, String hostUuid, boolean dir, Completion completion, String failedWriteVolumeUuid) {
         DeleteBitsCmd cmd = new DeleteBitsCmd();
         cmd.setPath(path);
         cmd.setHostUuid(hostUuid);
@@ -1926,14 +2069,18 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
 
             @Override
             public void fail(ErrorCode errorCode) {
-                if (!errorCode.isError(HostErrors.OPERATION_FAILURE_GC_ELIGIBLE)) {
-                    completion.fail(errorCode);
-                    return;
-                }
-                if (errorCode.isError(VolumeErrors.VOLUME_IN_USE)) {
-                    logger.debug(String.format("unable to delete path:%s right now, skip this GC job because it's in use", path));
-                    completion.fail(errorCode);
-                    return;
+                if (failedWriteVolumeUuid == null) {
+                    if (!errorCode.isError(HostErrors.OPERATION_FAILURE_GC_ELIGIBLE)) {
+                        completion.fail(errorCode);
+                        return;
+                    }
+                    if (errorCode.isError(VolumeErrors.VOLUME_IN_USE)) {
+                        logger.debug(String.format("unable to delete path:%s right now, skip this GC job because it's in use", path));
+                        completion.fail(errorCode);
+                        return;
+                    }
+                } else {
+                    logger.warn(String.format("failed to clean up volume[uuid:%s] at %s, %s", failedWriteVolumeUuid, path, errorCode));
                 }
 
                 LocalStorageDeleteBitsGC gc = new LocalStorageDeleteBitsGC();
@@ -1941,6 +2088,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                 gc.primaryStorageUuid = self.getUuid();
                 gc.hostUuid = hostUuid;
                 gc.installPath = path;
+                gc.failedWriteVolumeUuid = failedWriteVolumeUuid;
                 gc.NAME = String.format("gc-local-storage-%s-delete-bits-on-host-%s", self.getUuid(), hostUuid);
                 gc.submit();
 
@@ -1971,8 +2119,6 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
 
     @Override
     void handle(final DownloadDataVolumeToPrimaryStorageMsg msg, final ReturnValueCompletion<DownloadDataVolumeToPrimaryStorageReply> completion) {
-        BackupStorageVO bsvo = dbf.findByUuid(msg.getBackupStorageRef().getBackupStorageUuid(), BackupStorageVO.class);
-        LocalStorageBackupStorageMediator m = localStorageFactory.getBackupStorageMediator(KVMConstant.KVM_HYPERVISOR_TYPE, bsvo.getType());
         String installPath;
         if (msg instanceof DownloadTemporaryDataVolumeToPrimaryStorageMsg) {
             String originVolumeUuid = ((DownloadTemporaryDataVolumeToPrimaryStorageMsg) msg).getOriginVolumeUuid();
@@ -1980,6 +2126,18 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         } else {
             installPath = makeDataVolumeInstallUrl(msg.getVolumeUuid());
         }
+        if (VolumeSystemTags.ENCRYPTED.hasTag(msg.getVolumeUuid())) {
+            createEncryptedDataVolumeFromTemplate(msg, installPath, completion);
+            return;
+        }
+        if (ImageEncryptionSystemTags.ENCRYPTED.hasTag(msg.getImage().getUuid())) {
+            completion.fail(operr(ORG_ZSTACK_STORAGE_PRIMARY_LOCAL_ENCRYPTION_10001,
+                    "encrypted image[uuid:%s] requires an encrypted LocalStorage target volume[uuid:%s]",
+                    msg.getImage().getUuid(), msg.getVolumeUuid()));
+            return;
+        }
+        BackupStorageVO bsvo = dbf.findByUuid(msg.getBackupStorageRef().getBackupStorageUuid(), BackupStorageVO.class);
+        LocalStorageBackupStorageMediator m = localStorageFactory.getBackupStorageMediator(KVMConstant.KVM_HYPERVISOR_TYPE, bsvo.getType());
         m.downloadBits(getSelfInventory(), BackupStorageInventory.valueOf(bsvo), msg.getBackupStorageRef().getInstallPath(), installPath, msg.getHostUuid(), true, new Completion(completion) {
             @Override
             public void success() {
@@ -1987,6 +2145,50 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                 reply.setFormat(msg.getImage().getFormat());
                 reply.setInstallPath(installPath);
                 completion.success(reply);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
+    }
+
+    private void createEncryptedDataVolumeFromTemplate(DownloadDataVolumeToPrimaryStorageMsg msg, String installPath,
+                                                       ReturnValueCompletion<DownloadDataVolumeToPrimaryStorageReply> completion) {
+        ImageInventory image = msg.getImage();
+        ImageSpec spec = new ImageSpec();
+        spec.setInventory(image);
+        spec.setSelectedBackupStorage(msg.getBackupStorageRef());
+        DownloadVolumeTemplateToPrimaryStorageMsg download = new DownloadVolumeTemplateToPrimaryStorageMsg();
+        download.setPrimaryStorageUuid(msg.getPrimaryStorageUuid());
+        download.setHostUuid(msg.getHostUuid());
+        download.setTemplateSpec(spec);
+        handle(download, new ReturnValueCompletion<DownloadVolumeTemplateToPrimaryStorageReply>(completion) {
+            @Override
+            public void success(DownloadVolumeTemplateToPrimaryStorageReply cached) {
+                CreateVolumeFromCacheCmd cmd = new CreateVolumeFromCacheCmd();
+                cmd.setInstallUrl(installPath);
+                cmd.setTemplatePathInCache(ImageCacheUtil.getImageCachePath(cached.getImageCache()));
+                cmd.setVolumeUuid(msg.getVolumeUuid());
+                writeVolume(CREATE_VOLUME_FROM_CACHE_PATH, msg.getHostUuid(), msg.getVolumeUuid(), image.getUuid(),
+                        installPath, cmd, CreateVolumeFromCacheRsp.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified),
+                        new ReturnValueCompletion<CreateVolumeFromCacheRsp>(completion) {
+                            @Override
+                            public void success(CreateVolumeFromCacheRsp rsp) {
+                                DownloadDataVolumeToPrimaryStorageReply reply = new DownloadDataVolumeToPrimaryStorageReply();
+                                reply.setInstallPath(installPath);
+                                reply.setFormat(VolumeConstant.VOLUME_FORMAT_QCOW2);
+                                reply.setSize(rsp.size);
+                                reply.setActualSize(rsp.actualSize);
+                                completion.success(reply);
+                            }
+
+                            @Override
+                            public void fail(ErrorCode errorCode) {
+                                completion.fail(errorCode);
+                            }
+                        });
             }
 
             @Override

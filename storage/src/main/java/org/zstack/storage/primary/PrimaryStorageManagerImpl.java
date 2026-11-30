@@ -59,6 +59,7 @@ import org.zstack.header.vm.VmInstanceCreateExtensionPoint;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.header.vm.VmInstanceStartExtensionPoint;
 import org.zstack.header.vm.*;
+import org.zstack.header.volume.VolumeProtocol;
 import org.zstack.resourceconfig.*;
 import org.zstack.storage.volume.VolumeSystemTags;
 import org.zstack.tag.TagManager;
@@ -830,8 +831,10 @@ public class PrimaryStorageManagerImpl extends AbstractService implements Primar
     private PrimaryStorageAllocationSpec buildAllocateSpecFromMsg(AllocatePrimaryStorageMsg msg) {
         PrimaryStorageAllocationSpec spec = new PrimaryStorageAllocationSpec();
         spec.setPossiblePrimaryStorageTypes(msg.getPossiblePrimaryStorageTypes());
-        spec.setRequiredFeatures(msg.getRequiredFeatures());
-        spec.setRequiredProtocol(resolveRequiredProtocol(msg));
+        Set<PrimaryStorageFeature> requiredFeatures = msg.getRequiredFeatures() == null
+                ? new HashSet<>() : new HashSet<>(msg.getRequiredFeatures());
+        spec.setRequiredFeatures(requiredFeatures);
+        spec.setRequiredProtocol(resolveRequiredProtocol(msg, requiredFeatures));
         spec.setExcludePrimaryStorageTypes(msg.getExcludePrimaryStorageTypes());
         spec.setImageUuid(msg.getImageUuid());
         spec.setDiskOfferingUuid(msg.getDiskOfferingUuid());
@@ -860,12 +863,17 @@ public class PrimaryStorageManagerImpl extends AbstractService implements Primar
         return spec;
     }
 
-    private String resolveRequiredProtocol(AllocatePrimaryStorageMsg msg) {
+    private String resolveRequiredProtocol(AllocatePrimaryStorageMsg msg, Set<PrimaryStorageFeature> requiredFeatures) {
         String protocolTag = msg.getSystemTag(VolumeSystemTags.VOLUME_PROTOCOL::isMatch);
         if (protocolTag == null) {
             return null;
         }
-        return VolumeSystemTags.VOLUME_PROTOCOL.getTokenByTag(protocolTag, VolumeSystemTags.VOLUME_PROTOCOL_TOKEN);
+        String protocol = VolumeSystemTags.VOLUME_PROTOCOL.getTokenByTag(protocolTag, VolumeSystemTags.VOLUME_PROTOCOL_TOKEN);
+        if (VolumeProtocol.Vhost.toString().equals(protocol) && requiredFeatures.contains(PrimaryStorageFeature.ENCRYPTED_VOLUME)) {
+            throw new OperationFailureException(argerr(ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001,
+                    "encrypted volumes cannot use the Vhost protocol"));
+        }
+        return protocol;
     }
 
     @Override

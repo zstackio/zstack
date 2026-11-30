@@ -58,6 +58,7 @@ import org.zstack.storage.primary.PrimaryStorageGlobalConfig;
 import org.zstack.storage.snapshot.VolumeSnapshotGroupSystemTags;
 import org.zstack.storage.snapshot.group.VolumeSnapshotGroupOperationValidator;
 import org.zstack.storage.snapshot.reference.VolumeSnapshotReferenceUtils;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.tag.SystemTagCreator;
 import org.zstack.tag.TagManager;
 import org.zstack.utils.CollectionUtils;
@@ -716,6 +717,28 @@ public class VolumeBase extends AbstractVolume implements Volume {
             ext.preInstantiateVolume(msg);
         }
 
+        boolean taggedEncrypted = VolumeSystemTags.ENCRYPTED.hasTag(self.getUuid());
+        VolumeEncryptionState sourceEncryptionState = ImageEncryptionSystemTags.getEncryptionState(self.getRootImageUuid());
+        boolean encrypted = taggedEncrypted || sourceEncryptionState == VolumeEncryptionState.Encrypted;
+        if (encrypted && self.isShareable()) {
+            reply.setError(operr(ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000, "encrypted volume[uuid:%s] cannot be shareable", self.getUuid()));
+            bus.reply(msg, reply);
+            completion.done();
+            return;
+        }
+        if (encrypted && VolumeProtocol.Vhost.toString().equals(self.getProtocol())) {
+            reply.setError(operr(ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002,
+                    "encrypted volume[uuid:%s] cannot use the Vhost protocol", self.getUuid()));
+            bus.reply(msg, reply);
+            completion.done();
+            return;
+        }
+        if (encrypted && !taggedEncrypted) {
+            SystemTagCreator creator = VolumeSystemTags.ENCRYPTED.newSystemTagCreator(self.getUuid());
+            creator.ignoreIfExisting = true;
+            creator.create();
+        }
+
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         chain.setName(String.format("instantiate-volume-%s", self.getUuid()));
         chain.then(new ShareFlow() {
@@ -724,6 +747,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
             String protocol;
             Long actualSize;
             Long virtualSize;
+            VolumeStatus oldStatus = self.getStatus();
 
             @Override
             public void setup() {
@@ -747,6 +771,9 @@ public class VolumeBase extends AbstractVolume implements Volume {
                                 amsg.setPurpose(PrimaryStorageAllocationPurpose.CreateDataVolume.toString());
                             }
                             amsg.setDiskOfferingUuid(self.getDiskOfferingUuid());
+                            if (encrypted) {
+                                amsg.addRequiredFeature(PrimaryStorageFeature.ENCRYPTED_VOLUME);
+                            }
 
                             if (msg.getPrimaryStorageUuid() != null) {
                                 bus.makeTargetServiceIdByResourceUuid(amsg, PrimaryStorageConstant.SERVICE_ID, msg.getPrimaryStorageUuid());
@@ -935,7 +962,11 @@ public class VolumeBase extends AbstractVolume implements Volume {
                         if (success) {
                             DeleteVolumeOnPrimaryStorageMsg dmsg = new DeleteVolumeOnPrimaryStorageMsg();
                             dmsg.setUuid(msg.getPrimaryStorageUuid());
-                            dmsg.setVolume(getSelfInventory());
+                            VolumeInventory volume = getSelfInventory();
+                            volume.setPrimaryStorageUuid(msg.getPrimaryStorageUuid());
+                            volume.setInstallPath(installPath);
+                            volume.setFormat(format);
+                            dmsg.setVolume(volume);
                             bus.makeTargetServiceIdByResourceUuid(dmsg, PrimaryStorageConstant.SERVICE_ID, msg.getPrimaryStorageUuid());
                             bus.send(dmsg);
                         }
@@ -948,10 +979,11 @@ public class VolumeBase extends AbstractVolume implements Volume {
                     }
                 });
 
-                done(new FlowDoneHandler(msg, completion) {
+                flow(new NoRollbackFlow() {
+                    String __name__ = "commit-instantiated-volume";
+
                     @Override
-                    public void handle(Map data) {
-                        VolumeStatus oldStatus = self.getStatus();
+                    public void run(FlowTrigger trigger, Map data) {
                         self.setPrimaryStorageUuid(msg.getPrimaryStorageUuid());
                         self.setInstallPath(installPath);
                         DebugUtils.Assert(format != null, "format cannot be null");
@@ -967,11 +999,15 @@ public class VolumeBase extends AbstractVolume implements Volume {
                             self.setProtocol(protocol);
                         }
                         self = dbf.updateAndRefresh(self);
+                        reply.setVolume(getSelfInventory());
+                        trigger.next();
+                    }
+                });
 
-                        VolumeInventory vol = getSelfInventory();
-                        new FireVolumeCanonicalEvent().fireVolumeStatusChangedEvent(oldStatus, vol);
-
-                        reply.setVolume(vol);
+                done(new FlowDoneHandler(msg, completion) {
+                    @Override
+                    public void handle(Map data) {
+                        new FireVolumeCanonicalEvent().fireVolumeStatusChangedEvent(oldStatus, reply.getVolume());
                         bus.reply(msg, reply);
                     }
                 });
@@ -1250,6 +1286,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                         }
                     });
                 }
+
             }
         }).done(new FlowDoneHandler(completion) {
             @Override
@@ -1699,6 +1736,8 @@ public class VolumeBase extends AbstractVolume implements Volume {
                                 .set(VolumeVO_.primaryStorageUuid, volume.getPrimaryStorageUuid())
                                 .set(VolumeVO_.actualSize, volume.getActualSize())
                                 .set(VolumeVO_.protocol, volume.getProtocol())
+
+                                .set(VolumeVO_.format, volume.getFormat())
                                 .update();
 
                         sql(VolumeVO.class)
@@ -1709,6 +1748,8 @@ public class VolumeBase extends AbstractVolume implements Volume {
                                 .set(VolumeVO_.primaryStorageUuid, transientVolume.getPrimaryStorageUuid())
                                 .set(VolumeVO_.actualSize, transientVolume.getActualSize())
                                 .set(VolumeVO_.protocol, transientVolume.getProtocol())
+
+                                .set(VolumeVO_.format, transientVolume.getFormat())
                                 .update();
 
                         sql("update ImageCacheVolumeRefVO ref set ref.volumeUuid = " +
@@ -1838,7 +1879,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                     } else if (msg.getDeletionPolicy() != null){
                         deletionPolicy = VolumeDeletionPolicy.valueOf(msg.getDeletionPolicy());
                     }
-                    if (deletionPolicy == VolumeDeletionPolicy.DBOnly) {
+                    if (self != null && deletionPolicy == VolumeDeletionPolicy.DBOnly) {
                         callVolumeJustBeforeDeleteFromDbExtensionPoint();
                         VolumeInventory inventory = getSelfInventory();
                         String accountUuid = self.getAccountUuid();

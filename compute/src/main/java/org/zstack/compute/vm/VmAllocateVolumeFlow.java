@@ -97,6 +97,9 @@ public class VmAllocateVolumeFlow implements Flow {
             DebugUtils.Assert(vspec.getType() != null, "VolumeType can not be null!");
 
             if (VolumeType.Root.toString().equals(vspec.getType())) {
+                if (spec.isRootVolumeEncrypted()) {
+                    tags.add(VolumeConstant.ENCRYPTED_VOLUME_TAG);
+                }
                 msg.setResourceUuid((String) ctx.get("uuid"));
                 msg.setName("ROOT-for-" + spec.getVmInventory().getName());
                 msg.setDescription(String.format("Root volume for VM[uuid:%s]", spec.getVmInventory().getUuid()));

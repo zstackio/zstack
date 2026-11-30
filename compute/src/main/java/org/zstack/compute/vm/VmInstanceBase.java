@@ -80,6 +80,7 @@ import org.zstack.network.l3.L3NetworkManager;
 import org.zstack.network.service.NetworkServiceManager;
 import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.tag.SystemTagCreator;
 import org.zstack.tag.SystemTagUtils;
 import org.zstack.tag.TagManager;
@@ -8300,7 +8301,14 @@ public class VmInstanceBase extends AbstractVmInstance {
         spec.setCandidatePrimaryStorageUuidsForRootVolume(struct.getCandidatePrimaryStorageUuidsForRootVolume());
         spec.setCandidatePrimaryStorageUuidsForDataVolume(struct.getCandidatePrimaryStorageUuidsForDataVolume());
         spec.setDataVolumeSystemTags(struct.getDataVolumeSystemTags());
-        spec.setRootVolumeSystemTags(struct.getRootVolumeSystemTags());
+        List<String> rootVolumeSystemTags = struct.getRootVolumeSystemTags();
+        if (!CollectionUtils.isEmpty(struct.getDiskAOs()) && struct.getDiskAOs().stream()
+                .anyMatch(disk -> disk != null && disk.isBoot() && VmInstanceSpec.isEncryptedDisk(disk))
+                && (rootVolumeSystemTags == null || !rootVolumeSystemTags.contains(VmInstanceSpec.ENCRYPTED_VOLUME_TAG))) {
+            rootVolumeSystemTags = rootVolumeSystemTags == null ? new ArrayList<>() : new ArrayList<>(rootVolumeSystemTags);
+            rootVolumeSystemTags.add(VmInstanceSpec.ENCRYPTED_VOLUME_TAG);
+        }
+        spec.setRootVolumeSystemTags(rootVolumeSystemTags);
         spec.setRequiredHostUuid(struct.getRequiredHostUuid());
         spec.setDataVolumeSystemTagsOnIndex(struct.getDataVolumeSystemTagsOnIndex());
         spec.setDisableL3Networks(struct.getDisableL3Networks());
@@ -8388,6 +8396,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         List<CdRomSpec> cdRomSpecs = buildVmCdRomSpecsForNewCreated(spec);
         spec.setCdRomSpecs(cdRomSpecs);
         buildImageSpec(spec);
+        inheritRootImageEncryption(spec);
         spec.setCurrentVmOperation(VmOperation.NewCreate);
         if (struct.getRequiredHostUuid() != null || CollectionUtils.isEmpty(struct.getL3NetworkUuids())) {
             spec.setHostAllocatorStrategy(HostAllocatorConstant.DESIGNATED_HOST_ALLOCATOR_STRATEGY_TYPE);
@@ -8821,6 +8830,20 @@ public class VmInstanceBase extends AbstractVmInstance {
             image.setActualSize(resultList.get(0));
             spec.getImageSpec().setInventory(image);
         }
+    }
+
+    protected void inheritRootImageEncryption(VmInstanceSpec spec) {
+        List<String> tags = spec.getRootVolumeSystemTags();
+        VmInstanceSpec.ImageSpec image = spec.getImageSpec();
+        if ((tags != null && tags.contains(VolumeConstant.ENCRYPTED_VOLUME_TAG)) ||
+                image == null || !image.relayOnImage() || image.isIso() ||
+                !ImageEncryptionSystemTags.ENCRYPTED.hasTag(image.getInventory().getUuid())) {
+            return;
+        }
+
+        List<String> rootTags = tags == null ? new ArrayList<>() : new ArrayList<>(tags);
+        rootTags.add(VolumeConstant.ENCRYPTED_VOLUME_TAG);
+        spec.setRootVolumeSystemTags(rootTags);
     }
 
     protected void buildHostname(VmInstanceSpec spec) {

@@ -3,12 +3,48 @@ package org.zstack.header.keyprovider;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.core.Completion;
 
+import java.util.Collection;
+import java.util.Map;
+
 /**
  * Unified resource key management service.
  * Business layers (TPM, volume encryption, etc.) call this to create/retrieve DEKs
  * without knowing gRPC/key-tools protocol details.
  */
 public interface EncryptedResourceKeyManager {
+
+    /** Returns null if the resource has no binding. */
+    KeyBinding findKeyBinding(String resourceType, String resourceUuid);
+
+    /** Omits resources without a binding from the returned map. */
+    Map<String, KeyBinding> findKeyBindings(String resourceType, Collection<String> resourceUuids);
+
+    /** A missing current binding fails the operation. A missing previous binding is incompatible. */
+    boolean haveSameKeyBindings(String resourceType, Map<String, String> previousByCurrentResource);
+
+    /** Returns true only when this call creates the target binding. */
+    boolean copyKeyBinding(String sourceType, String sourceUuid, String targetType, String targetUuid);
+
+    /** Does nothing if the resource has no binding. */
+    void removeKeyBinding(String resourceType, String resourceUuid);
+
+    class KeyBinding {
+        private final String providerUuid;
+        private final Integer keyVersion;
+
+        public KeyBinding(String providerUuid, Integer keyVersion) {
+            this.providerUuid = providerUuid;
+            this.keyVersion = keyVersion;
+        }
+
+        public String getProviderUuid() {
+            return providerUuid;
+        }
+
+        public Integer getKeyVersion() {
+            return keyVersion;
+        }
+    }
 
     /**
      * Get or create a resource encryption key.

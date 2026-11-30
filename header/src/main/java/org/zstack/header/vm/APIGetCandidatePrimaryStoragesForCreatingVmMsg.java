@@ -67,8 +67,6 @@ public class APIGetCandidatePrimaryStoragesForCreatingVmMsg extends APISyncCallM
     private String zoneUuid;
     private String clusterUuid;
     private String defaultL3NetworkUuid;
-
-
     @APIParam(required = false, resourceType = InstanceOfferingVO.class, checkAccount = true)
     private String instanceOfferingUuid;
 

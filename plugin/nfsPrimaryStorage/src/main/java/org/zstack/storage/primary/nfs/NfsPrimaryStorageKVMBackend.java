@@ -11,6 +11,7 @@ import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.cloudbus.EventFacade;
+import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
@@ -30,6 +31,7 @@ import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.host.*;
 import org.zstack.header.image.ImageInventory;
+import org.zstack.header.image.ImageVO;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.storage.backup.BackupStorageInventory;
 import org.zstack.header.storage.backup.BackupStorageType;
@@ -42,6 +44,11 @@ import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.volume.*;
+import org.zstack.header.volume.encryption.PrepareVolumeKeyForHostMsg;
+import org.zstack.header.volume.encryption.PrepareVolumeKeyForHostReply;
+import org.zstack.header.volume.encryption.RollbackVolumeKeyMsg;
+import org.zstack.header.volume.encryption.VolumeKeyPolicy;
+import org.zstack.header.volume.encryption.VolumeEncryptionConstant;
 import org.zstack.identity.AccountManager;
 import org.zstack.kvm.*;
 import org.zstack.kvm.KVMAgentCommands.AgentResponse;
@@ -65,6 +72,8 @@ import java.util.Map.Entry;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static java.lang.Integer.min;
@@ -99,6 +108,8 @@ public class NfsPrimaryStorageKVMBackend implements NfsPrimaryStorageBackend,
     protected ApiTimeoutManager timeoutManager;
     @Autowired
     private UpgradeChecker upgradeChecker;
+    @Autowired
+    private PluginRegistry pluginRgty;
 
     public static final String MOUNT_PRIMARY_STORAGE_PATH = "/nfsprimarystorage/mount";
     public static final String UNMOUNT_PRIMARY_STORAGE_PATH = "/nfsprimarystorage/unmount";
@@ -1127,37 +1138,154 @@ public class NfsPrimaryStorageKVMBackend implements NfsPrimaryStorageBackend,
         }
 
         final HostInventory host = hostInventory == null ? nfsFactory.getConnectedHostForOperation(pinv).get(0) : hostInventory;
+        writeVolume(CREATE_EMPTY_VOLUME_PATH, pinv, host.getUuid(), null, cmd,
+                CreateEmptyVolumeResponse.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified),
+                error -> operr(ORG_ZSTACK_STORAGE_PRIMARY_NFS_10034,
+                        "unable to create empty volume[uuid:%s,  name:%s] on kvm host[uuid:%s, ip:%s], because %s",
+                        volume.getUuid(), volume.getName(), host.getUuid(), host.getManagementIp(), error),
+                new ReturnValueCompletion<CreateEmptyVolumeResponse>(complete) {
+                    @Override
+                    public void success(CreateEmptyVolumeResponse rsp) {
+                        volume.setInstallPath(cmd.getInstallUrl());
+                        volume.setFormat(cmd.getVolumeFormat());
+                        volume.setActualSize(rsp.actualSize);
+                        if (rsp.size != null) {
+                            volume.setSize(rsp.size);
+                        }
 
-        KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
-        msg.setCommand(cmd);
-        msg.setPath(CREATE_EMPTY_VOLUME_PATH);
-        msg.setHostUuid(host.getUuid());
-        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, host.getUuid());
-        bus.send(msg, new CloudBusCallBack(complete) {
+                        nfsMgr.reportCapacityIfNeeded(pinv.getUuid(), rsp);
+                        complete.success(volume);
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        complete.fail(errorCode);
+                    }
+                });
+    }
+
+    private <T extends NfsPrimaryStorageAgentResponse> void writeVolume(String path, PrimaryStorageInventory pinv,
+            String hostUuid, String imageUuid, CreateVolumeCmd cmd, Class<T> responseType, Predicate<T> luksVerified,
+            java.util.function.Function<String, ErrorCode> writeError, ReturnValueCompletion<T> completion) {
+        String volumeUuid = cmd.getVolumeUuid();
+        Consumer<PrepareVolumeKeyForHostReply> writeOnHost = prepared -> {
+            Map<String, Object> addons = prepared.getAddons();
+            if (!addons.isEmpty()) {
+                cmd.getAddons().putAll(addons);
+            }
+            KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
+            msg.setCommand(cmd);
+            msg.setPath(path);
+            msg.setHostUuid(hostUuid);
+            bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
+            bus.send(msg, new CloudBusCallBack(completion) {
+                @Override
+                public void run(MessageReply reply) {
+                    if (!reply.isSuccess()) {
+                        if (addons.isEmpty()) {
+                            completion.fail(reply.getError());
+                        } else {
+                            cleanupUnconfirmedVolumeWrite(pinv, hostUuid, cmd, prepared, reply.getError(), completion);
+                        }
+                        return;
+                    }
+
+                    T response = ((KVMHostAsyncHttpCallReply) reply).toResponse(responseType);
+                    if (!response.isSuccess()) {
+                        rollbackVolumeWrite(hostUuid, prepared, writeError.apply(response.getError()), completion);
+                        return;
+                    }
+
+                    if (addons.isEmpty() || luksVerified.test(response)) {
+                        completion.success(response);
+                        return;
+                    }
+
+                    ErrorCode error = operr(ORG_ZSTACK_STORAGE_PRIMARY_NFS_ENCRYPTION_10001,
+                            "LUKS verification failed for volume[uuid:%s] on host[uuid:%s]", volumeUuid, hostUuid);
+                    cleanupUnconfirmedVolumeWrite(pinv, hostUuid, cmd, prepared, error, completion);
+                }
+            });
+        };
+        if (!VolumeSystemTags.ENCRYPTED.hasTag(volumeUuid)) {
+            writeOnHost.accept(new PrepareVolumeKeyForHostReply());
+            return;
+        }
+
+        PrepareVolumeKeyForHostMsg prepare = new PrepareVolumeKeyForHostMsg();
+        prepare.setHostUuid(hostUuid);
+        prepare.setTargetResourceType(VolumeVO.class.getSimpleName());
+        prepare.setTargetResourceUuid(volumeUuid);
+        prepare.setTargetFormat(VolumeConstant.VOLUME_FORMAT_QCOW2);
+        if (imageUuid != null) {
+            prepare.setSourceResourceType(ImageVO.class.getSimpleName());
+            prepare.setSourceResourceUuid(imageUuid);
+        }
+        prepare.setKeyPolicy(VolumeKeyPolicy.CREATE_OR_INHERIT);
+        bus.makeTargetServiceIdByResourceUuid(prepare, VolumeEncryptionConstant.SERVICE_ID, prepare.getTargetResourceUuid());
+        bus.send(prepare, new CloudBusCallBack(completion) {
             @Override
             public void run(MessageReply reply) {
                 if (!reply.isSuccess()) {
-                    complete.fail(reply.getError());
+                    completion.fail(reply.getError());
                     return;
                 }
 
-                CreateEmptyVolumeResponse rsp = ((KVMHostAsyncHttpCallReply) reply).toResponse(CreateEmptyVolumeResponse.class);
-                if (!rsp.isSuccess()) {
-                    ErrorCode err = operr(ORG_ZSTACK_STORAGE_PRIMARY_NFS_10034, "unable to create empty volume[uuid:%s,  name:%s] on kvm host[uuid:%s, ip:%s], because %s",
-                            volume.getUuid(), volume.getName(), host.getUuid(), host.getManagementIp(), rsp.getError());
-                    complete.fail(err);
-                    return;
-                }
+                writeOnHost.accept(reply.castReply());
+            }
+        });
+    }
 
-                volume.setInstallPath(cmd.getInstallUrl());
-                volume.setFormat(cmd.getVolumeFormat());
-                volume.setActualSize(rsp.actualSize);
-                if (rsp.size != null) {
-                    volume.setSize(rsp.size);
-                }
+    private void cleanupUnconfirmedVolumeWrite(PrimaryStorageInventory pinv, String hostUuid, CreateVolumeCmd cmd,
+                                               PrepareVolumeKeyForHostReply prepared, ErrorCode writeError,
+                                               ReturnValueCompletion<?> completion) {
+        String volumeUuid = cmd.getVolumeUuid();
+        String installPath = cmd.getInstallUrl();
+        delete(pinv, hostUuid, installPath, false, new Completion(completion) {
+            @Override
+            public void success() {
+                rollbackVolumeWrite(hostUuid, prepared, writeError, completion);
+            }
 
-                nfsMgr.reportCapacityIfNeeded(pinv.getUuid(), rsp);
-                complete.success(volume);
+            @Override
+            public void fail(ErrorCode cleanupError) {
+                logger.warn(String.format("failed to clean up volume[uuid:%s] at %s, %s", volumeUuid, installPath, cleanupError));
+                VolumeInventory volume = new VolumeInventory();
+                volume.setUuid(volumeUuid);
+                volume.setInstallPath(installPath);
+                volume.setType(VolumeType.Data.toString());
+
+                NfsDeleteVolumeGC gc = new NfsDeleteVolumeGC();
+                gc.NAME = String.format("gc-nfs-%s-volume-%s-write", pinv.getUuid(), volumeUuid);
+                gc.primaryStorageUuid = pinv.getUuid();
+                gc.hypervisorType = getHypervisorType().toString();
+                gc.volume = volume;
+                gc.failedVolumeWrite = true;
+                gc.deduplicateSubmit(NfsPrimaryStorageGlobalConfig.GC_INTERVAL.value(Long.class), TimeUnit.SECONDS);
+                rollbackVolumeWrite(hostUuid, prepared, writeError, completion);
+            }
+        });
+    }
+
+    private void rollbackVolumeWrite(String hostUuid, PrepareVolumeKeyForHostReply prepared, ErrorCode writeError,
+                                     ReturnValueCompletion<?> completion) {
+        if (prepared.getRollbackInfo() == null) {
+            completion.fail(writeError);
+            return;
+        }
+
+        RollbackVolumeKeyMsg rollback = new RollbackVolumeKeyMsg();
+        rollback.setHostUuid(hostUuid);
+        rollback.setRollbackInfo(prepared.getRollbackInfo());
+        bus.makeTargetServiceIdByResourceUuid(rollback, VolumeEncryptionConstant.SERVICE_ID, rollback.getRollbackInfo().getResourceUuid());
+        bus.send(rollback, new CloudBusCallBack(completion) {
+            @Override
+            public void run(MessageReply reply) {
+                if (!reply.isSuccess()) {
+                    logger.warn(String.format("failed to roll back encryption for volume[uuid:%s] on host[uuid:%s], %s",
+                            prepared.getRollbackInfo().getResourceUuid(), hostUuid, reply.getError()));
+                }
+                completion.fail(writeError);
             }
         });
     }
@@ -1228,7 +1356,10 @@ public class NfsPrimaryStorageKVMBackend implements NfsPrimaryStorageBackend,
 
 
     private void delete(final PrimaryStorageInventory pinv, final String installPath, boolean isFolder, final Completion completion) {
-        HostInventory host = nfsFactory.getConnectedHostForOperation(pinv).get(0);
+        delete(pinv, nfsFactory.getConnectedHostForOperation(pinv).get(0).getUuid(), installPath, isFolder, completion);
+    }
+
+    private void delete(PrimaryStorageInventory pinv, String hostUuid, String installPath, boolean isFolder, Completion completion) {
         DeleteCmd cmd = new DeleteCmd();
         cmd.setFolder(isFolder);
         cmd.setInstallPath(installPath);
@@ -1237,8 +1368,8 @@ public class NfsPrimaryStorageKVMBackend implements NfsPrimaryStorageBackend,
         KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
         msg.setCommand(cmd);
         msg.setPath(DELETE_PATH);
-        msg.setHostUuid(host.getUuid());
-        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, host.getUuid());
+        msg.setHostUuid(hostUuid);
+        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
         bus.send(msg, new CloudBusCallBack(completion) {
             @Override
             public void run(MessageReply reply) {
@@ -1382,33 +1513,23 @@ public class NfsPrimaryStorageKVMBackend implements NfsPrimaryStorageBackend,
         if (image.getSize() < volume.getSize()) {
             cmd.setVirtualSize(volume.getSize());
         }
+        writeVolume(CREATE_VOLUME_FROM_TEMPLATE_PATH, primaryStorage, host.getUuid(), image.getUuid(), cmd,
+                CreateRootVolumeFromTemplateResponse.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified),
+                error -> operr(ORG_ZSTACK_STORAGE_PRIMARY_NFS_10039,
+                        "fails to create root volume[uuid:%s] from cached image[path:%s] because %s",
+                        volume.getUuid(), imageCache.getImageUuid(), error),
+                new ReturnValueCompletion<CreateRootVolumeFromTemplateResponse>(completion) {
+                    @Override
+                    public void success(CreateRootVolumeFromTemplateResponse rsp) {
+                        nfsMgr.reportCapacityIfNeeded(primaryStorage.getUuid(), rsp);
+                        completion.success(new VolumeStats(installPath, rsp.actualSize, rsp.size));
+                    }
 
-        KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
-        msg.setCommand(cmd);
-        msg.setPath(CREATE_VOLUME_FROM_TEMPLATE_PATH);
-        msg.setHostUuid(host.getUuid());
-        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, host.getUuid());
-        bus.send(msg, new CloudBusCallBack(completion) {
-            @Override
-            public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    completion.fail(reply.getError());
-                    return;
-                }
-
-                CreateRootVolumeFromTemplateResponse rsp = ((KVMHostAsyncHttpCallReply)reply).toResponse(CreateRootVolumeFromTemplateResponse.class);
-                if (!rsp.isSuccess()) {
-                    ErrorCode err = operr(ORG_ZSTACK_STORAGE_PRIMARY_NFS_10039, "fails to create root volume[uuid:%s] from cached image[path:%s] because %s",
-                            volume.getUuid(), imageCache.getImageUuid(), rsp.getError());
-                    completion.fail(err);
-                    return;
-                }
-
-
-                nfsMgr.reportCapacityIfNeeded(primaryStorage.getUuid(), rsp);
-                completion.success(new VolumeStats(installPath, rsp.actualSize, rsp.size));
-            }
-        });
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        completion.fail(errorCode);
+                    }
+                });
     }
 
     @Override
