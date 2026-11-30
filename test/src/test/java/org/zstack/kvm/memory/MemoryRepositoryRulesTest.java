@@ -29,6 +29,16 @@ public class MemoryRepositoryRulesTest {
     private Field registryField;
     private Object previousRegistry;
 
+    @Test public void onlyReusesWritebackWhenObservationNamesTheConfiguredActiveBackend() {
+        MemoryStateVO state = new MemoryStateVO(); state.setHostUuid("host1");
+        state.setState("{\"writeback\":{\"enabled\":true,\"backend\":{\"resource_uuid\":\"disk-1\"}}}");
+        assertTrue(MemoryRepository.writebackAlreadyUsesConfiguredBackend(state, "disk-1"));
+        assertFalse(MemoryRepository.writebackAlreadyUsesConfiguredBackend(state, "disk-2"));
+        assertFalse(MemoryRepository.writebackAlreadyUsesConfiguredBackend(state, null));
+        state.setState("{\"writeback\":{\"enabled\":false,\"backend\":{\"resource_uuid\":\"disk-1\"}}}");
+        assertFalse(MemoryRepository.writebackAlreadyUsesConfiguredBackend(state, "disk-1"));
+    }
+
     @Before public void setup() throws Exception {
         // The product's woven persist advice requires a registry even for entities
         // with no encrypted fields. Keep that advice active with an empty test registry.
@@ -91,6 +101,12 @@ public class MemoryRepositoryRulesTest {
         assertEquals(600000, MemoryRepository.retryDelay(40));
     }
 
+    @Test public void backendPreparationDoesNotReplaceAnExplicitPause() {
+        assertFalse(MemoryRepository.shouldResumeAfterBackendPreparation("paused", true));
+        assertFalse(MemoryRepository.shouldResumeAfterBackendPreparation("drained", false));
+        assertTrue(MemoryRepository.shouldResumeAfterBackendPreparation("drained", true));
+    }
+
     @Test public void aDrainedHostWithoutAPoolHeldPausedHasNotDrifted() {
         Map<String, Object> desired = Collections.singletonMap("control", "drained");
         Map<String, Object> observed = new LinkedHashMap<>();
@@ -137,6 +153,55 @@ public class MemoryRepositoryRulesTest {
         assertEquals("the reply still counts for the configuration", MemoryRepository.CONVERGING, stored.getStatus());
     }
 
+    @Test public void aHostClockTenSecondsAheadDoesNotSuppressServiceAlertsOrMakeTheStateUnknown() {
+        long receiveTime = System.currentTimeMillis();
+        MemoryAgentResponse response = ksmSample(3, "failed");
+        response.state.put("sampleTime", receiveTime + 10000);
+        ((Map<String, Object>) response.state.get("ksm")).put("enabled", true);
+
+        repository.observe("host1", response);
+
+        assertEquals(1, fired.size());
+        assertEquals(Long.valueOf(receiveTime + 10000), MemoryObservationRules.exactLong(
+                MemoryObservationRules.readJson(stored.getState(), LinkedHashMap.class, "test observation").get("sampleTime")));
+        assertNotNull(stored.getLastSampleTime());
+        assertTrue(Math.abs(stored.getLastSampleTime() - receiveTime) < 5000);
+        assertEquals(stored.getLastSampleTime(), publicState.getLastObservedAt());
+        assertEquals("Active", publicState.getFeatureState());
+    }
+
+    @Test public void aHostClockTwoMinutesBehindDoesNotSuppressServiceAlertsOrMakeTheStateUnknown() {
+        long receiveTime = System.currentTimeMillis();
+        MemoryAgentResponse response = ksmSample(3, "failed");
+        response.state.put("sampleTime", receiveTime - 120000);
+        ((Map<String, Object>) response.state.get("ksm")).put("enabled", true);
+
+        repository.observe("host1", response);
+
+        assertEquals(1, fired.size());
+        assertTrue(Math.abs(stored.getLastSampleTime() - receiveTime) < 5000);
+        assertEquals(stored.getLastSampleTime(), publicState.getLastObservedAt());
+        assertEquals("Active", publicState.getFeatureState());
+    }
+
+    @Test public void theFirstNewSampleReplacesAlegacyHostClockValueWithManagementReceiveTime() {
+        long oldHostSample = System.currentTimeMillis() - 120000;
+        stored.setState("{\"bootId\":\"same-boot\",\"sampleTime\":" + oldHostSample + "}");
+        stored.setLastSampleTime(oldHostSample);
+        MemoryAgentResponse response = ksmSample(3, "active");
+        response.state.put("bootId", "same-boot");
+        response.state.put("sampleTime", oldHostSample + 1);
+        long receiveTime = System.currentTimeMillis();
+
+        repository.observe("host1", response);
+
+        assertTrue(stored.getLastSampleTime() >= receiveTime);
+        assertEquals(Long.valueOf(oldHostSample + 1),
+                MemoryObservationRules.exactLong(MemoryObservationRules.readJson(
+                        stored.getState(), LinkedHashMap.class, "test observation").get("sampleTime")));
+        assertEquals(stored.getLastSampleTime(), publicState.getLastObservedAt());
+    }
+
     @Test public void aReplyFromTheBootBeforeARebootDoesNotReplaceTheNewBootsSample() {
         // Generation 4 was being applied when the Host rebooted; the new boot has not applied it.
         stored.setDesiredRevision(4); stored.setStatus(MemoryRepository.CONVERGING);
@@ -152,6 +217,42 @@ public class MemoryRepositoryRulesTest {
         assertEquals("its time does not go back", sampledAt, stored.getLastSampleTime());
         assertEquals("generation 4 is sent to the new boot again", MemoryRepository.CONVERGING, stored.getStatus());
         assertEquals(Long.valueOf(3), stored.getAppliedRevision());
+    }
+
+    @Test public void aStaleSampleCannotDriftAnAlreadyAppliedHost() {
+        stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":true}}");
+        MemoryAgentResponse current = ksmSample(3, "active");
+        current.state.put("sampleTime", 200L);
+        Map<String, Object> currentZram = new LinkedHashMap<>();
+        currentZram.put("serviceState", "active"); currentZram.put("efficiencyEnabled", true);
+        current.state.put("zram", currentZram);
+        assertTrue("an ordered current sample may refresh capabilities", repository.observe("host1", current));
+        assertEquals(MemoryRepository.SUCCEEDED, stored.getStatus());
+        String state = stored.getState();
+        Long sampledAt = stored.getLastSampleTime();
+
+        MemoryAgentResponse stale = ksmSample(3, "active");
+        stale.state.put("sampleTime", 100L);
+        Map<String, Object> oldZram = new LinkedHashMap<>();
+        oldZram.put("serviceState", "stopped"); oldZram.put("efficiencyEnabled", false);
+        stale.state.put("zram", oldZram);
+        assertFalse("a rejected old sample must not refresh capability tags", repository.observe("host1", stale));
+
+        assertEquals("the late sample is not stored", state, stored.getState());
+        assertEquals("the sample clock does not move backward", sampledAt, stored.getLastSampleTime());
+        assertEquals("an old stopped-service sample cannot schedule a resend", MemoryRepository.SUCCEEDED, stored.getStatus());
+    }
+
+    @Test public void aLegacySuccessfulObservationWithoutSampleTimeMayStillRefreshCapabilities() {
+        MemoryAgentResponse response = new MemoryAgentResponse();
+        response.setSuccess(true); response.status = MemoryRepository.SUCCEEDED;
+        Map<String, Object> capabilities = new LinkedHashMap<>();
+        capabilities.put("supported", true); capabilities.put("zram", true);
+        response.state = new LinkedHashMap<>(); response.state.put("capabilities", capabilities);
+
+        assertTrue("the legacy response has no ordering token but remains valid for capability tags",
+                repository.observe("host1", response));
+        assertNull("a legacy response does not replace the ordered observation", stored.getState());
     }
 
     @Test public void anEventThatCannotBeFiredReachesTheCallerAndKeepsTheSample() {

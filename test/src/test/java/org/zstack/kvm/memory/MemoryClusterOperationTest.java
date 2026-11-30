@@ -85,6 +85,11 @@ public class MemoryClusterOperationTest {
             tasks.put(task.getUuid(), task);
             return new Planned(generation, task.getUuid());
         }
+        @Override Planned planAfterBackendPreparation(String host, String action, String actor, License license) {
+            String control = MemoryRepository.shouldResumeAfterBackendPreparation(controls.get(host), wantsZram(host))
+                    ? "active" : null;
+            return plan(host, control, action, actor, license, Origin.SYSTEM);
+        }
         @Override public Delivery pending(String host) {
             boolean waiting = tasks.values().stream().anyMatch(t -> host.equals(t.getHostUuid()) && CONVERGING.equals(t.getStatus()));
             if (!waiting) { return null; }
@@ -125,6 +130,9 @@ public class MemoryClusterOperationTest {
         }
         @Override public String startTask(String host, String action, String actor, long generation) {
             runningPreparations.put("prepare", host);
+            MemoryTaskVO task = new MemoryTaskVO(); task.setUuid("prepare"); task.setHostUuid(host);
+            task.setAction(action); task.setActorUuid(actor); task.setDesiredRevision(generation); task.setStatus(RUNNING);
+            tasks.put(task.getUuid(), task);
             return "prepare";
         }
         boolean failingTaskWrites;
@@ -134,6 +142,8 @@ public class MemoryClusterOperationTest {
             if (failingTaskWrites) { throw new RuntimeException("database unavailable"); }
             finished.add(uuid + ":" + status);
             runningPreparations.remove(uuid);
+            MemoryTaskVO task = tasks.get(uuid);
+            if (task != null) { task.setStatus(status); task.setReason(reason); }
         }
         boolean failingTaskEnds;
         /** What happens after the scan read the running tasks and before it ends the interrupted ones. */
@@ -151,6 +161,10 @@ public class MemoryClusterOperationTest {
             beforeTaskEnds.run();
             failedRunning.add(new TreeSet<>(tasks) + ":" + reason);
             runningPreparations.keySet().removeAll(tasks);
+            for (String uuid : tasks) {
+                MemoryTaskVO task = this.tasks.get(uuid);
+                if (task != null) { task.setStatus(FAILED); task.setReason(reason); }
+            }
         }
         @Override public void recordPreparedBackend(String host, String resource, long capacity) {
             preparedBackend = resource; preparedCapacity = capacity;
@@ -530,7 +544,7 @@ public class MemoryClusterOperationTest {
 
         manager.finishInterruptedPreparations();
         assertEquals("a result waiting to be written again is not taken for an interrupted preparation",
-                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_INTERRUPTED"), repository.failedRunning);
+                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE"), repository.failedRunning);
         manager.recordUnrecordedPreparations();
         assertTrue("a scan while the database still refuses keeps the result", repository.finished.isEmpty());
         repository.failingTaskWrites = false;
@@ -549,8 +563,8 @@ public class MemoryClusterOperationTest {
         assertTrue("a write the database refuses ends nothing", repository.failedRunning.isEmpty());
         repository.failingTaskEnds = false;
         manager.finishInterruptedPreparations();
-        assertEquals("the next observation ends the interrupted preparations of the node's Hosts as unknown",
-                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_INTERRUPTED"), repository.failedRunning);
+        assertEquals("the next observation ends the missing task row as unknown",
+                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE"), repository.failedRunning);
     }
 
     @Test public void aPreparationInProgressIsNotTakenForAnInterruptedOne() throws Exception {
@@ -560,8 +574,8 @@ public class MemoryClusterOperationTest {
         invokeHostOperation(manager, preparation());
         assertEquals("the preparation waits for the Agent", 1, manager.held.size());
         manager.finishInterruptedPreparations();
-        assertEquals("a running preparation of this node is not ended, an earlier one of another Host is",
-                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_INTERRUPTED"), repository.failedRunning);
+        assertEquals("a running preparation of this node is not ended, an earlier missing task row is",
+                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE"), repository.failedRunning);
     }
 
     @Test public void onlyTheRunningTasksOfTheNodesHostsAreEnded() throws Exception {
@@ -572,8 +586,8 @@ public class MemoryClusterOperationTest {
         repository.runningPreparations.put("earlier", "host2");
         repository.runningPreparations.put("elsewhere", "host9");
         manager.finishInterruptedPreparations();
-        assertEquals("the scan ends the tasks it read, by UUID, of the Hosts this node manages",
-                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_INTERRUPTED"), repository.failedRunning);
+        assertEquals("the scan ends the missing task row by UUID for Hosts this node manages",
+                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE"), repository.failedRunning);
         assertEquals("a task of a Host another node manages keeps running",
                 Collections.singletonMap("elsewhere", "host9"), repository.runningPreparations);
     }
@@ -584,20 +598,27 @@ public class MemoryClusterOperationTest {
         manager.hostBus = bus(replies, manager);
         repository.runningPreparations.clear();
         repository.runningPreparations.put("earlier", "host1");
-        // The scan has read the interrupted task of host1 and found host1 free; a preparation of host1 starts now.
+        List<String> rejected = new ArrayList<>();
         repository.beforeTaskEnds = () -> {
             try {
                 invokeHostOperation(manager, preparation());
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                rejected.add(((MemoryOperationException) e.getCause()).getCode());
             } catch (Exception e) {
                 throw new AssertionError(e);
             }
         };
         manager.finishInterruptedPreparations();
-        assertEquals("the preparation started during the scan waits for the Agent", 1, manager.held.size());
-        assertEquals("the scan ends the interrupted task it read",
-                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_INTERRUPTED"), repository.failedRunning);
-        assertEquals("the task of the preparation started during the scan keeps running",
-                Collections.singletonMap("prepare", "host1"), repository.runningPreparations);
+        assertEquals("the still-running task blocks another preparation", Collections.singletonList("MEMORY_HOST_BUSY"), rejected);
+        assertEquals("the old missing task row is marked unknown", Collections.singletonList(
+                "[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE"), repository.failedRunning);
+        assertFalse("the rejected request does not start a new task", repository.runningPreparations.containsKey("prepare"));
+        assertTrue("the rejected request does not reach the Agent", manager.held.isEmpty());
+
+        repository.beforeTaskEnds = () -> { };
+        invokeHostOperation(manager, preparation());
+        assertEquals("after the prior task is ended, a new preparation reaches the Agent", 1, manager.held.size());
+        assertEquals("the new task belongs to host1", "host1", repository.runningPreparations.get("prepare"));
     }
 
     @Test public void aPreparationResumesADrainedHostThatWantsZram() throws Exception {
@@ -691,7 +712,10 @@ public class MemoryClusterOperationTest {
         manager.hostBus = bus(replies, manager);
         MemoryHostOperationMsg msg = preparation(); msg.setTimeout(TimeUnit.HOURS.toMillis(1));
         invokeHostOperation(manager, msg);
-        assertEquals(Collections.singletonList("Failed: AGENT_UNREACHABLE"), manager.outcomes);
+        assertEquals(Collections.singletonList("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED"), manager.outcomes);
+        assertEquals("the unconfirmed operation remains the same running task",
+                "host1", repository.runningPreparations.get("prepare"));
+        assertEquals(MemoryRepository.RUNNING, repository.tasks.get("prepare").getStatus());
     }
 
     @Test public void aPreparationTheAgentCouldNotCompleteIsAFailedOperation() throws Exception {

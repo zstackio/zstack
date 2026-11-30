@@ -29,7 +29,10 @@ public final class MemoryObservationRules {
         Map<String, Object> state = response.state;
         Long sampled = exactLong(state.get("sampleTime"));
         long ttl = MemoryOptimizationGlobalConfig.displayTtlMillis();
-        if (sampled == null || sampled > now + 5000 || now - sampled >= ttl || !"active".equals(state.get("control"))) {
+        long received = current.getLastSampleTime() == null ? now : current.getLastSampleTime();
+        // Freshness is measured by the receive time passed by MemoryRepository; the Host's timestamp is only
+        // used to order samples from that same Host because its clock can differ from this management node's.
+        if (sampled == null || now < received || now - received >= ttl || !"active".equals(state.get("control"))) {
             return result;
         }
         // An unreadable configuration is planned again; until then its services are not compared.
@@ -54,7 +57,7 @@ public final class MemoryObservationRules {
         if (Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
                 && Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"))
                 && status != null && Boolean.TRUE.equals(status.get("resource_authorized"))
-                && observationFailure(status.get("observed_at"), now, ttl) == null) {
+                && observationFailure(status.get("observed_at"), sampled, ttl) == null) {
             Map<?, ?> health = map(status.get("backend_health"));
             Map<?, ?> previousStatus = map(field(previous == null ? null : previous.get("zram"), "status"));
             Map<?, ?> previousHealth = previousStatus == null ? null : map(previousStatus.get("backend_health"));
