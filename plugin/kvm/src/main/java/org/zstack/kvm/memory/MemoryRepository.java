@@ -532,15 +532,16 @@ public class MemoryRepository {
             MemoryStateVO state = lockState(em, host);
             boolean wantsZram = Boolean.TRUE.equals(
                     effectiveValues(em, host, hostCluster(host)).get(MemoryStandardField.ZRAM_ENABLED));
-            if (shouldResumeAfterBackendPreparation(state.getControl(), wantsZram)) {
+            if (shouldResumeAfterBackendPreparation(state.getControl(),
+                    wantsZram ? ZramExpectation.RUNNING : ZramExpectation.NONE)) {
                 state.setControl("active");
             }
             return planLocked(em, host, state, action, actor, license, Origin.SYSTEM);
         });
     }
 
-    static boolean shouldResumeAfterBackendPreparation(String control, boolean wantsZram) {
-        return "drained".equals(control) && wantsZram;
+    static boolean shouldResumeAfterBackendPreparation(String control, ZramExpectation zram) {
+        return "drained".equals(control) && zram == ZramExpectation.RUNNING;
     }
 
     private Planned planLocked(EntityManager em, String host, MemoryStateVO state, String action,
@@ -817,13 +818,13 @@ public class MemoryRepository {
                 return null;
             }
             Observation observation = observe(state, response, System.currentTimeMillis());
-            capabilitiesAccepted[0] = observation.capabilitiesAccepted;
+            capabilitiesAccepted[0] = observation.sample != SampleResult.STALE;
             serviceEvents.add(observation.serviceEvents);
-            if (observation.accepted) {
+            if (observation.sample == SampleResult.ACCEPTED) {
                 followPreparedBackend(em, host, response);
             }
             Object applied = response == null || response.state == null ? null : response.state.get("appliedGeneration");
-            if (observation.accepted && SUCCEEDED.equals(state.getStatus())
+            if (observation.sample == SampleResult.ACCEPTED && SUCCEEDED.equals(state.getStatus())
                     && response != null && response.isSuccess() && response.state != null
                     && (!(applied instanceof Number && ((Number) applied).longValue() == state.getDesiredRevision())
                     || drifted(desired(state), response.state))) {
@@ -844,21 +845,23 @@ public class MemoryRepository {
      * out after the commit, so a failure there or in sending them reaches the caller and keeps the sample.
      */
     private static final class Observation {
-        final boolean accepted;
-        final boolean capabilitiesAccepted;
+        final SampleResult sample;
         final Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents;
-        Observation(boolean accepted, boolean capabilitiesAccepted,
+        Observation(SampleResult sample,
                     Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents) {
-            this.accepted = accepted; this.capabilitiesAccepted = capabilitiesAccepted; this.serviceEvents = serviceEvents;
+            this.sample = sample; this.serviceEvents = serviceEvents;
         }
     }
+
+    /** A stored sample, a reply carrying none (its capabilities still count), or an older sample that is dropped. */
+    private enum SampleResult { ACCEPTED, NO_SAMPLE, STALE }
 
     private static Observation observe(
             MemoryStateVO state, MemoryAgentResponse response, long now) {
         // Only a sample carries its time; a reply whose observation failed (only a reason) keeps the last sample.
         Object sampled = response == null || response.state == null ? null : response.state.get("sampleTime");
         if (!(sampled instanceof Number)) {
-            return new Observation(false, true, Collections::emptyList);
+            return new Observation(SampleResult.NO_SAMPLE, Collections::emptyList);
         }
         Map<String, Object> previousObservation = state.getState() == null ? null : MemoryObservationRules.readJson(
                 state.getState(), LinkedHashMap.class, String.format(
@@ -866,9 +869,12 @@ public class MemoryRepository {
                         state.getHostUuid()));
         Long previousSampleTime = previousObservation == null ? null
                 : MemoryObservationRules.exactLong(previousObservation.get("sampleTime"));
-        // The Host clock orders its own samples; lastSampleTime is the management node's receive time.
-        if (previousSampleTime != null && ((Number) sampled).longValue() < previousSampleTime) {
-            return new Observation(false, false, Collections::emptyList);
+        // The Host clock orders the samples of one boot; lastSampleTime is the management node's receive time.
+        // A clock reset by a reboot does not order two boots: a sample of another boot replaces the stored one.
+        // An apply reply of another boot only gets here when fromEarlierBoot() did not drop it.
+        if (previousSampleTime != null && ((Number) sampled).longValue() < previousSampleTime
+                && sameBoot(previousObservation, response.state)) {
+            return new Observation(SampleResult.STALE, Collections::emptyList);
         }
         String previous = state.getState();
         state.setState(GSON.toJson(response.state));
@@ -877,11 +883,19 @@ public class MemoryRepository {
         if (capabilities instanceof Map) {
             state.setCapabilities(GSON.toJson(capabilities));
         }
-        return new Observation(true, true,
+        return new Observation(SampleResult.ACCEPTED,
                 () -> MemoryObservationRules.serviceEvents(state.getHostUuid(), response, state, previous, now));
     }
 
-    /** A sample older than the stored one and not of its boot: the Host rebooted after it was taken. */
+    private static boolean sameBoot(Map<String, Object> stored, Map<String, Object> sample) {
+        return stored == null || Objects.equals(stored.get("bootId"), sample.get("bootId"));
+    }
+
+    /**
+     * An apply reply older than the stored sample and not of its boot: the Host rebooted after it was taken.
+     * A new boot whose clock went back is taken for an older one here until a read-only observation, which
+     * replaces the stored sample on a boot change, records it; the generation is sent again meanwhile.
+     */
     @SuppressWarnings("unchecked")
     private static boolean fromEarlierBoot(MemoryStateVO state, MemoryAgentResponse response) {
         Object sampled = response == null || response.state == null ? null : response.state.get("sampleTime");
@@ -892,7 +906,7 @@ public class MemoryRepository {
                 LinkedHashMap.class, String.format("Host[%s] stored memory observation is unreadable", state.getHostUuid()));
         Long previousSampleTime = stored == null ? null : MemoryObservationRules.exactLong(stored.get("sampleTime"));
         return previousSampleTime != null && ((Number) sampled).longValue() < previousSampleTime
-                && (stored == null || !Objects.equals(stored.get("bootId"), response.state.get("bootId")));
+                && !sameBoot(stored, response.state);
     }
 
     private void fire(List<Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents) {

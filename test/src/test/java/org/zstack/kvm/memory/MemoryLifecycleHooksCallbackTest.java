@@ -646,6 +646,7 @@ public class MemoryLifecycleHooksCallbackTest {
         final Set<String> unreachableHosts = new HashSet<>();
         final Set<String> throwingHosts = new HashSet<>();
         final Set<String> noPoolHosts = new HashSet<>();
+        final Set<String> unreadPoolHosts = new HashSet<>();
         final List<String> calls = new ArrayList<>();
         final List<String> stateCalls = new ArrayList<>();
         Map<String, Object> releaseCommand;
@@ -676,6 +677,9 @@ public class MemoryLifecycleHooksCallbackTest {
                 }
                 if (listedWithoutGeneration.contains(host)) {
                     ((Map<String, Object>) answer.state.get("vms")).put("vm-1", new HashMap<>());
+                }
+                if (unreadPoolHosts.contains(host)) {
+                    answer.state.put("zram", Collections.singletonMap("serviceState", "active"));
                 }
                 callback.accept(answer);
                 return;
@@ -793,15 +797,32 @@ public class MemoryLifecycleHooksCallbackTest {
         assertTrue(incomplete.calls.isEmpty());
         assertEquals("Unknown", incompleteRepository.hold.status);
 
-        FakeRepository noPoolRepository = heldMigration();
-        noPoolRepository.hold.status = "Unknown"; noPoolRepository.vmHost = "host-c";
-        PlacementManager noPool = new PlacementManager();
-        noPool.instances.put("host-c", "instance-c"); noPool.noPoolHosts.add("host-c");
-        inject(hooks, "repository", noPoolRepository); inject(hooks, "manager", noPool);
+        FakeRepository unreadPoolRepository = heldMigration();
+        unreadPoolRepository.hold.status = "Unknown"; unreadPoolRepository.vmHost = "host-c";
+        PlacementManager unreadPool = new PlacementManager();
+        unreadPool.instances.put("host-c", "instance-c"); unreadPool.unreadPoolHosts.add("host-c");
+        inject(hooks, "repository", unreadPoolRepository); inject(hooks, "manager", unreadPool);
         failure[0] = null;
-        assertFalse("a known no-pool skip is not treated as the required C bind", recover(hooks, "host-c", failure));
-        assertTrue(noPool.calls.isEmpty());
-        assertEquals("Unknown", noPoolRepository.hold.status);
+        assertFalse("a running ZRAM service whose pool is unread may still need the C bind",
+                recover(hooks, "host-c", failure));
+        assertTrue(unreadPool.calls.isEmpty());
+        assertEquals("Unknown", unreadPoolRepository.hold.status);
+    }
+
+    @Test public void currentHostWithoutAPoolReleasesTheSourceHoldWithoutABind() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown"; repository.vmHost = "host-c";
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-c", "instance-c"); manager.noPoolHosts.add("host-c");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+
+        assertTrue(failure[0], recover(hooks, "host-c", failure));
+
+        assertEquals("like a recorded target without a pool, C has nothing to bind",
+                Collections.singletonList("host-a:release"), manager.calls);
+        assertEquals("Released", repository.hold.status);
     }
 
     @Test public void currentHostRecoveryReleasesLocallyOnlyWhenAcquireWasProvenUnsent() throws Exception {
@@ -1047,6 +1068,31 @@ public class MemoryLifecycleHooksCallbackTest {
         });
         assertTrue(completed[0]);
         assertEquals("Unknown", repository.hold.status);
+    }
+
+    @Test public void aFailureAfterTheReservationLeavesTheReservedHoldUnknownAndAllowsMigration() throws Exception {
+        FakeRepository repository = new FakeRepository();
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                throw new RuntimeException("simulated source state request failure");
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        final int[] completions = {0};
+
+        hooks.preMigrateVm(vm, "host-b", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { completions[0]++; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail("memory preflight must not block ordinary migration: " + errorCode.getDetails());
+            }
+        });
+
+        assertEquals(1, completions[0]);
+        assertEquals("the reserved hold is left for the reconcile", "Unknown", repository.hold.status);
+        assertEquals("Migration preflight failed after the hold was reserved", repository.hold.reason);
     }
 
     @Test public void aSourceStateDatabaseReadFailureDoesNotBlockOrdinaryMigration() throws Exception {

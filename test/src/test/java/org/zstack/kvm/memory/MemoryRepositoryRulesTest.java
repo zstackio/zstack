@@ -121,9 +121,9 @@ public class MemoryRepositoryRulesTest {
     }
 
     @Test public void backendPreparationDoesNotReplaceAnExplicitPause() {
-        assertFalse(MemoryRepository.shouldResumeAfterBackendPreparation("paused", true));
-        assertFalse(MemoryRepository.shouldResumeAfterBackendPreparation("drained", false));
-        assertTrue(MemoryRepository.shouldResumeAfterBackendPreparation("drained", true));
+        assertFalse(MemoryRepository.shouldResumeAfterBackendPreparation("paused", MemoryRepository.ZramExpectation.RUNNING));
+        assertFalse(MemoryRepository.shouldResumeAfterBackendPreparation("drained", MemoryRepository.ZramExpectation.NONE));
+        assertTrue(MemoryRepository.shouldResumeAfterBackendPreparation("drained", MemoryRepository.ZramExpectation.RUNNING));
     }
 
     @Test public void aDrainedHostWithoutAPoolHeldPausedHasNotDrifted() {
@@ -236,6 +236,33 @@ public class MemoryRepositoryRulesTest {
         assertEquals("its time does not go back", sampledAt, stored.getLastSampleTime());
         assertEquals("generation 4 is sent to the new boot again", MemoryRepository.CONVERGING, stored.getStatus());
         assertEquals(Long.valueOf(3), stored.getAppliedRevision());
+    }
+
+    @Test public void aNewBootWhoseClockWentBackReplacesTheOldBootsSample() {
+        MemoryAgentResponse oldBoot = ksmSample(3, "active");
+        oldBoot.state.put("bootId", "old-boot");
+        repository.observe("host1", oldBoot);
+        long oldSampleTime = (Long) oldBoot.state.get("sampleTime");
+        stored.setDesiredRevision(4); stored.setStatus(MemoryRepository.CONVERGING);
+
+        MemoryAgentResponse newBoot = ksmSample(3, "active");
+        newBoot.state.put("bootId", "new-boot"); newBoot.state.put("sampleTime", oldSampleTime - 3600000);
+        assertTrue("the read-only sample of the new boot is not ordered by the reset clock",
+                repository.observe("host1", newBoot));
+        assertEquals("new-boot", MemoryObservationRules.readJson(stored.getState(), LinkedHashMap.class,
+                "test observation").get("bootId"));
+
+        MemoryAgentResponse applying = ksmSample(4, "active");
+        applying.status = MemoryRepository.CONVERGING; applying.reasonCode = "APPLYING";
+        applying.state.put("bootId", "new-boot"); applying.state.put("sampleTime", oldSampleTime - 3500000);
+        repository.record("host1", 4, applying);
+        assertEquals("the new boot's apply reply is not taken for the old boot's", "APPLYING", stored.getReason());
+        assertEquals(Long.valueOf(oldSampleTime - 3500000), MemoryObservationRules.exactLong(MemoryObservationRules.readJson(
+                stored.getState(), LinkedHashMap.class, "test observation").get("sampleTime")));
+
+        MemoryAgentResponse sameBootStale = ksmSample(4, "active");
+        sameBootStale.state.put("bootId", "new-boot"); sameBootStale.state.put("sampleTime", oldSampleTime - 3550000);
+        assertFalse("samples of one boot are still ordered by its clock", repository.observe("host1", sameBootStale));
     }
 
     @Test public void aStaleSampleCannotDriftAnAlreadyAppliedHost() {
