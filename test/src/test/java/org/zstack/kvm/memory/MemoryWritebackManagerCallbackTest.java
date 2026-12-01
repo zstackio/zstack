@@ -290,7 +290,14 @@ public class MemoryWritebackManagerCallbackTest {
                 "backend-6-" + taskUuid.substring(0, 16));
         Map<String, Object> wrongBoot = preparationReceipt(task, "APPLIED", HOST, candidateId).state;
         ((Map<String, Object>) wrongBoot.get("maintenance")).put("host_boot_id", "old-boot");
-        for (Map<String, Object> unprovenReceipt : Arrays.asList(missingReceipt, wrongTask, wrongBoot)) {
+        Map<String, Object> oldBootRefusal = preparationReceipt(task, "FAILED_BEFORE_CHANGE", HOST, candidateId).state;
+        ((Map<String, Object>) oldBootRefusal.get("maintenance")).put("reason", "BACKEND_MAINTENANCE_FAILED");
+        ((Map<String, Object>) oldBootRefusal.get("maintenance")).put("host_boot_id", "old-boot");
+        Map<String, Object> bootlessRefusal = preparationReceipt(task, "FAILED_BEFORE_CHANGE", HOST, candidateId).state;
+        ((Map<String, Object>) bootlessRefusal.get("maintenance")).put("reason", "BACKEND_MAINTENANCE_FAILED");
+        ((Map<String, Object>) bootlessRefusal.get("maintenance")).remove("host_boot_id");
+        for (Map<String, Object> unprovenReceipt : Arrays.asList(missingReceipt, wrongTask, wrongBoot, oldBootRefusal,
+                bootlessRefusal)) {
             capture.nextSend = new CountDownLatch(1);
             manager.finishInterruptedPreparations();
             assertTrue("recovery reads the receipt without dispatching another write", capture.awaitNextSend());
@@ -298,6 +305,8 @@ public class MemoryWritebackManagerCallbackTest {
                     capture.request.get().getCommand(), Map.class);
             assertFalse("receipt recovery is read-only", recoveryCommand.containsKey("action"));
             assertEquals("recovery uses the same durable task UUID", taskUuid, recoveryCommand.get("operationUuid"));
+            assertEquals("recovery names the same request generation", 7L,
+                    ((Number) recoveryCommand.get("generation")).longValue());
             capture.callback.get().run(agentReply(HOST, unprovenReceipt));
             assertEquals("an unproven receipt does not release the durable hold", MemoryRepository.RUNNING, taskStatus.get());
         }
@@ -569,6 +578,72 @@ public class MemoryWritebackManagerCallbackTest {
         ((Map<String, Object>) response.state.get("maintenance")).remove("pool_generation");
         assertEquals("MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN",
                 MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+    }
+
+    @Test
+    public void interruptedPreparationFailsOnlyWhenItsOwnRequestWasRefusedBeforeChangeInThisBoot() {
+        MemoryTaskVO task = preparationTask("11111111111111111111111111111111", 7L);
+        MemoryAgentResponse response = preparationReceipt(task, "FAILED_BEFORE_CHANGE", HOST,
+                "candidate:" + String.join("", Collections.nCopies(64, "a")));
+        Map<String, Object> receipt = (Map<String, Object>) response.state.get("maintenance");
+        receipt.put("reason", "BACKEND_MAINTENANCE_POOL_ABSENCE_UNQUALIFIED");
+
+        assertEquals("MEMORY_BACKEND_PREPARATION_INVALID: BACKEND_MAINTENANCE_POOL_ABSENCE_UNQUALIFIED",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        receipt.put("reason", "BACKEND_MAINTENANCE_FAILED");
+        assertEquals("Failed: BACKEND_MAINTENANCE_FAILED",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        receipt.put("host_boot_id", "old-boot");
+        assertEquals("a refusal from another boot proves nothing", "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        receipt.remove("host_boot_id");
+        assertEquals("a refusal without its boot proves nothing", "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        receipt.put("host_boot_id", "boot-1");
+        receipt.put("request_id", "backend-6-" + task.getUuid().substring(0, 16));
+        assertEquals("MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_MISMATCH",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+    }
+
+    @Test
+    public void interruptedPreparationRefusedBeforeChangeIsRecordedFailedWithTheAgentReason() throws Exception {
+        Capture capture = new Capture();
+        MemoryOptimizationManager manager = manager(capture);
+        String taskUuid = "11111111111111111111111111111111";
+        MemoryTaskVO task = preparationTask(taskUuid, 7L);
+        AtomicReference<String> finished = new AtomicReference<>();
+        CountDownLatch taskFinished = new CountDownLatch(1);
+        MemoryRepository repository = new MemoryRepository() {
+            @Override public java.util.List<String> hostsWithState() { return Collections.singletonList(HOST); }
+            @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
+                return Collections.singletonMap(taskUuid, HOST);
+            }
+            @Override public Map<String, MemoryTaskVO> tasks(java.util.Collection<String> uuids) {
+                return Collections.singletonMap(taskUuid, task);
+            }
+            @Override public void finishTask(String uuid, String status, String reason) {
+                assertEquals(taskUuid, uuid);
+                finished.set(status + " " + reason); taskFinished.countDown();
+            }
+        };
+        set(manager, "repository", repository);
+        set(manager, "destMaker", Proxy.newProxyInstance(ResourceDestinationMaker.class.getClassLoader(),
+                new Class<?>[]{ResourceDestinationMaker.class}, (proxy, method, args) ->
+                        "isManagedByUs".equals(method.getName()) ? true : null));
+        Map<String, Object> state = preparationReceipt(task, "FAILED_BEFORE_CHANGE", HOST,
+                "candidate:" + String.join("", Collections.nCopies(64, "a"))).state;
+        ((Map<String, Object>) state.get("maintenance")).put("reason", "BACKEND_MAINTENANCE_POOL_ABSENCE_UNQUALIFIED");
+
+        manager.finishInterruptedPreparations();
+        assertTrue(capture.awaitNextSend());
+        Map<?, ?> query = org.zstack.utils.gson.JSONObjectUtil.toObject(capture.request.get().getCommand(), Map.class);
+        assertFalse("receipt recovery is read-only", query.containsKey("action"));
+        assertEquals(7L, ((Number) query.get("generation")).longValue());
+        capture.callback.get().run(agentReply(HOST, state));
+
+        assertTrue(taskFinished.await(5, TimeUnit.SECONDS));
+        assertEquals(MemoryRepository.FAILED
+                + " MEMORY_BACKEND_PREPARATION_INVALID: BACKEND_MAINTENANCE_POOL_ABSENCE_UNQUALIFIED", finished.get());
     }
 
     private static MemoryTaskVO preparationTask(String uuid, long generation) {
