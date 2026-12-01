@@ -1077,7 +1077,7 @@ public class MemoryRepository {
         if (!"active".equals(field(zram, "serviceState"))) {
             return "Unknown";
         }
-        if (field(zram, "poolGeneration") == null) {
+        if (!hasPool(zram)) {
             return "Preparing";
         }
         if ("observe".equals(field(zram, "mode")) || !Boolean.TRUE.equals(field(zram, "efficiencyEnabled"))) {
@@ -1130,10 +1130,16 @@ public class MemoryRepository {
         if ("active".equals(observedControl) && !"Disabled".equals(featureState(observed, ZramExpectation.NONE))) {
             actions.add("pause");
         }
-        if (field(observed.get("zram"), "poolGeneration") != null) {
+        if (hasPool(observed.get("zram"))) {
             actions.add("drain");
         }
         return actions;
+    }
+
+    /** The Agent reports "none" for a running service that owns no pool yet. */
+    private static boolean hasPool(Object zram) {
+        Object generation = field(zram, "poolGeneration");
+        return generation != null && !"none".equals(generation);
     }
 
     private static Map<?, ?> map(Object value) { return value instanceof Map ? (Map<?, ?>) value : null; }

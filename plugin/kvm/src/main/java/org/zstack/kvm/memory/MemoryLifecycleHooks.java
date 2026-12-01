@@ -843,7 +843,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     /**
      * After a fresh observation of a migration source, reconcile each of its
-     * Unknown holds; an unresolved hold otherwise blocks the VM's next migration.
+     * Unknown holds; an unresolved hold otherwise keeps reclaim paused on its source.
      * A hold that cannot be proven yet is tried again at the next observation.
      */
     void reconcileUnknownMigrationHolds(String sourceHost) {
@@ -945,7 +945,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             return;
         }
         // The side that is bound needs its instance generation; a target without a pool needs none.
-        boolean onSource = source.present && source.generation != null
+        boolean onSource = source.authoritative && source.present && source.generation != null
                 && target.authoritative && !target.present;
         boolean onTarget = targetExpected(hold, target) && source.authoritative && !source.present;
         boolean nowhere = source.authoritative && !source.present && target.authoritative && !target.present;
