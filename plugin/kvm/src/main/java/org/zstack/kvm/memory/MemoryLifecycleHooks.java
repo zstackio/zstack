@@ -230,7 +230,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 reserveAgain.run();
                 return;
             }
-            if (!"Unknown".equals(existing.status) && !leftBehind(existing)) {
+            // A hold on a deleted source protects no migration, and no observation of that Host will reconcile it.
+            if (!"Unknown".equals(existing.status) && !leftBehind(existing) && hostExists(existing.sourceHostUuid)) {
                 allowWithoutHold(vm, target, existing.operationUuid, "prior hold check",
                         String.format("the prior %s hold is left untouched", existing.status), allowMigration);
                 return;
@@ -507,14 +508,13 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 completion.accept(source, target);
             }
         };
-        safely(hold.vmUuid, "source VM identity request", () -> manager.call(hold.sourceHostUuid, "state",
-                command(hold, hold.sourceHostUuid), source -> safely(hold.vmUuid,
-                "source VM identity query", () -> {
-                VmIdentity sourceIdentity = vmIdentity(source, hold.vmUuid);
+        // Like the operator's recovery, a deleted Host has no VM.
+        safely(hold.vmUuid, "source VM identity request", () -> identityOn(hold, hold.sourceHostUuid,
+                sourceIdentity -> safely(hold.vmUuid, "source VM identity query", () -> {
                 VmIdentity unknownTarget = new VmIdentity(Presence.UNKNOWN, null, null);
                 safely(hold.vmUuid, "target VM identity request", () ->
-                        manager.call(hold.targetHostUuid, "state", command(hold, hold.targetHostUuid), target -> safely(hold.vmUuid,
-                                "target VM identity query", () -> deliver.accept(sourceIdentity, vmIdentity(target, hold.vmUuid)),
+                        identityOn(hold, hold.targetHostUuid, targetIdentity -> safely(hold.vmUuid,
+                                "target VM identity query", () -> deliver.accept(sourceIdentity, targetIdentity),
                                 () -> deliver.accept(sourceIdentity, unknownTarget))),
                         () -> deliver.accept(sourceIdentity, unknownTarget));
         }, onFailure)), onFailure);
@@ -1127,7 +1127,13 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             completion.accept(new VmIdentity(Presence.ABSENT, null, null));
             return;
         }
-        manager.call(host, "state", command(hold, host), response -> completion.accept(vmIdentity(response, hold.vmUuid)));
+        manager.call(host, "state", command(hold, host), response -> {
+            // An answer that cannot be read proves nothing about the VM; the caller is answered either way.
+            VmIdentity[] identity = {new VmIdentity(Presence.UNKNOWN, null, null)};
+            safely(hold.vmUuid, String.format("VM identity read on Host[%s]", host),
+                    () -> identity[0] = vmIdentity(response, hold.vmUuid), () -> { });
+            completion.accept(identity[0]);
+        });
     }
 
     private boolean hostExists(String host) {
@@ -1220,11 +1226,16 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     hold.targetInstanceGeneration = target.generation;
                     record(hold);
                 }
-                if (sourceExpected && targetAbsent) {
-                    // Reconcile found the original source instance still running;
-                    // restore its binding rather than revoking the VM that must
-                    // continue to be optimized.
-                    rebind(recoveryOperation(hold), Side.SOURCE, rebound -> {
+                // The source still runs the instance the hold was taken for, or the platform places the running VM
+                // there as another instance (it restarted on the source, like a VM found on a third Host).
+                boolean onSource = sourceExpected || source.authoritative && source.present && source.generation != null
+                        && currentPlacement(placement, hold.sourceHostUuid);
+                if (onSource && targetAbsent) {
+                    // Restore the binding of the instance that runs there rather than revoking the VM that must
+                    // continue to be optimized. The hold keeps its acquire identity for the release.
+                    MemoryMigrationVO operation = recoveryOperation(hold);
+                    operation.sourceInstanceGeneration = source.generation;
+                    rebind(operation, Side.SOURCE, rebound -> {
                         if (!rebound) {
                             once.fail(error("MEMORY_RESULT_UNKNOWN", "Source VM rebinding remains unknown"));
                             return;
