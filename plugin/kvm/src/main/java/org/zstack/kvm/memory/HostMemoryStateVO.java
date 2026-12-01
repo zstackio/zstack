@@ -60,7 +60,9 @@ public class HostMemoryStateVO {
     @PrePersist
     private void onCreate() {
         java.sql.Timestamp now = new java.sql.Timestamp(System.currentTimeMillis());
-        if (createDate == null) { createDate = now; }
+        if (createDate == null) {
+            createDate = now;
+        }
         lastOpDate = now;
     }
 

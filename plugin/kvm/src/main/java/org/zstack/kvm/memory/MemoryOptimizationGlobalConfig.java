@@ -54,7 +54,10 @@ public class MemoryOptimizationGlobalConfig {
 
     static int positive(GlobalConfig config, int defaultValue) {
         String value = config.value();
-        if (value == null) { return defaultValue; } // Before platform GlobalConfig initialization (isolated tests).
+        // Before platform GlobalConfig initialization (isolated tests).
+        if (value == null) {
+            return defaultValue;
+        }
         long parsed = Long.parseLong(value);
         if (parsed <= 0 || parsed > Integer.MAX_VALUE) {
             throw new MemoryOperationException("MEMORY_INVALID_RUNTIME_SETTING", "Invalid value for " + config.getName());

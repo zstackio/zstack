@@ -58,7 +58,9 @@ public class MemoryRepositoryRulesTest {
                     if ("find".equals(method.getName())) {
                         return args[0] == MemoryStateVO.class ? stored : args[0] == HostMemoryStateVO.class ? publicState : null;
                     }
-                    if ("persist".equals(method.getName()) && args[0] instanceof HostMemoryStateVO) { publicState = (HostMemoryStateVO) args[0]; }
+                    if ("persist".equals(method.getName()) && args[0] instanceof HostMemoryStateVO) {
+                        publicState = (HostMemoryStateVO) args[0];
+                    }
                     return null;
                 });
         repository = new MemoryRepository() {
@@ -68,7 +70,9 @@ public class MemoryRepositoryRulesTest {
         evtf.set(repository, Proxy.newProxyInstance(EventFacade.class.getClassLoader(), new Class<?>[]{EventFacade.class},
                 (proxy, method, args) -> {
                     if ("fire".equals(method.getName())) {
-                        if (failingFire) { throw new IllegalStateException("event bus stopped"); }
+                        if (failingFire) {
+                            throw new IllegalStateException("event bus stopped");
+                        }
                         fired.add(args[1]);
                     }
                     return null;
@@ -91,6 +95,21 @@ public class MemoryRepositoryRulesTest {
         state.put("ksm", ksm);
         response.state = state;
         return response;
+    }
+
+    @Test public void aStoredCapacityPairAboveTheEnvelopeIsRefusedBeforeDelivery() {
+        long memory = 16L << 30;
+        // Values that each passed the API check alone, as a plan stores and pending() reads them back.
+        Map<?, ?> invalid = org.zstack.utils.gson.JSONObjectUtil.toObject(
+                "{\"zram\":{\"logicalCapacityBytes\":4294967296,\"ramLimitBytes\":5368709120}}", LinkedHashMap.class);
+        String refusal = MemoryRepository.capacityRefusal(invalid, memory);
+        assertNotNull(refusal);
+        assertTrue(refusal, refusal.contains(MemoryStandardField.ZRAM_RAM_LIMIT.path()));
+        Map<?, ?> valid = org.zstack.utils.gson.JSONObjectUtil.toObject(
+                "{\"zram\":{\"logicalCapacityBytes\":12884901888,\"ramLimitBytes\":5368709120}}", LinkedHashMap.class);
+        assertNull(MemoryRepository.capacityRefusal(valid, memory));
+        assertNull("an unlicensed plan sends no capacity", MemoryRepository.capacityRefusal(
+                Collections.singletonMap("zram", Collections.singletonMap("enabled", false)), memory));
     }
 
     @Test public void retryDelayIsCappedAtTenMinutes() {

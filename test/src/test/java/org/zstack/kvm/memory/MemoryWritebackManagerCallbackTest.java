@@ -77,7 +77,9 @@ public class MemoryWritebackManagerCallbackTest {
         previousExceptionSafeErrors = errors.get(exceptionSafe);
         errors.set(exceptionSafe, Proxy.newProxyInstance(ErrorFacade.class.getClassLoader(), new Class<?>[]{ErrorFacade.class},
                 (proxy, method, args) -> {
-                    if (!"throwableToInternalError".equals(method.getName())) { return null; }
+                    if (!"throwableToInternalError".equals(method.getName())) {
+                        return null;
+                    }
                     ErrorCode internal = new ErrorCode(); internal.setCode("SYS.1006"); internal.setDetails(String.valueOf(args[0]));
                     return internal;
                 }));
@@ -487,7 +489,9 @@ public class MemoryWritebackManagerCallbackTest {
                 return Collections.singletonMap(taskUuid, HOST);
             }
             @Override public Map<String, MemoryTaskVO> tasks(java.util.Collection<String> uuids) {
-                if (taskReads.getAndIncrement() == 0) { return Collections.singletonMap(taskUuid, running); }
+                if (taskReads.getAndIncrement() == 0) {
+                    return Collections.singletonMap(taskUuid, running);
+                }
                 assertTrue("the second task read happens while this manager owns the Host",
                         ((java.util.Set<String>) get(manager, "preparing")).contains(HOST));
                 return Collections.singletonMap(taskUuid, completed);
@@ -518,7 +522,9 @@ public class MemoryWritebackManagerCallbackTest {
                 return Collections.singletonMap(taskUuid, HOST);
             }
             @Override public Map<String, MemoryTaskVO> tasks(java.util.Collection<String> uuids) {
-                if (taskReads.getAndIncrement() == 0) { return Collections.singletonMap(taskUuid, running); }
+                if (taskReads.getAndIncrement() == 0) {
+                    return Collections.singletonMap(taskUuid, running);
+                }
                 assertTrue("the second task read happens while this manager owns the Host",
                         ((java.util.Set<String>) get(manager, "preparing")).contains(HOST));
                 return Collections.emptyMap();
@@ -644,6 +650,52 @@ public class MemoryWritebackManagerCallbackTest {
         assertTrue(taskFinished.await(5, TimeUnit.SECONDS));
         assertEquals(MemoryRepository.FAILED
                 + " MEMORY_BACKEND_PREPARATION_INVALID: BACKEND_MAINTENANCE_POOL_ABSENCE_UNQUALIFIED", finished.get());
+    }
+
+    @Test
+    public void interruptedPreparationTheHostNeverStartedEndsFailedOnlyForThisBoot() throws Exception {
+        Capture capture = new Capture();
+        MemoryOptimizationManager manager = manager(capture);
+        String taskUuid = "11111111111111111111111111111111";
+        MemoryTaskVO task = preparationTask(taskUuid, 7L);
+        AtomicReference<String> finished = new AtomicReference<>();
+        CountDownLatch taskFinished = new CountDownLatch(1);
+        MemoryRepository repository = new MemoryRepository() {
+            @Override public java.util.List<String> hostsWithState() { return Collections.singletonList(HOST); }
+            @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
+                return Collections.singletonMap(taskUuid, HOST);
+            }
+            @Override public Map<String, MemoryTaskVO> tasks(java.util.Collection<String> uuids) {
+                return Collections.singletonMap(taskUuid, task);
+            }
+            @Override public void finishTask(String uuid, String status, String reason) {
+                assertEquals(taskUuid, uuid);
+                finished.set(status + " " + reason); taskFinished.countDown();
+            }
+        };
+        set(manager, "repository", repository);
+        set(manager, "destMaker", Proxy.newProxyInstance(ResourceDestinationMaker.class.getClassLoader(),
+                new Class<?>[]{ResourceDestinationMaker.class}, (proxy, method, args) ->
+                        "isManagedByUs".equals(method.getName()) ? true : null));
+        Map<String, Object> state = preparationReceipt(task, "FAILED_BEFORE_CHANGE", HOST,
+                "candidate:" + String.join("", Collections.nCopies(64, "a"))).state;
+        Map<String, Object> receipt = (Map<String, Object>) state.get("maintenance");
+        receipt.put("reason", "BACKEND_PREPARATION_NOT_STARTED");
+        receipt.put("host_boot_id", "old-boot");
+
+        manager.finishInterruptedPreparations();
+        assertTrue(capture.awaitNextSend());
+        capture.callback.get().run(agentReply(HOST, state));
+        assertNull("a report from another boot leaves the task running", finished.get());
+
+        receipt.put("host_boot_id", "boot-1");
+        capture.nextSend = new CountDownLatch(1);
+        manager.finishInterruptedPreparations();
+        assertTrue(capture.awaitNextSend());
+        capture.callback.get().run(agentReply(HOST, state));
+
+        assertTrue(taskFinished.await(5, TimeUnit.SECONDS));
+        assertEquals(MemoryRepository.FAILED + " Failed: BACKEND_PREPARATION_NOT_STARTED", finished.get());
     }
 
     private static MemoryTaskVO preparationTask(String uuid, long generation) {
@@ -789,9 +841,15 @@ public class MemoryWritebackManagerCallbackTest {
                         capture.errors.incrementAndGet();
                         capture.error.set((ErrorCode) args[1]);
                     }
-                    if (method.getReturnType() == boolean.class) { return false; }
-                    if (method.getReturnType() == int.class) { return 0; }
-                    if (method.getReturnType() == long.class) { return 0L; }
+                    if (method.getReturnType() == boolean.class) {
+                        return false;
+                    }
+                    if (method.getReturnType() == int.class) {
+                        return 0;
+                    }
+                    if (method.getReturnType() == long.class) {
+                        return 0L;
+                    }
                     return null;
                 });
         set(manager, "bus", bus);

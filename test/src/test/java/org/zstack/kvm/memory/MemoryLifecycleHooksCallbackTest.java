@@ -229,7 +229,9 @@ public class MemoryLifecycleHooksCallbackTest {
                                 Consumer<MemoryAgentResponse> callback) {
                 if ("state".equals(action)) {
                     callback.accept("host-a".equals(host) ? response(host, "instance-source") : response(host, null));
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -260,7 +262,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     MemoryAgentResponse partial = response(host, "instance-1");
                     partial.state.put("inventoryComplete", false);
                     callback.accept(partial);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -370,7 +374,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     answer.state.put("capabilities", Collections.singletonMap("service", false));
                     answer.state.put("managed", false);
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         migrate(repository, manager);
@@ -391,7 +397,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     answer.state.put("managed", false);
                     answer.state.put("capabilities", Collections.singletonMap("service", false));
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
 
@@ -415,7 +423,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     capabilities.put("zram", false); answer.state.put("capabilities", capabilities);
                     capabilities.put("zramReasonCode", "UNSUPPORTED_RECLAIM_KERNEL");
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         migrate(repository, manager);
@@ -473,7 +483,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     capabilities.put("zram", false); answer.state.put("capabilities", capabilities);
                     capabilities.put("zramReasonCode", "SERVICE_RECLAIM_CAPABILITY_UNKNOWN");
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         migrate(repository, manager);
@@ -491,7 +503,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     MemoryAgentResponse answer = response(host, "instance-target");
                     answer.state.put("inventoryComplete", false);
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         migrate(repository, manager);
@@ -543,7 +557,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     MemoryAgentResponse answer = response(host, "host-b".equals(host) ? "instance-target" : null);
                     answer.state.put("inventoryComplete", false);
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -574,7 +590,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     MemoryAgentResponse answer = response(host, "host-b".equals(host) ? "instance-target" : null);
                     answer.state.put("inventoryComplete", false);
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -866,7 +884,9 @@ public class MemoryLifecycleHooksCallbackTest {
                 }
                 if ("state".equals(action) && "host-c".equals(host)) {
                     callback.accept(response(host, "instance-c"));
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -1074,6 +1094,51 @@ public class MemoryLifecycleHooksCallbackTest {
         assertTrue("a rejected reservation must not touch the active Agent hold", manager.calls.isEmpty());
     }
 
+    @Test public void aMigrationTakesItsOwnHoldAfterThePriorUnknownHoldIsRecovered() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        List<String> requests = new ArrayList<>();
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if (!"state".equals(action) && !"migration-hold".equals(action)) {
+                    super.call(host, action, command, callback);
+                    return;
+                }
+                calls.add(host + ":" + action);
+                MemoryAgentResponse answer = response(host, "host-a".equals(host) ? "instance-source" : null);
+                answer.operationUuid = String.valueOf(command.get("operationUuid"));
+                if ("state".equals(action)) {
+                    answer.state.put("poolGeneration", "pool-1");
+                } else {
+                    requests.add(command.get("holdAction") + ":" + command.get("operationUuid"));
+                }
+                callback.accept(answer);
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        List<String> holdsAtSuccess = new ArrayList<>();
+
+        hooks.preMigrateVm(vm, "host-c", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() {
+                holdsAtSuccess.addAll(requests);
+            }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail("ordinary migration must proceed: " + errorCode.getDetails());
+            }
+        });
+
+        assertEquals(2, holdsAtSuccess.size());
+        assertEquals("release:op-1", holdsAtSuccess.get(0));
+        assertTrue(holdsAtSuccess.get(1), holdsAtSuccess.get(1).startsWith("acquire:"));
+        assertNotEquals("acquire:op-1", holdsAtSuccess.get(1));
+        assertEquals("acquire:" + repository.hold.operationUuid, holdsAtSuccess.get(1));
+        assertEquals("Held", repository.hold.status);
+        assertEquals("host-c", repository.hold.targetHostUuid);
+    }
+
     @Test public void migrationCompletionIsAnsweredOnceWhenHoldReadFails() throws Exception {
         FakeRepository repository = heldMigration();
         repository.failedTransactions = 1;
@@ -1162,7 +1227,9 @@ public class MemoryLifecycleHooksCallbackTest {
                 if ("state".equals(action)) {
                     calls.add(host + ":" + action);
                     callback.accept(response(host, "instance-1"));
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -1230,7 +1297,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     Map<String, Object> capabilities = new HashMap<>(); answer.state.put("capabilities", capabilities);
                     capabilities.put("service", false);
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         migrate(repository, manager);
@@ -1254,7 +1323,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     answer.state.put("zram", zram);
                     answer.state.put("capabilities", Collections.singletonMap("service", true));
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         migrate(repository, manager);
@@ -1277,7 +1348,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     callback.accept(answer);
                 } else if ("state".equals(action) && "host-a".equals(host)) {
                     callback.accept(response(host, null));
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -1306,7 +1379,9 @@ public class MemoryLifecycleHooksCallbackTest {
                     capabilities.put("service", false); capabilities.put("zram", false);
                     capabilities.put("zramReasonCode", "SERVICE_RECLAIM_CAPABILITY_UNKNOWN");
                     callback.accept(answer);
-                } else { super.call(host, action, command, callback); }
+                } else {
+                    super.call(host, action, command, callback);
+                }
             }
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
@@ -1381,7 +1456,9 @@ public class MemoryLifecycleHooksCallbackTest {
                 callback.accept(answer);
             } else if ("migration-hold".equals(action)) {
                 callback.accept(response(host, null));
-            } else { callback.accept(null); }
+            } else {
+                callback.accept(null);
+            }
         }
     }
 
@@ -1394,7 +1471,9 @@ public class MemoryLifecycleHooksCallbackTest {
         private final EntityManager entityManager = (EntityManager) Proxy.newProxyInstance(
                 EntityManager.class.getClassLoader(), new Class[]{EntityManager.class}, (proxy, method, args) -> {
                     if ("find".equals(method.getName()) && args != null && args.length >= 2
-                            && args[0] == MemoryMigrationVO.class) { return hold; }
+                            && args[0] == MemoryMigrationVO.class) {
+                        return hold;
+                    }
                     if ("merge".equals(method.getName()) && failedMerges > 0) {
                         failedMerges--;
                         throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");

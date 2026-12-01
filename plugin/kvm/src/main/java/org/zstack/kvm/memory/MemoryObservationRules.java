@@ -25,7 +25,9 @@ public final class MemoryObservationRules {
             MemoryAgentResponse response, MemoryStateVO current, String previousSample, long now) {
         List<HostMemoryOptimizationServiceStateChangedData> result = new ArrayList<>();
         if (current == null || current.getDesired() == null || response == null || !response.isSuccess()
-                || response.state == null || response.hostUuid != null && !host.equals(response.hostUuid)) { return result; }
+                || response.state == null || response.hostUuid != null && !host.equals(response.hostUuid)) {
+            return result;
+        }
         Map<String, Object> state = response.state;
         Long sampled = exactLong(state.get("sampleTime"));
         long ttl = MemoryOptimizationGlobalConfig.displayTtlMillis();
@@ -38,8 +40,12 @@ public final class MemoryObservationRules {
         // An unreadable configuration is planned again; until then its services are not compared.
         Map<?, ?> desired = readJson(current.getDesired(), java.util.LinkedHashMap.class, String.format(
                 "Host[%s] stored memory configuration is unreadable; its service events are not reported", host));
-        if (desired == null) { return result; }
-        if (!"active".equals(desired.get("control"))) { return result; }
+        if (desired == null) {
+            return result;
+        }
+        if (!"active".equals(desired.get("control"))) {
+            return result;
+        }
         // This sample replaces an unreadable one, so the next comparison is exact again.
         Map<?, ?> previous = previousSample == null ? null : readJson(previousSample, java.util.LinkedHashMap.class,
                 String.format("Host[%s] previous memory sample is unreadable; this sample is compared with none", host));
@@ -77,8 +83,11 @@ public final class MemoryObservationRules {
 
     private static void nativeServiceEvent(List<HostMemoryOptimizationServiceStateChangedData> events,
                                            String host, String service, Object state, Object before) {
-        if ("failed".equals(state) && !"failed".equals(before)) { events.add(serviceEvent(host, service, "Failed", "SYSTEMD_FAILED")); }
-        else if ("active".equals(state) && "failed".equals(before)) { events.add(serviceEvent(host, service, "Recovered", "SYSTEMD_ACTIVE")); }
+        if ("failed".equals(state) && !"failed".equals(before)) {
+            events.add(serviceEvent(host, service, "Failed", "SYSTEMD_FAILED"));
+        } else if ("active".equals(state) && "failed".equals(before)) {
+            events.add(serviceEvent(host, service, "Recovered", "SYSTEMD_ACTIVE"));
+        }
     }
 
     private static HostMemoryOptimizationServiceStateChangedData serviceEvent(String host, String service,
@@ -97,7 +106,9 @@ public final class MemoryObservationRules {
     private static boolean writebackRecovered(Map<?, ?> state, Map<?, ?> health) {
         if (!"READY".equals(health.get("state"))
                 || !"BACKOFF_ELAPSED_BOUNDED_IO_PERMITTED".equals(health.get("reason"))
-                || !Boolean.TRUE.equals(health.get("new_io_permitted_by_backend_health"))) { return false; }
+                || !Boolean.TRUE.equals(health.get("new_io_permitted_by_backend_health"))) {
+            return false;
+        }
         Map<?, ?> returned = map(state.get("last_writeback_return"));
         Map<?, ?> schedule = map(state.get("writeback_schedule"));
         Map<?, ?> pool = map(state.get("host_zram"));
@@ -110,11 +121,15 @@ public final class MemoryObservationRules {
                 || !(pool.get("pool_generation") instanceof String)
                 || ((String) pool.get("pool_generation")).isEmpty()
                 || !pool.get("pool_generation").equals(schedule.get("pool_generation"))
-                || !"native_host_device".equals(pool.get("quality"))) { return false; }
+                || !"native_host_device".equals(pool.get("quality"))) {
+            return false;
+        }
         Map<?, ?> before = map(returned.get("before"));
         Map<?, ?> after = map(returned.get("after"));
         if (before == null || after == null || !"native_host_device".equals(before.get("quality"))
-                || !"native_host_device".equals(after.get("quality"))) { return false; }
+                || !"native_host_device".equals(after.get("quality"))) {
+            return false;
+        }
         Long until = epochMillis(health.get("backoff_until"));
         Long started = epochMillis(before.get("observed_at"));
         Long ended = epochMillis(returned.get("returned_at"));
@@ -124,11 +139,15 @@ public final class MemoryObservationRules {
         Long newPages = exactLong(after.get("committed_writeback_pages_total"));
         if (until == null || started == null || ended == null || observed == null
                 || oldPages == null || oldPages < 0 || newPages == null || newPages <= oldPages
-                || started <= until || ended < started || observed < ended) { return false; }
+                || started <= until || ended < started || observed < ended) {
+            return false;
+        }
         for (String counter : new String[]{"read_errors", "write_errors"}) {
             Long previous = exactLong(before.get(counter));
             Long current = exactLong(after.get(counter));
-            if (previous == null || previous < 0 || !previous.equals(current)) { return false; }
+            if (previous == null || previous < 0 || !previous.equals(current)) {
+                return false;
+            }
         }
         return true;
     }
@@ -159,9 +178,13 @@ public final class MemoryObservationRules {
             // Signed long is intentional: do not clamp valid negative differences/savings to zero.
             return Double.isFinite(number) && number == Math.rint(number) && Math.abs(number) <= safe ? (long) number : null;
         }
-        if (!(value instanceof Number) || !DECIMAL.matcher(value.toString()).matches()) { return null; }
+        if (!(value instanceof Number) || !DECIMAL.matcher(value.toString()).matches()) {
+            return null;
+        }
         BigDecimal number = new BigDecimal(value.toString());
-        if (number.signum() == 0) { return 0L; }
+        if (number.signum() == 0) {
+            return 0L;
+        }
         boolean whole = number.stripTrailingZeros().scale() <= 0;
         boolean inRange = number.compareTo(BigDecimal.valueOf(Long.MIN_VALUE)) >= 0
                 && number.compareTo(BigDecimal.valueOf(Long.MAX_VALUE)) <= 0;
@@ -176,19 +199,25 @@ public final class MemoryObservationRules {
     /** The epoch milliseconds of an RFC 3339 time (seconds may be left out), or null when the value is not one. */
     public static Long epochMillis(Object value) {
         java.util.regex.Matcher time = value instanceof String ? RFC3339.matcher((String) value) : null;
-        if (time == null || !time.matches()) { return null; }
+        if (time == null || !time.matches()) {
+            return null;
+        }
         int year = Integer.parseInt(time.group(1)), month = Integer.parseInt(time.group(2)), day = Integer.parseInt(time.group(3));
         // Java's ISO-8601 text leaves out zero seconds.
         int hour = Integer.parseInt(time.group(4)), minute = Integer.parseInt(time.group(5));
         int second = time.group(6) == null ? 0 : Integer.parseInt(time.group(6));
         if (month < 1 || month > 12 || day < 1 || day > java.time.YearMonth.of(year, month).lengthOfMonth()
-                || hour > 23 || minute > 59 || second > 59) { return null; }
+                || hour > 23 || minute > 59 || second > 59) {
+            return null;
+        }
         String fraction = time.group(7) == null ? "" : time.group(7).substring(1);
         int nanos = fraction.isEmpty() ? 0 : Integer.parseInt((fraction + "00000000").substring(0, 9));
         int offsetSeconds = 0;
         if (time.group(9) != null) {
             int offsetHours = Integer.parseInt(time.group(10)), offsetMinutes = Integer.parseInt(time.group(11));
-            if (offsetHours > 18 || offsetMinutes > 59 || offsetHours == 18 && offsetMinutes > 0) { return null; }
+            if (offsetHours > 18 || offsetMinutes > 59 || offsetHours == 18 && offsetMinutes > 0) {
+                return null;
+            }
             offsetSeconds = ("-".equals(time.group(9)) ? -1 : 1) * (offsetHours * 3600 + offsetMinutes * 60);
         }
         return java.time.OffsetDateTime.of(year, month, day, hour, minute, second, nanos,

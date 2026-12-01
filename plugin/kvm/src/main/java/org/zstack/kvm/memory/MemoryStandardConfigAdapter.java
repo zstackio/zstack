@@ -29,7 +29,9 @@ public final class MemoryStandardConfigAdapter {
 
     private static Object readResourceStored(MemoryStandardField field, ResourceConfigVO row, String resourceUuid) {
         // An empty legacy row contributes no override; it must not block policy evaluation.
-        if (row == null || row.getValue() == null || row.getValue().trim().isEmpty()) { return null; }
+        if (row == null || row.getValue() == null || row.getValue().trim().isEmpty()) {
+            return null;
+        }
         return readStored(field, row.getValue());
     }
 
@@ -44,7 +46,9 @@ public final class MemoryStandardConfigAdapter {
         for (ResourceConfigVO row : rows) {
             MemoryStandardField field = byName.get(row.getCategory() + "/" + row.getName());
             Object value = field == null ? null : readResourceStored(field, row, row.getResourceUuid());
-            if (value != null) { result.computeIfAbsent(row.getResourceUuid(), k -> new EnumMap<>(MemoryStandardField.class)).put(field, value); }
+            if (value != null) {
+                result.computeIfAbsent(row.getResourceUuid(), k -> new EnumMap<>(MemoryStandardField.class)).put(field, value);
+            }
         }
         return result;
     }
@@ -72,9 +76,13 @@ public final class MemoryStandardConfigAdapter {
     /** Set/delete same-scope rows; caller owns cross-field validation and the enclosing transaction. */
     public void writeOverrides(EntityManager em, String resourceUuid, String resourceType, Map<String, ?> values) {
         Objects.requireNonNull(em, "EntityManager");
-        if (resourceUuid == null || resourceUuid.trim().isEmpty()) { throw new IllegalArgumentException("resource UUID is required"); }
+        if (resourceUuid == null || resourceUuid.trim().isEmpty()) {
+            throw new IllegalArgumentException("resource UUID is required");
+        }
         MemoryStandardField.Scope scope = MemoryStandardField.scope(resourceType);
-        if (scope == MemoryStandardField.Scope.GLOBAL) { throw new IllegalArgumentException("resource override requires Host or Cluster"); }
+        if (scope == MemoryStandardField.Scope.GLOBAL) {
+            throw new IllegalArgumentException("resource override requires Host or Cluster");
+        }
         // The resource's rows of these categories are read once, not per field.
         Map<String, ResourceConfigVO> rows = new HashMap<>();
         Set<String> categories = values.keySet().stream().map(path -> MemoryStandardField.forPath(path).category())
@@ -91,7 +99,9 @@ public final class MemoryStandardConfigAdapter {
             String encoded = MemoryStandardConfigCodec.encode(field.path(), entry.getValue());
             ResourceConfigVO row = rows.get(field.category() + "/" + field.configName());
             if (encoded == null) {
-                if (row != null) { em.remove(row); }
+                if (row != null) {
+                    em.remove(row);
+                }
             } else if (row == null) {
                 row = new ResourceConfigVO();
                 row.setUuid(UUID.randomUUID().toString().replace("-", ""));
@@ -108,7 +118,9 @@ public final class MemoryStandardConfigAdapter {
     }
 
     private static void requireScope(MemoryStandardField field, MemoryStandardField.Scope scope) {
-        if (!field.allows(scope)) { throw new IllegalArgumentException("field " + field.path() + " does not allow " + scope + " scope"); }
+        if (!field.allows(scope)) {
+            throw new IllegalArgumentException("field " + field.path() + " does not allow " + scope + " scope");
+        }
     }
 
     private static ResourceConfigVO resourceRow(EntityManager em, MemoryStandardField field, String resourceUuid) {

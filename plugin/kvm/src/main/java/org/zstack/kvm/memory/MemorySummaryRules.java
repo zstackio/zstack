@@ -89,8 +89,9 @@ public final class MemorySummaryRules {
         for (String host : expected) {
             if (!byHost.containsKey(host)) {
                 increment(currentStatus, "unknown");
+            } else {
+                classifyCurrentStatus(byHost.get(host), now, currentStatus, unreadable);
             }
-            else { classifyCurrentStatus(byHost.get(host), now, currentStatus, unreadable); }
         }
         result.setCurrentStatus(currentStatus);
         result.setCurrentStatusSampleTime(now);
@@ -296,7 +297,11 @@ public final class MemorySummaryRules {
             Long saved = number(s, "totalSavedEstimateBytes");
             Long expected = addOrNull(m.total, m.zram);
             if (ksm == null || !ksm.equals(m.total) || s.get("totalSavedEstimateBytes") == null || s.get("zramBytes") == null
-                    || saved == null || !saved.equals(expected)) { m.totalSeries = false; } else { m.saved = saved; }
+                    || saved == null || !saved.equals(expected)) {
+                m.totalSeries = false;
+            } else {
+                m.saved = saved;
+            }
         }
         Long split = m.zramNormal == null || m.zramWriteback == null ? null : addOrNull(m.zramNormal, m.zramWriteback);
         boolean splitMatches = split != null && split.equals(m.zram);

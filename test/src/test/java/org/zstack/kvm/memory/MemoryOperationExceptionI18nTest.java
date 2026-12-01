@@ -19,8 +19,6 @@ import org.springframework.context.MessageSource;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -51,7 +49,7 @@ public class MemoryOperationExceptionI18nTest {
         messageSourceField.setAccessible(true);
         previousMessageSource = messageSourceField.get(null);
 
-        addProductConfigToTestClasspath();
+        productRoot = productRoot();
         errorFacade = new ErrorFacadeImpl();
         Method init = ErrorFacadeImpl.class.getDeclaredMethod("init");
         init.setAccessible(true);
@@ -65,8 +63,12 @@ public class MemoryOperationExceptionI18nTest {
                 ComponentLoader.class.getClassLoader(), new Class<?>[]{ComponentLoader.class},
                 (proxy, method, args) -> {
                     if ("getComponent".equals(method.getName()) && args != null && args.length == 1) {
-                        if (args[0] == ErrorFacade.class) return errorFacade;
-                        if (args[0] == org.zstack.core.errorcode.GlobalErrorCodeI18nService.class) return i18n;
+                        if (args[0] == ErrorFacade.class) {
+                            return errorFacade;
+                        }
+                        if (args[0] == org.zstack.core.errorcode.GlobalErrorCodeI18nService.class) {
+                            return i18n;
+                        }
                     }
                     return null;
                 });
@@ -85,18 +87,13 @@ public class MemoryOperationExceptionI18nTest {
         messageSourceField.set(null, messageSource);
     }
 
-    private static void addProductConfigToTestClasspath() throws Exception {
+    private static Path productRoot() {
         Path root = Paths.get("").toAbsolutePath();
         while (root != null && !Files.isRegularFile(root.resolve("conf/errorCodes/memory.xml"))) {
             root = root.getParent();
         }
         assertNotNull("repository root with product conf not found", root);
-        productRoot = root;
-        ClassLoader classLoader = org.zstack.utils.path.PathUtil.class.getClassLoader();
-        assertTrue("test classloader must expose URL classpath", classLoader instanceof URLClassLoader);
-        Method addUrl = URLClassLoader.class.getDeclaredMethod("addURL", URL.class);
-        addUrl.setAccessible(true);
-        addUrl.invoke(classLoader, root.resolve("conf").toUri().toURL());
+        return root;
     }
 
     @AfterClass
@@ -336,7 +333,9 @@ public class MemoryOperationExceptionI18nTest {
         assertEquals("test must exercise a valid parsed query", 0, parser.getNumberOfSyntaxErrors());
         try {
             org.zstack.zql.ZQLContext.cleanAPISession();
-            if (session != null) org.zstack.zql.ZQLContext.putAPISession(session);
+            if (session != null) {
+                org.zstack.zql.ZQLContext.putAPISession(session);
+            }
             ((org.zstack.header.zql.MarshalZQLASTTreeExtensionPoint) manager).marshalZQLASTTree(query);
         } finally {
             org.zstack.zql.ZQLContext.cleanAPISession();

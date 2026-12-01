@@ -47,6 +47,8 @@ public class MemoryReadApisTest {
         assertEquals(java.util.Arrays.asList("query", "pause", "drain"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed));
         assertEquals(java.util.Arrays.asList("query", "resume"), MemoryRepository.allowedActions("paused", MemoryRepository.SUCCEEDED, observed));
         assertEquals(java.util.Arrays.asList("query", "resume"), MemoryRepository.allowedActions("drained", MemoryRepository.SUCCEEDED, observed));
+        observed.put("zram", Collections.singletonMap("poolGeneration", "none"));
+        assertEquals(java.util.Arrays.asList("query", "pause"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed));
         observed.put("control", "drained");
         assertEquals("Drained", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE));
         assertEquals("Unknown", MemoryRepository.featureState(Collections.emptyMap(), MemoryRepository.ZramExpectation.NONE));
