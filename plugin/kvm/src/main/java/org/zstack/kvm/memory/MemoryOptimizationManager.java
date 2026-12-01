@@ -946,6 +946,19 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         return "success";
     }
 
+    /**
+     * The Agent finished the disk change. When the platform cannot record it, the task stays RUNNING and the
+     * interrupted-preparation reconcile records the same receipt, as after a takeover.
+     */
+    @ExceptionSafe @Deferred
+    private void recordAgentPreparedBackend(String host, String resource, long capacity, String actor, Consumer<String> done) {
+        Defer.guard(() -> done.accept("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED"));
+        repository.recordPreparedBackend(host, resource, capacity);
+        // The preparation reset the drained pool; a Host whose configuration still wants ZRAM activates it.
+        repository.planAfterBackendPreparation(host, MemoryBackendPreparationRules.ACTION, actor, license());
+        done.accept("success");
+    }
+
     /** An apply sent before the preparation registered finishes first; the Agent would interleave the two. */
     private void afterApplyInFlight(String host, long deadline, Runnable then, Consumer<String> done) {
         if (!delivering.contains(host)) {
@@ -978,10 +991,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                 done.accept("Failed: BACKEND_RESOURCE_UNREPORTED");
                 return;
             }
-            repository.recordPreparedBackend(host, (String) resource, capacity);
-            // The preparation reset the drained pool; a Host whose configuration still wants ZRAM activates it.
-            repository.planAfterBackendPreparation(host, MemoryBackendPreparationRules.ACTION, actor, license());
-            done.accept("success");
+            recordAgentPreparedBackend(host, (String) resource, capacity, actor, done);
             return;
         }
         boolean converging = response != null && response.isSuccess() && MemoryRepository.CONVERGING.equals(response.status);

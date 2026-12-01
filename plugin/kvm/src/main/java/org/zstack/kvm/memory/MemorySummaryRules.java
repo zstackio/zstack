@@ -103,9 +103,10 @@ public final class MemorySummaryRules {
         int zeroDisabledWithValue = 0, zramDisabledWithValue = 0, zeroUnsupported = 0;
         int zramNormalDisabled = 0, zramWritebackDisabled = 0;
         long disabledZramValue = 0;
-        Aggregate aOrdinary = aggregate(samples, bucket, 0), aZero = aggregate(samples, bucket, 1);
-        Aggregate aTotal = aggregate(samples, bucket, 2), aZram = aggregate(samples, bucket, 3);
-        Aggregate aZramNormal = aggregate(samples, bucket, 4), aZramWriteback = aggregate(samples, bucket, 5);
+        Aggregate aOrdinary = aggregate(samples, windowMillis, bucket, 0), aZero = aggregate(samples, windowMillis, bucket, 1);
+        Aggregate aTotal = aggregate(samples, windowMillis, bucket, 2), aZram = aggregate(samples, windowMillis, bucket, 3);
+        Aggregate aZramNormal = aggregate(samples, windowMillis, bucket, 4);
+        Aggregate aZramWriteback = aggregate(samples, windowMillis, bucket, 5);
         ordinary = aOrdinary.value; ordinaryCount = aOrdinary.count;
         zero = aZero.value; zeroCount = aZero.count;
         subtotal = aTotal.value; totalCount = aTotal.count;
@@ -223,10 +224,10 @@ public final class MemorySummaryRules {
         long sum = a + b;
         return ((a ^ sum) & (b ^ sum)) < 0 ? null : sum;
     }
-    private static Aggregate aggregate(Map<String, HostMetrics> samples, long bucket, int metric) {
+    private static Aggregate aggregate(Map<String, HostMetrics> samples, long windowMillis, long bucket, int metric) {
         Aggregate result = new Aggregate();
         for (HostMetrics sample : samples.values()) {
-            if (sample.sampleTime / MemoryOptimizationGlobalConfig.summaryWindowMillis() != bucket) {
+            if (sample.sampleTime / windowMillis != bucket) {
                 continue;
             }
             Long value = metric == 0 ? sample.ordinary : metric == 1 ? sample.zero

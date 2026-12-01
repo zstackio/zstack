@@ -96,7 +96,8 @@ public class MemoryClusterOperationTest {
             return new Planned(generation, task.getUuid());
         }
         @Override Planned planAfterBackendPreparation(String host, String action, String actor, License license) {
-            String control = MemoryRepository.shouldResumeAfterBackendPreparation(controls.get(host), wantsZram(host))
+            String control = MemoryRepository.shouldResumeAfterBackendPreparation(controls.get(host),
+                    wantsZram(host) ? MemoryRepository.ZramExpectation.RUNNING : MemoryRepository.ZramExpectation.NONE)
                     ? "active" : null;
             return plan(host, control, action, actor, license, Origin.SYSTEM);
         }

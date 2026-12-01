@@ -367,6 +367,27 @@ public class MemoryWritebackManagerCallbackTest {
     }
 
     @Test
+    public void anAgentPreparedBackendThePlatformCannotRecordStaysUnknownForTheReceiptReconcile() throws Exception {
+        MemoryOptimizationManager manager = manager(new Capture());
+        set(manager, "repository", new MemoryRepository() {
+            @Override public void recordPreparedBackend(String host, String resource, long capacity) {
+                throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
+            }
+        });
+        MemoryAgentResponse succeeded = new MemoryAgentResponse();
+        succeeded.setSuccess(true); succeeded.status = MemoryRepository.SUCCEEDED;
+        succeeded.state = new LinkedHashMap<>(Collections.singletonMap("maintenance",
+                Collections.singletonMap("backend_resource_uuid", String.join("", Collections.nCopies(32, "f")))));
+        List<String> outcomes = new ArrayList<>();
+
+        manager.preparationReplied(HOST, new LinkedHashMap<>(), 8192L, "account:user",
+                System.currentTimeMillis() + 60_000L, 0, outcomes::add, succeeded);
+
+        assertEquals("the task stays RUNNING, like a takeover, so its receipt is recorded again",
+                Collections.singletonList("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED"), outcomes);
+    }
+
+    @Test
     public void preparationAllowsRamOnlyZramEnableWithWritebackOff() throws Exception {
         Capture capture = new Capture();
         MemoryOptimizationManager manager = manager(capture);
