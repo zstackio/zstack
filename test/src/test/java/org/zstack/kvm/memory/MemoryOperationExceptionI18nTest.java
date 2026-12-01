@@ -144,7 +144,7 @@ public class MemoryOperationExceptionI18nTest {
         MemoryOperationException failure = new MemoryOperationException("MEMORY_INVALID_SCOPE", "invalid Host");
         ErrorCode error = failure.getErrorCode();
         assertNotNull(error);
-        assertSame(error, failure.toErrorCode());
+        assertSame(error, failure.getErrorCode());
         assertSame(error, failure.getErrorCode());
         assertEquals("MEMORY_INVALID_SCOPE", error.getCode());
         assertEquals("invalid Host", failure.getMessage());
@@ -210,7 +210,7 @@ public class MemoryOperationExceptionI18nTest {
     @Test
     public void unknownBusinessCodeRetainsCodeAndDiagnostic() {
         String diagnostic = "unrecognized backend rejection detail";
-        ErrorCode code = new MemoryOperationException("MEMORY_UNDECLARED_REASON", diagnostic).toErrorCode();
+        ErrorCode code = new MemoryOperationException("MEMORY_UNDECLARED_REASON", diagnostic).getErrorCode();
         assertEquals("MEMORY_UNDECLARED_REASON", code.getCode());
         assertEquals(diagnostic, code.getDetails());
         assertEquals("ORG_ZSTACK_MEMORY_11999", code.getGlobalErrorCode());
@@ -270,7 +270,7 @@ public class MemoryOperationExceptionI18nTest {
         Method method = MemoryLifecycleHooks.class.getDeclaredMethod("error", String.class, String.class);
         method.setAccessible(true);
         for (String businessCode : new String[]{"MEMORY_RESULT_UNKNOWN", "MEMORY_UNDECLARED_LIFECYCLE_ERROR"}) {
-            ErrorCode expected = new MemoryOperationException(businessCode, "same-boot identity unresolved").toErrorCode();
+            ErrorCode expected = new MemoryOperationException(businessCode, "same-boot identity unresolved").getErrorCode();
             ErrorCode actual = (ErrorCode) method.invoke(new MemoryLifecycleHooks(), businessCode, "same-boot identity unresolved");
             assertEquals(expected.getCode(), actual.getCode());
             assertEquals(expected.getDescription(), actual.getDescription());
@@ -344,7 +344,7 @@ public class MemoryOperationExceptionI18nTest {
 
     private void assertLocalized(String businessCode, int metadataId, String diagnostic,
                                  String english, String chinese) {
-        ErrorCode code = new MemoryOperationException(businessCode, diagnostic).toErrorCode();
+        ErrorCode code = new MemoryOperationException(businessCode, diagnostic).getErrorCode();
         assertEquals(businessCode, code.getCode());
         assertEquals(metadataDescription(metadataId), code.getDescription());
         assertEquals(diagnostic, code.getDetails());

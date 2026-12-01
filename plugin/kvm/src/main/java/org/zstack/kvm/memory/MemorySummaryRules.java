@@ -265,7 +265,9 @@ public final class MemorySummaryRules {
     private static HostMetrics parseMetrics(JsonObject s, long now) {
         if (!"mechanism-estimate-v1".equals(string(s, "formulaVersion"))
                 || !s.has("sampleTime") || !s.get("sampleTime").isJsonPrimitive()
-                || !("Fresh".equals(string(s, "quality")) || "Partial".equals(string(s, "quality")))) return null;
+                || !("Fresh".equals(string(s, "quality")) || "Partial".equals(string(s, "quality")))) {
+            return null;
+        }
         HostMetrics m = new HostMetrics(); Long timestamp = number(s, "sampleTime");
         if (timestamp == null) {
             return null;

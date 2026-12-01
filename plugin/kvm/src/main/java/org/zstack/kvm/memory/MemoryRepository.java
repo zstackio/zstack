@@ -892,9 +892,9 @@ public class MemoryRepository {
     }
 
     /**
-     * An apply reply older than the stored sample and not of its boot: the Host rebooted after it was taken.
-     * A new boot whose clock went back is taken for an older one here until a read-only observation, which
-     * replaces the stored sample on a boot change, records it; the generation is sent again meanwhile.
+     * An apply reply of another boot than the stored sample's. Host clocks do not order two boots, so the
+     * reply's time cannot tell an earlier boot from a later one; only the boot the read-only observation
+     * recorded is current. A new boot's reply waits for that observation; the generation is sent again meanwhile.
      */
     @SuppressWarnings("unchecked")
     private static boolean fromEarlierBoot(MemoryStateVO state, MemoryAgentResponse response) {
@@ -904,9 +904,7 @@ public class MemoryRepository {
         }
         Map<String, Object> stored = state.getState() == null ? null : MemoryObservationRules.readJson(state.getState(),
                 LinkedHashMap.class, String.format("Host[%s] stored memory observation is unreadable", state.getHostUuid()));
-        Long previousSampleTime = stored == null ? null : MemoryObservationRules.exactLong(stored.get("sampleTime"));
-        return previousSampleTime != null && ((Number) sampled).longValue() < previousSampleTime
-                && !sameBoot(stored, response.state);
+        return stored != null && stored.get("bootId") != null && !sameBoot(stored, response.state);
     }
 
     private void fire(List<Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents) {
