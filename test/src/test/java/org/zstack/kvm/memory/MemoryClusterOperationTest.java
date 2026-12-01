@@ -726,13 +726,15 @@ public class MemoryClusterOperationTest {
         assertEquals(1, prepareCommands().size());
     }
 
-    @Test public void preparationWithoutAReportedBackendFails() throws Exception {
+    @Test public void aSucceededPreparationWithoutAReportedBackendStaysUnconfirmed() throws Exception {
         setup();
         scriptPreparation(reply("Succeeded", null, null));
         manager.hostBus = bus(replies, manager);
         invokeHostOperation(manager, preparation());
-        assertEquals(Collections.singletonList("Failed: BACKEND_RESOURCE_UNREPORTED"), manager.outcomes);
+        assertEquals(Collections.singletonList("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED"), manager.outcomes);
         assertNull(repository.preparedBackend);
+        assertEquals("the receipt reconcile reads the same running task again",
+                MemoryRepository.RUNNING, repository.tasks.get("prepare").getStatus());
     }
 
     @Test public void aDiskTheHostNoLongerOffersIsNotReset() throws Exception {

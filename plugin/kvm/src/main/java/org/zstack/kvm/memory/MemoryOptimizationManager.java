@@ -480,7 +480,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         reply.setResults(Collections.singletonMap(msg.getHostUuid(), outcome));
         if (!"success".equals(outcome)) {
             reply.setError(new MemoryOperationException(MemoryClusterOperationReply.hostError(outcome).getCode(),
-                    "Host[" + msg.getHostUuid() + "] " + msg.getAction() + ": " + outcome).toErrorCode());
+                    "Host[" + msg.getHostUuid() + "] " + msg.getAction() + ": " + outcome).getErrorCode());
         }
         bus.reply(msg, reply);
     }
@@ -988,7 +988,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             Object receipt = response.state == null ? null : response.state.get("maintenance");
             Object resource = receipt instanceof Map ? ((Map<?, ?>) receipt).get("backend_resource_uuid") : null;
             if (!(resource instanceof String) || ((String) resource).isEmpty()) {
-                done.accept("Failed: BACKEND_RESOURCE_UNREPORTED");
+                // A success without the backend cannot prove the disk unchanged; the receipt reconcile reads it again.
+                done.accept("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED");
                 return;
             }
             recordAgentPreparedBackend(host, (String) resource, capacity, actor, done);
@@ -1087,13 +1088,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                     || !msg.getHostUuid().equals(response.hostUuid)
                     || !msg.getHostUuid().equals(response.state.get("hostUuid"))) {
                 bus.replyErrorByMessageType(msg, new MemoryOperationException("MEMORY_BACKEND_QUERY_UNAVAILABLE",
-                        "Writeback device observation unavailable; no storage was modified").toErrorCode());
+                        "Writeback device observation unavailable; no storage was modified").getErrorCode());
                 return;
             }
             ErrorableValue<MemoryWritebackBackendInventory> inventory = backendInventory(msg.getHostUuid(), response);
             if (!inventory.isSuccess()) {
                 bus.replyErrorByMessageType(msg, new MemoryOperationException("MEMORY_BACKEND_QUERY_UNAVAILABLE",
-                        "Writeback device observation is malformed; no storage was modified").toErrorCode());
+                        "Writeback device observation is malformed; no storage was modified").getErrorCode());
                 return;
             }
             APIGetHostMemoryWritebackBackendsReply reply = new APIGetHostMemoryWritebackBackendsReply();

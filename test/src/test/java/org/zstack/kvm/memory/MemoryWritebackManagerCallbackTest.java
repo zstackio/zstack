@@ -388,6 +388,29 @@ public class MemoryWritebackManagerCallbackTest {
     }
 
     @Test
+    public void aSucceededPreparationWithoutItsBackendStaysUnknownForTheReceiptReconcile() throws Exception {
+        MemoryOptimizationManager manager = manager(new Capture());
+        set(manager, "repository", new MemoryRepository() {
+            @Override public void recordPreparedBackend(String host, String resource, long capacity) {
+                fail("a reply without the backend binds nothing");
+            }
+        });
+        for (Map<String, Object> maintenance : Arrays.asList(Collections.<String, Object>emptyMap(),
+                Collections.<String, Object>singletonMap("backend_resource_uuid", ""))) {
+            MemoryAgentResponse succeeded = new MemoryAgentResponse();
+            succeeded.setSuccess(true); succeeded.status = MemoryRepository.SUCCEEDED;
+            succeeded.state = new LinkedHashMap<>(Collections.singletonMap("maintenance", maintenance));
+            List<String> outcomes = new ArrayList<>();
+
+            manager.preparationReplied(HOST, new LinkedHashMap<>(), 8192L, "account:user",
+                    System.currentTimeMillis() + 60_000L, 0, outcomes::add, succeeded);
+
+            assertEquals("the reply cannot prove the disk unchanged, so the task stays RUNNING",
+                    Collections.singletonList("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED"), outcomes);
+        }
+    }
+
+    @Test
     public void preparationAllowsRamOnlyZramEnableWithWritebackOff() throws Exception {
         Capture capture = new Capture();
         MemoryOptimizationManager manager = manager(capture);

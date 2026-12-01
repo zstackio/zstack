@@ -23,7 +23,7 @@ public class MemoryClusterOperationReply extends MessageReply {
             result.setUuid(host);
             result.setSuccess("success".equals(outcome));
             if (!result.isSuccess()) {
-                result.setError(hostError(outcome).toErrorCode());
+                result.setError(hostError(outcome).getErrorCode());
             }
             results.add(result);
         });

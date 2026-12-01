@@ -959,6 +959,27 @@ public class MemoryLifecycleHooksCallbackTest {
         assertEquals("Released", repository.hold.status);
     }
 
+    @Test public void operatorRecoveryOnTheSourceKeepsTheHoldsAcquireIdentity() throws Exception {
+        for (boolean poolRecorded : Arrays.asList(false, true)) {
+            FakeRepository repository = heldMigration();
+            repository.hold.status = "Unknown"; repository.hold.sourceInstanceGeneration = null;
+            repository.hold.poolGeneration = poolRecorded ? "pool-1" : null;
+            PlacementManager manager = new PlacementManager();
+            manager.instances.put("host-a", "instance-source");
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+            inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+            String[] failure = {null};
+
+            assertEquals(failure[0], !poolRecorded, recover(hooks, "host-a", failure));
+
+            assertEquals("the running source instance is bound", "instance-source",
+                    manager.bindCommand.get("expectedInstanceGeneration"));
+            assertNull("the current generation is not written into the hold", repository.hold.sourceInstanceGeneration);
+            assertEquals(0, manager.releaseCalls);
+            assertEquals(poolRecorded ? "Unknown" : "Released", repository.hold.status);
+        }
+    }
+
     @Test public void aRecoveryStepThatFailsAnswersTheOperationAndFreesTheHoldForARetry() throws Exception {
         FakeRepository repository = heldMigration();
         repository.hold.status = "Unknown";
@@ -1095,6 +1116,37 @@ public class MemoryLifecycleHooksCallbackTest {
         assertEquals("Migration preflight failed after the hold was reserved", repository.hold.reason);
     }
 
+    @Test public void aNoPoolReleaseThatCannotBeRecordedLeavesTheReservedHoldUnknown() throws Exception {
+        FakeRepository repository = new FakeRepository();
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                calls.add(host + ":" + action);
+                // The reservation is recorded; recording its release fails once.
+                repository.failedMerges = 1;
+                MemoryAgentResponse answer = response(host, "instance-source");
+                answer.state.put("poolGeneration", "none");
+                callback.accept(answer);
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        final int[] completions = {0};
+
+        hooks.preMigrateVm(vm, "host-b", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { completions[0]++; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail("memory preflight must not block ordinary migration: " + errorCode.getDetails());
+            }
+        });
+
+        assertEquals(1, completions[0]);
+        assertEquals(Collections.singletonList("host-a:state"), manager.calls);
+        assertEquals("the unrecorded release leaves the hold for the reconcile", "Unknown", repository.hold.status);
+        assertEquals("Migration preflight failed after the hold was reserved", repository.hold.reason);
+    }
+
     @Test public void aSourceStateDatabaseReadFailureDoesNotBlockOrdinaryMigration() throws Exception {
         FakeRepository repository = new FakeRepository() {
             @Override public MemoryStateVO state(String host) {
@@ -1143,6 +1195,26 @@ public class MemoryLifecycleHooksCallbackTest {
     @Test public void aMigrationTakesItsOwnHoldAfterThePriorUnknownHoldIsRecovered() throws Exception {
         FakeRepository repository = heldMigration();
         repository.hold.status = "Unknown";
+        assertTakesItsOwnHoldAfterRecoveringThePriorOne(repository, hooks -> { });
+    }
+
+    @Test public void aPreparingHoldLeftBehindIsRecoveredLikeAnUnknownOneBeforeTheNextMigration() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Preparing";
+        assertTakesItsOwnHoldAfterRecoveringThePriorOne(repository, hooks -> {
+            // The observations of the source saw the hold settled for the grace period.
+            hooks.reconcileUnknownMigrationHolds("host-a");
+            assertEquals("Preparing", repository.hold.status);
+            inject(hooks, "settledHoldGraceMillis", 0L);
+        });
+    }
+
+    private interface HooksStep {
+        void run(MemoryLifecycleHooks hooks) throws Exception;
+    }
+
+    private static void assertTakesItsOwnHoldAfterRecoveringThePriorOne(FakeRepository repository, HooksStep before)
+            throws Exception {
         List<String> requests = new ArrayList<>();
         FakeManager manager = new FakeManager() {
             @Override void call(String host, String action, Map<String, Object> command,
@@ -1164,6 +1236,7 @@ public class MemoryLifecycleHooksCallbackTest {
         };
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        before.run(hooks);
         VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
         List<String> holdsAtSuccess = new ArrayList<>();
 

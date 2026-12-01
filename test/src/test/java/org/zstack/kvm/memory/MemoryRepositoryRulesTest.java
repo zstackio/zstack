@@ -238,6 +238,26 @@ public class MemoryRepositoryRulesTest {
         assertEquals(Long.valueOf(3), stored.getAppliedRevision());
     }
 
+    @Test public void anOldBootsReplyStampedAfterTheNewBootsSampleIsStillDropped() {
+        stored.setDesiredRevision(4); stored.setStatus(MemoryRepository.CONVERGING);
+        MemoryAgentResponse oldBoot = ksmSample(3, "active");
+        oldBoot.state.put("bootId", "old-boot"); oldBoot.state.put("sampleTime", 200L);
+        repository.observe("host1", oldBoot);
+        MemoryAgentResponse newBoot = ksmSample(3, "active");
+        newBoot.state.put("bootId", "new-boot"); newBoot.state.put("sampleTime", 100L);
+        repository.observe("host1", newBoot);
+        String sample = stored.getState();
+
+        // Generation 4 finished in the old boot; its reply arrives last with the old boot's later clock.
+        MemoryAgentResponse late = ksmSample(4, "active");
+        late.state.put("bootId", "old-boot"); late.state.put("sampleTime", 300L);
+        repository.record("host1", 4, late);
+
+        assertEquals("the new boot's sample stays", sample, stored.getState());
+        assertEquals("generation 4 is sent to the new boot again", MemoryRepository.CONVERGING, stored.getStatus());
+        assertEquals(Long.valueOf(3), stored.getAppliedRevision());
+    }
+
     @Test public void aNewBootWhoseClockWentBackReplacesTheOldBootsSample() {
         MemoryAgentResponse oldBoot = ksmSample(3, "active");
         oldBoot.state.put("bootId", "old-boot");
