@@ -637,6 +637,135 @@ public class MemoryLifecycleHooksCallbackTest {
         assertTrue(manager.calls.toString(), manager.calls.contains("host-a:release"));
     }
 
+    @Test public void aHoldWhoseVmRestartedOnTheSourceIsReleasedOnceThePlatformPlacesItThere() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        PlacementManager manager = new PlacementManager();
+        // The source restarted the VM (its Host rebooted during the migration): another instance generation.
+        manager.instances.put("host-a", "instance-restarted");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+
+        repository.vmState = "Stopped";
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertTrue("an instance the platform does not place on the source is not bound", manager.calls.isEmpty());
+        assertEquals("Unknown", repository.hold.status);
+        repository.vmState = "Running"; repository.vmHost = "host-b";
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertTrue(manager.calls.isEmpty());
+        assertEquals("Unknown", repository.hold.status);
+
+        repository.vmHost = "host-a";
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertEquals(Arrays.asList("host-a:bind", "host-a:release"), manager.calls);
+        assertEquals("the restarted source instance is bound", "instance-restarted",
+                manager.bindCommand.get("expectedInstanceGeneration"));
+        assertEquals("release uses the pool the hold was taken on", "pool-1", manager.releaseCommand.get("poolGeneration"));
+        assertEquals("Released", repository.hold.status);
+        assertEquals("the hold keeps its acquire identity", "instance-source", repository.hold.sourceInstanceGeneration);
+    }
+
+    @Test public void aHoldIsNotReleasedForARestartedSourceInstanceWhileTheTargetAlsoHasTheVm() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-a", "instance-restarted"); manager.instances.put("host-b", "instance-target");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+
+        hooks.reconcileUnknownMigrationHolds("host-a");
+
+        assertTrue(manager.calls.isEmpty());
+        assertEquals("Unknown", repository.hold.status);
+    }
+
+    @Test public void automaticReconcileTreatsADeletedHostAsNotHavingTheVm() throws Exception {
+        // The target was deleted after the migration failed: the VM still runs on the source.
+        FakeRepository targetDeleted = heldMigration();
+        targetDeleted.hold.status = "Unknown"; targetDeleted.deletedHosts.add("host-b");
+        PlacementManager sourceOnly = new PlacementManager();
+        sourceOnly.instances.put("host-a", "instance-source");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", targetDeleted); inject(hooks, "manager", sourceOnly);
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertEquals(Arrays.asList("host-a:bind", "host-a:release"), sourceOnly.calls);
+        assertEquals("a deleted Host is not asked", Collections.singletonList("host-a"), sourceOnly.stateCalls);
+        assertEquals("Released", targetDeleted.hold.status);
+
+        // The source was deleted after the VM migrated: nothing is left to release there.
+        FakeRepository sourceDeleted = heldMigration();
+        sourceDeleted.hold.status = "Unknown"; sourceDeleted.deletedHosts.add("host-a"); sourceDeleted.vmHost = "host-b";
+        PlacementManager targetOnly = new PlacementManager();
+        targetOnly.instances.put("host-b", "instance-target");
+        inject(hooks, "repository", sourceDeleted); inject(hooks, "manager", targetOnly);
+        final int[] completions = {0};
+        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(
+                new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { completions[0]++; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail(errorCode.getDetails());
+            }
+        });
+        assertEquals(Collections.singletonList("host-b:bind"), targetOnly.calls);
+        assertEquals(0, targetOnly.releaseCalls);
+        assertEquals(1, completions[0]);
+        assertEquals("Released", sourceDeleted.hold.status);
+
+        // The VM was deleted and its migration target too: the source only needs its hold released.
+        FakeRepository vmAndTargetDeleted = heldMigration();
+        vmAndTargetDeleted.vmDeleted = true; vmAndTargetDeleted.deletedHosts.add("host-b");
+        PlacementManager none = new PlacementManager();
+        inject(hooks, "repository", vmAndTargetDeleted); inject(hooks, "manager", none);
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertEquals(Collections.singletonList("host-a:release"), none.calls);
+        assertEquals("Released", vmAndTargetDeleted.hold.status);
+    }
+
+    @Test public void aFailedMigrationRebindsTheSourceInstanceAndReleasesItsHold() throws Exception {
+        FakeRepository repository = heldMigration();
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-a", "instance-source");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+
+        hooks.failedToMigrateVm(vm, "host-b", null, done);
+
+        assertEquals("the migration failure callback is answered once", 1, done.calls);
+        assertEquals(Arrays.asList("host-a:bind", "host-a:release"), manager.calls);
+        assertEquals("instance-source", manager.bindCommand.get("expectedInstanceGeneration"));
+        assertEquals("host-a", manager.bindCommand.get("hostUuid"));
+        assertEquals("op-1", manager.releaseCommand.get("operationUuid"));
+        assertEquals("Released", repository.hold.status);
+        assertFalse("the callback frees its claim on the hold",
+                ((Set<String>) privateField(hooks, "reconcilingHolds")).contains("op-1"));
+    }
+
+    @Test public void aFailedMigrationKeepsTheHoldUnlessTheSourceAloneStillRunsTheHeldInstance() throws Exception {
+        for (String obstacle : Arrays.asList("target-has-it", "source-restarted", "target-unreachable")) {
+            FakeRepository repository = heldMigration();
+            PlacementManager manager = new PlacementManager();
+            manager.instances.put("host-a", "source-restarted".equals(obstacle) ? "instance-restarted" : "instance-source");
+            if ("target-has-it".equals(obstacle)) {
+                manager.instances.put("host-b", "instance-target");
+            } else if ("target-unreachable".equals(obstacle)) {
+                manager.unreachableHosts.add("host-b");
+            }
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+            inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+            VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+            AtomicDone done = new AtomicDone();
+
+            hooks.failedToMigrateVm(vm, "host-b", null, done);
+
+            assertEquals(obstacle, 1, done.calls);
+            assertTrue(obstacle, manager.calls.isEmpty());
+            assertEquals("the hold is left for the reconcile: " + obstacle, "Unknown", repository.hold.status);
+            assertFalse(obstacle, ((Set<String>) privateField(hooks, "reconcilingHolds")).contains("op-1"));
+        }
+    }
+
     /** Agent replies by Host: the VM instance each Host reports, and the bind, revoke and hold calls made. */
     private static class PlacementManager extends FakeManager {
         final Map<String, String> instances = new HashMap<>();
@@ -1207,6 +1336,81 @@ public class MemoryLifecycleHooksCallbackTest {
             assertEquals("Preparing", repository.hold.status);
             inject(hooks, "settledHoldGraceMillis", 0L);
         });
+    }
+
+    @Test public void aHeldHoldWhoseSourceHostWasDeletedIsRecoveredBeforeTheNextMigration() throws Exception {
+        FakeRepository repository = heldMigration();
+        // The callback of the migration to host-b was lost and its source was deleted: no observation reconciles it.
+        repository.deletedHosts.add("host-a"); repository.vmHost = "host-b";
+        PlacementManager manager = new PlacementManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("migration-hold".equals(action) && "acquire".equals(command.get("holdAction"))) {
+                    calls.add(host + ":acquire");
+                    MemoryAgentResponse answer = response(host, null);
+                    answer.operationUuid = String.valueOf(command.get("operationUuid"));
+                    callback.accept(answer);
+                    return;
+                }
+                super.call(host, action, command, callback);
+            }
+        };
+        manager.instances.put("host-b", "instance-target");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-b");
+        AtomicDone done = new AtomicDone();
+
+        hooks.preMigrateVm(vm, "host-c", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { done.done(); }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail("ordinary migration must proceed: " + errorCode.getDetails());
+            }
+        });
+
+        assertEquals(1, done.calls);
+        assertEquals("the prior hold is closed without its deleted source, then this migration takes its own",
+                Arrays.asList("host-b:bind", "host-b:acquire"), manager.calls);
+        assertNotEquals("op-1", repository.hold.operationUuid);
+        assertEquals("host-b", repository.hold.sourceHostUuid);
+        assertEquals("host-c", repository.hold.targetHostUuid);
+        assertEquals("Held", repository.hold.status);
+    }
+
+    @Test public void anAgentAnswerThatCannotBeReadLeavesTheVmUnknownAndTheMigrationStillProceeds() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                MemoryAgentResponse answer = response(host, null);
+                answer.state = new HashMap<String, Object>() {
+                    @Override public Object get(Object key) { throw new IllegalStateException("unreadable state"); }
+                };
+                // Like the message bus, the caller of an Agent callback does not see what the callback throws.
+                try {
+                    callback.accept(answer);
+                } catch (RuntimeException ignored) {
+                    calls.add(host + ":callback-failed");
+                }
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        AtomicDone done = new AtomicDone();
+
+        hooks.preMigrateVm(vm, "host-c", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { done.done(); }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail("ordinary migration must proceed: " + errorCode.getDetails());
+            }
+        });
+
+        assertEquals("the prior hold's reconcile ends, so the migration is answered", 1, done.calls);
+        assertTrue(manager.calls.toString(), manager.calls.isEmpty());
+        assertEquals("Unknown", repository.hold.status);
+        assertFalse(((Set<String>) privateField(hooks, "reconcilingHolds")).contains("op-1"));
     }
 
     private interface HooksStep {

@@ -773,9 +773,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /**
      * A running preparation of a Host this node manages that no preparation of this node owns was interrupted by a
-     * restart or takeover. A proven receipt can finish it, and a request the Host reports never started ends Failed so
-     * it can be submitted again; a missing task row is recorded as unknown. An unreadable or still-progressing receipt
-     * stays RUNNING and is checked again on a later observation.
+     * restart or takeover. A proven receipt can finish it; a request the Host reports as failed, or as made for an
+     * earlier boot, ends Failed so it can be submitted again; a missing task row is recorded as unknown. An unreadable
+     * or still-progressing receipt stays RUNNING and is checked again on a later observation.
      */
     @ExceptionSafe @Deferred
     void finishInterruptedPreparations() {
@@ -863,7 +863,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
     }
 
-    /** Returns success, a final unknown result, or null while the same durable Agent receipt is still progressing. */
+    /**
+     * Returns success, the failure that ended the request, an unknown result that keeps the task running, or null
+     * while the same durable Agent receipt is still progressing.
+     */
     static String interruptedPreparationOutcome(MemoryTaskVO task, String host, MemoryAgentResponse response) {
         if (task == null || task.getUuid() == null || task.getUuid().length() < 16
                 || !host.equals(response.hostUuid) || response.state == null
@@ -880,12 +883,14 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_MISMATCH";
         }
         String stage = receipt.get("stage") instanceof String ? (String) receipt.get("stage") : null;
+        Object reason = receipt.get("reason");
         if ("FAILED_REQUIRES_REVIEW".equals(stage)) {
-            return "MEMORY_RESULT_UNKNOWN: PREPARATION_REQUIRES_REVIEW";
+            // The request failed after its executor's checks; the same failure an answered prepare records.
+            return "Failed: " + (reason instanceof String && !((String) reason).isEmpty() ? reason
+                    : "BACKEND_MAINTENANCE_REQUIRES_REVIEW");
         }
         if ("FAILED_BEFORE_CHANGE".equals(stage)) {
             // This request's executor exited in this boot without a receipt, or never started: the disk is untouched.
-            Object reason = receipt.get("reason");
             Object reasonBoot = receipt.get("host_boot_id");
             if (!(reasonBoot instanceof String) || !reasonBoot.equals(response.state.get("bootId"))) {
                 return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN";
@@ -897,20 +902,24 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return "BACKEND_MAINTENANCE_FAILED".equals(reason) || "BACKEND_PREPARATION_NOT_STARTED".equals(reason)
                     ? "Failed: " + reason : "MEMORY_BACKEND_PREPARATION_INVALID: " + reason;
         }
+        String boot = receipt.get("host_boot_id") instanceof String ? (String) receipt.get("host_boot_id") : null;
+        String observedBoot = response.state.get("bootId") instanceof String ? (String) response.state.get("bootId") : null;
+        if (boot != null && observedBoot != null && !boot.equals(observedBoot)) {
+            // A request runs only in the boot it was made for; after a reboot it neither goes on nor holds its disk.
+            return "Failed: BACKEND_MAINTENANCE_BOOT_ID_MISMATCH";
+        }
         if (!"APPLIED".equals(stage) && !IN_PROGRESS_PREPARATION_STAGES.contains(stage)) {
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN";
         }
-        String boot = receipt.get("host_boot_id") instanceof String ? (String) receipt.get("host_boot_id") : null;
-        String observedBoot = response.state.get("bootId") instanceof String ? (String) response.state.get("bootId") : null;
         String candidateId = receipt.get("candidate_id") instanceof String ? (String) receipt.get("candidate_id") : null;
-        String poolGeneration = receipt.get("pool_generation") instanceof String ? (String) receipt.get("pool_generation") : null;
         Map<?, ?> target = receipt.get("target_identity") instanceof Map ? (Map<?, ?>) receipt.get("target_identity") : null;
         Long capacity = target == null ? null : MemoryObservationRules.exactLong(target.get("capacity_bytes"));
         String targetDevice = target != null && target.get("canonical_device") instanceof String
                 ? (String) target.get("canonical_device") : null;
         String targetPath = target != null && target.get("file_path") instanceof String
                 ? (String) target.get("file_path") : null;
-        if (boot == null || !boot.equals(observedBoot) || candidateId == null || poolGeneration == null || poolGeneration.isEmpty()
+        // The receipt names a pool generation only when the preparation released a pool.
+        if (boot == null || !boot.equals(observedBoot) || candidateId == null
                 || capacity == null || capacity <= 0 || targetDevice == null && targetPath == null) {
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN";
         }
@@ -982,8 +991,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     @ExceptionSafe @Deferred
     void preparationReplied(String host, Map<String, Object> command, long capacity, String actor, long deadline,
                             int failures, Consumer<String> done, MemoryAgentResponse response) {
-        // The operation is answered even when the answer cannot be recorded.
-        Defer.guard(() -> done.accept("Failed: the preparation result could not be recorded"));
+        // The Agent may be changing the disk; an answer that could not be handled leaves the task for the receipt reconcile.
+        Defer.guard(() -> done.accept("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED"));
         if (response != null && response.isSuccess() && MemoryRepository.SUCCEEDED.equals(response.status)) {
             Object receipt = response.state == null ? null : response.state.get("maintenance");
             Object resource = receipt instanceof Map ? ((Map<?, ?>) receipt).get("backend_resource_uuid") : null;
@@ -1002,9 +1011,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                 done.accept("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED");
                 return;
             }
-            // The Agent refused this request on this Host; a step it could not complete is a failure.
+            // The Agent refused this request on this Host; a step it could not complete is a failure, as is a
+            // request that failed after its executor's checks, which the Agent answers with the request's receipt.
             boolean refused = MemoryRepository.FAILED.equals(response.status)
-                    && response.reasonCode != null && !"BACKEND_MAINTENANCE_FAILED".equals(response.reasonCode);
+                    && response.reasonCode != null && !"BACKEND_MAINTENANCE_FAILED".equals(response.reasonCode)
+                    && !(response.state != null && response.state.get("maintenance") instanceof Map);
             done.accept(refused ? "MEMORY_BACKEND_PREPARATION_INVALID: " + response.reasonCode
                     : "Failed: " + (response == null ? "AGENT_UNREACHABLE"
                     : response.reasonCode != null ? response.reasonCode : response.reason));
