@@ -58,13 +58,19 @@ public class MemoryClusterOperationTest {
         int failingTargets;
         final Set<String> zramOff = new HashSet<>();
         @Override public List<String> standardConfigurationTargets(String resource) {
-            if (failingTargets > 0) { failingTargets--; throw new RuntimeException("database unavailable"); }
+            if (failingTargets > 0) {
+                failingTargets--;
+                throw new RuntimeException("database unavailable");
+            }
             return Arrays.asList("host1", "host2");
         }
         @Override public boolean wantsZram(String host) { return !zramOff.contains(host); }
         int failingHostLists;
         @Override public List<String> hostsWithState() {
-            if (failingHostLists > 0) { failingHostLists--; throw new RuntimeException("database unavailable"); }
+            if (failingHostLists > 0) {
+                failingHostLists--;
+                throw new RuntimeException("database unavailable");
+            }
             return Arrays.asList("host1", "host2");
         }
         @Override public boolean isDrained(String host) { return drained.contains(host); }
@@ -72,12 +78,16 @@ public class MemoryClusterOperationTest {
         @Override public boolean hasProvenNoPool(String host) { return provenWithoutPool.contains(host); }
         final Set<String> failingPlans = new HashSet<>();
         @Override public Planned plan(String host, String control, String action, String actor, License license, Origin origin) {
-            if (failingPlans.contains(host)) { throw new RuntimeException("database unavailable"); }
+            if (failingPlans.contains(host)) {
+                throw new RuntimeException("database unavailable");
+            }
             plans.add(host + ":" + action + ":" + control);
             long generation = generations.getOrDefault(host, 0L);
             if (generation == 0 || control != null && !control.equals(controls.get(host))) {
                 generations.put(host, ++generation);
-                if (control != null) { controls.put(host, control); }
+                if (control != null) {
+                    controls.put(host, control);
+                }
             }
             MemoryTaskVO task = new MemoryTaskVO();
             task.setUuid("task-" + host + "-" + tasks.size()); task.setHostUuid(host); task.setAction(action);
@@ -92,7 +102,9 @@ public class MemoryClusterOperationTest {
         }
         @Override public Delivery pending(String host) {
             boolean waiting = tasks.values().stream().anyMatch(t -> host.equals(t.getHostUuid()) && CONVERGING.equals(t.getStatus()));
-            if (!waiting) { return null; }
+            if (!waiting) {
+                return null;
+            }
             Map<String, Object> desired = new LinkedHashMap<>();
             desired.put("control", controls.getOrDefault(host, "active"));
             return new Delivery(host, generations.get(host), desired);
@@ -122,9 +134,15 @@ public class MemoryClusterOperationTest {
         /** What happens after a scan read the operations' tasks. */
         Runnable afterTaskRead = () -> { };
         @Override public Map<String, MemoryTaskVO> tasks(Collection<String> uuids) {
-            if (failingTaskReads) { throw new RuntimeException("database unavailable"); }
+            if (failingTaskReads) {
+                throw new RuntimeException("database unavailable");
+            }
             Map<String, MemoryTaskVO> result = new HashMap<>();
-            for (String uuid : uuids) { if (tasks.containsKey(uuid)) { result.put(uuid, tasks.get(uuid)); } }
+            for (String uuid : uuids) {
+                if (tasks.containsKey(uuid)) {
+                    result.put(uuid, tasks.get(uuid));
+                }
+            }
             afterTaskRead.run();
             return result;
         }
@@ -139,11 +157,16 @@ public class MemoryClusterOperationTest {
         final List<String> finished = new ArrayList<>();
         final List<String> failedRunning = new ArrayList<>();
         @Override public void finishTask(String uuid, String status, String reason) {
-            if (failingTaskWrites) { throw new RuntimeException("database unavailable"); }
+            if (failingTaskWrites) {
+                throw new RuntimeException("database unavailable");
+            }
             finished.add(uuid + ":" + status);
             runningPreparations.remove(uuid);
             MemoryTaskVO task = tasks.get(uuid);
-            if (task != null) { task.setStatus(status); task.setReason(reason); }
+            if (task != null) {
+                task.setStatus(status);
+                task.setReason(reason);
+            }
         }
         boolean failingTaskEnds;
         /** What happens after the scan read the running tasks and before it ends the interrupted ones. */
@@ -156,14 +179,21 @@ public class MemoryClusterOperationTest {
             return result;
         }
         @Override public void failRunningTasks(Collection<String> tasks, String reason) {
-            if (failingTaskEnds) { throw new RuntimeException("database unavailable"); }
-            if (tasks.isEmpty()) { return; }
+            if (failingTaskEnds) {
+                throw new RuntimeException("database unavailable");
+            }
+            if (tasks.isEmpty()) {
+                return;
+            }
             beforeTaskEnds.run();
             failedRunning.add(new TreeSet<>(tasks) + ":" + reason);
             runningPreparations.keySet().removeAll(tasks);
             for (String uuid : tasks) {
                 MemoryTaskVO task = this.tasks.get(uuid);
-                if (task != null) { task.setStatus(FAILED); task.setReason(reason); }
+                if (task != null) {
+                    task.setStatus(FAILED);
+                    task.setReason(reason);
+                }
             }
         }
         @Override public void recordPreparedBackend(String host, String resource, long capacity) {
@@ -184,7 +214,10 @@ public class MemoryClusterOperationTest {
 
         int failingReplies;
         @Override void replyHostOperation(MemoryHostOperationMsg msg, String outcome) {
-            if (failingReplies > 0) { failingReplies--; throw new IllegalStateException("reply not sent"); }
+            if (failingReplies > 0) {
+                failingReplies--;
+                throw new IllegalStateException("reply not sent");
+            }
             outcomes.add(outcome);
             MemoryClusterOperationReply reply = new MemoryClusterOperationReply();
             reply.setResults(Collections.singletonMap(msg.getHostUuid(), outcome));
@@ -192,7 +225,9 @@ public class MemoryClusterOperationTest {
         }
         @Override void reportClusterProgress(int done, int total) {
             progress.add(100 * done / total);
-            if (cancelAfter == done) { canceled = true; }
+            if (cancelAfter == done) {
+                canceled = true;
+            }
         }
         final Deque<Runnable> deferred = new ArrayDeque<>();
         @Override void later(Runnable task, long seconds) { deferred.add(task); }
@@ -203,7 +238,10 @@ public class MemoryClusterOperationTest {
             Map<String, Object> recorded = new LinkedHashMap<>(command); recorded.put("path", action);
             commands.add(recorded);
             Deque<MemoryAgentResponse> scripted = replies.get(host + ":" + action);
-            if (scripted == null || scripted.isEmpty()) { held.add(completion); return; }
+            if (scripted == null || scripted.isEmpty()) {
+                held.add(completion);
+                return;
+            }
             completion.accept(scripted.poll());
         }
         void script(String host, String action, MemoryAgentResponse... responses) {
@@ -435,7 +473,9 @@ public class MemoryClusterOperationTest {
     private List<Object> appliedHosts() {
         List<Object> hosts = new ArrayList<>();
         for (Map<String, Object> command : manager.commands) {
-            if ("apply".equals(command.get("path"))) { hosts.add(command.get("hostUuid")); }
+            if ("apply".equals(command.get("path"))) {
+                hosts.add(command.get("hostUuid"));
+            }
         }
         return hosts;
     }
@@ -507,7 +547,9 @@ public class MemoryClusterOperationTest {
     private List<Map<String, Object>> prepareCommands() {
         List<Map<String, Object>> result = new ArrayList<>();
         for (Map<String, Object> command : manager.commands) {
-            if ("prepare".equals(command.get("action"))) { result.add(command); }
+            if ("prepare".equals(command.get("action"))) {
+                result.add(command);
+            }
         }
         return result;
     }
@@ -917,18 +959,28 @@ public class MemoryClusterOperationTest {
                             invokeHostOperation(manager, (MemoryHostOperationMsg) args[0]);
                         } catch (java.lang.reflect.InvocationTargetException e) {
                             // As @MessageSafe on handleMessage does: a rejection is replied with its business error.
-                            if (!(e.getCause() instanceof MemoryOperationException)) { throw e.getCause(); }
+                            if (!(e.getCause() instanceof MemoryOperationException)) {
+                                throw e.getCause();
+                            }
                             MemoryOperationException rejected = (MemoryOperationException) e.getCause();
                             ErrorCode error = new ErrorCode(); error.setCode(rejected.getCode()); error.setDetails(rejected.getMessage());
                             MessageReply reply = new MessageReply(); reply.setError(error);
                             CloudBusCallBack callback = pending.remove(args[0]);
-                            if (callback != null) { callback.run(reply); }
+                            if (callback != null) {
+                                callback.run(reply);
+                            }
                         }
                     } else if ("reply".equals(method.getName()) || "replyErrorByMessageType".equals(method.getName())) {
                         MessageReply reply = args[1] instanceof MessageReply ? (MessageReply) args[1] : new MessageReply();
-                        if (args[1] instanceof ErrorCode) { reply.setError((ErrorCode) args[1]); }
+                        if (args[1] instanceof ErrorCode) {
+                            reply.setError((ErrorCode) args[1]);
+                        }
                         CloudBusCallBack callback = pending.remove(args[0]);
-                        if (callback != null) { callback.run(reply); } else { replies.add(reply); }
+                        if (callback != null) {
+                            callback.run(reply);
+                        } else {
+                            replies.add(reply);
+                        }
                     }
                     return method.getReturnType() == boolean.class ? false : null;
                 });
@@ -939,7 +991,9 @@ public class MemoryClusterOperationTest {
     private static ThreadFacade synchronousThreads() {
         return (ThreadFacade) Proxy.newProxyInstance(ThreadFacade.class.getClassLoader(), new Class<?>[]{ThreadFacade.class},
                 (proxy, method, args) -> {
-                    if ("submitTimeoutTask".equals(method.getName())) { ((Runnable) args[0]).run(); }
+                    if ("submitTimeoutTask".equals(method.getName())) {
+                        ((Runnable) args[0]).run();
+                    }
                     return null;
                 });
     }

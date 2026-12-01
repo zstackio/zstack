@@ -22,7 +22,9 @@ public class MemoryClusterOperationReply extends MessageReply {
             APIBatchRequest.BatchOperationResult<Void> result = new APIBatchRequest.BatchOperationResult<>();
             result.setUuid(host);
             result.setSuccess("success".equals(outcome));
-            if (!result.isSuccess()) { result.setError(hostError(outcome).toErrorCode()); }
+            if (!result.isSuccess()) {
+                result.setError(hostError(outcome).toErrorCode());
+            }
             results.add(result);
         });
         return JSONObjectUtil.toJsonString(Collections.singletonMap("results", results));
@@ -36,8 +38,12 @@ public class MemoryClusterOperationReply extends MessageReply {
         int colon = outcome.indexOf(": ");
         String code = colon > 0 ? outcome.substring(0, colon) : outcome;
         String detail = colon > 0 ? outcome.substring(colon + 2) : outcome;
-        if ("Skipped".equals(code)) { return new MemoryOperationException("MEMORY_HOST_OPERATION_SKIPPED", detail); }
-        if (MemoryErrors.fromBusinessCode(code) != MemoryErrors.UNKNOWN) { return new MemoryOperationException(code, detail); }
+        if ("Skipped".equals(code)) {
+            return new MemoryOperationException("MEMORY_HOST_OPERATION_SKIPPED", detail);
+        }
+        if (MemoryErrors.fromBusinessCode(code) != MemoryErrors.UNKNOWN) {
+            return new MemoryOperationException(code, detail);
+        }
         return new MemoryOperationException("MEMORY_HOST_OPERATION_FAILED", "Failed".equals(code) ? detail : outcome);
     }
 }

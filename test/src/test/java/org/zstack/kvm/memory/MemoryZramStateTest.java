@@ -86,6 +86,8 @@ public class MemoryZramStateTest {
         Map<String, Object> observed = reclaiming();
         zram(observed).put("poolGeneration", null);
         assertEquals("Preparing", state(observed, desired(true), "Converging"));
+        zram(observed).put("poolGeneration", "none");
+        assertEquals("Preparing", state(observed, desired(true), "Converging"));
     }
 
     @Test public void aPoolThatDoesNotReclaimIsInactive() {

@@ -7,17 +7,27 @@ public final class MemoryStandardConfigCodec {
     public static String encode(String path, Object value) {
         MemoryStandardField field = MemoryStandardField.forPath(path);
         Object normalized = field.normalize(value);
-        if (normalized == null) { return null; }
-        if (field == MemoryStandardField.KSM_ENABLED && Boolean.FALSE.equals(normalized)) { return "false"; }
+        if (normalized == null) {
+            return null;
+        }
+        if (field == MemoryStandardField.KSM_ENABLED && Boolean.FALSE.equals(normalized)) {
+            return "false";
+        }
         return String.valueOf(normalized);
     }
 
     public static Object decode(String path, String value) {
         MemoryStandardField field = MemoryStandardField.forPath(path);
-        if (value == null || value.trim().isEmpty()) { return null; }
-        if (field.isFeatureSwitch() && "none".equalsIgnoreCase(value.trim())) { return null; }
+        if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+        if (field.isFeatureSwitch() && "none".equalsIgnoreCase(value.trim())) {
+            return null;
+        }
         String problem = problem(path, value);
-        if (problem != null) { throw new IllegalArgumentException(problem); }
+        if (problem != null) {
+            throw new IllegalArgumentException(problem);
+        }
         switch (field.kind()) {
             case BOOLEAN: return Boolean.parseBoolean(value);
             case LONG: return MemoryObservationRules.parseExactLong(value);

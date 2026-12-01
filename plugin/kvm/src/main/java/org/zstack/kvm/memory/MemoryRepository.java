@@ -61,6 +61,9 @@ public class MemoryRepository {
 
     /** Whether the Host is expected to run the ZRAM service: wanted by its configuration and supported. */
     enum ZramExpectation { RUNNING, NONE }
+
+    /** A capacity change either sets a value or removes an override, leaving the inherited value. */
+    private enum CapacityChange { SET_VALUE, REMOVE_OVERRIDE }
     /** Public state reasons for stored data that cannot be read. */
     static final String CONFIGURATION_UNREADABLE = "CONFIGURATION_UNREADABLE";
     static final String OBSERVATION_UNREADABLE = "OBSERVATION_UNREADABLE";
@@ -280,12 +283,13 @@ public class MemoryRepository {
         Object candidate = MemoryStandardConfigAdapter.isUnmanaged(value) ? null : value;
         Map<MemoryStandardField, Object> changes = new EnumMap<>(MemoryStandardField.class);
         changes.put(field, candidate);
-        return capacityChangesRefusal(em, scope, resource, changes, candidate == null);
+        return capacityChangesRefusal(em, scope, resource, changes,
+                candidate == null ? CapacityChange.REMOVE_OVERRIDE : CapacityChange.SET_VALUE);
     }
 
     /** The first Host whose effective capacity pair would violate the RAM-limit envelope. */
     private String capacityChangesRefusal(EntityManager em, String scope, String resource,
-            Map<MemoryStandardField, Object> changes, boolean deletingOverride) {
+            Map<MemoryStandardField, Object> changes, CapacityChange kind) {
         List<String> hosts = targets(em, scope, resource);
         if (hosts.isEmpty()) {
             return null;
@@ -323,7 +327,7 @@ public class MemoryRepository {
                     continue;
                 }
                 Object candidate = change.getValue();
-                values.put(changedField, deletingOverride
+                values.put(changedField, kind == CapacityChange.REMOVE_OVERRIDE
                         ? inheritedCapacityValue(changedField, scope, cluster, overrides) : candidate);
             }
             String refusal = MemoryStandardConfigurationCoordinator.capacityRefusal(
@@ -361,7 +365,7 @@ public class MemoryRepository {
                 defaults.put(field, value == null || value.trim().isEmpty() ? null
                         : MemoryStandardConfigCodec.decode(field.path(), value));
             }
-            return capacityChangesRefusal(em, "Global", "global", defaults, false);
+            return capacityChangesRefusal(em, "Global", "global", defaults, CapacityChange.SET_VALUE);
         });
     }
 
@@ -669,16 +673,42 @@ public class MemoryRepository {
      */
     @SuppressWarnings("unchecked")
     public Delivery pending(String host) {
-        return transaction(em -> {
-            MemoryStateVO state = em.find(MemoryStateVO.class, host);
+        List<MemoryTaskFailureEvent> events = new ArrayList<>();
+        Delivery delivery = transaction(em -> {
+            MemoryStateVO state = em.find(MemoryStateVO.class, host, LockModeType.PESSIMISTIC_WRITE);
             if (state == null || state.getDesired() == null || !CONVERGING.equals(state.getStatus())) {
                 return null;
             }
             if (state.getNextAttemptAt() != null && state.getNextAttemptAt() > System.currentTimeMillis()) {
                 return null;
             }
-            return new Delivery(host, state.getDesiredRevision(), JSONObjectUtil.toObject(state.getDesired(), LinkedHashMap.class));
+            Map<String, Object> desired = JSONObjectUtil.toObject(state.getDesired(), LinkedHashMap.class);
+            // Each capacity value passed the API check alone; two concurrent changes can still store an invalid pair.
+            HostCapacityVO capacity = em.find(HostCapacityVO.class, host);
+            String refusal = capacityRefusal(desired, capacity == null ? null : capacity.getTotalPhysicalMemory());
+            if (refusal != null) {
+                state.setStatus(FAILED); state.setReason(trim(refusal)); state.setNextAttemptAt(null);
+                events.addAll(finishTasks(em, host, state.getDesiredRevision(), FAILED, trim(refusal)));
+                refreshHostState(em, state);
+                return null;
+            }
+            return new Delivery(host, state.getDesiredRevision(), desired);
         });
+        for (MemoryTaskFailureEvent event : events) {
+            evtf.fire(MemoryTaskFailureEvent.PATH, event);
+        }
+        return delivery;
+    }
+
+    /** Why the ZRAM capacity pair of a desired configuration cannot be applied, by the rule the API checks. */
+    static String capacityRefusal(Map<?, ?> desired, Long hostMemory) {
+        Object zram = desired.get("zram");
+        if (!(zram instanceof Map)) {
+            return null;
+        }
+        return MemoryStandardConfigurationCoordinator.capacityRefusal(
+                MemoryObservationRules.exactLong(((Map<?, ?>) zram).get("logicalCapacityBytes")),
+                MemoryObservationRules.exactLong(((Map<?, ?>) zram).get("ramLimitBytes")), hostMemory);
     }
 
     public List<String> dueHosts(long now) {
@@ -1034,14 +1064,20 @@ public class MemoryRepository {
                 && (Arrays.asList("paused", "drained", "stopped").contains(observedControl)
                 || !"active".equals(field(observed.get("zram"), "serviceState"))
                 || "observe".equals(field(observed.get("zram"), "mode"))
-                || Boolean.FALSE.equals(field(observed.get("zram"), "efficiencyEnabled")))) { return true; }
+                || Boolean.FALSE.equals(field(observed.get("zram"), "efficiencyEnabled")))) {
+            return true;
+        }
         // ZRAM turned off must also stop reclaiming.
         if (Boolean.FALSE.equals(field(desired.get("zram"), "enabled"))
-                && Boolean.TRUE.equals(field(observed.get("zram"), "efficiencyEnabled"))) { return true; }
+                && Boolean.TRUE.equals(field(observed.get("zram"), "efficiencyEnabled"))) {
+            return true;
+        }
         Object ksm = field(desired.get("ksm"), "enabled"), observedKsm = field(observed.get("ksm"), "enabled");
         // A wanted KSM whose ksm or ksmtuned stopped is started again, like a stopped ZRAM service.
         if (Boolean.TRUE.equals(ksm) && !Boolean.FALSE.equals(field(observed.get("capabilities"), "ksm"))
-                && observed.get("ksm") instanceof Map && !Boolean.TRUE.equals(observedKsm)) { return true; }
+                && observed.get("ksm") instanceof Map && !Boolean.TRUE.equals(observedKsm)) {
+            return true;
+        }
         return ksm instanceof Boolean && observedKsm instanceof Boolean && !ksm.equals(observedKsm);
     }
 
@@ -1077,7 +1113,7 @@ public class MemoryRepository {
         if (!"active".equals(field(zram, "serviceState"))) {
             return "Unknown";
         }
-        if (field(zram, "poolGeneration") == null) {
+        if (!hasPool(zram)) {
             return "Preparing";
         }
         if ("observe".equals(field(zram, "mode")) || !Boolean.TRUE.equals(field(zram, "efficiencyEnabled"))) {
@@ -1130,10 +1166,16 @@ public class MemoryRepository {
         if ("active".equals(observedControl) && !"Disabled".equals(featureState(observed, ZramExpectation.NONE))) {
             actions.add("pause");
         }
-        if (field(observed.get("zram"), "poolGeneration") != null) {
+        if (hasPool(observed.get("zram"))) {
             actions.add("drain");
         }
         return actions;
+    }
+
+    /** The Agent reports "none" for a running service that owns no pool yet. */
+    private static boolean hasPool(Object zram) {
+        Object generation = field(zram, "poolGeneration");
+        return generation != null && !"none".equals(generation);
     }
 
     private static Map<?, ?> map(Object value) { return value instanceof Map ? (Map<?, ?>) value : null; }
@@ -1207,7 +1249,9 @@ public class MemoryRepository {
         Object recordedCapacity = standardConfigs.readOverrideOwn(em, MemoryStandardField.WRITEBACK_BACKEND_CAPACITY.path(), host);
         if (!"ACTIVE".equals(observed.get("state")) || !Boolean.TRUE.equals(observed.get("active"))
                 || !(resource instanceof String) || !(recorded instanceof String) || resource.equals(recorded)
-                || !(recordedCapacity instanceof Long)) { return; }
+                || !(recordedCapacity instanceof Long)) {
+            return;
+        }
         Long capacity = MemoryObservationRules.exactLong(observed.get("capacity_bytes"));
         if (capacity == null || !MemoryStandardField.isBackendResource((String) resource)) {
             logger.warn(String.format("Host[%s] reported an invalid writeback backend %s", host, observed));

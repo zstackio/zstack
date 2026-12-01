@@ -7,7 +7,7 @@ doc {
 
     category "memoryOptimization"
 
-    desc """暂停集群内物理机的内存优化（以长任务提交）。后端在集群内逐台下发并等待每台完成，同一台物理机上的操作按提交顺序执行；长任务结果为物理机UUID到结果的映射（success，或最终状态与原因）。"""
+    desc """暂停集群内物理机的内存优化（以长任务提交）。后端在集群内逐台下发并等待每台完成，同一台物理机上的操作按提交顺序执行；长任务结果采用平台批量操作结果格式，每台物理机一项，失败项的error给出错误码与原因，例如：{"results":[{"uuid":"物理机A的UUID","success":true},{"uuid":"物理机B的UUID","success":false,"error":{"code":"...","details":"..."}}]}。"""
 
     rest {
         request {

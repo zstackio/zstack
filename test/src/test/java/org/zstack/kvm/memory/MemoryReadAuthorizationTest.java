@@ -61,7 +61,9 @@ public class MemoryReadAuthorizationTest {
                     if ("getResourceUuidsCanAccessByAccount".equals(method.getName()) && args[1] == HostVO.class) {
                         return accessible;
                     }
-                    if (method.getReturnType() == boolean.class) { return false; }
+                    if (method.getReturnType() == boolean.class) {
+                        return false;
+                    }
                     return null;
                 });
         MemoryOptimizationManager manager = new MemoryOptimizationManager();

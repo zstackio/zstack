@@ -123,116 +123,100 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     @Override public void preMigrateVm(VmInstanceInventory vm, String target, Completion completion) {
         AtomicBoolean answered = new AtomicBoolean();
-        Runnable allowMigration = () -> { if (answered.compareAndSet(false, true)) { completion.success(); } };
-        boolean managed;
-        try {
-            managed = managedZram(vm.getHostUuid());
-        } catch (Exception e) {
-            logger.warn(String.format("VM[%s] source memory state could not be read; allowing ordinary migration: %s",
-                    vm.getUuid(), e.getMessage()));
-            allowMigration.run(); return;
-        }
-        if (!managed) {
-            allowMigration.run();
-            return;
-        }
+        Runnable allowMigration = () -> {
+            if (answered.compareAndSet(false, true)) {
+                completion.success();
+            }
+        };
+        safely(vm.getUuid(), String.format("source Host[%s] memory state read before migration", vm.getHostUuid()), () -> {
+            if (!managedZram(vm.getHostUuid())) {
+                allowMigration.run();
+                return;
+            }
+            // After a prior hold is recovered this migration takes its own hold once; meeting a hold again allows it.
+            Runnable reserveAgain = () -> reserveAndHold(vm, target, allowMigration, allowMigration);
+            reserveAndHold(vm, target, () -> recoverPriorHoldBeforeMigration(vm.getUuid(), reserveAgain, allowMigration),
+                    allowMigration);
+        }, allowMigration);
+    }
+
+    private void reserveAndHold(VmInstanceInventory vm, String target, Runnable onPriorHold, Runnable allowMigration) {
         MemoryMigrationVO hold = new MemoryMigrationVO();
         hold.vmUuid = vm.getUuid(); hold.operationUuid = Platform.getUuid();
         hold.sourceHostUuid = vm.getHostUuid(); hold.targetHostUuid = target; hold.status = "Preparing";
-        boolean reserved;
-        try {
-            reserved = reserve(hold);
-        } catch (Exception e) {
-            logger.warn(String.format("VM[%s] memory migration hold could not be reserved; allowing ordinary migration: %s",
-                    vm.getUuid(), e.getMessage()));
-            allowMigration.run(); return;
-        }
-        if (!reserved) {
-            recoverPriorHoldBeforeMigration(vm.getUuid(), allowMigration);
-            return;
-        }
-        Map<String, Object> query = command(hold);
-        try {
-            manager.call(hold.sourceHostUuid, "state", query, response -> {
-                try {
-                    String pool = inventoryComplete(response)
-                            ? stateString(response, "poolGeneration", "pool_generation") : null;
-                    String instance = instanceGeneration(response, hold.vmUuid);
-                    if (targetHasNoZram(response) || (inventoryComplete(response) && targetHasNoPool(response))
-                            || "none".equals(pool)) {
-                        hold.status = "Released"; hold.reason = "Fresh source state has no service-owned ZRAM pool";
-                        record(hold); allowMigration.run(); return;
-                    }
-                    if (pool == null || instance == null) {
-                        hold.status = "Unknown"; hold.reason = "Source pool identity cannot be confirmed";
-                        record(hold);
-                        logger.warn(String.format("VM[%s] source memory identity is unknown; allowing ordinary migration",
-                                vm.getUuid()));
-                        allowMigration.run(); return;
-                    }
-                    hold.poolGeneration = pool; hold.sourceInstanceGeneration = instance; record(hold);
-                    hold(hold, "acquire", acquired -> {
-                        if (!acquired) {
-                            logger.warn(String.format("VM[%s] source memory hold was not confirmed; allowing ordinary migration",
-                                    vm.getUuid()));
-                        }
-                        allowMigration.run();
-                    });
-                } catch (Exception e) {
-                    logger.warn(String.format("VM[%s] source memory preflight failed; allowing ordinary migration: %s",
-                            vm.getUuid(), e.getMessage()));
-                    allowMigration.run();
+        String what = String.format("migration hold %s on source Host[%s] for target Host[%s]",
+                hold.operationUuid, hold.sourceHostUuid, target);
+        safely(vm.getUuid(), what + " reservation", () -> {
+            if (!reserve(hold)) {
+                onPriorHold.run();
+                return;
+            }
+            manager.call(hold.sourceHostUuid, "state", command(hold), response -> safely(vm.getUuid(),
+                    what + " source state preflight", () -> {
+                String pool = inventoryComplete(response)
+                        ? stateString(response, "poolGeneration", "pool_generation") : null;
+                String instance = instanceGeneration(response, hold.vmUuid);
+                if (targetHasNoZram(response) || (inventoryComplete(response) && targetHasNoPool(response))
+                        || "none".equals(pool)) {
+                    hold.status = "Released"; hold.reason = "Fresh source state has no service-owned ZRAM pool";
+                    record(hold); allowMigration.run(); return;
                 }
-            });
-        } catch (Exception e) {
-            logger.warn(String.format("VM[%s] source memory query failed; allowing ordinary migration: %s",
-                    vm.getUuid(), e.getMessage()));
-            allowMigration.run();
-        }
+                if (pool == null || instance == null) {
+                    hold.status = "Unknown"; hold.reason = "Source pool identity cannot be confirmed";
+                    record(hold);
+                    logger.warn(String.format("VM[%s] source memory identity is unknown; allowing ordinary migration",
+                            vm.getUuid()));
+                    allowMigration.run(); return;
+                }
+                hold.poolGeneration = pool; hold.sourceInstanceGeneration = instance; record(hold);
+                hold(hold, "acquire", acquired -> {
+                    if (!acquired) {
+                        logger.warn(String.format("VM[%s] source memory hold was not confirmed; allowing ordinary migration",
+                                vm.getUuid()));
+                    }
+                    allowMigration.run();
+                });
+            }, allowMigration));
+        }, allowMigration);
     }
 
-    private void recoverPriorHoldBeforeMigration(String vmUuid, Runnable allowMigration) {
-        MemoryMigrationVO existing;
-        try {
-            existing = repository.transaction(em -> em.find(MemoryMigrationVO.class, vmUuid,
+    /** Runs reserveAgain once the prior hold is gone or released; otherwise the migration proceeds without a hold. */
+    private void recoverPriorHoldBeforeMigration(String vmUuid, Runnable reserveAgain, Runnable allowMigration) {
+        safely(vmUuid, "prior memory hold read before migration", () -> {
+            MemoryMigrationVO existing = repository.transaction(em -> em.find(MemoryMigrationVO.class, vmUuid,
                     LockModeType.PESSIMISTIC_WRITE));
-        } catch (Exception e) {
-            logger.warn(String.format("VM[%s] prior memory hold could not be read; allowing ordinary migration: %s",
-                    vmUuid, e.getMessage()));
-            allowMigration.run(); return;
-        }
-        if (existing == null || "Released".equals(existing.status)) {
-            allowMigration.run(); return;
-        }
-        if (!"Unknown".equals(existing.status)) {
-            logger.warn(String.format("VM[%s] has a non-Unknown memory hold; leaving it untouched and allowing ordinary migration",
-                    vmUuid));
-            allowMigration.run(); return;
-        }
-        if (!reconcilingHolds.add(existing.operationUuid)) {
-            logger.warn(String.format("VM[%s] prior Unknown memory hold is already being reconciled; allowing ordinary migration",
-                    vmUuid));
-            allowMigration.run(); return;
-        }
-        try {
-            reconcileMigrationHold(vmUuid, new Completion(null) {
-                private void finish(ErrorCode errorCode) {
-                    reconcilingHolds.remove(existing.operationUuid);
-                    if (errorCode != null) {
-                        logger.warn(String.format("VM[%s] prior memory hold remains unresolved%s; allowing ordinary migration",
-                                vmUuid, ": " + errorCode.getDetails()));
-                    }
+            if (existing == null || "Released".equals(existing.status)) {
+                reserveAgain.run();
+                return;
+            }
+            if (!"Unknown".equals(existing.status)) {
+                logger.warn(String.format("VM[%s] has a non-Unknown memory hold; leaving it untouched and allowing ordinary migration",
+                        vmUuid));
+                allowMigration.run(); return;
+            }
+            if (!reconcilingHolds.add(existing.operationUuid)) {
+                logger.warn(String.format("VM[%s] prior Unknown memory hold is already being reconciled; allowing ordinary migration",
+                        vmUuid));
+                allowMigration.run(); return;
+            }
+            Runnable releaseClaim = () -> reconcilingHolds.remove(existing.operationUuid);
+            safely(vmUuid, String.format("prior memory hold %s recovery before migration", existing.operationUuid),
+                    () -> reconcileMigrationHold(vmUuid, new Completion(null) {
+                @Override public void success() {
+                    releaseClaim.run();
+                    reserveAgain.run();
+                }
+                @Override public void fail(ErrorCode errorCode) {
+                    releaseClaim.run();
+                    logger.warn(String.format("VM[%s] prior memory hold remains unresolved%s; allowing ordinary migration",
+                            vmUuid, errorCode == null ? "" : ": " + errorCode.getDetails()));
                     allowMigration.run();
                 }
-                @Override public void success() { finish(null); }
-                @Override public void fail(ErrorCode errorCode) { finish(errorCode); }
+            }), () -> {
+                releaseClaim.run();
+                allowMigration.run();
             });
-        } catch (Exception e) {
-            reconcilingHolds.remove(existing.operationUuid);
-            logger.warn(String.format("VM[%s] prior memory hold recovery failed; allowing ordinary migration: %s",
-                    vmUuid, e.getMessage()));
-            allowMigration.run();
-        }
+        }, allowMigration);
     }
 
     private Map<String, Object> command(MemoryMigrationVO hold) {
@@ -261,34 +245,24 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                       AtomicBoolean completed) {
         Map<String, Object> command = command(hold);
         command.put("holdAction", action); command.put("poolGeneration", hold.poolGeneration);
-        try {
-            manager.call(hold.sourceHostUuid, "migration-hold", command, response -> {
-                if (response != null && response.isSuccess() && "Converging".equals(response.status) && attempt < HOLD_ATTEMPTS) {
-                    try {
-                        manager.later(() -> hold(hold, action, attempt + 1, completion, completed),
-                                response.retryAfterSeconds == null ? 5 : Math.max(1, response.retryAfterSeconds));
-                    } catch (Exception e) {
-                        logger.warn(String.format("VM[%s] migration hold retry could not be scheduled: %s", hold.vmUuid, e.getMessage()));
-                        finishHold(completed, completion, false);
-                    }
-                    return;
-                }
-                boolean confirmed = MemoryResultRules.succeeded(hold.operationUuid, response);
-                hold.status = confirmed ? ("acquire".equals(action) ? "Held" : "Released") : "Unknown";
-                hold.reason = confirmed ? null : "Migration hold result must be reconciled";
-                try {
-                    record(hold);
-                } catch (Exception e) {
-                    logger.warn(String.format("VM[%s] migration hold result could not be recorded: %s", hold.vmUuid, e.getMessage()));
-                    finishHold(completed, completion, false);
-                    return;
-                }
+        String what = String.format("migration hold %s %s on source Host[%s]", action, hold.operationUuid,
+                hold.sourceHostUuid);
+        Runnable unconfirmed = () -> finishHold(completed, completion, false);
+        safely(hold.vmUuid, what + " request", () -> manager.call(hold.sourceHostUuid, "migration-hold", command, response -> {
+            if (response != null && response.isSuccess() && "Converging".equals(response.status) && attempt < HOLD_ATTEMPTS) {
+                safely(hold.vmUuid, what + " retry scheduling", () -> manager.later(
+                        () -> hold(hold, action, attempt + 1, completion, completed),
+                        response.retryAfterSeconds == null ? 5 : Math.max(1, response.retryAfterSeconds)), unconfirmed);
+                return;
+            }
+            boolean confirmed = MemoryResultRules.succeeded(hold.operationUuid, response);
+            hold.status = confirmed ? ("acquire".equals(action) ? "Held" : "Released") : "Unknown";
+            hold.reason = confirmed ? null : "Migration hold result must be reconciled";
+            safely(hold.vmUuid, what + " result recording", () -> {
+                record(hold);
                 finishHold(completed, completion, confirmed);
-            });
-        } catch (Exception e) {
-            logger.warn(String.format("VM[%s] migration hold request failed: %s", hold.vmUuid, e.getMessage()));
-            finishHold(completed, completion, false);
-        }
+            }, unconfirmed);
+        }), unconfirmed);
     }
 
     private void finishHold(AtomicBoolean completed, Consumer<Boolean> completion, boolean confirmed) {
@@ -301,7 +275,11 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     @Override public void afterMigrateVm(VmInstanceInventory vm, String source, NoErrorCompletion completion) {
         AtomicBoolean completed = new AtomicBoolean();
-        Runnable finish = () -> { if (completed.compareAndSet(false, true)) { completion.done(); } };
+        Runnable finish = () -> {
+            if (completed.compareAndSet(false, true)) {
+                completion.done();
+            }
+        };
         safely(vm.getUuid(), "migration completion bookkeeping", () -> {
             MemoryMigrationVO hold = repository.transaction(em ->
                     em.find(MemoryMigrationVO.class, vm.getUuid(), LockModeType.PESSIMISTIC_WRITE));
@@ -392,11 +370,14 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                         // migration. Restore its VM binding; revoking it here would
                         // silently drop optimization for the still-running VM.
                         rebind(recoveryOperation(hold), Side.SOURCE, rebound -> safely(vm, "source VM rebinding", () -> {
-                                if (rebound) { releaseRecoveredHold(hold, new Completion(null) {
-                                    @Override public void success() { finish.run(); }
-                                    @Override public void fail(ErrorCode errorCode) { finish.run(); }
-                                }); }
-                                else { finish.run(); }
+                                if (rebound) {
+                                    releaseRecoveredHold(hold, new Completion(null) {
+                                        @Override public void success() { finish.run(); }
+                                        @Override public void fail(ErrorCode errorCode) { finish.run(); }
+                                    });
+                                } else {
+                                    finish.run();
+                                }
                         }, finish));
                     }
             }, finish));
@@ -489,16 +470,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 VmIdentity unknownTarget = new VmIdentity(Presence.UNKNOWN, null, null);
                 safely(hold.vmUuid, "target VM identity request", () ->
                         manager.call(hold.targetHostUuid, "state", command(hold, hold.targetHostUuid), target -> safely(hold.vmUuid,
-                                "target VM identity query", () -> {
-                                    VmIdentity targetIdentity;
-                                    try { targetIdentity = vmIdentity(target, hold.vmUuid); }
-                                    catch (Exception e) {
-                                        logger.warn(String.format("VM[%s] target identity could not be parsed: %s",
-                                                hold.vmUuid, e.getMessage()));
-                                        targetIdentity = unknownTarget;
-                                    }
-                                    deliver.accept(sourceIdentity, targetIdentity);
-                                }, () -> logger.warn(String.format("VM[%s] target identity result processing failed", hold.vmUuid)))),
+                                "target VM identity query", () -> deliver.accept(sourceIdentity, vmIdentity(target, hold.vmUuid)),
+                                () -> deliver.accept(sourceIdentity, unknownTarget))),
                         () -> deliver.accept(sourceIdentity, unknownTarget));
         }, onFailure)), onFailure);
     }
@@ -558,7 +531,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 || !"Succeeded".equals(state.getStatus())
                 || response == null || !response.isSuccess() || response.state == null
                 || !Boolean.TRUE.equals(response.state.get("inventoryComplete"))
-                || !(response.state.get("vms") instanceof Map)) { return; }
+                || !(response.state.get("vms") instanceof Map)) {
+            return;
+        }
         Map<?, ?> vms = (Map<?, ?>) response.state.get("vms");
         Map<String, Map<String, Object>> candidates = new LinkedHashMap<>();
         for (Map.Entry<?, ?> item : vms.entrySet()) {
@@ -843,7 +818,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     /**
      * After a fresh observation of a migration source, reconcile each of its
-     * Unknown holds; an unresolved hold otherwise blocks the VM's next migration.
+     * Unknown holds; an unresolved hold otherwise keeps reclaim paused on its source.
      * A hold that cannot be proven yet is tried again at the next observation.
      */
     void reconcileUnknownMigrationHolds(String sourceHost) {
@@ -945,7 +920,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             return;
         }
         // The side that is bound needs its instance generation; a target without a pool needs none.
-        boolean onSource = source.present && source.generation != null
+        boolean onSource = source.authoritative && source.present && source.generation != null
                 && target.authoritative && !target.present;
         boolean onTarget = targetExpected(hold, target) && source.authoritative && !source.present;
         boolean nowhere = source.authoritative && !source.present && target.authoritative && !target.present;
@@ -963,7 +938,11 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         if (confirmedHost.equals(hold.sourceHostUuid)) {
             hold.sourceInstanceGeneration = source.generation; record(hold);
             rebind(recoveryOperation(hold), Side.SOURCE, rebound -> {
-                if (rebound) { releaseRecoveredHold(hold, done); } else { done.fail(unknown("Source VM rebinding")); }
+                if (rebound) {
+                    releaseRecoveredHold(hold, done);
+                } else {
+                    done.fail(unknown("Source VM rebinding"));
+                }
             });
             return;
         }
@@ -974,7 +953,11 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         // A target without a service-owned pool has nothing to bind.
         if (target.generation != null && !target.featureAbsent && !target.poolAbsent && !target.poolUnread) {
             rebind(recoveryOperation(hold), Side.TARGET, rebound -> {
-                if (rebound) { releaseRecoveredHold(hold, done); } else { done.fail(unknown("Target VM binding")); }
+                if (rebound) {
+                    releaseRecoveredHold(hold, done);
+                } else {
+                    done.fail(unknown("Target VM binding"));
+                }
             });
         } else {
             releaseRecoveredHold(hold, done);
@@ -1002,10 +985,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 }
                 hold.status = "Unknown";
                 hold.reason = errorCode == null ? "Current-host migration hold recovery remains unknown" : errorCode.getDetails();
-                try { record(hold); } catch (Exception e) {
-                    logger.warn(String.format("VM[%s] unresolved current-host hold could not be recorded: %s",
-                            hold.vmUuid, e.getMessage()));
-                }
+                safely(hold.vmUuid, "unresolved current-host hold recording", () -> record(hold), () -> { });
                 completion.fail(errorCode);
             }
         };
@@ -1013,59 +993,45 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             once.fail(error("MEMORY_RESULT_UNKNOWN", "Source absence or the current VM location cannot be proven"));
             return;
         }
-        MemoryRepository.VmPlacement placement;
-        try {
-            placement = repository.vmPlacement(hold.vmUuid);
-        } catch (Exception e) {
-            once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement cannot be verified"));
-            return;
-        }
-        if (!currentPlacement(placement, currentHost)) {
-            once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement changed during migration hold recovery"));
-            return;
-        }
-        MemoryMigrationVO operation = recoveryOperation(hold);
-        operation.targetHostUuid = currentHost;
-        AtomicBoolean releaseStarted = new AtomicBoolean();
-        identityOn(operation, currentHost, identity -> {
-            if (!identity.present || identity.generation == null || identity.poolUnread || !targetExpected(operation, identity)) {
-                once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM identity or memory pool cannot be verified"));
-                return;
-            }
-            MemoryRepository.VmPlacement current;
-            try {
-                current = repository.vmPlacement(hold.vmUuid);
-            } catch (Exception e) {
-                once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement cannot be verified"));
-                return;
-            }
-            if (!currentPlacement(current, currentHost)) {
+        Runnable unverified = () -> once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement cannot be verified"));
+        safely(hold.vmUuid, String.format("current placement check on Host[%s]", currentHost), () -> {
+            if (!currentPlacement(repository.vmPlacement(hold.vmUuid), currentHost)) {
                 once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement changed during migration hold recovery"));
                 return;
             }
-            operation.targetInstanceGeneration = identity.generation;
-            rebind(operation, Side.TARGET, BindingRequirement.REQUIRE_BINDING, rebound -> {
-                if (!rebound) {
-                    once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM binding remains unknown"));
+            MemoryMigrationVO operation = recoveryOperation(hold);
+            operation.targetHostUuid = currentHost;
+            AtomicBoolean releaseStarted = new AtomicBoolean();
+            identityOn(operation, currentHost, identity -> {
+                if (!identity.present || identity.generation == null || identity.poolUnread || !targetExpected(operation, identity)) {
+                    once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM identity or memory pool cannot be verified"));
                     return;
                 }
-                MemoryRepository.VmPlacement afterBind;
-                try {
-                    afterBind = repository.vmPlacement(hold.vmUuid);
-                } catch (Exception e) {
-                    once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement cannot be verified after binding"));
-                    return;
-                }
-                if (!currentPlacement(afterBind, currentHost)) {
-                    once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement changed before source hold release"));
-                    return;
-                }
-                if (!releaseStarted.compareAndSet(false, true)) {
-                    return;
-                }
-                releaseRecoveredHold(hold, once);
+                safely(hold.vmUuid, String.format("current placement check on Host[%s] before binding", currentHost), () -> {
+                    if (!currentPlacement(repository.vmPlacement(hold.vmUuid), currentHost)) {
+                        once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement changed during migration hold recovery"));
+                        return;
+                    }
+                    operation.targetInstanceGeneration = identity.generation;
+                    rebind(operation, Side.TARGET, BindingRequirement.REQUIRE_BINDING, rebound -> {
+                        if (!rebound) {
+                            once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM binding remains unknown"));
+                            return;
+                        }
+                        safely(hold.vmUuid, String.format("current placement check on Host[%s] after binding", currentHost), () -> {
+                            if (!currentPlacement(repository.vmPlacement(hold.vmUuid), currentHost)) {
+                                once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement changed before source hold release"));
+                                return;
+                            }
+                            if (!releaseStarted.compareAndSet(false, true)) {
+                                return;
+                            }
+                            releaseRecoveredHold(hold, once);
+                        }, () -> once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement cannot be verified after binding")));
+                    });
+                }, unverified);
             });
-        });
+        }, unverified);
     }
 
     private static boolean currentPlacement(MemoryRepository.VmPlacement placement, String host) {
@@ -1137,102 +1103,98 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         hold(hold, "release", released -> {
             if (released) {
                 completion.success();
+            } else {
+                completion.fail(error("MEMORY_RESULT_UNKNOWN", "Source migration hold release remains unknown"));
             }
-            else { completion.fail(error("MEMORY_RESULT_UNKNOWN", "Source migration hold release remains unknown")); }
         });
     }
 
     /** Never retries a hold without identity evidence. */
     void reconcileMigrationHold(String vmUuid, Completion completion) {
-        MemoryMigrationVO hold;
-        try {
-            hold = repository.transaction(em -> em.find(MemoryMigrationVO.class, vmUuid, LockModeType.PESSIMISTIC_WRITE));
-        } catch (Exception e) {
-            completion.fail(error("MEMORY_RESULT_UNKNOWN", "Migration hold could not be read"));
-            return;
-        }
-        if (hold == null || "Released".equals(hold.status)) {
-            completion.success();
-            return;
-        }
-        // No pool/instance identity means preflight failed before native
-        // acquire was sent. It is safe to close only when authoritative
-        // inventories and the platform still place the VM on the source.
-        final boolean acquireNotSent = hold.poolGeneration == null && hold.sourceInstanceGeneration == null;
         AtomicBoolean completed = new AtomicBoolean();
         Completion once = new Completion(null) {
-            @Override public void success() { if (completed.compareAndSet(false, true)) { completion.success(); } }
+            @Override public void success() {
+                if (completed.compareAndSet(false, true)) {
+                    completion.success();
+                }
+            }
             @Override public void fail(ErrorCode errorCode) {
                 if (completed.compareAndSet(false, true)) {
                     completion.fail(errorCode);
                 }
             }
         };
-        inspectMigrationIdentities(hold, (source, target) -> safely(vmUuid, "migration hold reconciliation", () -> {
-            MemoryRepository.VmPlacement placement;
-            try {
-                placement = repository.vmPlacement(vmUuid);
-            } catch (Exception e) {
-                once.fail(error("MEMORY_RESULT_UNKNOWN", "Current VM placement cannot be verified"));
+        safely(vmUuid, "migration hold read", () -> {
+            MemoryMigrationVO hold = repository.transaction(em -> em.find(MemoryMigrationVO.class, vmUuid,
+                    LockModeType.PESSIMISTIC_WRITE));
+            if (hold == null || "Released".equals(hold.status)) {
+                once.success();
                 return;
             }
-            if (placement != null && placement.state == VmInstanceState.Running && placement.hostUuid != null
-                    && !Arrays.asList(hold.sourceHostUuid, hold.targetHostUuid).contains(placement.hostUuid)) {
-                recoverOnCurrentHost(hold, placement.hostUuid, source, target, once);
-                return;
-            }
-            boolean sourceExpected = source.authoritative && source.present && hold.sourceInstanceGeneration != null
-                    && hold.sourceInstanceGeneration.equals(source.generation);
-            boolean targetExpected = targetExpected(hold, target);
-            boolean sourceAbsent = source.authoritative && !source.present;
-            boolean targetAbsent = target.authoritative && !target.present;
-            if (acquireNotSent && source.present && targetAbsent) {
-                List<String> currentHosts = repository.targets("VM", vmUuid);
-                if (currentHosts.size() == 1 && hold.sourceHostUuid.equals(currentHosts.get(0))) {
-                    hold.status = "Released";
-                    hold.reason = "Migration preflight failed before native hold acquire";
-                    record(hold);
-                    once.success();
+            // No pool/instance identity means preflight failed before native
+            // acquire was sent. It is safe to close only when authoritative
+            // inventories and the platform still place the VM on the source.
+            final boolean acquireNotSent = hold.poolGeneration == null && hold.sourceInstanceGeneration == null;
+            inspectMigrationIdentities(hold, (source, target) -> safely(vmUuid, "migration hold reconciliation", () -> {
+                MemoryRepository.VmPlacement placement = repository.vmPlacement(vmUuid);
+                if (placement != null && placement.state == VmInstanceState.Running && placement.hostUuid != null
+                        && !Arrays.asList(hold.sourceHostUuid, hold.targetHostUuid).contains(placement.hostUuid)) {
+                    recoverOnCurrentHost(hold, placement.hostUuid, source, target, once);
                     return;
                 }
-            }
-            if (target.authoritative && target.present) {
-                hold.targetInstanceGeneration = target.generation;
-                record(hold);
-            }
-            if (sourceExpected && targetAbsent) {
-                // Reconcile found the original source instance still running;
-                // restore its binding rather than revoking the VM that must
-                // continue to be optimized.
-                rebind(recoveryOperation(hold), Side.SOURCE, rebound -> {
-                    if (!rebound) {
-                        once.fail(error("MEMORY_RESULT_UNKNOWN", "Source VM rebinding remains unknown"));
+                boolean sourceExpected = source.authoritative && source.present && hold.sourceInstanceGeneration != null
+                        && hold.sourceInstanceGeneration.equals(source.generation);
+                boolean targetExpected = targetExpected(hold, target);
+                boolean sourceAbsent = source.authoritative && !source.present;
+                boolean targetAbsent = target.authoritative && !target.present;
+                if (acquireNotSent && source.present && targetAbsent) {
+                    List<String> currentHosts = repository.targets("VM", vmUuid);
+                    if (currentHosts.size() == 1 && hold.sourceHostUuid.equals(currentHosts.get(0))) {
+                        hold.status = "Released";
+                        hold.reason = "Migration preflight failed before native hold acquire";
+                        record(hold);
+                        once.success();
                         return;
                     }
+                }
+                if (target.authoritative && target.present) {
+                    hold.targetInstanceGeneration = target.generation;
+                    record(hold);
+                }
+                if (sourceExpected && targetAbsent) {
+                    // Reconcile found the original source instance still running;
+                    // restore its binding rather than revoking the VM that must
+                    // continue to be optimized.
+                    rebind(recoveryOperation(hold), Side.SOURCE, rebound -> {
+                        if (!rebound) {
+                            once.fail(error("MEMORY_RESULT_UNKNOWN", "Source VM rebinding remains unknown"));
+                            return;
+                        }
+                        releaseRecoveredHold(hold, once);
+                    });
+                } else if (targetExpected && sourceAbsent) {
+                    // The target is the only VM instance. Rebind it before removing
+                    // the source hold; an unknown/both-present state stays held.
+                    MemoryMigrationVO operation = recoveryOperation(hold);
+                    rebind(operation, Side.TARGET, rebound -> {
+                        if (!rebound) {
+                            once.fail(error("MEMORY_RESULT_UNKNOWN", "Target VM binding remains unknown"));
+                            return;
+                        }
+                        releaseRecoveredHold(hold, once);
+                    });
+                } else if (sourceAbsent && targetAbsent && vmStoppedOrDeleted(vmUuid)) {
+                    // No instance is left to protect; the source only needs its hold released.
                     releaseRecoveredHold(hold, once);
-                });
-            } else if (targetExpected && sourceAbsent) {
-                // The target is the only VM instance. Rebind it before removing
-                // the source hold; an unknown/both-present state stays held.
-                MemoryMigrationVO operation = recoveryOperation(hold);
-                rebind(operation, Side.TARGET, rebound -> {
-                    if (!rebound) {
-                        once.fail(error("MEMORY_RESULT_UNKNOWN", "Target VM binding remains unknown"));
-                        return;
-                    }
-                    releaseRecoveredHold(hold, once);
-                });
-            } else if (sourceAbsent && targetAbsent && vmStoppedOrDeleted(vmUuid)) {
-                // No instance is left to protect; the source only needs its hold released.
-                releaseRecoveredHold(hold, once);
-            } else {
-                hold.status = "Unknown";
-                hold.reason = "Migration reconcile found zero or multiple VM identities";
-                record(hold);
-                once.fail(error("MEMORY_RESULT_UNKNOWN", hold.reason));
-            }
-        }, () -> once.fail(error("MEMORY_RESULT_UNKNOWN", "Migration identity query failed"))),
-                () -> once.fail(error("MEMORY_RESULT_UNKNOWN", "Migration hold reconciliation failed")));
+                } else {
+                    hold.status = "Unknown";
+                    hold.reason = "Migration reconcile found zero or multiple VM identities";
+                    record(hold);
+                    once.fail(error("MEMORY_RESULT_UNKNOWN", hold.reason));
+                }
+            }, () -> once.fail(error("MEMORY_RESULT_UNKNOWN", "Migration hold reconciliation failed"))),
+                    () -> once.fail(error("MEMORY_RESULT_UNKNOWN", "Migration identity query failed")));
+        }, () -> once.fail(error("MEMORY_RESULT_UNKNOWN", "Migration hold could not be read")));
     }
 
     private ErrorCode error(String code, String message) { return new MemoryOperationException(code, message).toErrorCode(); }

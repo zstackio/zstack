@@ -773,8 +773,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /**
      * A running preparation of a Host this node manages that no preparation of this node owns was interrupted by a
-     * restart or takeover. A proven receipt can finish it; a missing task row is recorded as unknown. An unreadable
-     * or still-progressing receipt stays RUNNING and is checked again on a later observation.
+     * restart or takeover. A proven receipt can finish it, and a request the Host reports never started ends Failed so
+     * it can be submitted again; a missing task row is recorded as unknown. An unreadable or still-progressing receipt
+     * stays RUNNING and is checked again on a later observation.
      */
     @ExceptionSafe @Deferred
     void finishInterruptedPreparations() {
@@ -826,42 +827,39 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         // The generation names the same request, so the Agent can report a step that refused it before any change.
         Map<String, Object> query = command(host, runningTask.getUuid());
         query.put("generation", runningTask.getDesiredRevision());
-        try {
-            call(host, "writeback-backends", query, response -> {
-                try {
-                    if (response == null || !response.isSuccess() || response.state == null) {
-                        return;
-                    }
-                    String outcome = interruptedPreparationOutcome(runningTask, host, response);
-                    if (outcome == null) { return; } // The same in-progress receipt is checked again next observation.
-                    if (outcome.startsWith("MEMORY_RESULT_UNKNOWN:")) {
-                        logger.warn(String.format("Writeback preparation task[%s] on Host[%s] remains running because its "
-                                + "receipt cannot prove a terminal result: %s", runningTask.getUuid(), host, outcome));
-                        return;
-                    }
-                    if ("success".equals(outcome)) {
-                        Map<?, ?> receipt = (Map<?, ?>) response.state.get("maintenance");
-                        String resource = (String) receipt.get("backend_resource_uuid");
-                        Map<?, ?> identity = (Map<?, ?>) receipt.get("target_identity");
-                        long capacity = MemoryObservationRules.exactLong(identity.get("capacity_bytes"));
-                        repository.recordPreparedBackend(host, resource, capacity);
-                        repository.planAfterBackendPreparation(host, MemoryBackendPreparationRules.ACTION,
-                                runningTask.getActorUuid(), license());
-                        recordPreparation(host, runningTask.getUuid(), "success");
-                    } else {
-                        recordPreparation(host, runningTask.getUuid(), outcome);
-                    }
-                } catch (Exception e) {
-                    logger.error(String.format("Unable to reconcile writeback preparation task[%s] on Host[%s]; "
-                            + "its receipt will be checked again: %s", runningTask.getUuid(), host, e.getMessage()));
-                } finally {
-                    preparing.remove(host);
-                }
-            });
-        } catch (Exception e) {
-            preparing.remove(host);
-            logger.warn(String.format("Unable to read the writeback preparation receipt for task[%s] on Host[%s]; "
-                    + "the next observation retries: %s", task.getUuid(), host, e.getMessage()));
+        call(host, "writeback-backends", query, response -> recordInterruptedPreparation(runningTask, host, response));
+    }
+
+    /** The receipt is checked again on the next observation unless it proves a terminal result. */
+    @ExceptionSafe @Deferred
+    private void recordInterruptedPreparation(MemoryTaskVO runningTask, String host, MemoryAgentResponse response) {
+        Defer.defer(() -> preparing.remove(host));
+        Defer.guard(() -> logger.error(String.format("Unable to reconcile writeback preparation task[%s] on Host[%s]; "
+                + "its receipt will be checked again", runningTask.getUuid(), host)));
+        if (response == null || !response.isSuccess() || response.state == null) {
+            return;
+        }
+        String outcome = interruptedPreparationOutcome(runningTask, host, response);
+        if (outcome == null) {
+            // The same in-progress receipt is checked again next observation.
+            return;
+        }
+        if (outcome.startsWith("MEMORY_RESULT_UNKNOWN:")) {
+            logger.warn(String.format("Writeback preparation task[%s] on Host[%s] remains running because its "
+                    + "receipt cannot prove a terminal result: %s", runningTask.getUuid(), host, outcome));
+            return;
+        }
+        if ("success".equals(outcome)) {
+            Map<?, ?> receipt = (Map<?, ?>) response.state.get("maintenance");
+            String resource = (String) receipt.get("backend_resource_uuid");
+            Map<?, ?> identity = (Map<?, ?>) receipt.get("target_identity");
+            long capacity = MemoryObservationRules.exactLong(identity.get("capacity_bytes"));
+            repository.recordPreparedBackend(host, resource, capacity);
+            repository.planAfterBackendPreparation(host, MemoryBackendPreparationRules.ACTION,
+                    runningTask.getActorUuid(), license());
+            recordPreparation(host, runningTask.getUuid(), "success");
+        } else {
+            recordPreparation(host, runningTask.getUuid(), outcome);
         }
     }
 
@@ -886,7 +884,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_REQUIRES_REVIEW";
         }
         if ("FAILED_BEFORE_CHANGE".equals(stage)) {
-            // This request's executor exited in this boot without a receipt: it refused before touching the disk.
+            // This request's executor exited in this boot without a receipt, or never started: the disk is untouched.
             Object reason = receipt.get("reason");
             Object reasonBoot = receipt.get("host_boot_id");
             if (!(reasonBoot instanceof String) || !reasonBoot.equals(response.state.get("bootId"))) {
@@ -896,8 +894,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                 return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN";
             }
             // The same failure an answered prepare records for this refusal.
-            return "BACKEND_MAINTENANCE_FAILED".equals(reason) ? "Failed: " + reason
-                    : "MEMORY_BACKEND_PREPARATION_INVALID: " + reason;
+            return "BACKEND_MAINTENANCE_FAILED".equals(reason) || "BACKEND_PREPARATION_NOT_STARTED".equals(reason)
+                    ? "Failed: " + reason : "MEMORY_BACKEND_PREPARATION_INVALID: " + reason;
         }
         if (!"APPLIED".equals(stage) && !IN_PROGRESS_PREPARATION_STAGES.contains(stage)) {
             return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN";
