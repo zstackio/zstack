@@ -151,6 +151,40 @@ public class MemoryRepositoryRulesTest {
         assertEquals(MemoryRepository.CONFIGURATION_UNREADABLE, publicState.getReason());
     }
 
+    @Test public void aBatchRefreshLocksTheHostStatesBeforeItReadsThePublicRows() {
+        List<String> calls = new ArrayList<>();
+        EntityManager batch = (EntityManager) Proxy.newProxyInstance(EntityManager.class.getClassLoader(),
+                new Class<?>[]{EntityManager.class}, (proxy, method, args) -> {
+                    if ("persist".equals(method.getName()) && args[0] instanceof HostMemoryStateVO) {
+                        publicState = (HostMemoryStateVO) args[0];
+                        return null;
+                    }
+                    if (!"createQuery".equals(method.getName())) {
+                        return null;
+                    }
+                    String jpql = (String) args[0];
+                    Class<?> entity = (Class<?>) args[1];
+                    return Proxy.newProxyInstance(javax.persistence.TypedQuery.class.getClassLoader(),
+                            new Class<?>[]{javax.persistence.TypedQuery.class}, (query, call, values) -> {
+                                if ("setLockMode".equals(call.getName())) {
+                                    calls.add("lock " + entity.getSimpleName() + " " + values[0]);
+                                } else if ("getResultList".equals(call.getName())) {
+                                    calls.add("read " + entity.getSimpleName()
+                                            + (jpql.contains("order by s.hostUuid") ? " in Host order" : ""));
+                                    // A result committed while the batch waited for the lock is what the batch reads.
+                                    return entity == MemoryStateVO.class ? Collections.singletonList(stored)
+                                            : Collections.emptyList();
+                                }
+                                return query;
+                            });
+                });
+
+        assertEquals(Collections.emptyList(), repository.refreshHostStates(batch, Collections.singletonList("host1")));
+        assertEquals(Arrays.asList("lock MemoryStateVO PESSIMISTIC_WRITE", "read MemoryStateVO in Host order",
+                "read HostMemoryStateVO"), calls);
+        assertEquals("Applied", publicState.getStatus());
+    }
+
     @Test public void anUnreadableObservationIsShownAsUnknownWithItsReason() {
         stored.setState("{broken"); stored.setLastSampleTime(System.currentTimeMillis());
         assertTrue(repository.refreshHostState(em, stored, null));

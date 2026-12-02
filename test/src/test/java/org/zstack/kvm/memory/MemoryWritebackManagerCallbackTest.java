@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
 
-/** Exercises the actual read-only Manager handler and its captured CloudBus callback. */
+/** Exercises the actual Manager handler and its captured CloudBus callback. */
 public class MemoryWritebackManagerCallbackTest {
     private static final String HOST = "093d46206e694835b4a218449eb1bc7c";
     private static Object previousLoader;
@@ -192,6 +192,21 @@ public class MemoryWritebackManagerCallbackTest {
     }
 
     @Test
+    public void anAppliedPreparationOfAnEarlierBootEndsFailedAsTheLivePrepareDoes() {
+        MemoryTaskVO task = preparationTask("11111111111111111111111111111111", 7L);
+        String candidate = "candidate:" + String.join("", Collections.nCopies(64, "a"));
+        MemoryAgentResponse response = preparationReceipt(task, "APPLIED", HOST, candidate);
+        // The reply was lost and the Host rebooted before the platform recorded the disk; the reboot ended the claim.
+        response.state.put("bootId", "boot-2");
+        assertEquals("Failed: BACKEND_MAINTENANCE_BOOT_ID_MISMATCH",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        // The disk came back under another name: the task still ends instead of waiting for a candidate.
+        ((Map<String, Object>) ((List<?>) response.state.get("candidates")).get(0)).put("device", "/dev/vdc");
+        assertEquals("Failed: BACKEND_MAINTENANCE_BOOT_ID_MISMATCH",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+    }
+
+    @Test
     public void interruptedPreparationDoesNotClaimAnOlderAppliedReceiptForTheSameDisk() {
         MemoryTaskVO task = preparationTask("11111111111111111111111111111111", 7L);
         MemoryAgentResponse response = preparationReceipt(task, "APPLIED", HOST, "candidate:" + String.join("", Collections.nCopies(64, "a")));
@@ -310,7 +325,7 @@ public class MemoryWritebackManagerCallbackTest {
             assertTrue("recovery reads the receipt without dispatching another write", capture.awaitNextSend());
             Map<?, ?> recoveryCommand = org.zstack.utils.gson.JSONObjectUtil.toObject(
                     capture.request.get().getCommand(), Map.class);
-            assertFalse("receipt recovery is read-only", recoveryCommand.containsKey("action"));
+            assertFalse("receipt recovery resends no prepare", recoveryCommand.containsKey("action"));
             assertEquals("recovery uses the same durable task UUID", taskUuid, recoveryCommand.get("operationUuid"));
             assertEquals("recovery names the same request generation", 7L,
                     ((Number) recoveryCommand.get("generation")).longValue());
@@ -330,7 +345,7 @@ public class MemoryWritebackManagerCallbackTest {
         assertTrue("the same task is checked again after an unproven reply", capture.awaitNextSend());
         Map<?, ?> recoveryCommand = org.zstack.utils.gson.JSONObjectUtil.toObject(
                 capture.request.get().getCommand(), Map.class);
-        assertFalse("receipt recovery is read-only", recoveryCommand.containsKey("action"));
+        assertFalse("receipt recovery resends no prepare", recoveryCommand.containsKey("action"));
         assertEquals("recovery uses the same durable task UUID", taskUuid, recoveryCommand.get("operationUuid"));
         capture.callback.get().run(agentReply(HOST, preparationReceipt(task, "APPLIED", HOST, candidateId).state));
         assertTrue("the same task is recorded after APPLIED is confirmed", taskFinished.await(5, TimeUnit.SECONDS));
@@ -671,12 +686,17 @@ public class MemoryWritebackManagerCallbackTest {
         assertEquals("the executor may still be at work", "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN",
                 MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
         // A request runs only in the boot it was made for, so after a reboot none of its stages goes on.
-        for (String stage : Arrays.asList("RESET_VERIFIED", "AWAITING_SERVICE_READBACK", "APPLIED")) {
+        for (String stage : Arrays.asList("RESET_VERIFIED", "AWAITING_SERVICE_READBACK", "NEWER_STAGE", "APPLIED")) {
             ((Map<String, Object>) response.state.get("maintenance")).put("stage", stage);
             ((Map<String, Object>) response.state.get("maintenance")).put("host_boot_id", "other-boot");
             assertEquals(stage, "Failed: BACKEND_MAINTENANCE_BOOT_ID_MISMATCH",
                     MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
         }
+        // A receipt without a stage does not tell whether the request finished, also after a reboot.
+        ((Map<String, Object>) response.state.get("maintenance")).remove("stage");
+        assertEquals("MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN",
+                MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
+        ((Map<String, Object>) response.state.get("maintenance")).put("stage", "APPLIED");
         ((Map<String, Object>) response.state.get("maintenance")).remove("host_boot_id");
         assertEquals("a receipt without its boot proves neither", "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_IDENTITY_UNPROVEN",
                 MemoryOptimizationManager.interruptedPreparationOutcome(task, HOST, response));
@@ -774,7 +794,7 @@ public class MemoryWritebackManagerCallbackTest {
         manager.finishInterruptedPreparations();
         assertTrue(capture.awaitNextSend());
         Map<?, ?> query = org.zstack.utils.gson.JSONObjectUtil.toObject(capture.request.get().getCommand(), Map.class);
-        assertFalse("receipt recovery is read-only", query.containsKey("action"));
+        assertFalse("receipt recovery resends no prepare", query.containsKey("action"));
         assertEquals(7L, ((Number) query.get("generation")).longValue());
         capture.callback.get().run(agentReply(HOST, state));
 

@@ -82,6 +82,34 @@ public class MemoryObservationRulesTest {
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
     }
 
+    @Test public void aCrashedZramServiceIsReportedAlthoughTheHostReportsItStopped() {
+        long now = System.currentTimeMillis();
+        MemoryStateVO policy = desired("{\"control\":\"active\",\"zram\":{\"enabled\":true}}");
+        MemoryAgentResponse response = serviceObservation(now);
+        // A crashed service is not drained, so the Host reports its control as stopped.
+        response.state.put("control", "stopped");
+        response.state.put("zram", Collections.singletonMap("serviceState", "failed"));
+        String running = "{\"zram\":{\"serviceState\":\"active\"}}";
+        assertEquals(1, MemoryObservationRules.serviceEvents("host", response, policy, running, now).size());
+        HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData event =
+                MemoryObservationRules.serviceEvents("host", response, policy, running, now).get(0);
+        assertEquals("zram", event.getService());
+        assertEquals("Failed", event.getStatus());
+        // After a reboot with a claimed backend the service stays down until the Agent reclaims the backend;
+        // the Host reports its control as unknown, so no failure is reported.
+        response.state.put("control", "unknown");
+        assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, running, now).size());
+        response.state.put("control", "stopped");
+        // A Host stopped on purpose reports no failure.
+        assertEquals(0, MemoryObservationRules.serviceEvents("host", response,
+                desired("{\"control\":\"drained\",\"zram\":{\"enabled\":true}}"), running, now).size());
+        // The restarted service is recovered as before.
+        response.state.put("control", "active");
+        response.state.put("zram", Collections.singletonMap("serviceState", "active"));
+        assertEquals("Recovered", MemoryObservationRules.serviceEvents("host", response, policy,
+                "{\"zram\":{\"serviceState\":\"failed\"}}", now).get(0).getStatus());
+    }
+
     @Test public void writebackFailureDoesNotTreatUnknownFenceOrHistoricalBaselineAsIoFailure() {
         long now = OffsetDateTime.parse("2026-10-13T00:00:00Z").toInstant().toEpochMilli();
         MemoryAgentResponse response = writebackObservation(now);

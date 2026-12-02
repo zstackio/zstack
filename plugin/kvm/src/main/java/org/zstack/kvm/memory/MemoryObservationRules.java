@@ -19,7 +19,8 @@ public final class MemoryObservationRules {
     /**
      * Service failures and recoveries of a fresh sample on an active Host, as
      * changes from the previous sample. A paused or drained Host stops its
-     * services on purpose.
+     * services on purpose; a Host meant to be active whose service stopped
+     * without a drain reports it stopped, and its failure is reported.
      */
     static List<HostMemoryOptimizationServiceStateChangedData> serviceEvents(String host,
             MemoryAgentResponse response, MemoryStateVO current, String previousSample, long now) {
@@ -34,7 +35,8 @@ public final class MemoryObservationRules {
         long received = current.getLastSampleTime() == null ? now : current.getLastSampleTime();
         // Freshness is measured by the receive time passed by MemoryRepository; the Host's timestamp is only
         // used to order samples from that same Host because its clock can differ from this management node's.
-        if (sampled == null || now < received || now - received >= ttl || !"active".equals(state.get("control"))) {
+        if (sampled == null || now < received || now - received >= ttl
+                || !("active".equals(state.get("control")) || "stopped".equals(state.get("control")))) {
             return result;
         }
         // An unreadable configuration is planned again; until then its services are not compared.
