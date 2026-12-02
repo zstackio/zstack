@@ -93,9 +93,17 @@ public final class MemoryStandardConfigurationCoordinator {
 
     /** The prepared backend is recorded by PrepareHostMemoryWritebackBackend, not set as configuration. */
     public static void requireConfigurable(MemoryStandardField field) {
-        if (field == MemoryStandardField.WRITEBACK_BACKEND_RESOURCE || field == MemoryStandardField.WRITEBACK_BACKEND_CAPACITY) {
-            throw new GlobalConfigException(field.path() + " is recorded by PrepareHostMemoryWritebackBackend and cannot be changed");
+        String refusal = configurationRefusal(field);
+        if (refusal != null) {
+            throw new GlobalConfigException(refusal);
         }
+    }
+
+    static String configurationRefusal(MemoryStandardField field) {
+        if (field == MemoryStandardField.WRITEBACK_BACKEND_RESOURCE || field == MemoryStandardField.WRITEBACK_BACKEND_CAPACITY) {
+            return field.path() + " is recorded by PrepareHostMemoryWritebackBackend and cannot be changed";
+        }
+        return null;
     }
 
     private void validateChange(MemoryStandardField field, String resourceUuid, String newValue) {

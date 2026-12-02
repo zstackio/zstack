@@ -8,6 +8,8 @@ import org.zstack.core.config.GlobalConfigValidation;
 /** Operational budgets, configurable through the existing GlobalConfig APIs. */
 @GlobalConfigDefinition
 public class MemoryOptimizationGlobalConfig {
+    static final int OBSERVATION_INTERVAL_SECONDS = 30;
+    private static final int OBSERVATION_PASSES = 2;
     public static final String CATEGORY = "memoryOptimization";
 
     @GlobalConfigValidation(numberGreaterThan = 0, numberLessThan = 2147483648L)
@@ -30,7 +32,8 @@ public class MemoryOptimizationGlobalConfig {
     @GlobalConfigDef(defaultValue = "30", type = Long.class, description = "Agent communication timeout seconds")
     public static GlobalConfig COMMUNICATION_SECONDS = new GlobalConfig(CATEGORY, "agent.communicationSeconds");
 
-    @GlobalConfigValidation(numberGreaterThan = 0, numberLessThan = 2147483648L)
+    // Allow one additional interval for the Agent to return the last batch.
+    @GlobalConfigValidation(numberGreaterThan = OBSERVATION_INTERVAL_SECONDS * (OBSERVATION_PASSES + 1), numberLessThan = 2147483648L)
     @GlobalConfigDef(defaultValue = "90", type = Long.class, description = "Display sample lifetime seconds; unrelated to control protection")
     public static GlobalConfig DISPLAY_TTL_SECONDS = new GlobalConfig(CATEGORY, "display.ttlSeconds");
 
@@ -69,7 +72,7 @@ public class MemoryOptimizationGlobalConfig {
 
     /** Hosts observed per 30-second pass: every Host within two passes, so inside the display sample lifetime. */
     static int observationBatch(int hosts) {
-        return Math.max(positive(HOST_BATCH_SIZE, 100), (hosts + 1) / 2);
+        return Math.max(positive(HOST_BATCH_SIZE, 100), (hosts + OBSERVATION_PASSES - 1) / OBSERVATION_PASSES);
     }
     static long summaryWindowMillis() { return positive(SUMMARY_WINDOW_SECONDS, 30) * 1000L; }
     static long firstRetryMillis() { return positive(RETRY_SECONDS, 30) * 1000L; }

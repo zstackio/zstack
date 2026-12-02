@@ -77,6 +77,7 @@ public class MemoryClusterOperationTest {
         final Set<String> provenWithoutPool = new HashSet<>();
         @Override public boolean hasProvenNoPool(String host) { return provenWithoutPool.contains(host); }
         final Set<String> failingPlans = new HashSet<>();
+        Runnable afterNextPlan = () -> { };
         @Override public Planned plan(String host, String control, String action, String actor, License license, Origin origin) {
             if (failingPlans.contains(host)) {
                 throw new RuntimeException("database unavailable");
@@ -93,6 +94,9 @@ public class MemoryClusterOperationTest {
             task.setUuid("task-" + host + "-" + tasks.size()); task.setHostUuid(host); task.setAction(action);
             task.setStatus(CONVERGING); task.setDesiredRevision(generation);
             tasks.put(task.getUuid(), task);
+            Runnable concurrentPlan = afterNextPlan;
+            afterNextPlan = () -> { };
+            concurrentPlan.run();
             return new Planned(generation, task.getUuid());
         }
         @Override Planned planAfterBackendPreparation(String host, String action, String actor, License license) {
@@ -821,6 +825,24 @@ public class MemoryClusterOperationTest {
         manager.standardConfigurationChanged("cluster", ZramChange.REENABLED);
         manager.standardConfigurationChanged("cluster", ZramChange.NONE);
         assertEquals(Arrays.asList("host1:resume:active", "host2:configure:null"), repository.plans);
+    }
+
+    @Test public void aReenableArrivingDuringAnotherPlanIsRetriedIfItsPlanFails() throws Exception {
+        setup();
+        repository.drained.add("host1");
+        repository.afterNextPlan = () -> {
+            repository.failingPlans.add("host1");
+            manager.planConfiguration("host1", ZramChange.REENABLED);
+            repository.failingPlans.clear();
+        };
+
+        manager.planConfiguration("host1", ZramChange.NONE);
+
+        assertEquals(Collections.singletonList("host1:configure:null"), repository.plans);
+        repository.plans.clear();
+        manager.planUnplanned();
+        assertEquals("the concurrent re-enable survives the earlier plan and resumes the drained Host",
+                Collections.singletonList("host1:resume:active"), repository.plans);
     }
 
     @Test public void aLaterZramDisableKeepsTheDrainedHostDrained() throws Exception {

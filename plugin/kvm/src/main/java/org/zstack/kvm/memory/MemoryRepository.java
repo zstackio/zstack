@@ -4,7 +4,6 @@ import com.google.gson.Gson;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.EventFacade;
-import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
@@ -346,11 +345,11 @@ public class MemoryRepository {
         // Deleting the prepared backend is refused like updating it.
         for (MemoryStandardField recorded : MemoryStandardField.values()) {
             if (recorded.category().equals(category) && recorded.configName().equals(name)) {
-                try {
-                    MemoryStandardConfigurationCoordinator.requireConfigurable(recorded);
-                } catch (GlobalConfigException refused) {
-                    return refused.getMessage();
+                String refusal = MemoryStandardConfigurationCoordinator.configurationRefusal(recorded);
+                if (refusal != null) {
+                    return refusal;
                 }
+                break;
             }
         }
         MemoryStandardField field = capacityField(category, name);
@@ -564,7 +563,7 @@ public class MemoryRepository {
             state.setDesiredRevision(generation); state.setDesired(desired);
             state.setStatus(CONVERGING); state.setReason(null); state.setFailures(0);
             state.setNextAttemptAt(System.currentTimeMillis());
-            finishTasks(em, host, generation - 1, SUPERSEDED, "Superseded by generation " + generation);
+            finishTasks(host, generation - 1, SUPERSEDED, "Superseded by generation " + generation);
         } else if (origin == Origin.OPERATOR && !CONVERGING.equals(state.getStatus())) {
             // An operator asking again resends the current generation, also to a Host that gave up.
             state.setStatus(CONVERGING); state.setFailures(0); state.setNextAttemptAt(System.currentTimeMillis());
@@ -700,7 +699,7 @@ public class MemoryRepository {
             String refusal = capacityRefusal(desired, capacity == null ? null : capacity.getTotalPhysicalMemory());
             if (refusal != null) {
                 state.setStatus(FAILED); state.setReason(trim(refusal)); state.setNextAttemptAt(null);
-                events.addAll(finishTasks(em, host, state.getDesiredRevision(), FAILED, trim(refusal)));
+                events.addAll(finishTasks(host, state.getDesiredRevision(), FAILED, trim(refusal)));
                 refreshHostState(em, state);
                 return null;
             }
@@ -764,12 +763,17 @@ public class MemoryRepository {
             if (SUCCEEDED.equals(status) && response.isSuccess()) {
                 state.setAppliedRevision(generation); state.setStatus(SUCCEEDED); state.setReason(null);
                 state.setFailures(0); state.setNextAttemptAt(null);
-                finishTasks(em, host, generation, SUCCEEDED, null);
+                finishTasks(host, generation, SUCCEEDED, null);
             } else if (response != null && "STALE_GENERATION".equals(response.reasonCode)
                     && hostGeneration(response) != null && hostGeneration(response) >= generation) {
                 // The Host took a later generation before this record existed, e.g. it was re-added;
                 // continue numbering above it so the Host accepts the current configuration.
                 state.setDesiredRevision(hostGeneration(response) + 1);
+                for (MemoryTaskVO task : waitingTasks(host, generation)) {
+                    if (task.getDesiredRevision() == generation) {
+                        task.setDesiredRevision(state.getDesiredRevision());
+                    }
+                }
                 state.setStatus(CONVERGING); state.setReason(null); state.setFailures(0);
                 state.setNextAttemptAt(now);
             } else if (CONVERGING.equals(status) && response.isSuccess()) {
@@ -781,7 +785,7 @@ public class MemoryRepository {
                 state.setFailures(failures); state.setReason(trim(reason));
                 if (failures >= FAILURES_BEFORE_FAILED) {
                     state.setStatus(FAILED); state.setNextAttemptAt(null);
-                    events.addAll(finishTasks(em, host, generation, FAILED, trim(reason)));
+                    events.addAll(finishTasks(host, generation, FAILED, trim(reason)));
                 } else {
                     state.setStatus(CONVERGING);
                     state.setNextAttemptAt(now + retryDelay(failures));
@@ -795,11 +799,14 @@ public class MemoryRepository {
         return outcome;
     }
 
-    private List<MemoryTaskFailureEvent> finishTasks(EntityManager em, String host, long generation, String status, String reason) {
-        List<MemoryTaskVO> tasks = Q.New(MemoryTaskVO.class).eq(MemoryTaskVO_.hostUuid, host)
-                .lte(MemoryTaskVO_.desiredRevision, generation).eq(MemoryTaskVO_.status, CONVERGING).list();
+    List<MemoryTaskVO> waitingTasks(String host, long throughRevision) {
+        return Q.New(MemoryTaskVO.class).eq(MemoryTaskVO_.hostUuid, host)
+                .lte(MemoryTaskVO_.desiredRevision, throughRevision).eq(MemoryTaskVO_.status, CONVERGING).list();
+    }
+
+    private List<MemoryTaskFailureEvent> finishTasks(String host, long generation, String status, String reason) {
         List<MemoryTaskFailureEvent> events = new ArrayList<>();
-        for (MemoryTaskVO task : tasks) {
+        for (MemoryTaskVO task : waitingTasks(host, generation)) {
             task.setStatus(status); task.setReason(reason);
             if (FAILED.equals(status) && task.getDesiredRevision() == generation) {
                 events.add(MemoryTaskFailureEvent.fromTask(task));

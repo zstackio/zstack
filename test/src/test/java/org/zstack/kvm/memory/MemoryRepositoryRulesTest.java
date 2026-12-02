@@ -23,6 +23,7 @@ public class MemoryRepositoryRulesTest {
     private HostMemoryStateVO publicState;
     private boolean failingFire;
     private final List<Object> fired = new ArrayList<>();
+    private final List<MemoryTaskVO> waiting = new ArrayList<>();
     private MemoryRepository repository;
     private EntityManager em;
     private Object encryptAspect;
@@ -64,6 +65,7 @@ public class MemoryRepositoryRulesTest {
                     return null;
                 });
         repository = new MemoryRepository() {
+            @Override List<MemoryTaskVO> waitingTasks(String host, long throughRevision) { return waiting; }
             @Override protected <T> T transaction(Function<EntityManager, T> function) { return function.apply(em); }
         };
         Field evtf = MemoryRepository.class.getDeclaredField("evtf"); evtf.setAccessible(true);
@@ -110,6 +112,28 @@ public class MemoryRepositoryRulesTest {
         assertNull(MemoryRepository.capacityRefusal(valid, memory));
         assertNull("an unlicensed plan sends no capacity", MemoryRepository.capacityRefusal(
                 Collections.singletonMap("zram", Collections.singletonMap("enabled", false)), memory));
+    }
+
+    @Test public void aTaskRenumberedAfterHostRejoinStillEmitsItsFailure() {
+        MemoryTaskVO task = new MemoryTaskVO();
+        task.setUuid("task1"); task.setHostUuid("host1"); task.setAction("Configure");
+        task.setStatus(MemoryRepository.CONVERGING); task.setDesiredRevision(3);
+        waiting.add(task);
+        MemoryAgentResponse stale = new MemoryAgentResponse();
+        stale.reasonCode = "STALE_GENERATION"; stale.acceptedGeneration = 8L;
+        repository.record("host1", 3, stale);
+        assertEquals(9, stored.getDesiredRevision());
+        assertEquals(9, task.getDesiredRevision());
+        for (int i = 0; i < 4; i++) {
+            repository.record("host1", 9, null);
+        }
+        assertTrue(fired.isEmpty());
+        repository.record("host1", 9, null);
+        assertEquals(MemoryRepository.FAILED, task.getStatus());
+        assertEquals(1, fired.size());
+        MemoryTaskFailureEvent event = (MemoryTaskFailureEvent) fired.get(0);
+        assertEquals(task.getUuid(), event.getTaskUuid());
+        assertEquals("AGENT_UNREACHABLE", event.getReason());
     }
 
     @Test public void retryDelayIsCappedAtTenMinutes() {

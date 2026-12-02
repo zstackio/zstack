@@ -205,11 +205,11 @@ public class MemoryLifecycleHooksCallbackTest {
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
         java.lang.reflect.Method inspect = MemoryLifecycleHooks.class.getDeclaredMethod("inspectMigrationIdentities",
-                MemoryMigrationVO.class, java.util.function.BiConsumer.class, Runnable.class);
+                MemoryMigrationVO.class, boolean.class, java.util.function.BiConsumer.class, Runnable.class);
         inspect.setAccessible(true);
         AtomicInteger calls = new AtomicInteger();
 
-        inspect.invoke(hooks, repository.hold, (java.util.function.BiConsumer<MemoryLifecycleHooks.VmIdentity,
+        inspect.invoke(hooks, repository.hold, false, (java.util.function.BiConsumer<MemoryLifecycleHooks.VmIdentity,
                 MemoryLifecycleHooks.VmIdentity>) (source, target) -> {
             calls.incrementAndGet();
             throw new IllegalStateException("simulated consumer failure");
@@ -1157,6 +1157,40 @@ public class MemoryLifecycleHooksCallbackTest {
         assertNotNull("the operation is answered with the failure", failure[0]);
         failure[0] = null;
         assertTrue("the hold is not left as being reconciled: " + failure[0], recover(hooks, "host-a", failure));
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void manualRecoveryFailsAndFreesItsClaimWhenTheSecondIdentityQueryThrows() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown";
+        repository.vmHost = "host-c";
+        AtomicReference<Consumer<MemoryAgentResponse>> delayedSource = new AtomicReference<>();
+        PlacementManager manager = new PlacementManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("state".equals(action) && "host-a".equals(host) && delayedSource.compareAndSet(null, callback)) {
+                    return;
+                }
+                super.call(host, action, command, callback);
+            }
+        };
+        manager.instances.put("host-c", "current-instance");
+        manager.throwingHosts.add("host-b");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+
+        String[] failure = {null};
+        recover(hooks, "host-c", failure);
+        assertNull(failure[0]);
+        delayedSource.get().accept(response("host-a", null));
+        assertNotNull("a target query exception must fail the recovery task", failure[0]);
+        assertEquals("Unknown", repository.hold.status);
+        assertTrue(manager.calls.isEmpty());
+
+        manager.throwingHosts.clear();
+        failure[0] = null;
+        assertTrue("the claim is released so a retry can finish", recover(hooks, "host-c", failure));
+        assertNull(failure[0]);
         assertEquals("Released", repository.hold.status);
     }
 

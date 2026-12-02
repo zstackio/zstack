@@ -1056,7 +1056,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     @ExceptionSafe @Deferred
     void planConfiguration(String host, ZramChange change) {
         // A retry keeps an earlier re-enable, so a drained Host still resumes.
-        ZramChange zram = change.or(unplannedHosts.get(host));
+        ZramChange zram = change.or(unplannedHosts.remove(host));
         Defer.guard(() -> {
             unplannedHosts.merge(host, zram, ZramChange::or);
             logger.error(String.format("Unable to plan the memory configuration of Host[%s]; the next scan retries", host));
@@ -1065,7 +1065,6 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         boolean resume = zram == ZramChange.REENABLED && repository.isDrained(host) && repository.wantsZram(host);
         repository.plan(host, resume ? "active" : null, resume ? RESUME : "configure",
                 "system:standard-config", license(), Origin.SYSTEM);
-        unplannedHosts.remove(host);
         if (destMaker.isManagedByUs(host)) {
             deliver(host);
         }
@@ -1169,7 +1168,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         MemoryLifecycleHooks.Round deliveries = round("Memory configuration delivery", due.size());
         for (String host : due) { deliver(host, deliveries); }
         completeWaiters();
-        boolean observation = now - lastObservation >= TimeUnit.SECONDS.toMillis(30);
+        boolean observation = now - lastObservation >= TimeUnit.SECONDS.toMillis(MemoryOptimizationGlobalConfig.OBSERVATION_INTERVAL_SECONDS);
         if (observation) {
             lastObservation = now;
             observeRuntime(connected);

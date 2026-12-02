@@ -2,6 +2,7 @@ package org.zstack.kvm.memory;
 
 import org.junit.Test;
 import org.zstack.core.config.GlobalConfig;
+import org.zstack.core.config.GlobalConfigValidation;
 import java.lang.reflect.Field;
 import static org.junit.Assert.*;
 
@@ -19,6 +20,13 @@ public class MemoryRuntimeSettingsTest {
         assertEquals(500, MemoryOptimizationGlobalConfig.observationBatch(1000));
         assertTrue(2 * 30 * 1000L < MemoryOptimizationGlobalConfig.displayTtlMillis());
     }
+    @Test public void theMinimumDisplayLifetimeCoversBothObservationPasses() throws Exception {
+        long minimum = settings().getField("DISPLAY_TTL_SECONDS")
+                .getAnnotation(GlobalConfigValidation.class).numberGreaterThan();
+        assertEquals("two observation passes plus time for the Agent reply", 90, minimum);
+        assertTrue(minimum * 1000 <= MemoryOptimizationGlobalConfig.displayTtlMillis());
+    }
+
     @Test public void displayTtlCanBeConfiguredWithoutAffectingControl() throws Exception {
         GlobalConfig ttl = (GlobalConfig) settings().getField("DISPLAY_TTL_SECONDS").get(null);
         String old = ttl.value();
