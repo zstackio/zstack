@@ -3235,10 +3235,16 @@ public class VolumeBase extends AbstractVolume implements Volume {
             @Override
             public void run(FlowTrigger trigger, Map data) {
                 msg.setVmInstance(VmInstanceInventory.valueOf(dbf.findByUuid(msg.getVmInstance().getUuid(), VmInstanceVO.class)));
-                createSnapshotGroup(msg, new ReturnValueCompletion<VolumeSnapshotGroupInventory>(trigger) {
+                AtomicReference<ErrorCode> hostBackupError = new AtomicReference<>();
+                createSnapshotGroup(msg, hostBackupError, new ReturnValueCompletion<VolumeSnapshotGroupInventory>(trigger) {
                     @Override
                     public void success(VolumeSnapshotGroupInventory returnValue) {
                         data.put(SNAPSHOT_GROUP_INV, returnValue);
+                        // Disk snapshots already exist. Roll back through the group that owns them.
+                        if (hostBackupError.get() != null) {
+                            trigger.fail(hostBackupError.get());
+                            return;
+                        }
                         trigger.next();
                     }
 
@@ -3376,7 +3382,8 @@ public class VolumeBase extends AbstractVolume implements Volume {
 
     }
 
-    private void createSnapshotGroup(CreateVolumeSnapshotGroupMessage msg, ReturnValueCompletion<VolumeSnapshotGroupInventory> completion) {
+    private void createSnapshotGroup(CreateVolumeSnapshotGroupMessage msg, AtomicReference<ErrorCode> hostBackupError,
+                                     ReturnValueCompletion<VolumeSnapshotGroupInventory> completion) {
         VolumeSnapshotGroupOperationValidator.validate(msg.getVmInstance().getUuid(), VolumeSnapshotGroupOperationValidator.Operation.CREATE);
         CreateVolumesSnapshotMsg cmsg = new CreateVolumesSnapshotMsg();
         List<CreateVolumesSnapshotsJobStruct> volumesSnapshotsJobs = new ArrayList<>();
@@ -3418,6 +3425,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                             return;
                         }
                         CreateVolumesSnapshotReply r = reply.castReply();
+                        hostBackupError.set(r.getHostBackupError());
                         inventories.addAll(r.getInventories());
                         if (!CollectionUtils.isEmpty(r.getHostBackupFileUuidList())) {
                             hostBackupFileUuidList.addAll(r.getHostBackupFileUuidList());
@@ -3514,7 +3522,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                 })
                 .build())
             .then(Flow.of("backup-encrypted-resource-key-ref-for-snapshot-group")
-                .skipIf(data -> CollectionUtils.isEmpty(hostBackupFileUuidList))
+                .skipIf(data -> hostBackupError.get() != null || CollectionUtils.isEmpty(hostBackupFileUuidList))
                 .handle(trigger -> {
                     String tpmUuid = Q.New(TpmVO.class)
                             .eq(TpmVO_.vmInstanceUuid, vm.getUuid())
