@@ -935,13 +935,21 @@ public class MemoryRepository {
         return unreadable;
     }
 
-    private List<String> refreshHostStates(EntityManager em, List<String> hosts) {
+    /**
+     * The batch takes the Host state locks that record() and observe() take, in Host order, before it reads the public
+     * rows; a result committed in between is then read, not overwritten.
+     */
+    List<String> refreshHostStates(EntityManager em, List<String> hosts) {
+        List<MemoryStateVO> states = em.createQuery("select s from MemoryStateVO s where s.hostUuid in (:hosts)"
+                + " order by s.hostUuid", MemoryStateVO.class).setParameter("hosts", hosts)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
         Map<String, HostMemoryStateVO> rows = new HashMap<>();
-        for (HostMemoryStateVO row : Q.New(HostMemoryStateVO.class).in(HostMemoryStateVO_.hostUuid, hosts).<HostMemoryStateVO>list()) {
+        for (HostMemoryStateVO row : em.createQuery("select s from HostMemoryStateVO s where s.hostUuid in (:hosts)",
+                HostMemoryStateVO.class).setParameter("hosts", hosts).getResultList()) {
             rows.put(row.getHostUuid(), row);
         }
         List<String> unreadable = new ArrayList<>();
-        for (MemoryStateVO state : Q.New(MemoryStateVO.class).in(MemoryStateVO_.hostUuid, hosts).<MemoryStateVO>list()) {
+        for (MemoryStateVO state : states) {
             if (!refreshHostState(em, state, rows.get(state.getHostUuid()))) {
                 unreadable.add(state.getHostUuid());
             }

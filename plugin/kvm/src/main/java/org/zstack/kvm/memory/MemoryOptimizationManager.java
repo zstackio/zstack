@@ -708,7 +708,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             }
             if ("MEMORY_RESULT_UNKNOWN: PREPARATION_OUTCOME_UNCONFIRMED".equals(outcome)) {
                 // The Agent may have applied the disk change before the reply was lost. Keep the durable task
-                // RUNNING for the next read-only receipt check; don't race it with a configuration delivery.
+                // RUNNING for the receipt reconcile; don't race it with a configuration delivery.
                 preparing.remove(host);
                 finish.accept(outcome);
                 return;
@@ -901,6 +901,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             // The same failure an answered prepare records for this refusal.
             return "BACKEND_MAINTENANCE_FAILED".equals(reason) || "BACKEND_PREPARATION_NOT_STARTED".equals(reason)
                     ? "Failed: " + reason : "MEMORY_BACKEND_PREPARATION_INVALID: " + reason;
+        }
+        if (stage == null) {
+            return "MEMORY_RESULT_UNKNOWN: PREPARATION_RECEIPT_UNPROVEN";
         }
         String boot = receipt.get("host_boot_id") instanceof String ? (String) receipt.get("host_boot_id") : null;
         String observedBoot = response.state.get("bootId") instanceof String ? (String) response.state.get("bootId") : null;
