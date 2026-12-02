@@ -4,6 +4,7 @@ import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.utils.CollectionDSL;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
@@ -23,7 +24,6 @@ public class AllocatePrimaryStorageMsg extends NeedReplyMessage {
     private List<String> possiblePrimaryStorageTypes;
     private List<String> excludePrimaryStorageTypes;
     private Set<PrimaryStorageFeature> requiredFeatures;
-
     private Long totalSize = null;
     private long size;
     private boolean dryRun;
@@ -51,6 +51,14 @@ public class AllocatePrimaryStorageMsg extends NeedReplyMessage {
 
     public void setRequiredFeatures(Set<PrimaryStorageFeature> requiredFeatures) {
         this.requiredFeatures = requiredFeatures;
+    }
+
+    public void addRequiredFeature(PrimaryStorageFeature feature) {
+        Set<PrimaryStorageFeature> features = EnumSet.of(feature);
+        if (requiredFeatures != null) {
+            features.addAll(requiredFeatures);
+        }
+        requiredFeatures = features;
     }
 
     public List<String> getExcludePrimaryStorageTypes() {

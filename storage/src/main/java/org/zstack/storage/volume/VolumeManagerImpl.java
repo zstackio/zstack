@@ -52,12 +52,14 @@ import org.zstack.identity.AccountManager;
 import org.zstack.identity.QuotaUtil;
 import org.zstack.storage.primary.PrimaryStorageDeleteBitGC;
 import org.zstack.storage.primary.PrimaryStorageGlobalConfig;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.tag.TagManager;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.function.Function;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.LockModeType;
 import javax.persistence.Tuple;
 import javax.persistence.TypedQuery;
 import java.sql.Timestamp;
@@ -241,6 +243,12 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
         vol.setPrimaryStorageUuid(msg.getPrimaryStorageUuid());
         vol.setAccountUuid(msg.getAccountUuid());
         vol.setShareable(getShareableCapabilityFromMsg(msg));
+        VolumeEncryptionState sourceEncryptionState = ImageEncryptionSystemTags.getEncryptionState(template.getUuid());
+        boolean encrypted = msg.hasSystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG) || sourceEncryptionState == VolumeEncryptionState.Encrypted;
+
+        if (encrypted && vol.isShareable()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001, "encrypted volume[uuid:%s] cannot be shareable", vol.getUuid()));
+        }
 
         if (msg.getSystemTags() != null) {
             Iterator<String> iterators = msg.getSystemTags().iterator();
@@ -262,12 +270,19 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                 if (msg.getApiMsg() != null) {
                     tagMgr.createTagsFromAPICreateMessage(msg.getApiMsg(), vol.getUuid(), VolumeVO.class.getSimpleName());
                 }
+                if (encrypted) {
+                    tagMgr.createNonInherentSystemTag(vol.getUuid(), VolumeSystemTags.ENCRYPTED.getTagFormat(),
+                            VolumeVO.class.getSimpleName());
+                }
                 return vol;
             }
         }.execute();
 
         if (msg.getSystemTags() != null) {
-            tagMgr.createNonInherentSystemTags(msg.getSystemTags(), vvo.getUuid(), VolumeVO.class.getSimpleName());
+            List<String> remainingTags = msg.getSystemTags().stream()
+                    .filter(tag -> !VolumeConstant.ENCRYPTED_VOLUME_TAG.equals(tag))
+                    .collect(Collectors.toList());
+            tagMgr.createNonInherentSystemTags(remainingTags, vvo.getUuid(), VolumeVO.class.getSimpleName());
         }
 
         new FireVolumeCanonicalEvent().fireVolumeStatusChangedEvent(null, VolumeInventory.valueOf(vvo));
@@ -281,8 +296,9 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
             String prePSInstallPath;
             String volumeFormat;
             String volumeProtocol;
+            Long downloadSize;
+            Long downloadActualSize;
             String allocatedInstallUrl;
-
             @Override
             public void setup() {
                 flow(new NoRollbackFlow() {
@@ -356,6 +372,9 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
 
                         if (vvo.isShareable()) {
                             amsg.setRequiredFeatures(Collections.singleton(PrimaryStorageFeature.SHARED_VOLUME));
+                        }
+                        if (encrypted) {
+                            amsg.addRequiredFeature(PrimaryStorageFeature.ENCRYPTED_VOLUME);
                         }
 
                         bus.makeLocalServiceId(amsg, PrimaryStorageConstant.SERVICE_ID);
@@ -443,6 +462,8 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                                     primaryStorageInstallPath = r.getInstallPath();
                                     volumeFormat = r.getFormat();
                                     volumeProtocol = r.getProtocol();
+                                    downloadSize = r.getSize();
+                                    downloadActualSize = r.getActualSize();
                                     trigger.next();
                                 }
                             }
@@ -486,12 +507,22 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                             return;
                         }
                         vo.setInstallPath(primaryStorageInstallPath);
-                        vo.setStatus(VolumeStatus.Ready);
                         if (volumeFormat != null) {
                             vo.setFormat(volumeFormat);
                         }
                         if (volumeProtocol != null) {
                             vo.setProtocol(volumeProtocol);
+                        }
+                        if (downloadSize != null) {
+                            vo.setSize(downloadSize);
+                            vol.setSize(downloadSize);
+                        }
+                        if (downloadActualSize != null) {
+                            vo.setActualSize(downloadActualSize);
+                            vol.setActualSize(downloadActualSize);
+                            dbf.updateAndRefresh(vo);
+                            trigger.next();
+                            return;
                         }
                         dbf.updateAndRefresh(vo);
 
@@ -513,21 +544,36 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                     }
                 });
 
+                flow(new NoRollbackFlow() {
+                    String __name__ = "commit-data-volume-from-template";
+
+                    @Override
+                    public void run(FlowTrigger trigger, Map data) {
+                        VolumeVO vo = new SQLBatchWithReturn<VolumeVO>() {
+                            @Override
+                            protected VolumeVO scripts() {
+                                VolumeVO current = dbf.getEntityManager().find(VolumeVO.class, vol.getUuid(), LockModeType.PESSIMISTIC_WRITE);
+                                if (current == null || current.getStatus() == VolumeStatus.Deleted) {
+                                    return null;
+                                }
+                                current.setActualSize(vol.getActualSize());
+                                current.setStatus(VolumeStatus.Ready);
+                                return reload(current);
+                            }
+                        }.execute();
+                        if (vo == null) {
+                            trigger.fail(operr(ORG_ZSTACK_STORAGE_VOLUME_10090, "target volume is deleted or expunged during volume creation"));
+                            return;
+                        }
+                        reply.setInventory(VolumeInventory.valueOf(vo));
+                        trigger.next();
+                    }
+                });
+
                 done(new FlowDoneHandler(msg) {
                     @Override
                     public void handle(Map data) {
-                        VolumeVO vo = dbf.reload(vol);
-                        if (vo == null) {
-                            reply.setError(operr(ORG_ZSTACK_STORAGE_VOLUME_10090, "target volume is expunged during volume creation"));
-                            bus.reply(msg, reply);
-                            return;
-                        }
-                        vo.setActualSize(vol.getActualSize());
-                        vo = dbf.updateAndRefresh(vo);
-
-                        new FireVolumeCanonicalEvent().fireVolumeStatusChangedEvent(VolumeStatus.Creating, VolumeInventory.valueOf(vo));
-
-                        reply.setInventory(VolumeInventory.valueOf(vo));
+                        new FireVolumeCanonicalEvent().fireVolumeStatusChangedEvent(VolumeStatus.Creating, reply.getInventory());
                         bus.reply(msg, reply);
                     }
                 });
@@ -537,7 +583,15 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                     public void handle(ErrorCode errCode, Map data) {
                         reply.setError(errCode);
                         reply.setSuccess(false);
-                        dbf.removeByPrimaryKey(vol.getUuid(), vol.getClass());
+                        new SQLBatch() {
+                            @Override
+                            protected void scripts() {
+                                VolumeVO current = dbf.getEntityManager().find(VolumeVO.class, vol.getUuid(), LockModeType.PESSIMISTIC_WRITE);
+                                if (current != null && current.getStatus() != VolumeStatus.Deleted) {
+                                    dbf.removeByPrimaryKeyInCurrentTransaction(vol.getUuid(), VolumeVO.class);
+                                }
+                            }
+                        }.execute();
                         bus.reply(msg, reply);
                     }
                 });
@@ -606,6 +660,9 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
         vo.setAccountUuid(msg.getAccountUuid());
         if (msg.hasSystemTag(VolumeSystemTags.SHAREABLE.getTagFormat())) {
             vo.setShareable(true);
+        }
+        if (msg.hasSystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG) && vo.isShareable()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002, "encrypted volume[uuid:%s] cannot be shareable", vo.getUuid()));
         }
 
         if (msg.getSystemTags() != null) {
@@ -1064,6 +1121,9 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
 
         if (msg.hasSystemTag(VolumeSystemTags.SHAREABLE.getTagFormat())) {
             vo.setShareable(true);
+        }
+        if (msg.hasSystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG) && vo.isShareable()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003, "encrypted volume[uuid:%s] cannot be shareable", vo.getUuid()));
         }
         List<CreateDataVolumeExtensionPoint> exts = pluginRgty.getExtensionList(CreateDataVolumeExtensionPoint.class);
         for (CreateDataVolumeExtensionPoint ext : exts) {

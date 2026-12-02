@@ -699,6 +699,11 @@ public class VolumeApiInterceptor implements ApiMessageInterceptor, Component, G
                     volumeUuid, type));
         }
 
+        if (VolumeSystemTags.ENCRYPTED.hasTag(volumeUuid)) {
+            throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_STORAGE_VOLUME_10103,
+                    "re-initializing encrypted data volume[uuid:%s] is not supported", volumeUuid));
+        }
+
         VolumeStatus status = t.get(1, VolumeStatus.class);
         if (status != VolumeStatus.Ready) {
             throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_STORAGE_VOLUME_10099,

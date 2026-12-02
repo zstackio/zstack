@@ -2,6 +2,7 @@ package org.zstack.header.storage.primary;
 
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.storage.backup.BackupStorageInventory;
+import org.zstack.header.volume.VolumeStats;
 import org.zstack.utils.DebugUtils;
 
 /**
@@ -16,7 +17,7 @@ public abstract class BackupStorageMediator {
         DebugUtils.Assert(param != null, "param cannot be null");
     }
 
-    abstract public void download(ReturnValueCompletion<String> completion);
+    abstract public void download(ReturnValueCompletion<VolumeStats> completion);
 
     abstract public void upload(ReturnValueCompletion<String> completion);
 

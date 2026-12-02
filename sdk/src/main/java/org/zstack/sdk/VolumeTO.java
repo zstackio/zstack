@@ -188,4 +188,12 @@ public class VolumeTO extends org.zstack.sdk.BaseVirtualDeviceTO {
         return this.cache;
     }
 
+    public java.lang.String primaryStorageUuid;
+    public void setPrimaryStorageUuid(java.lang.String primaryStorageUuid) {
+        this.primaryStorageUuid = primaryStorageUuid;
+    }
+    public java.lang.String getPrimaryStorageUuid() {
+        return this.primaryStorageUuid;
+    }
+
 }

@@ -16,6 +16,9 @@ import org.zstack.header.storage.primary.PrimaryStorageVO_;
 import org.zstack.kvm.KvmCommandFailureChecker;
 import org.zstack.kvm.KvmCommandSender;
 import org.zstack.kvm.KvmResponseWrapper;
+import org.zstack.header.volume.VolumeStatus;
+import org.zstack.header.volume.VolumeVO;
+import org.zstack.header.volume.VolumeVO_;
 import org.zstack.storage.volume.VolumeErrors;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
@@ -32,6 +35,8 @@ public class LocalStorageDeleteBitsGC extends EventBasedGarbageCollector {
     public String installPath;
     @GC
     public boolean isDir;
+    @GC
+    public String failedWriteVolumeUuid;
     private static CLogger logger = Utils.getLogger(LocalStorageDeleteBitsGC.class);
 
     @Override
@@ -42,6 +47,15 @@ public class LocalStorageDeleteBitsGC extends EventBasedGarbageCollector {
         }
 
         if (!dbf.isExist(hostUuid, HostVO.class) || StringUtils.isEmpty(installPath)) {
+            completion.cancel();
+            return;
+        }
+
+        if (failedWriteVolumeUuid != null && Q.New(VolumeVO.class)
+                .eq(VolumeVO_.uuid, failedWriteVolumeUuid)
+                .eq(VolumeVO_.primaryStorageUuid, primaryStorageUuid)
+                .eq(VolumeVO_.installPath, installPath)
+                .eq(VolumeVO_.status, VolumeStatus.Ready).isExists()) {
             completion.cancel();
             return;
         }

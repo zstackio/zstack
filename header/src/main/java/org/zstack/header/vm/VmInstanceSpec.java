@@ -14,6 +14,7 @@ import org.zstack.header.network.l3.L3NetworkInventory;
 import org.zstack.header.storage.primary.PrimaryStorageInventory;
 import org.zstack.header.vm.VmInstanceConstant.VmOperation;
 import org.zstack.header.vm.devices.VmDevicesSpec;
+import org.zstack.header.volume.VolumeConstant;
 import org.zstack.header.volume.VolumeFormat;
 import org.zstack.header.volume.VolumeInventory;
 import org.zstack.header.volume.VolumeType;
@@ -24,6 +25,11 @@ import java.util.*;
 
 
 public class VmInstanceSpec implements Serializable {
+    public static final String ENCRYPTED_VOLUME_TAG = VolumeConstant.ENCRYPTED_VOLUME_TAG;
+
+    public static boolean isEncryptedDisk(APICreateVmInstanceMsg.DiskAO disk) {
+        return disk != null && disk.getSystemTags() != null && disk.getSystemTags().contains(ENCRYPTED_VOLUME_TAG);
+    }
 
     public List<String> getDataVolumeTemplateUuids() {
         return dataVolumeTemplateUuids;
@@ -50,7 +56,6 @@ public class VmInstanceSpec implements Serializable {
         private List<String> tags;
         private String allocatedInstallUrl;
         private String associatedVolumeUuid;
-
         public String getAssociatedVolumeUuid() {
             return associatedVolumeUuid;
         }
@@ -416,6 +421,12 @@ public class VmInstanceSpec implements Serializable {
 
     public void setDiskAOs(List<APICreateVmInstanceMsg.DiskAO> diskAOs) {
         this.diskAOs = diskAOs;
+    }
+
+    public boolean isRootVolumeEncrypted() {
+        return (diskAOs != null && diskAOs.stream()
+                .anyMatch(disk -> disk != null && disk.isBoot() && isEncryptedDisk(disk))) ||
+                (rootVolumeSystemTags != null && rootVolumeSystemTags.contains(ENCRYPTED_VOLUME_TAG));
     }
 
     public VmDevicesSpec getDevicesSpec() {

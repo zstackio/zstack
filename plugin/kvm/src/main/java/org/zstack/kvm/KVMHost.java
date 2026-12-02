@@ -5011,6 +5011,7 @@ public class KVMHost extends HostBase implements Host {
         rootVolume.setDeviceType(getVolumeTOType(spec.getDestRootVolume()));
         rootVolume.setFormat(spec.getDestRootVolume().getFormat());
         rootVolume.setVolumeUuid(spec.getDestRootVolume().getUuid());
+        rootVolume.setPrimaryStorageUuid(spec.getDestRootVolume().getPrimaryStorageUuid());
         rootVolume.setUseVirtio(VmSystemTags.VIRTIO.hasTag(spec.getVmInventory().getUuid()));
         rootVolume.setUseVirtioSCSI(!ImagePlatform.Other.toString().equals(platform) && KVMSystemTags.VOLUME_VIRTIO_SCSI.hasTag(spec.getDestRootVolume().getUuid()));
         rootVolume.setWwn(computeWwnIfAbsent(spec.getDestRootVolume().getUuid()));
@@ -5823,6 +5824,68 @@ public class KVMHost extends HostBase implements Host {
         });
     }
 
+    private String verifiedHostPublicKey() {
+        String hostUuid = getSelf().getUuid();
+        HostKeyIdentityVO identity = HostKeyIdentityHelper.getHostKeyIdentity(dbf, hostUuid);
+        String pubKey = identity != null ? StringUtils.trimToNull(identity.getPublicKey()) : null;
+        Boolean verifyOk = identity != null ? identity.getVerified() : null;
+        if (pubKey == null) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "no public key for host, connect/reconnect did not sync key"));
+        }
+        String storedFingerprint = StringUtils.trimToNull(identity.getFingerprint());
+        String computed = HostKeyIdentityHelper.fingerprintFromPublicKey(pubKey);
+        if (storedFingerprint == null || !StringUtils.equals(storedFingerprint, computed)) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165,
+                    "host public key fingerprint mismatch, key may be corrupted or tampered"));
+        }
+        if (!Boolean.TRUE.equals(verifyOk)) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "host secret key verify not ok, not synced"));
+        }
+        return pubKey;
+    }
+
+    private byte[] decodeSecretDek(String dekBase64) {
+        try {
+            return Base64.getDecoder().decode(dekBase64.trim());
+        } catch (IllegalArgumentException e) {
+            verifiedHostPublicKey();
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "invalid dekBase64: %s", e.getMessage()));
+        }
+    }
+
+    private String sealForSelf(byte[] dek) {
+        String pubKey = verifiedHostPublicKey();
+        if (dek == null || dek.length == 0) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "dekBase64 decoded to empty"));
+        }
+
+        if (dek.length > KVMConstant.MAX_DEK_BYTES) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "dekBase64 decoded payload is too large"));
+        }
+
+        byte[] pubKeyBytes;
+        try {
+            pubKeyBytes = Base64.getDecoder().decode(pubKey);
+        } catch (IllegalArgumentException e) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "invalid host public key in DB: %s", e.getMessage()));
+        }
+        if (pubKeyBytes == null || pubKeyBytes.length != 32) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "host public key must be 32 bytes (X25519)"));
+        }
+        List<HostSecretEnvelopeCryptoExtensionPoint> sealers = pluginRegistry.getExtensionList(HostSecretEnvelopeCryptoExtensionPoint.class);
+        if (sealers == null || sealers.isEmpty()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165,
+                    "host secret envelope sealer not available (premium crypto module required)"));
+        }
+        byte[] envelope;
+        try {
+            envelope = sealers.get(0).seal(pubKeyBytes, dek);
+        } catch (Exception e) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165, "HPKE seal failed: %s", e.getMessage()));
+        }
+        return Base64.getEncoder().encodeToString(envelope);
+    }
+
     private void handle(SecretHostDefineMsg msg) {
         SecretHostDefineReply reply = new SecretHostDefineReply();
         if (org.apache.commons.lang.StringUtils.isBlank(msg.getDekBase64())) {
@@ -5837,77 +5900,20 @@ public class KVMHost extends HostBase implements Host {
             bus.reply(msg, reply);
             return;
         }
-        String hostUuid = getSelf().getUuid();
-        HostKeyIdentityVO identity = HostKeyIdentityHelper.getHostKeyIdentity(dbf, hostUuid);
-        String pubKey = identity != null ? org.apache.commons.lang.StringUtils.trimToNull(identity.getPublicKey()) : null;
-        Boolean verifyOk = identity != null ? identity.getVerified() : null;
-        if (pubKey == null) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "no public key for host, connect/reconnect did not sync key"));
-            bus.reply(msg, reply);
-            return;
-        }
-        String storedFingerprint = StringUtils.trimToNull(identity.getFingerprint());
-        String computed = HostKeyIdentityHelper.fingerprintFromPublicKey(pubKey);
-        if (storedFingerprint == null || !StringUtils.equals(storedFingerprint, computed)) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165,
-                    "host public key fingerprint mismatch, key may be corrupted or tampered"));
-            bus.reply(msg, reply);
-            return;
-        }
-        if (!Boolean.TRUE.equals(verifyOk)) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "host secret key verify not ok, not synced"));
-            bus.reply(msg, reply);
-            return;
-        }
-        byte[] dekRaw;
+        String envelopeDekBase64;
+        byte[] dek = null;
         try {
-            dekRaw = java.util.Base64.getDecoder().decode(msg.getDekBase64().trim());
-        } catch (IllegalArgumentException e) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "invalid dekBase64: %s", e.getMessage()));
+            dek = decodeSecretDek(msg.getDekBase64());
+            envelopeDekBase64 = sealForSelf(dek);
+        } catch (OperationFailureException e) {
+            reply.setError(e.getErrorCode());
             bus.reply(msg, reply);
             return;
+        } finally {
+            if (dek != null) {
+                Arrays.fill(dek, (byte) 0);
+            }
         }
-        if (dekRaw == null || dekRaw.length == 0) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "dekBase64 decoded to empty"));
-            bus.reply(msg, reply);
-            return;
-        }
-
-        if (dekRaw.length > KVMConstant.MAX_DEK_BYTES) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "dekBase64 decoded payload is too large"));
-            bus.reply(msg, reply);
-            return;
-        }
-
-        byte[] pubKeyBytes;
-        try {
-            pubKeyBytes = java.util.Base64.getDecoder().decode(pubKey);
-        } catch (IllegalArgumentException e) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "invalid host public key in DB: %s", e.getMessage()));
-            bus.reply(msg, reply);
-            return;
-        }
-        if (pubKeyBytes == null || pubKeyBytes.length != 32) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "host public key must be 32 bytes (X25519)"));
-            bus.reply(msg, reply);
-            return;
-        }
-        java.util.List<HostSecretEnvelopeCryptoExtensionPoint> sealers = pluginRegistry.getExtensionList(HostSecretEnvelopeCryptoExtensionPoint.class);
-        if (sealers == null || sealers.isEmpty()) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165,
-                    "host secret envelope sealer not available (premium crypto module required)"));
-            bus.reply(msg, reply);
-            return;
-        }
-        byte[] envelope;
-        try {
-            envelope = sealers.get(0).seal(pubKeyBytes, dekRaw);
-        } catch (Exception e) {
-            reply.setError(operr(ORG_ZSTACK_KVM_10165, "HPKE seal failed: %s", e.getMessage()));
-            bus.reply(msg, reply);
-            return;
-        }
-        String envelopeDekBase64 = java.util.Base64.getEncoder().encodeToString(envelope);
         String url = buildUrl(KVMConstant.KVM_ENSURE_SECRET_PATH);
         KVMAgentCommands.SecretHostDefineCmd cmd = new KVMAgentCommands.SecretHostDefineCmd();
         cmd.setEncryptedDek(envelopeDekBase64);

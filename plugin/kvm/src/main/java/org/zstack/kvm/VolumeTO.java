@@ -68,6 +68,7 @@ public class VolumeTO extends BaseVirtualDeviceTO {
     private int ioThreads;
     private int controllerIndex;
     private CacheTO cache;
+    private String primaryStorageUuid;
 
 
     static {
@@ -102,6 +103,7 @@ public class VolumeTO extends BaseVirtualDeviceTO {
         this.ioThreads = other.ioThreads;
         this.controllerIndex = other.controllerIndex;
         this.cache = other.cache;
+        this.primaryStorageUuid = other.primaryStorageUuid;
     }
 
     public static List<VolumeTO> valueOf(List<VolumeInventory> vols, KVMHostInventory host) {
@@ -152,6 +154,7 @@ public class VolumeTO extends BaseVirtualDeviceTO {
         to.setUseVirtioSCSI(!ImagePlatform.Other.toString().equals(platform) && KVMSystemTags.VOLUME_VIRTIO_SCSI.hasTag(vol.getUuid()));
         to.setWwn(KVMHost.computeWwnIfAbsent(vol.getUuid()));
         to.setShareable(vol.isShareable());
+        to.setPrimaryStorageUuid(vol.getPrimaryStorageUuid());
         ResourceConfigFacade rcf = Platform.getComponentLoader().getComponent(ResourceConfigFacade.class);
         to.setCacheMode(rcf.getResourceConfigValue(KVMGlobalConfig.LIBVIRT_CACHE_MODE, vol.getUuid(), String.class));
 
@@ -353,4 +356,13 @@ public class VolumeTO extends BaseVirtualDeviceTO {
     public void setCache(CacheTO cache) {
         this.cache = cache;
     }
+
+    public String getPrimaryStorageUuid() {
+        return primaryStorageUuid;
+    }
+
+    public void setPrimaryStorageUuid(String primaryStorageUuid) {
+        this.primaryStorageUuid = primaryStorageUuid;
+    }
+
 }

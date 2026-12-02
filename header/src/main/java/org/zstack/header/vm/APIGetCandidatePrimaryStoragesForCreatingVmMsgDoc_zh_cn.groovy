@@ -123,7 +123,7 @@ doc {
 				column {
 					name "systemTags"
 					enclosedIn ""
-					desc "系统标签"
+					desc "系统标签。传入 encrypted::luks 时，根盘和数据盘只返回支持加密建盘的候选主存储。未传入该标签但镜像已加密时，根盘候选同样限定为支持加密建盘的主存储。其余按普通建盘规则查询。"
 					location "query"
 					type "List"
 					optional true

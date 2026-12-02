@@ -781,6 +781,7 @@ public class VmInstanceManagerImpl extends AbstractService implements
     private void handle(APIGetCandidatePrimaryStoragesForCreatingVmMsg msg) {
         APIGetCandidatePrimaryStoragesForCreatingVmReply reply = new APIGetCandidatePrimaryStoragesForCreatingVmReply();
         List<AllocatePrimaryStorageMsg> msgs = new ArrayList<>();
+        boolean encrypted = msg.hasSystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG);
 
         Set<String> psTypes = new HashSet<>();
         List<String> clusterUuids = new ArrayList<>();
@@ -865,6 +866,10 @@ public class VmInstanceManagerImpl extends AbstractService implements
         }
 
         rmsg.setPurpose(PrimaryStorageAllocationPurpose.CreateNewVm.toString());
+        rmsg.setSystemTags(msg.getSystemTags());
+        if (encrypted || ImageEncryptionSystemTags.getEncryptionState(msg.getImageUuid()) == VolumeEncryptionState.Encrypted) {
+            rmsg.addRequiredFeature(PrimaryStorageFeature.ENCRYPTED_VOLUME);
+        }
         rmsg.setPossiblePrimaryStorageTypes(new ArrayList<>(psTypes));
         bus.makeLocalServiceId(rmsg, PrimaryStorageConstant.SERVICE_ID);
         if (!psTypes.isEmpty()) {
@@ -879,6 +884,10 @@ public class VmInstanceManagerImpl extends AbstractService implements
             amsg.setRequiredClusterUuids(clusterUuids);
             amsg.setAllocationStrategy(dinv.getAllocatorStrategy());
             amsg.setDiskOfferingUuid(dinv.getUuid());
+            amsg.setSystemTags(msg.getSystemTags());
+            if (encrypted) {
+                amsg.addRequiredFeature(PrimaryStorageFeature.ENCRYPTED_VOLUME);
+            }
             if (DiskOfferingSystemTags.DISK_OFFERING_USER_CONFIG.hasTag(dinv.getUuid())) {
                 DiskOfferingUserConfig config = OfferingUserConfigUtils.getDiskOfferingConfig(dinv.getUuid(), DiskOfferingUserConfig.class);
                 if (config.getAllocate() != null && config.getAllocate().getPrimaryStorage() != null) {
@@ -896,6 +905,10 @@ public class VmInstanceManagerImpl extends AbstractService implements
                 AllocatePrimaryStorageMsg amsg = new AllocatePrimaryStorageMsg();
                 amsg.setDryRun(true);
                 amsg.setSize(size);
+                amsg.setSystemTags(msg.getSystemTags());
+                if (encrypted) {
+                    amsg.addRequiredFeature(PrimaryStorageFeature.ENCRYPTED_VOLUME);
+                }
                 amsg.setRequiredClusterUuids(clusterUuids);
                 bus.makeLocalServiceId(amsg, PrimaryStorageConstant.SERVICE_ID);
                 msgs.add(amsg);

@@ -2,13 +2,16 @@ package org.zstack.storage.primary.nfs;
 
 import org.zstack.core.upgrade.GrayVersion;
 import org.zstack.header.HasThreadContext;
+import org.zstack.header.log.NoLogging;
 import org.zstack.header.core.validation.Validation;
 import org.zstack.header.volume.VolumeConstant;
 import org.zstack.kvm.KVMAgentCommands;
 import org.zstack.kvm.KVMAgentCommands.AgentCommand;
 import org.zstack.kvm.KVMAgentCommands.AgentResponse;
 
+import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -37,9 +40,24 @@ public class NfsPrimaryStorageKVMBackendCommands {
         }
     }
 
-    public static class NfsPrimaryStorageAgentCommand extends KVMAgentCommands.PrimaryStorageCommand {
+    public static class NfsPrimaryStorageAgentCommand extends KVMAgentCommands.PrimaryStorageCommand implements Serializable {
+        @GrayVersion(value = "5.7.10")
+        @NoLogging
+        private Map<String, Object> addons;
+
         @GrayVersion(value = "5.0.0")
         private String uuid;
+
+        public Map<String, Object> getAddons() {
+            if (addons == null) {
+                addons = new HashMap<>();
+            }
+            return addons;
+        }
+
+        public void setAddons(Map<String, Object> addons) {
+            this.addons = addons;
+        }
 
         public String getUuid() {
             return uuid;
@@ -363,7 +381,7 @@ public class NfsPrimaryStorageKVMBackendCommands {
         }
     }
 
-    public abstract static class CreateVolumeCmd extends NfsPrimaryStorageAgentCommand {
+    public abstract static class CreateVolumeCmd extends NfsPrimaryStorageAgentCommand implements Serializable {
         @GrayVersion(value = "5.0.0")
         private String installUrl;
         @GrayVersion(value = "5.0.0")
@@ -443,6 +461,7 @@ public class NfsPrimaryStorageKVMBackendCommands {
     }
     
     public static class CreateRootVolumeFromTemplateResponse extends NfsPrimaryStorageAgentResponse {
+        public Boolean luksVerified;
         @GrayVersion(value = "5.0.0")
         public Long actualSize;
         @GrayVersion(value = "5.0.0")
@@ -512,6 +531,7 @@ public class NfsPrimaryStorageKVMBackendCommands {
         }
     }
     public static class CreateEmptyVolumeResponse extends NfsPrimaryStorageAgentResponse {
+        public Boolean luksVerified;
         @GrayVersion(value = "5.0.0")
         public Long actualSize;
         @GrayVersion(value = "5.0.0")

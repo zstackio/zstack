@@ -70,6 +70,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static org.zstack.core.Platform.getUuid;
 import static org.zstack.core.Platform.operr;
 import static org.zstack.storage.addon.primary.ExternalPrimaryStorageNameHelper.*;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
@@ -104,6 +105,7 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
     @Autowired
     private EventFacade evtf;
 
+
     public ExternalPrimaryStorage(PrimaryStorageVO self, PrimaryStorageControllerSvc controller, PrimaryStorageNodeSvc node) {
         super(self);
         this.controller = controller;
@@ -120,6 +122,10 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
         this.node = other.node;
         this.externalVO = other.externalVO;
         this.selfConfig = other.selfConfig;
+    }
+
+    protected String getDefaultVolumeProtocol() {
+        return externalVO.getDefaultProtocol();
     }
 
     @Override
@@ -499,7 +505,7 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
     protected void check(CreateTemplateFromVolumeOnPrimaryStorageMsg msg) {
     }
 
-    private void createRootVolume(InstantiateRootVolumeFromTemplateOnPrimaryStorageMsg msg, CreateVolumeSpec spec) {
+    protected void createRootVolume(InstantiateRootVolumeFromTemplateOnPrimaryStorageMsg msg, CreateVolumeSpec spec) {
         final VmInstanceSpec.ImageSpec ispec = msg.getTemplateSpec();
         final ImageInventory image = ispec.getInventory();
 
@@ -509,6 +515,9 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
         }
 
         final VolumeInventory volume = msg.getVolume();
+        if (StringUtils.isEmpty(volume.getProtocol())) {
+            volume.setProtocol(externalVO.getDefaultProtocol());
+        }
 
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         chain.setName(String.format("external-create-root-volume-from-image-%s", image.getUuid()));
@@ -546,7 +555,7 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
-                        controller.cloneVolume(pathInCache, spec, new ReturnValueCompletion<VolumeStats>(trigger) {
+                        ReturnValueCompletion<VolumeStats> completion = new ReturnValueCompletion<VolumeStats>(trigger) {
                             @Override
                             public void success(VolumeStats returnValue) {
                                 size = returnValue.getSize();
@@ -561,7 +570,13 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
                             public void fail(ErrorCode errorCode) {
                                 trigger.fail(errorCode);
                             }
-                        });
+                        };
+                        if (VolumeSystemTags.ENCRYPTED.hasTag(volume.getUuid())) {
+                            String preferredHostUuid = msg.getDestHost() == null ? null : msg.getDestHost().getUuid();
+                            createEncryptedVolume(spec, volume.getProtocol(), preferredHostUuid, image, pathInCache, completion);
+                        } else {
+                            controller.cloneVolume(pathInCache, spec, completion);
+                        }
                     }
                 });
 
@@ -574,9 +589,6 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
                         volume.setActualSize(actualSize);
                         volume.setFormat(format);
                         volume.setSize(size);
-                        if (StringUtils.isEmpty(volume.getProtocol())) {
-                            volume.setProtocol(externalVO.getDefaultProtocol());
-                        }
                         reply.setVolume(volume);
                         bus.reply(msg, reply);
                     }
@@ -597,17 +609,17 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
     private void createEmptyVolume(InstantiateVolumeOnPrimaryStorageMsg msg, CreateVolumeSpec spec) {
         InstantiateVolumeOnPrimaryStorageReply reply = new InstantiateVolumeOnPrimaryStorageReply();
         VolumeInventory volume = msg.getVolume();
+        if (StringUtils.isEmpty(volume.getProtocol())) {
+            volume.setProtocol(externalVO.getDefaultProtocol());
+        }
 
-        controller.createVolume(spec, new ReturnValueCompletion<VolumeStats>(msg) {
+        ReturnValueCompletion<VolumeStats> completion = new ReturnValueCompletion<VolumeStats>(msg) {
             @Override
             public void success(VolumeStats stats) {
                 volume.setActualSize(stats.getActualSize());
                 volume.setSize(stats.getSize());
                 volume.setFormat(stats.getFormat());
                 volume.setInstallPath(stats.getInstallPath());
-                if (StringUtils.isEmpty(volume.getProtocol())) {
-                    volume.setProtocol(externalVO.getDefaultProtocol());
-                }
                 reply.setVolume(volume);
                 bus.reply(msg, reply);
             }
@@ -617,7 +629,19 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
                 reply.setError(errorCode);
                 bus.reply(msg, reply);
             }
-        });
+        };
+        if (VolumeSystemTags.ENCRYPTED.hasTag(volume.getUuid())) {
+            String preferredHostUuid = msg.getDestHost() == null ? null : msg.getDestHost().getUuid();
+            createEncryptedVolume(spec, volume.getProtocol(), preferredHostUuid, null, null, completion);
+        } else {
+            controller.createVolume(spec, completion);
+        }
+    }
+
+    protected void createEncryptedVolume(CreateVolumeSpec spec, String protocol, String preferredHostUuid,
+                                         ImageInventory image, String cachePath, ReturnValueCompletion<VolumeStats> completion) {
+        completion.fail(operr(ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000,
+                "primary storage[uuid:%s] does not support encrypted volumes", self.getUuid()));
     }
 
     protected void handle(final SetTrashExpirationTimeMsg msg) {
@@ -1349,12 +1373,17 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
         spec.setAllocatedUrl(msg.getAllocatedInstallUrl());
         spec.setName(buildVolumeName(msg.getVolumeUuid()));
         spec.setUuid(msg.getVolumeUuid());
-        downloadImageTo(msg.getImage(), spec, VolumeVO.class.getSimpleName(), new ReturnValueCompletion<VolumeStats>(msg) {
+        boolean encrypted = VolumeSystemTags.ENCRYPTED.hasTag(msg.getVolumeUuid());
+        ReturnValueCompletion<VolumeStats> completion = new ReturnValueCompletion<VolumeStats>(msg) {
             @Override
             public void success(VolumeStats returnValue) {
                 reply.setInstallPath(returnValue.getInstallPath());
                 reply.setFormat(returnValue.getFormat());
                 reply.setProtocol(externalVO.getDefaultProtocol());
+                if (encrypted) {
+                    reply.setSize(returnValue.getSize());
+                    reply.setActualSize(returnValue.getActualSize());
+                }
                 bus.reply(msg, reply);
             }
 
@@ -1362,6 +1391,30 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
             public void fail(ErrorCode errorCode) {
                 reply.setError(errorCode);
                 bus.reply(msg, reply);
+            }
+        };
+        downloadDataVolume(msg, spec, completion);
+    }
+
+    protected void downloadDataVolume(DownloadDataVolumeToPrimaryStorageMsg msg, CreateVolumeSpec spec,
+                                      ReturnValueCompletion<VolumeStats> completion) {
+        if (!VolumeSystemTags.ENCRYPTED.hasTag(msg.getVolumeUuid())) {
+            downloadImageTo(msg.getImage(), spec, VolumeVO.class.getSimpleName(), completion);
+            return;
+        }
+
+        ImageInventory image = msg.getImage();
+        spec.setSize(image.getSize());
+        downloadImageCache(image.getUuid(), spec.getAllocatedUrl(), new ReturnValueCompletion<ImageCacheInventory>(completion) {
+            @Override
+            public void success(ImageCacheInventory cache) {
+                createEncryptedVolume(spec, externalVO.getDefaultProtocol(), msg.getHostUuid(), image,
+                        ImageCacheUtil.getImageCachePath(cache), completion);
+            }
+
+            @Override
+            public void fail(ErrorCode error) {
+                completion.fail(error);
             }
         });
     }
@@ -1459,7 +1512,8 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
         });
     }
 
-    private void downloadImageTo(ImageInventory image, CreateVolumeSpec spec, String targetClz, ReturnValueCompletion<VolumeStats> completion) {
+    protected void downloadImageTo(ImageInventory image, CreateVolumeSpec spec, String targetClz,
+                                   ReturnValueCompletion<VolumeStats> completion) {
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         chain.setName(String.format("download-image-%s-to-%s", image.getUuid(), spec.getName()));
         chain.then(new ShareFlow() {

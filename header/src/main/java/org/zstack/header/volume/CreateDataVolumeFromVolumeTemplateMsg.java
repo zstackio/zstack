@@ -32,6 +32,9 @@ public class CreateDataVolumeFromVolumeTemplateMsg extends NeedReplyMessage impl
         resourceUuid = amsg.getResourceUuid();
         accountUuid = amsg.getSession().getAccountUuid();
         apiMsg = amsg;
+        if (amsg.hasSystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG)) {
+            addSystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG);
+        }
     }
 
     public String getAccountUuid() {

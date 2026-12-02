@@ -24,6 +24,7 @@ import org.zstack.header.storage.backup.BackupStorageVO_;
 import org.zstack.header.storage.primary.*;
 import org.zstack.header.vm.*;
 import org.zstack.header.volume.*;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.identity.AccountManager;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.Utils;
@@ -131,6 +132,10 @@ public class VmInstantiateOtherDiskFlow implements Flow {
                         amsg.setDiskOfferingUuid(diskAO.getDiskOfferingUuid());
                         amsg.setRequiredPrimaryStorageUuid(diskAO.getPrimaryStorageUuid());
                         amsg.setPurpose(PrimaryStorageAllocationPurpose.CreateDataVolume.toString());
+                        amsg.setSystemTags(diskAO.getSystemTags());
+                        if (VmInstanceSpec.isEncryptedDisk(diskAO)) {
+                            amsg.addRequiredFeature(PrimaryStorageFeature.ENCRYPTED_VOLUME);
+                        }
                         bus.makeLocalServiceId(amsg, PrimaryStorageConstant.SERVICE_ID);
                         bus.send(amsg, new CloudBusCallBack(innerTrigger) {
                             @Override
@@ -280,6 +285,11 @@ public class VmInstantiateOtherDiskFlow implements Flow {
                         List<String> bsUuids = template.getBackupStorageRefs().stream()
                                 .map(ImageBackupStorageRefVO::getBackupStorageUuid).collect(Collectors.toList());
                         amsg.setPossiblePrimaryStorageTypes(possiblePrimaryStorageTypes(bsUuids));
+                        amsg.setSystemTags(diskAO.getSystemTags());
+                        if (VmInstanceSpec.isEncryptedDisk(diskAO) ||
+                                ImageEncryptionSystemTags.getEncryptionState(template.getUuid()) == VolumeEncryptionState.Encrypted) {
+                            amsg.addRequiredFeature(PrimaryStorageFeature.ENCRYPTED_VOLUME);
+                        }
 
                         bus.makeLocalServiceId(amsg, PrimaryStorageConstant.SERVICE_ID);
                         bus.send(amsg, new CloudBusCallBack(innerTrigger) {
