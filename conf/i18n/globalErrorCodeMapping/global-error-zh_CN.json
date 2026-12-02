@@ -3319,6 +3319,7 @@
   "ORG_ZSTACK_HA_10053": "拒绝对虚拟机[uuid:%s]执行业务网络高可用组条件停止，没有可用的启动候选主机",
   "ORG_ZSTACK_HA_10054": "无法预检查虚拟机[uuid:%s]的业务网络高可用组条件停止候选主机：%s",
   "ORG_ZSTACK_HA_10056": "拒绝对虚拟机[uuid:%s]执行业务网络高可用组条件停止，源主机[uuid:%s]上已无处于故障状态的已启用业务网络高可用组",
+  "ORG_ZSTACK_HA_10057": "跳过 VPC 路由器[uuid:%s]的高可用启动：%s",
   "ORG_ZSTACK_KVM_10043": "无法连接到 KVM[ip:%s, 用户名:%s, SSH端口:%d] 执行 DNS 检查，请检查用户名/密码是否正确；%s",
   "ORG_ZSTACK_STORAGE_PRIMARY_LOCAL_10050": "无法将带有本地存储数据卷的虚拟机[uuid:%s]进行在线迁移。首先需要先分离所有数据卷。",
   "ORG_ZSTACK_ZWATCH_THIRDPARTY_ZAKU_10001": "查询对象为空",
