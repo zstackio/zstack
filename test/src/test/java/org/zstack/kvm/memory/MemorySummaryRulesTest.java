@@ -107,15 +107,15 @@ public class MemorySummaryRulesTest {
         assertFalse(counts.containsKey("conditionsUnmet"));
     }
     @Test public void observationQueriesBypassOnlyHostStatusGate() {
-        for (String action : Arrays.asList("state", "accounting")) {
-            assertTrue(action, MemoryOptimizationManager.readOnlyAgentQuery(action));
+        for (String action : Arrays.asList("state", "accounting", "writeback-backends")) {
+            assertTrue(action, MemoryOptimizationManager.readOnlyAgentQuery(action, Collections.emptyMap()));
         }
-        for (String action : Arrays.asList("apply", "writeback-backends", "vm-efficiency", "capabilities", "reconcile", "migration-hold", "drain-start",
+        for (String action : Arrays.asList("apply", "vm-efficiency", "capabilities", "reconcile", "migration-hold", "drain-start",
                 "drain-status", "lifecycle-pause", "capacity", "host-cpu", "vm-policy",
                 "vm-management", "vm-management-shard-stage", "vm-management-shard-commit",
                 "vm-management-shard-cancel", "tuning-state", "capacity-state", "host-cpu-state",
                 "vm-policy-state")) {
-            assertFalse(action, MemoryOptimizationManager.readOnlyAgentQuery(action));
+            assertFalse(action, MemoryOptimizationManager.readOnlyAgentQuery(action, Collections.emptyMap()));
         }
     }
     @Test public void exactTtlBoundaryIsExcluded() {

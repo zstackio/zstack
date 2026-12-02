@@ -1,31 +1,157 @@
 package org.zstack.kvm.memory;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
+import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigBeforeUpdateExtensionPoint;
 import org.zstack.core.config.GlobalConfigException;
+import org.zstack.core.config.GlobalConfigUpdateExtensionPoint;
+import org.zstack.core.db.Q;
+import org.zstack.core.db.SQL;
+import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.host.HostVO;
+import org.zstack.kvm.memory.MemoryStandardConfigurationCoordinator.ZramChange;
 import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.resourceconfig.ResourceConfigInventory;
+import org.zstack.resourceconfig.ResourceConfigUpdateExtensionPoint;
+import org.zstack.resourceconfig.ResourceConfigVO;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.lang.reflect.Proxy;
+import java.util.Map;
+import java.util.function.Function;
+import javax.persistence.EntityManager;
 
 import static org.junit.Assert.*;
+import static org.mockito.MockMakers.INLINE;
+import static org.mockito.Mockito.*;
+import static org.zstack.kvm.memory.MemoryStandardConfigurationCoordinator.ZramChange.*;
 
 public class MemoryStandardConfigAdapterTest {
+    private final Map<List<?>, Integer> callbackSizes = new IdentityHashMap<>();
+
+    @Before public void rememberGlobalCallbacks() {
+        for (MemoryStandardField field : MemoryStandardField.values()) {
+            GlobalConfig config = field.config();
+            for (List<?> callbacks : Arrays.<List<?>>asList(config.getValidators(),
+                    config.getLocalBeforeUpdateExtensions(), config.getLocalUpdateExtensions())) {
+                callbackSizes.put(callbacks, callbacks.size());
+            }
+        }
+    }
+
+    @After public void restoreGlobalCallbacks() {
+        callbackSizes.forEach((callbacks, size) -> callbacks.subList(size, callbacks.size()).clear());
+    }
+
+    @Test public void onlyTurningZramOnCanResumeAManuallyDrainedHost() throws Exception {
+        GlobalConfig zram = MemoryStandardField.ZRAM_ENABLED.config();
+        ResourceConfig resource = mock(ResourceConfig.class);
+        ResourceConfigFacade facade = mock(ResourceConfigFacade.class);
+        when(facade.getResourceConfig(anyString())).thenReturn(new ResourceConfig());
+        when(facade.getResourceConfig(zram.getIdentity())).thenReturn(resource);
+        ThreadFacade threads = mock(ThreadFacade.class);
+        doAnswer(call -> ((Task<?>) call.getArguments()[0]).call()).when(threads).submit(org.mockito.ArgumentMatchers.<Task<Void>>any());
+        List<ZramChange> changes = new ArrayList<>();
+        new MemoryStandardConfigurationCoordinator(null, null, threads, (uuid, change) -> changes.add(change)).install(facade);
+
+        ArgumentCaptor<ResourceConfigUpdateExtensionPoint> update = ArgumentCaptor.forClass(ResourceConfigUpdateExtensionPoint.class);
+        verify(resource).installLocalUpdateExtension(update.capture());
+        GlobalConfigUpdateExtensionPoint global = zram.getLocalUpdateExtensions().get(zram.getLocalUpdateExtensions().size() - 1);
+        GlobalConfig on = mock(GlobalConfig.class), off = mock(GlobalConfig.class);
+        when(on.value()).thenReturn("true");
+        when(off.value()).thenReturn("false");
+        global.updateGlobalConfig(on, on);
+        global.updateGlobalConfig(off, on);
+        update.getValue().updateResourceConfig(resource, "host", "HostVO", "TRUE", "true");
+        update.getValue().updateResourceConfig(resource, "host", "HostVO", "false", "true");
+        update.getValue().updateResourceConfig(resource, "host", "HostVO", "true", "false");
+        // A blank legacy override previously inherited the cluster switch.
+        ResourceConfigInventory parent = new ResourceConfigInventory();
+        parent.setResourceUuid("cluster");
+        parent.setValue("true");
+        ResourceConfigInventory written = new ResourceConfigInventory();
+        written.setResourceUuid("host");
+        written.setValue("true");
+        when(resource.getEffectiveResourceConfigs("host")).thenReturn(Arrays.asList(written, parent));
+        update.getValue().updateResourceConfig(resource, "host", "HostVO", "", "true");
+        parent.setValue("false");
+        update.getValue().updateResourceConfig(resource, "host", "HostVO", "", "true");
+        assertEquals(Arrays.asList(NONE, REENABLED, NONE, REENABLED, NONE, NONE, REENABLED), changes);
+    }
+
+    @Test public void enablingTheParentRespectsHostsWithTheirOwnZramSetting() throws Exception {
+        Map<String, ZramChange> planned = new LinkedHashMap<>();
+        MemoryOptimizationManager manager = new MemoryOptimizationManager() {
+            @Override void planConfiguration(String host, ZramChange change) {
+                planned.put(host, change);
+            }
+        };
+        Field repository = MemoryOptimizationManager.class.getDeclaredField("repository");
+        repository.setAccessible(true);
+        repository.set(manager, new MemoryRepository() {
+            @Override protected <T> T transaction(Function<EntityManager, T> work) { return work.apply(null); }
+        });
+        Q hosts = mock(Q.class, RETURNS_SELF);
+        when(hosts.listValues()).thenReturn(Arrays.asList("inheriting", "overridden"));
+        SQL overrides = mock(SQL.class, RETURNS_SELF);
+        when(overrides.list()).thenReturn(Collections.singletonList("overridden"));
+        try (MockedStatic<Q> queries = mockStatic(Q.class, withSettings().mockMaker(INLINE));
+             MockedStatic<SQL> sql = mockStatic(SQL.class, withSettings().mockMaker(INLINE))) {
+            queries.when(() -> Q.New(HostVO.class)).thenReturn(hosts);
+            sql.when(() -> SQL.New(anyString(), eq(String.class))).thenReturn(overrides);
+            manager.standardConfigurationChanged(null, REENABLED);
+        }
+        assertEquals(REENABLED, planned.get("inheriting"));
+        assertEquals(NONE, planned.get("overridden"));
+    }
+
+    @Test public void firstHostOverrideReportsThePreviousClusterValueToLocalCallbacks() throws Exception {
+        GlobalConfig global = mock(GlobalConfig.class);
+        when(global.value()).thenReturn("false");
+        when(global.getCategory()).thenReturn("kvm");
+        when(global.getName()).thenReturn("memory.zram.enabled");
+        ResourceConfig resource = new ResourceConfig() {
+            { globalConfig = global; }
+            @Override protected String getResourceConfigValue(String uuid) { return "true"; }
+            @Override protected void updateValueInDb(String uuid, String type, String value) { }
+        };
+        Field events = ResourceConfig.class.getDeclaredField("evtf");
+        events.setAccessible(true);
+        events.set(resource, mock(EventFacade.class));
+        List<String> prior = new ArrayList<>();
+        resource.installLocalUpdateExtension((config, uuid, type, oldValue, newValue) -> prior.add(oldValue));
+        Q noOverride = mock(Q.class, RETURNS_SELF);
+        Method write = ResourceConfig.class.getDeclaredMethod("updateValue",
+                String.class, String.class, String.class, boolean.class);
+        write.setAccessible(true);
+        try (MockedStatic<Q> queries = mockStatic(Q.class, withSettings().mockMaker(INLINE))) {
+            queries.when(() -> Q.New(ResourceConfigVO.class)).thenReturn(noOverride);
+            write.invoke(resource, "host", "HostVO", "true", true);
+        }
+        assertEquals(Collections.singletonList("true"), prior);
+    }
+
     @Test public void blankGlobalCapacityResetIsLeftForTheAtomicApiInterceptor() throws Exception {
         MemoryStandardField field = MemoryStandardField.ZRAM_LOGICAL_CAPACITY;
         GlobalConfig config = field.config();
         Field defaultValue = GlobalConfig.class.getDeclaredField("defaultValue");
         defaultValue.setAccessible(true);
         Object previousDefault = defaultValue.get(config);
-        List<GlobalConfigBeforeUpdateExtensionPoint> extensions = config.getLocalBeforeUpdateExtensions();
-        GlobalConfigBeforeUpdateExtensionPoint[] previousExtensions = extensions.toArray(new GlobalConfigBeforeUpdateExtensionPoint[0]);
         final boolean[] checked = {false};
         MemoryRepository repository = new MemoryRepository() {
             @Override public String standardChangeRefusal(MemoryStandardField changed, String resourceUuid, String newValue) {
@@ -63,8 +189,6 @@ public class MemoryStandardConfigAdapterTest {
             assertTrue("the UpdateGlobalConfig local before-update path must still validate normal values", checked[0]);
         } finally {
             defaultValue.set(config, previousDefault);
-            extensions.clear();
-            extensions.addAll(Arrays.asList(previousExtensions));
         }
     }
 

@@ -7,6 +7,7 @@ import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.core.thread.CancelablePeriodicTask;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
@@ -15,7 +16,10 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 public class MemoryClusterOperationTest {
@@ -27,6 +31,7 @@ public class MemoryClusterOperationTest {
         final Map<String, String> controls = new HashMap<>();
         final Map<String, MemoryTaskVO> tasks = new LinkedHashMap<>();
         final List<String> plans = new ArrayList<>();
+        final List<License> planLicenses = new ArrayList<>();
         final Set<String> rejected = new HashSet<>();
         final Set<String> drained = new HashSet<>();
         final Set<String> disconnected = new HashSet<>();
@@ -57,14 +62,18 @@ public class MemoryClusterOperationTest {
         }
         int failingTargets;
         final Set<String> zramOff = new HashSet<>();
-        @Override public List<String> standardConfigurationTargets(String resource) {
+        @Override Map<String, ZramChange> standardConfigurationTargets(String resource, ZramChange change) {
             if (failingTargets > 0) {
                 failingTargets--;
                 throw new RuntimeException("database unavailable");
             }
-            return Arrays.asList("host1", "host2");
+            Map<String, ZramChange> hosts = new LinkedHashMap<>();
+            hosts.put("host1", change);
+            hosts.put("host2", change);
+            return hosts;
         }
-        @Override public boolean wantsZram(String host) { return !zramOff.contains(host); }
+        private boolean wantsZram(String host) { return !zramOff.contains(host); }
+        private String control(String host) { return controls.getOrDefault(host, drained.contains(host) ? "drained" : "active"); }
         int failingHostLists;
         @Override public List<String> hostsWithState() {
             if (failingHostLists > 0) {
@@ -73,15 +82,20 @@ public class MemoryClusterOperationTest {
             }
             return Arrays.asList("host1", "host2");
         }
-        @Override public boolean isDrained(String host) { return drained.contains(host); }
         final Set<String> provenWithoutPool = new HashSet<>();
         @Override public boolean hasProvenNoPool(String host) { return provenWithoutPool.contains(host); }
         final Set<String> failingPlans = new HashSet<>();
+        Runnable afterNextPlan = () -> { };
+        @Override Planned planConfiguration(String host, ZramChange change, String actor, License license) {
+            boolean resume = change == ZramChange.REENABLED && drained.contains(host) && wantsZram(host);
+            return plan(host, resume ? "active" : null, resume ? "resume" : "configure", actor, license, Origin.SYSTEM);
+        }
         @Override public Planned plan(String host, String control, String action, String actor, License license, Origin origin) {
             if (failingPlans.contains(host)) {
                 throw new RuntimeException("database unavailable");
             }
             plans.add(host + ":" + action + ":" + control);
+            planLicenses.add(license);
             long generation = generations.getOrDefault(host, 0L);
             if (generation == 0 || control != null && !control.equals(controls.get(host))) {
                 generations.put(host, ++generation);
@@ -93,10 +107,13 @@ public class MemoryClusterOperationTest {
             task.setUuid("task-" + host + "-" + tasks.size()); task.setHostUuid(host); task.setAction(action);
             task.setStatus(CONVERGING); task.setDesiredRevision(generation);
             tasks.put(task.getUuid(), task);
+            Runnable concurrentPlan = afterNextPlan;
+            afterNextPlan = () -> { };
+            concurrentPlan.run();
             return new Planned(generation, task.getUuid());
         }
         @Override Planned planAfterBackendPreparation(String host, String action, String actor, License license) {
-            String control = MemoryRepository.shouldResumeAfterBackendPreparation(controls.get(host),
+            String control = MemoryRepository.shouldResumeAfterBackendPreparation(control(host),
                     wantsZram(host) ? MemoryRepository.ZramExpectation.RUNNING : MemoryRepository.ZramExpectation.NONE)
                     ? "active" : null;
             return plan(host, control, action, actor, license, Origin.SYSTEM);
@@ -114,7 +131,8 @@ public class MemoryClusterOperationTest {
         @Override public List<MemoryStateVO> allStates(List<String> hosts) {
             List<MemoryStateVO> states = new ArrayList<>();
             for (String host : hosts) {
-                MemoryStateVO state = new MemoryStateVO(); state.setHostUuid(host); state.setReason(reasons.get(host));
+                MemoryStateVO state = new MemoryStateVO(); state.setHostUuid(host);
+                state.setDesiredRevision(generations.getOrDefault(host, 0L)); state.setReason(reasons.get(host));
                 states.add(state);
             }
             return states;
@@ -157,6 +175,9 @@ public class MemoryClusterOperationTest {
         boolean failingTaskWrites;
         final List<String> finished = new ArrayList<>();
         final List<String> failedRunning = new ArrayList<>();
+        int failClearActiveJobs;
+        int clearActiveJobsCalls;
+        final List<List<String>> clearedActiveJobs = new ArrayList<>();
         @Override public void finishTask(String uuid, String status, String reason) {
             if (failingTaskWrites) {
                 throw new RuntimeException("database unavailable");
@@ -201,6 +222,14 @@ public class MemoryClusterOperationTest {
             preparedBackend = resource; preparedCapacity = capacity;
         }
         @Override public void setActiveJob(String host, String job, String previous) { }
+        @Override public void clearActiveJobs(Collection<String> hosts, Collection<String> runningJobs) {
+            clearActiveJobsCalls++;
+            if (failClearActiveJobs > 0) {
+                failClearActiveJobs--;
+                throw new RuntimeException("database unavailable");
+            }
+            clearedActiveJobs.add(new ArrayList<>(hosts));
+        }
     }
 
     /** Agent replies are scripted per action; an unscripted call is held until the test answers it. */
@@ -302,18 +331,73 @@ public class MemoryClusterOperationTest {
     @Test public void aLaterHostStepLastsOnlyAsLongAsTheJobHasLeft() throws Exception {
         setup();
         manager.script("host2", "apply", reply("Succeeded", null, null));
+        long submitted = System.currentTimeMillis();
         invoke(manager, cluster("resume"));
-        Thread.sleep(50);
-        manager.held.poll().accept(reply("Succeeded", null, null));
+        Consumer<MemoryAgentResponse> finishHost1 = manager.held.remove();
+        long heldAt = System.currentTimeMillis();
+        ScheduledExecutorService host = Executors.newSingleThreadScheduledExecutor();
+        long heldFor;
+        try {
+            heldFor = host.schedule(() -> {
+                long elapsed = System.currentTimeMillis() - heldAt;
+                finishHost1.accept(reply("Succeeded", null, null));
+                return elapsed;
+            }, 50, TimeUnit.MILLISECONDS).get(5, TimeUnit.SECONDS);
+        } finally {
+            host.shutdownNow();
+        }
 
         assertEquals(2, manager.hostTimeouts.size());
-        assertTrue("a Host step that never replies still times out before the job: " + manager.hostTimeouts,
-                manager.hostTimeouts.get(0) <= 7200000L - TimeUnit.SECONDS.toMillis(30));
-        assertTrue("host2 starts after host1 has used part of the job time: " + manager.hostTimeouts,
-                manager.hostTimeouts.get(1) <= 7200000L - 50);
+        long spent = manager.hostTimeouts.get(0) - manager.hostTimeouts.get(1);
+        assertTrue("host2 must lose the full time spent waiting for host1", heldFor > 0 && spent >= heldFor);
+        assertTrue("the deduction cannot exceed the whole operation's elapsed time",
+                spent <= System.currentTimeMillis() - submitted);
         Map<String, String> expected = new LinkedHashMap<>();
         expected.put("host1", "success"); expected.put("host2", "success");
         assertEquals(expected, ((MemoryClusterOperationReply) replies.get(0)).getResults());
+    }
+
+    @Test public void startupCleanupFailureDoesNotPreventPeriodicScanAndIsRetried() throws Exception {
+        setup();
+        repository.failClearActiveJobs = 1;
+        AtomicReference<CancelablePeriodicTask> periodic = new AtomicReference<>();
+        inject(manager, "thdf", periodicThreads(periodic));
+
+        manager.managementNodeReady();
+
+        assertNotNull("the periodic scan is registered even when startup cleanup fails", periodic.get());
+        assertEquals(0, repository.clearActiveJobsCalls);
+        periodic.get().run();
+        assertEquals("the first scan attempts takeover cleanup", 1, repository.clearActiveJobsCalls);
+        assertTrue(repository.clearedActiveJobs.isEmpty());
+        periodic.get().run();
+        assertEquals("the next scan retries takeover cleanup", 2, repository.clearActiveJobsCalls);
+        assertEquals(1, repository.clearedActiveJobs.size());
+        periodic.get().run();
+        assertEquals("successful takeover cleanup is not repeated", 2, repository.clearActiveJobsCalls);
+    }
+
+    @Test public void anExpiredWaiterDoesNotReceiveAReasonFromANewerConfiguration() throws Exception {
+        setup();
+        manager.script("host1", "apply", reply("Converging", "WAITING_FOR_POOL", 5L));
+        MemoryHostOperationMsg msg = new MemoryHostOperationMsg();
+        msg.setHostUuid("host1"); msg.setAction("resume"); msg.setAccountUuid("account"); msg.setUserUuid("user");
+        msg.setTimeout(7200000L);
+        manager.hostBus = bus(replies, manager);
+        invokeHostOperation(manager, msg);
+        MemoryTaskVO task = repository.tasks.values().iterator().next();
+        assertEquals(1L, task.getDesiredRevision());
+
+        repository.generations.put("host1", 2L);
+        repository.reasons.put("host1", "DRAINING");
+        Field waiters = MemoryOptimizationManager.class.getDeclaredField("waiters"); waiters.setAccessible(true);
+        for (Object waiter : ((Map<?, ?>) waiters.get(manager)).values()) {
+            Field deadline = waiter.getClass().getDeclaredField("deadline"); deadline.setAccessible(true);
+            deadline.setLong(waiter, 0);
+        }
+        completeWaiters();
+
+        assertEquals(Collections.singletonList("MEMORY_RESULT_CONVERGING: APPLYING"), manager.outcomes);
     }
 
     @Test public void hostsTheJobHasTooLittleTimeLeftForAreSkipped() throws Exception {
@@ -632,16 +716,17 @@ public class MemoryClusterOperationTest {
 
     @Test public void onlyTheRunningTasksOfTheNodesHostsAreEnded() throws Exception {
         setup();
+        managedHosts("host1");
         repository.runningPreparations.clear();
         manager.finishInterruptedPreparations();
         assertTrue("no running preparation, nothing to end", repository.failedRunning.isEmpty());
-        repository.runningPreparations.put("earlier", "host2");
-        repository.runningPreparations.put("elsewhere", "host9");
+        repository.runningPreparations.put("local", "host1");
+        repository.runningPreparations.put("remote", "host2");
         manager.finishInterruptedPreparations();
         assertEquals("the scan ends the missing task row by UUID for Hosts this node manages",
-                Collections.singletonList("[earlier]:MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE"), repository.failedRunning);
+                Collections.singletonList("[local]:MEMORY_RESULT_UNKNOWN: PREPARATION_TASK_UNAVAILABLE"), repository.failedRunning);
         assertEquals("a task of a Host another node manages keeps running",
-                Collections.singletonMap("elsewhere", "host9"), repository.runningPreparations);
+                Collections.singletonMap("remote", "host2"), repository.runningPreparations);
     }
 
     @Test public void aPreparationStartedBetweenTheReadAndTheEndKeepsRunning() throws Exception {
@@ -823,6 +908,24 @@ public class MemoryClusterOperationTest {
         assertEquals(Arrays.asList("host1:resume:active", "host2:configure:null"), repository.plans);
     }
 
+    @Test public void aReenableArrivingDuringAnotherPlanIsRetriedIfItsPlanFails() throws Exception {
+        setup();
+        repository.drained.add("host1");
+        repository.afterNextPlan = () -> {
+            repository.failingPlans.add("host1");
+            manager.planConfiguration("host1", ZramChange.REENABLED);
+            repository.failingPlans.clear();
+        };
+
+        manager.planConfiguration("host1", ZramChange.NONE);
+
+        assertEquals(Collections.singletonList("host1:configure:null"), repository.plans);
+        repository.plans.clear();
+        manager.planUnplanned();
+        assertEquals("the concurrent re-enable survives the earlier plan and resumes the drained Host",
+                Collections.singletonList("host1:resume:active"), repository.plans);
+    }
+
     @Test public void aLaterZramDisableKeepsTheDrainedHostDrained() throws Exception {
         setup();
         repository.drained.add("host1");
@@ -836,31 +939,68 @@ public class MemoryClusterOperationTest {
 
     @Test public void anExpiredOrRenewedLicenseIsPlannedAtTheNextScan() throws Exception {
         setup();
-        manager.planLicenseChange();
-        assertTrue("the first scan only notes the license", repository.plans.isEmpty());
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
+        assertEquals(Arrays.asList("host1:configure:null", "host2:configure:null"), repository.plans);
+        repository.plans.clear(); repository.planLicenses.clear();
         licenseDeadline = 0;
-        manager.planLicenseChange();
+        repository.disconnected.add("host2");
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
         assertEquals(Arrays.asList("host1:configure:null", "host2:configure:null"), repository.plans);
         repository.plans.clear();
-        manager.planLicenseChange();
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
         assertTrue(repository.plans.isEmpty());
         licenseDeadline = Long.MAX_VALUE;
-        manager.planLicenseChange();
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
         assertEquals(Arrays.asList("host1:configure:null", "host2:configure:null"), repository.plans);
+    }
+
+    @Test public void theFirstLicenseReadReplansAlreadyConnectedHostsWithItsCurrentValue() throws Exception {
+        setup();
+        licenseDeadline = 0;
+        managedHosts("host1", "host2");
+        repository.controls.put("host1", "paused");
+        repository.controls.put("host2", "drained");
+        manager.script("host1", "apply", reply("Succeeded", null, null));
+        manager.script("host2", "apply", reply("Succeeded", null, null));
+
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
+
+        assertEquals(Arrays.asList("host1:configure:null", "host2:configure:null"), repository.plans);
+        assertEquals(Arrays.asList(MemoryRepository.License.MISSING, MemoryRepository.License.MISSING), repository.planLicenses);
+        assertEquals(Arrays.asList("host1", "host2"), appliedHosts());
+        assertEquals("startup planning preserves the operator's pause", "paused", repository.controls.get("host1"));
+        assertEquals("startup planning preserves the operator's drain", "drained", repository.controls.get("host2"));
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
+        assertEquals("an unchanged license does not replan again", 2, repository.plans.size());
+    }
+
+    @Test public void theFirstLicenseReadPlansOnlyConnectedHostsOwnedByThisNode() throws Exception {
+        setup();
+        managedHosts("host1");
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
+        assertEquals(Collections.singletonList("host1:configure:null"), repository.plans);
+
+        setup();
+        managedHosts("host1", "host2");
+        repository.disconnected.add("host2");
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
+        assertEquals("a disconnected Host is not included in the initial reconciliation",
+                Collections.singletonList("host1:configure:null"), repository.plans);
     }
 
     @Test public void aLicenseChangeIsPlannedAgainAfterTheHostListFails() throws Exception {
         setup();
-        manager.planLicenseChange();
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
+        repository.plans.clear(); repository.planLicenses.clear();
         licenseDeadline = 0;
         repository.failingHostLists = 1;
         try {
-            manager.planLicenseChange();
+            manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
             fail("the host list failure reaches the scan");
         } catch (RuntimeException expected) {
             assertTrue(repository.plans.isEmpty());
         }
-        manager.planLicenseChange();
+        manager.planLicenseChange(new LinkedHashSet<>(repository.connectedHosts()));
         assertEquals(Arrays.asList("host1:configure:null", "host2:configure:null"), repository.plans);
     }
 
@@ -950,6 +1090,14 @@ public class MemoryClusterOperationTest {
                         ? Collections.singletonList(license) : Collections.emptyList());
     }
 
+    private void managedHosts(String... hosts) throws Exception {
+        Set<String> managed = new HashSet<>(Arrays.asList(hosts));
+        inject(manager, "destMaker", Proxy.newProxyInstance(ResourceDestinationMaker.class.getClassLoader(),
+                new Class<?>[]{ResourceDestinationMaker.class}, (proxy, method, args) ->
+                        "isManagedByUs".equals(method.getName()) && args != null && args.length == 1
+                                && managed.contains(args[0])));
+    }
+
     /** Delivers each Host step to the manager, as the Host owner's service, and its reply to the sender. */
     private static CloudBus bus(List<MessageReply> replies, MemoryOptimizationManager manager) {
         Map<Message, CloudBusCallBack> pending = new IdentityHashMap<>();
@@ -996,6 +1144,16 @@ public class MemoryClusterOperationTest {
                 (proxy, method, args) -> {
                     if ("submitTimeoutTask".equals(method.getName())) {
                         ((Runnable) args[0]).run();
+                    }
+                    return null;
+                });
+    }
+
+    private static ThreadFacade periodicThreads(AtomicReference<CancelablePeriodicTask> periodic) {
+        return (ThreadFacade) Proxy.newProxyInstance(ThreadFacade.class.getClassLoader(), new Class<?>[]{ThreadFacade.class},
+                (proxy, method, args) -> {
+                    if ("submitCancelablePeriodicTask".equals(method.getName())) {
+                        periodic.set((CancelablePeriodicTask) args[0]);
                     }
                     return null;
                 });

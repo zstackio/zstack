@@ -218,7 +218,6 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     }
 
     @Override public void managementNodeReady() {
-        clearTakenOverJobs();
         thdf.submitCancelablePeriodicTask(new CancelablePeriodicTask() {
             @Override public TimeUnit getTimeUnit() { return TimeUnit.SECONDS; }
             @Override public long getInterval() { return 5; }
@@ -555,13 +554,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         Map<String, MemoryTaskVO> tasks = repository.tasks(read);
         Set<String> connected = new HashSet<>(repository.connectedHosts());
         // A converging task has no reason until it finishes; the Host state records why it is still converging.
-        Map<String, String> reasons = new HashMap<>();
+        Map<String, MemoryStateVO> states = new HashMap<>();
         List<String> expired = waiters.values().stream().filter(w -> w.deadline <= now).map(w -> w.host)
                 .distinct().collect(Collectors.toList());
         for (MemoryStateVO state : repository.allStates(expired)) {
-            if (state.getReason() != null) {
-                reasons.put(state.getHostUuid(), state.getReason());
-            }
+            states.put(state.getHostUuid(), state);
         }
         for (String uuid : read) {
             MemoryTaskVO task = tasks.get(uuid);
@@ -569,13 +566,16 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             if (waiting == null || waiting.unsent != null) {
                 continue;
             }
+            MemoryStateVO state = states.get(waiting.host);
+            String reason = task != null && state != null && task.getDesiredRevision() == state.getDesiredRevision()
+                    ? state.getReason() : null;
             // A disconnected Host is sent its generation when it reconnects; do not hold the operation for it.
             String outcome = task == null ? "Failed: operation record not found"
                     : MemoryRepository.SUCCEEDED.equals(task.getStatus()) ? "success"
                     : !MemoryRepository.CONVERGING.equals(task.getStatus())
                     ? task.getStatus() + (task.getReason() == null ? "" : ": " + task.getReason())
                     : !connected.contains(waiting.host) ? "MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED"
-                    : waiting.deadline <= now ? "MEMORY_RESULT_CONVERGING: " + reasons.getOrDefault(waiting.host, "APPLYING") : null;
+                    : waiting.deadline <= now ? "MEMORY_RESULT_CONVERGING: " + (reason == null ? "APPLYING" : reason) : null;
             if (outcome != null) {
                 answer(uuid, outcome);
             }
@@ -824,9 +824,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             return;
         }
         MemoryTaskVO runningTask = current;
-        // The generation names the same request, so the Agent can report a step that refused it before any change.
         Map<String, Object> query = command(host, runningTask.getUuid());
-        query.put("generation", runningTask.getDesiredRevision());
+        // Naming the generation can finalize maintenance on the Agent. During reconnect, only read the recorded receipt.
+        if (repository.isConnected(host)) {
+            query.put("generation", runningTask.getDesiredRevision());
+        }
         call(host, "writeback-backends", query, response -> recordInterruptedPreparation(runningTask, host, response));
     }
 
@@ -1049,44 +1051,41 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             logger.error(String.format("Unable to list the Hosts of resource[%s] for its memory configuration; the next scan retries",
                     resourceUuid));
         });
-        List<String> hosts = repository.standardConfigurationTargets(resourceUuid);
-        for (String host : hosts) { planConfiguration(host, zram); }
+        repository.standardConfigurationTargets(resourceUuid, zram).forEach(this::planConfiguration);
     }
 
     @ExceptionSafe @Deferred
     void planConfiguration(String host, ZramChange change) {
         // A retry keeps an earlier re-enable, so a drained Host still resumes.
-        ZramChange zram = change.or(unplannedHosts.get(host));
+        ZramChange zram = change.or(unplannedHosts.remove(host));
         Defer.guard(() -> {
             unplannedHosts.merge(host, zram, ZramChange::or);
             logger.error(String.format("Unable to plan the memory configuration of Host[%s]; the next scan retries", host));
         });
-        // Only while its configuration still wants ZRAM: a later disable keeps the Host drained.
-        boolean resume = zram == ZramChange.REENABLED && repository.isDrained(host) && repository.wantsZram(host);
-        repository.plan(host, resume ? "active" : null, resume ? RESUME : "configure",
-                "system:standard-config", license(), Origin.SYSTEM);
-        unplannedHosts.remove(host);
+        // The Host lock rechecks control and effective configuration so a later pause cannot be overwritten.
+        repository.planConfiguration(host, zram, "system:standard-config", license());
         if (destMaker.isManagedByUs(host)) {
             deliver(host);
         }
     }
 
     /** A committed configuration change is planned by the next scans, not left for a Host reconnect. */
-    void planLicenseChange() {
+    void planLicenseChange(Set<String> connected) {
         License now = license();
-        if (lastLicense == null || lastLicense == now) {
-            lastLicense = now;
+        if (lastLicense == now) {
             return;
         }
-        // A plan carries the license; an expired or renewed one is planned again for the Hosts this node manages.
-        // The change is taken only once its Hosts are known, so a failed read is retried at the next scan.
-        List<String> hosts = repository.hostsWithState();
-        lastLicense = now;
+        // The first read reconciles Hosts this node already owns and has connected; later license changes also
+        // include known disconnected Hosts so their plans retain the existing retry behavior.
+        Collection<String> hosts = lastLicense == null ? connected : repository.hostsWithState();
+        // A failed list read leaves lastLicense unchanged, so the next scan retries the license change.
+        // A failed Host plan is retained by planConfiguration() in unplannedHosts.
         for (String host : hosts) {
             if (destMaker.isManagedByUs(host)) {
                 planConfiguration(host, ZramChange.NONE);
             }
         }
+        lastLicense = now;
     }
 
     void planUnplanned() {
@@ -1171,6 +1170,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         completeWaiters();
         boolean observation = now - lastObservation >= TimeUnit.SECONDS.toMillis(30);
         if (observation) {
+            if (lastObservation == 0) {
+                clearTakenOverJobs();
+            }
             lastObservation = now;
             observeRuntime(connected);
             // Each management node keeps the public state of the Hosts it manages, as it observes them.
@@ -1188,7 +1190,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         // Last: a license that cannot be read skips only this scan's license change.
         if (observation) {
-            planLicenseChange();
+            planLicenseChange(connected);
         }
     }
 
@@ -1320,7 +1322,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         // KVMHost status is reconnecting.  KVMHost's normal status gate can
         // reject the HTTP call before it reaches the Agent, which otherwise
         // collapses into the misleading MEMORY_*_UNAVAILABLE envelope.
-        if (readOnlyAgentQuery(action)) {
+        if (readOnlyAgentQuery(action, command)) {
             msg.setNoStatusCheck(true);
         }
         msg.setTimeout(communication.get("communicationSeconds") * 1000L);
@@ -1348,8 +1350,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         return ErrorableValue.of(reply.toResponse(MemoryAgentResponse.class));
     }
 
-    static boolean readOnlyAgentQuery(String action) {
-        return "state".equals(action) || "accounting".equals(action);
+    static boolean readOnlyAgentQuery(String action, Map<String, Object> command) {
+        return "state".equals(action) || "accounting".equals(action)
+                || ("writeback-backends".equals(action) && !command.containsKey("action") && !command.containsKey("generation"));
     }
 
     private static MemoryAgentResponse transportFailure(Map<String, Object> command, String reason) {

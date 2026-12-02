@@ -7,7 +7,7 @@ doc {
 
     category "memoryOptimization"
 
-    desc """清空并绑定物理机上的一块空盘作为ZRAM写回盘（以长任务提交）。candidateId取自GetHostMemoryWritebackBackends；管理节点在清空前向物理机核对该盘仍存在且可以准备，否则长任务以MEMORY_BACKEND_PREPARATION_INVALID失败并给出原因。会清空该盘，调用前应由界面二次确认。与该物理机上的其他内存优化操作按提交顺序执行。"""
+    desc """清空并绑定物理机上的一块空盘作为ZRAM写回盘（以长任务提交）。candidateId取自GetHostMemoryWritebackBackends；管理节点在清空前向物理机核对该盘仍存在且可以准备，否则长任务以MEMORY_BACKEND_PREPARATION_INVALID失败并给出原因。会清空该盘，调用前应由界面二次确认。同一物理机已有准备请求进行中或有未确认准备任务时，本请求会以MEMORY_HOST_BUSY拒绝，不会排队；前一任务完成并确认后可重试。"""
 
     rest {
         request {

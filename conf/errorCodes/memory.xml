@@ -2,9 +2,7 @@
     <prefix>MEMORY_ERROR</prefix>
     <code><id>11001</id><description>Backend Preparation Invalid in memory optimization</description></code>
     <code><id>11004</id><description>Migration Hold Pending in memory optimization</description></code>
-    <code><id>11005</id><description>Participation Unconfirmed in memory optimization</description></code>
     <code><id>11006</id><description>Result Unknown in memory optimization</description></code>
-    <code><id>11007</id><description>Invalid Page Size in memory optimization</description></code>
     <code><id>11008</id><description>Invalid Runtime Setting in memory optimization</description></code>
     <code><id>11009</id><description>Backend Query Unavailable in memory optimization</description></code>
     <code><id>11011</id><description>Instance Changed in memory optimization</description></code>

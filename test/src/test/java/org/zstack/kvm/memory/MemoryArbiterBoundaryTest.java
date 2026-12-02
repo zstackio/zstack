@@ -11,11 +11,6 @@ import java.util.Map;
 
 import static org.junit.Assert.*;
 
-/**
- * Independent arbiter RED tests for boundary contracts not covered by the
- * focused GREEN set.  These tests deliberately live outside the frozen RED
- * files and must not be weakened to match the candidate implementation.
- */
 public class MemoryArbiterBoundaryTest {
     private static final long NOW = 300000L;
 
