@@ -4,6 +4,7 @@ import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.header.vm.VmNicInventory;
+import org.zstack.header.vm.VmNicHelper;
 import org.zstack.header.vm.devices.DeviceAddress;
 import org.zstack.header.vm.devices.VirtualDeviceInfo;
 import org.zstack.header.vm.devices.VmInstanceDeviceManager;
@@ -70,7 +71,16 @@ public class VirtualPciDeviceKvmExtensionPoint implements KVMStartVmExtensionPoi
 
         rsp.getNicInfos().forEach(info -> {
             VmNicInventory nic = null;
-            if (!StringUtils.isEmpty(info.getNicInternalName())) {
+            boolean secondary = info.getAlias() != null && info.getAlias().endsWith("-slave1");
+            if (secondary) {
+                nic = orderedNics.stream()
+                        .filter(n -> ("ua-net" + n.getDeviceId() + "-slave1").equals(info.getAlias())
+                                && StringUtils.equalsIgnoreCase(n.getMac(), info.getMacAddress()))
+                        .findFirst().orElse(null);
+                if (nic == null) {
+                    return;
+                }
+            } else if (!StringUtils.isEmpty(info.getNicInternalName())) {
                 nic = orderedNics.stream()
                         .filter(n -> info.getNicInternalName().equals(n.getInternalName()))
                         .findFirst()
@@ -87,8 +97,12 @@ public class VirtualPciDeviceKvmExtensionPoint implements KVMStartVmExtensionPoi
                 return;
             }
 
-            matchedNicUuids.add(nic.getUuid());
-            vidManager.createOrUpdateVmDeviceAddress(new VirtualDeviceInfo(nic.getUuid(), info.getDeviceAddress()), vmUuid);
+            if (!secondary) {
+                matchedNicUuids.add(nic.getUuid());
+            }
+            String resourceUuid = secondary
+                    ? VmNicHelper.getVfSecondaryDeviceUuid(nic.getUuid()) : nic.getUuid();
+            vidManager.createOrUpdateVmDeviceAddress(new VirtualDeviceInfo(resourceUuid, info.getDeviceAddress()), vmUuid);
         });
 
         if (!StringUtils.isEmpty(rsp.getMemBalloonInfo().getDeviceAddress().toString())) {

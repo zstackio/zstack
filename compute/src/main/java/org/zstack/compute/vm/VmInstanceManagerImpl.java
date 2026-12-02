@@ -667,6 +667,7 @@ public class VmInstanceManagerImpl extends AbstractService implements
 
     private void handle(APIGetCandidateZonesClustersHostsForCreatingVmMsg msg) {
         DesignatedAllocateHostMsg amsg = new DesignatedAllocateHostMsg();
+        amsg.setAccountUuid(msg.getSession().getAccountUuid());
 
         ImageVO image = msg.getImageUuid() == null ? null : dbf.findByUuid(msg.getImageUuid(), ImageVO.class);
         if (image != null) {
