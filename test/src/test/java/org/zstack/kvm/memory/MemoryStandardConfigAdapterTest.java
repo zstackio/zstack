@@ -86,8 +86,11 @@ public class MemoryStandardConfigAdapterTest {
     @Test public void thePreparedBackendIsRecordedNotConfigured() {
         // Only a successful PrepareHostMemoryWritebackBackend records the backend the Host really claimed.
         for (String path : Arrays.asList("writeback.backendResourceUuid", "writeback.backendCapacityBytes")) {
-            assertThrows(org.zstack.core.config.GlobalConfigException.class,
-                    () -> MemoryStandardConfigurationCoordinator.requireConfigurable(MemoryStandardField.forPath(path)));
+            MemoryStandardField field = MemoryStandardField.forPath(path);
+            GlobalConfigException refused = assertThrows(GlobalConfigException.class,
+                    () -> MemoryStandardConfigurationCoordinator.requireConfigurable(field));
+            assertEquals("deleting the Host override is refused like an update", refused.getMessage(),
+                    new MemoryRepository().capacityOverrideDeleteRefusal(field.category(), field.configName(), "host-1"));
         }
         for (String path : Arrays.asList("writeback.enabled", "zram.enabled", "zram.logicalCapacityBytes")) {
             MemoryStandardConfigurationCoordinator.requireConfigurable(MemoryStandardField.forPath(path));

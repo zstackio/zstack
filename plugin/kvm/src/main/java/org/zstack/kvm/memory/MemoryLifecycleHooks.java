@@ -243,7 +243,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             }
             Runnable releaseClaim = () -> reconcilingHolds.remove(existing.operationUuid);
             safely(vmUuid, String.format("prior memory hold %s recovery before migration", existing.operationUuid),
-                    () -> reconcileMigrationHold(vmUuid, new Completion(null) {
+                    () -> reconcileMigrationHold(vmUuid, existing.operationUuid, new Completion(null) {
                 @Override public void success() {
                     releaseClaim.run();
                     reserveAgain.run();
@@ -346,7 +346,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 reconcilingHolds.remove(hold.operationUuid);
                 finish.run();
             };
-            safely(vm.getUuid(), "later migration hold reconciliation", () -> reconcileMigrationHold(vm.getUuid(), new Completion(null) {
+            safely(vm.getUuid(), "later migration hold reconciliation", () -> reconcileMigrationHold(vm.getUuid(), hold.operationUuid, new Completion(null) {
                 @Override public void success() { releaseClaim.run(); }
                 @Override public void fail(ErrorCode errorCode) {
                     logger.warn(String.format("VM[%s] prior migration hold remains unknown after a later migration%s",
@@ -877,7 +877,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         }
         Round round = new Round(String.format("Host[%s] migration holds", sourceHost), started.size());
         for (MemoryMigrationVO hold : started) {
-            reconcileMigrationHold(hold.vmUuid, new Completion(null) {
+            reconcileMigrationHold(hold.vmUuid, hold.operationUuid, new Completion(null) {
                 @Override public void success() {
                     reconcilingHolds.remove(hold.operationUuid);
                     settledHolds.remove(sourceHost + "/" + hold.operationUuid);
@@ -1175,7 +1175,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     /** Never retries a hold without identity evidence. */
-    void reconcileMigrationHold(String vmUuid, Completion completion) {
+    void reconcileMigrationHold(String vmUuid, String operationUuid, Completion completion) {
         AtomicBoolean completed = new AtomicBoolean();
         Completion once = new Completion(null) {
             @Override public void success() {
@@ -1192,7 +1192,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         safely(vmUuid, "migration hold read", () -> {
             MemoryMigrationVO hold = repository.transaction(em -> em.find(MemoryMigrationVO.class, vmUuid,
                     LockModeType.PESSIMISTIC_WRITE));
-            if (hold == null || "Released".equals(hold.status)) {
+            // A newer hold of the VM is not the claimed one; its own migration owns it.
+            if (hold == null || "Released".equals(hold.status) || !operationUuid.equals(hold.operationUuid)) {
                 once.success();
                 return;
             }

@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.EventFacade;
+import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
@@ -340,8 +341,18 @@ public class MemoryRepository {
         return null;
     }
 
-    /** Validate an API deletion before ResourceConfig removes a capacity override. */
+    /** Validate an API deletion before ResourceConfig removes a capacity or prepared-backend override. */
     public String capacityOverrideDeleteRefusal(String category, String name, String resourceUuid) {
+        // Deleting the prepared backend is refused like updating it.
+        for (MemoryStandardField recorded : MemoryStandardField.values()) {
+            if (recorded.category().equals(category) && recorded.configName().equals(name)) {
+                try {
+                    MemoryStandardConfigurationCoordinator.requireConfigurable(recorded);
+                } catch (GlobalConfigException refused) {
+                    return refused.getMessage();
+                }
+            }
+        }
         MemoryStandardField field = capacityField(category, name);
         if (field == null) {
             return null;
