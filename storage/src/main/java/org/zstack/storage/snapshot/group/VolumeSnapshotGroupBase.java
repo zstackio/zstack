@@ -31,8 +31,14 @@ import org.zstack.header.message.MessageReply;
 import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.header.storage.snapshot.DeleteVolumeSnapshotMsg;
 import org.zstack.header.storage.snapshot.VolumeSnapshotConstant;
+import org.zstack.header.storage.snapshot.VolumeSnapshotEO;
+import org.zstack.header.storage.snapshot.VolumeSnapshotEO_;
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO;
 import org.zstack.header.storage.snapshot.group.*;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceTreeVO;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceTreeVO_;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceVO;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceVO_;
 import org.zstack.header.tpm.entity.TpmVO;
 import org.zstack.header.tpm.entity.TpmVO_;
 import org.zstack.header.tpm.message.AddTpmMsg;
@@ -42,6 +48,9 @@ import org.zstack.header.tpm.message.RestoreTpmEncryptionKeyReply;
 import org.zstack.header.tpm.message.TpmDeletionMsg;
 import org.zstack.header.vm.additions.RestoreVmHostFileMsg;
 import org.zstack.header.vm.VmInstanceConstant;
+import org.zstack.header.vm.VmInstanceEO;
+import org.zstack.header.vm.additions.VmHostBackupFileVO;
+import org.zstack.header.vm.additions.VmHostBackupFileVO_;
 import org.zstack.header.vm.additions.VmHostFileManager;
 import org.zstack.header.vm.additions.VmHostFileSyncReason;
 import org.zstack.header.vm.devices.VmInstanceDeviceAddressArchiveVO;
@@ -58,6 +67,7 @@ import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.metamodel.SingularAttribute;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -209,8 +219,9 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         imsg.setDeletionMode(msg.getDeletionMode());
         imsg.setScope(msg.getScope());
         imsg.setDirection(msg.getDirection());
+        imsg.setExplicitDeletion(true);
         bus.makeTargetServiceIdByResourceUuid(imsg, VolumeSnapshotConstant.SERVICE_ID, msg.getUuid());
-        overlaySend(imsg, new CloudBusCallBack(msg) {
+        CloudBusCallBack callback = new CloudBusCallBack(msg) {
             @Override
             public void run(MessageReply reply) {
                 if (!reply.isSuccess()) {
@@ -224,12 +235,24 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
                 bus.publish(event);
                 completion.done();
             }
-        });
+        };
+        if (dbf.isExist(self.getVmInstanceUuid(), VmInstanceEO.class)) {
+            overlaySend(imsg, callback);
+        } else {
+            bus.send(imsg, callback);
+        }
     }
 
     private void handle(DeleteVolumeSnapshotGroupInnerMsg msg) {
         DeleteVolumeSnapshotGroupInnerReply reply = new DeleteVolumeSnapshotGroupInnerReply();
-        List<VolumeSnapshotVO> snapshots = getEffectiveSnapshots();
+        boolean sourceVmExpunged = msg.isExplicitDeletion() && !dbf.isExist(self.getVmInstanceUuid(), VmInstanceEO.class);
+        List<VolumeSnapshotVO> snapshots = sourceVmExpunged ? getSnapshots() : getEffectiveSnapshots();
+        // Filtering out detached disks can leave an effective list empty while the group still has snapshots.
+        if (msg.isExplicitDeletion() && snapshots.isEmpty() && getSnapshots().isEmpty()) {
+            deleteEmptyGroup();
+            bus.reply(msg, reply);
+            return;
+        }
         if (snapshots.size() < self.getSnapshotCount()) {
             logger.debug(String.format("skip snapshots not belong to origin vm[uuid:%s]", self.getVmInstanceUuid()));
         }
@@ -237,6 +260,17 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         SimpleFlowChain.of("delete-volume-snapshot-group")
             .then("delete-volume-snapshots", (trigger) ->
                 new While<>(snapshots).step((snapshot, compl) -> {
+                    if (sourceVmExpunged && snapshot.getVolumeUuid() != null) {
+                        VolumeVO volume = dbf.findByUuid(snapshot.getVolumeUuid(), VolumeVO.class);
+                        List<String> attachedVms = volume == null ? Collections.emptyList() : volume.getAttachedVmUuids();
+                        if (!attachedVms.isEmpty()) {
+                            reply.addResult(new DeleteSnapshotGroupResult(snapshot.getUuid(), snapshot.getVolumeUuid(),
+                                    operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000, "volume[uuid:%s] is attached to VM(s)%s",
+                                            snapshot.getVolumeUuid(), attachedVms)));
+                            compl.done();
+                            return;
+                        }
+                    }
                     DeleteVolumeSnapshotMsg rmsg = new DeleteVolumeSnapshotMsg();
                     rmsg.setSnapshotUuid(snapshot.getUuid());
                     rmsg.setSnapshotGroupUuid(self.getUuid());
@@ -277,6 +311,52 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
                 bus.reply(msg, reply);
             })
             .start();
+    }
+
+    private void deleteEmptyGroup() {
+        String groupUuid = self.getUuid();
+        Set<VolumeSnapshotGroupRefVO> members = self.getVolumeSnapshotRefs();
+        if (members.isEmpty() || members.size() != self.getSnapshotCount()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot verify the original members of snapshot group[uuid:%s]: expected %s, found %s",
+                    groupUuid, self.getSnapshotCount(), members.size()));
+        }
+
+        List<String> snapshotUuids = new ArrayList<>();
+        for (VolumeSnapshotGroupRefVO member : members) {
+            if (!member.isSnapshotDeleted()) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                        "cannot delete snapshot group[uuid:%s]: member[uuid:%s] is not marked deleted",
+                        groupUuid, member.getVolumeSnapshotUuid()));
+            }
+            snapshotUuids.add(member.getVolumeSnapshotUuid());
+        }
+
+        // Backup storage references cascade from VolumeSnapshotEO.
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotEO.class, VolumeSnapshotEO_.uuid);
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotReferenceVO.class, VolumeSnapshotReferenceVO_.volumeSnapshotUuid);
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotReferenceVO.class, VolumeSnapshotReferenceVO_.directSnapshotUuid);
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotReferenceTreeVO.class, VolumeSnapshotReferenceTreeVO_.rootVolumeSnapshotUuid);
+
+        vmHostFileManager.cleanVmHostBackupFile(groupUuid);
+        List<String> remainingFiles = Q.New(VmHostBackupFileVO.class).eq(VmHostBackupFileVO_.resourceUuid, groupUuid)
+                .select(VmHostBackupFileVO_.uuid).listValues();
+        if (!remainingFiles.isEmpty()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot delete snapshot group[uuid:%s]: failed to clean host backup files%s", groupUuid, remainingFiles));
+        }
+
+        vidm.deleteArchiveVmInstanceDeviceAddressGroup(groupUuid);
+        dbf.removeByPrimaryKey(groupUuid, VolumeSnapshotGroupVO.class);
+    }
+
+    private void checkNoSnapshotReference(List<String> snapshotUuids, Class<?> entity, SingularAttribute<?, String> field) {
+        String uuid = Q.New(entity).select(field).in(field, snapshotUuids).limit(1).findValue();
+        if (uuid != null) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot delete snapshot group[uuid:%s]: member[uuid:%s] is not fully deleted or is still referenced",
+                    self.getUuid(), uuid));
+        }
     }
 
     private void handle(APIRevertVmFromSnapshotGroupMsg msg) {
