@@ -384,3 +384,19 @@ WHERE EXISTS (SELECT 1 FROM `zstack`.`AccountVO` LIMIT 1)
 
 CALL ADD_COLUMN('CephOsdGroupVO', 'snapshotsTotalSize', 'BIGINT', 1, NULL);
 CALL ADD_COLUMN('CephPrimaryStorageVO', 'snapshotsTotalSize', 'BIGINT', 1, NULL);
+
+-- Older shared license clients stored their server registration without a strategy.
+INSERT INTO `zstack`.`GlobalConfigVO` (`category`, `name`, `description`, `defaultValue`, `value`)
+SELECT 'mevoco', 'license.strategy', 'License strategy', 'local', 'shareServer'
+FROM DUAL
+WHERE (SELECT COUNT(*) FROM `zstack`.`LicenseAuthorizedNodeVO` WHERE `type` = 'Source') = 1
+AND EXISTS (SELECT 1 FROM `zstack`.`LicenseAuthorizedNodeVO` WHERE `type` = 'Self')
+AND EXISTS (
+    SELECT 1 FROM `zstack`.`LicenseAuthorizedNodeVO` node
+    JOIN `zstack`.`SystemTagVO` credential ON credential.`resourceUuid` = node.`uuid`
+    WHERE node.`type` = 'Source' AND credential.`resourceType` = 'LicenseAuthorizedNodeVO'
+    AND credential.`tag` REGEXP '^authorizedAccess::[^:[:space:]]+::[^:[:space:]]+$'
+)
+AND NOT EXISTS (
+    SELECT 1 FROM `zstack`.`GlobalConfigVO` WHERE `category` = 'mevoco' AND `name` = 'license.strategy'
+);
