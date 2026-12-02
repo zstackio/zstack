@@ -538,7 +538,7 @@ public class MemoryLifecycleHooksCallbackTest {
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
         final boolean[] success = {false};
-        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+        hooks.reconcileMigrationHold("vm-1", "op-1", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
             @Override public void success() { success[0] = true; }
             @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) { org.junit.Assert.fail(errorCode.getDetails()); }
         });
@@ -566,7 +566,7 @@ public class MemoryLifecycleHooksCallbackTest {
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
         final boolean[] success = {false};
         final org.zstack.header.errorcode.ErrorCode[] failure = {null};
-        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+        hooks.reconcileMigrationHold("vm-1", "op-1", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
             @Override public void success() { success[0] = true; }
             @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) { failure[0] = errorCode; }
         });
@@ -605,6 +605,41 @@ public class MemoryLifecycleHooksCallbackTest {
         int afterFirst = inspected.size();
         hooks.reconcileUnknownMigrationHolds("host-a");
         assertEquals("an unproven hold is tried again at the next observation", 2 * afterFirst, inspected.size());
+    }
+
+    @Test public void theHoldScanLeavesANewerHoldOfTheSameVmUntouched() throws Exception {
+        // The scan listed hold op-1; before its locked re-read the VM reserved a new hold op-2.
+        MemoryMigrationVO listed = new MemoryMigrationVO();
+        listed.vmUuid = "vm-1"; listed.operationUuid = "op-1"; listed.sourceHostUuid = "host-a";
+        listed.targetHostUuid = "host-b"; listed.status = "Unknown";
+        FakeRepository repository = new FakeRepository() {
+            @Override public List<MemoryMigrationVO> unknownOrOrphanedHolds(String sourceHost) {
+                return Collections.singletonList(listed);
+            }
+            @Override public List<String> targets(String scope, String resource) {
+                return Collections.singletonList("host-a");
+            }
+        };
+        MemoryMigrationVO newer = new MemoryMigrationVO();
+        newer.vmUuid = "vm-1"; newer.operationUuid = "op-2"; newer.sourceHostUuid = "host-a";
+        newer.targetHostUuid = "host-b"; newer.status = "Preparing";
+        repository.hold = newer;
+        repository.vmState = "Migrating";
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                calls.add(host + ":" + action);
+                callback.accept(response(host, "host-a".equals(host) ? "instance-source" : null));
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        hooks.reconcileUnknownMigrationHolds("host-a");
+        assertTrue("the newer hold is not inspected: " + manager.calls, manager.calls.isEmpty());
+        assertSame(newer, repository.hold);
+        assertEquals("Preparing", repository.hold.status);
+        assertFalse("the claim of the listed hold ends",
+                ((Set<?>) privateField(hooks, "reconcilingHolds")).contains("op-1"));
     }
 
     @Test public void theHoldOfADeletedVmIsReleased() throws Exception {
@@ -699,7 +734,7 @@ public class MemoryLifecycleHooksCallbackTest {
         targetOnly.instances.put("host-b", "instance-target");
         inject(hooks, "repository", sourceDeleted); inject(hooks, "manager", targetOnly);
         final int[] completions = {0};
-        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(
+        hooks.reconcileMigrationHold("vm-1", "op-1", new org.zstack.header.core.Completion(
                 new org.zstack.header.core.AsyncBackup() {}) {
             @Override public void success() { completions[0]++; }
             @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
@@ -869,7 +904,7 @@ public class MemoryLifecycleHooksCallbackTest {
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
         final int[] completions = {0};
 
-        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(
+        hooks.reconcileMigrationHold("vm-1", "op-1", new org.zstack.header.core.Completion(
                 new org.zstack.header.core.AsyncBackup() {}) {
             @Override public void success() { completions[0]++; }
             @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
@@ -1061,7 +1096,7 @@ public class MemoryLifecycleHooksCallbackTest {
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
         final int[] completions = {0};
 
-        hooks.reconcileMigrationHold("vm-1", new org.zstack.header.core.Completion(
+        hooks.reconcileMigrationHold("vm-1", "op-1", new org.zstack.header.core.Completion(
                 new org.zstack.header.core.AsyncBackup() {}) {
             @Override public void success() { completions[0]++; }
             @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
