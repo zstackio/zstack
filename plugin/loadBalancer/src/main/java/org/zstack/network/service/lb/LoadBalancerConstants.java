@@ -135,6 +135,10 @@ public class LoadBalancerConstants {
 
     public static final String HEALTH_CHECK_TARGET_DEFAULT = "default";
 
+    public static final String TCP_PROXY_PROTOCOL_V1 = "v1";
+    public static final String TCP_PROXY_PROTOCOL_V2 = "v2";
+    public static final String TCP_PROXY_PROTOCOL_DISABLE = "disable";
+
     public static final List<VmInstanceConstant.VmOperation> vmOperationForDetachListener = asList(
             VmInstanceConstant.VmOperation.Destroy,
             VmInstanceConstant.VmOperation.DetachNic,
