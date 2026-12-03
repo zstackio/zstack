@@ -10,7 +10,9 @@ import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.resourceconfig.ResourceConfigInventory;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 
 /** Hooks standard memory configuration into the existing GlobalConfig/ResourceConfig extension points. */
@@ -19,6 +21,11 @@ public final class MemoryStandardConfigurationCoordinator {
     private final PluginRegistry registry;
     private final ThreadFacade thdf;
     private final BiConsumer<String, ZramChange> changed;
+    /**
+     * The effective value of each resource being written, read by its validator before the write: ResourceConfig
+     * reports the global value as the old value of a first override, also when the resource inherited another one.
+     */
+    private final ThreadLocal<Map<String, String>> effectiveBeforeWrite = ThreadLocal.withInitial(HashMap::new);
 
     public MemoryStandardConfigurationCoordinator(MemoryRepository repository, PluginRegistry registry, ThreadFacade thdf,
                                                   BiConsumer<String, ZramChange> changed) {
@@ -42,8 +49,17 @@ public final class MemoryStandardConfigurationCoordinator {
             global.installLocalUpdateExtension((oldConfig, newConfig) ->
                     changed(null, zramChange(field, oldConfig.value(), newConfig.value())));
             ResourceConfig resource = rcf.getResourceConfig(global.getIdentity());
-            resource.installValidatorExtension((resourceUuid, oldValue, newValue) -> validateChange(field, resourceUuid, newValue));
+            resource.installValidatorExtension((resourceUuid, oldValue, newValue) -> {
+                validateChange(field, resourceUuid, newValue);
+                if (field == MemoryStandardField.ZRAM_ENABLED) {
+                    effectiveBeforeWrite.get().put(resourceUuid, resource.getResourceConfigValue(resourceUuid, String.class));
+                }
+            });
             resource.installLocalUpdateExtension((config, resourceUuid, resourceType, oldValue, newValue) -> {
+                String effective = field == MemoryStandardField.ZRAM_ENABLED ? effectiveBeforeWrite.get().remove(resourceUuid) : null;
+                if (effective != null) {
+                    oldValue = effective;
+                }
                 // A blank legacy switch inherited its first nonblank parent before this write.
                 if (isBlank(oldValue) && zramChange(field, oldValue, newValue) == ZramChange.REENABLED) {
                     oldValue = config.getEffectiveResourceConfigs(resourceUuid).stream()

@@ -49,7 +49,6 @@ import org.zstack.kvm.KVMHostAsyncHttpCallMsg;
 import org.zstack.longjob.LongJobUtils;
 import org.zstack.kvm.KVMHostAsyncHttpCallReply;
 import org.zstack.utils.FieldUtils;
-import org.zstack.kvm.KVMSystemTags;
 import org.zstack.tag.SystemTag;
 import org.zstack.tag.SystemTagCreator;
 import org.zstack.utils.Utils;
@@ -75,6 +74,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         ManagementNodeChangeListener, HostAfterConnectedExtensionPoint, GlobalConfigInitExtensionPoint,
         MarshalZQLASTTreeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(MemoryOptimizationManager.class);
+    private static final long HISTORY_PURGE_MILLIS = TimeUnit.HOURS.toMillis(1);
+    private static final int MIN_OBSERVATION_BATCH = 100;
+    /** The largest serialized request and response the Agent accepts. */
+    private static final int AGENT_REQUEST_BYTES = 1 << 20;
+    private static final int AGENT_RESPONSE_BYTES = 16 << 20;
     @Autowired private CloudBus bus;
     @Autowired private ThreadFacade thdf;
     @Autowired private PluginRegistry pluginRgty;
@@ -93,10 +97,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** Host system tags of the memory capabilities, as KVM's capability::iothread-vq-mapping. */
     private static final Map<String, SystemTag> CAPABILITY_TAGS = new LinkedHashMap<>();
     static {
-        CAPABILITY_TAGS.put("ksm", KVMSystemTags.MEMORY_KSM);
-        CAPABILITY_TAGS.put("ksmZeroPages", KVMSystemTags.MEMORY_KSM_ZERO_PAGES);
-        CAPABILITY_TAGS.put("zram", KVMSystemTags.MEMORY_ZRAM);
-        CAPABILITY_TAGS.put("writeback", KVMSystemTags.MEMORY_ZRAM_WRITEBACK);
+        CAPABILITY_TAGS.put("ksm", MemorySystemTags.MEMORY_KSM);
+        CAPABILITY_TAGS.put("ksmZeroPages", MemorySystemTags.MEMORY_KSM_ZERO_PAGES);
+        CAPABILITY_TAGS.put("zram", MemorySystemTags.MEMORY_ZRAM);
+        CAPABILITY_TAGS.put("writeback", MemorySystemTags.MEMORY_ZRAM_WRITEBACK);
     }
     // Hosts and resources whose configuration change is committed but not yet planned; true keeps a ZRAM re-enable.
     private final Map<String, ZramChange> unplannedHosts = new ConcurrentHashMap<>();
@@ -275,13 +279,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
      */
     void checkReadAuthorization(APIMessage api) {
         if (api.getSession() == null || api.getSession().getAccountUuid() == null) {
-            throw new MemoryOperationException("MEMORY_PERMISSION_DENIED", "An authenticated account session is required");
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_PERMISSION_DENIED", "An authenticated account session is required"));
         }
 
         // The memory APIs expose host-wide state, tasks, operations, policy,
         // or controls. Preserve the existing admin-only boundary.
         if (accountManager.getResourceUuidsCanAccessByAccount(api.getSession().getAccountUuid(), HostVO.class) != null) {
-            throw new MemoryOperationException("MEMORY_PERMISSION_DENIED", "Infrastructure administrator access is required");
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_PERMISSION_DENIED", "Infrastructure administrator access is required"));
         }
     }
 
@@ -332,7 +336,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     private void requireLicense() {
         if (license() != License.VALID) {
-            throw new MemoryOperationException("MEMORY_LICENSE_UNAVAILABLE", "A valid Cloud License is required for memory configuration changes");
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_LICENSE_UNAVAILABLE", "A valid Cloud License is required for memory configuration changes"));
         }
     }
 
@@ -369,8 +373,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         requireLicense();
         List<String> members = repository.targets("Cluster", msg.getClusterUuid());
         if (msg.getHostUuid() != null && !members.contains(msg.getHostUuid())) {
-            throw new MemoryOperationException("MEMORY_INVALID_REQUEST",
-                    "Host[" + msg.getHostUuid() + "] is not a KVM Host of Cluster[" + msg.getClusterUuid() + "]");
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_INVALID_REQUEST",
+                    "Host[" + msg.getHostUuid() + "] is not a KVM Host of Cluster[" + msg.getClusterUuid() + "]"));
         }
         MemoryClusterOperationReply reply = new MemoryClusterOperationReply();
         List<String> hosts = msg.getHostUuid() != null ? Collections.singletonList(msg.getHostUuid()) : members;
@@ -461,7 +465,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         String control = PAUSE.equals(msg.getAction()) ? "paused" : RESUME.equals(msg.getAction()) ? "active"
                 : DRAIN.equals(msg.getAction()) ? "drained" : null;
         if (control == null) {
-            throw new MemoryOperationException("MEMORY_INVALID_ACTION", "Unknown Host operation " + msg.getAction());
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_INVALID_ACTION", "Unknown Host operation " + msg.getAction()));
         }
         // Only a positive no-pool observation is enough to skip the drain. Missing or unreadable state
         // is unknown, so the Agent must perform the drain and report its result.
@@ -478,8 +482,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         MemoryClusterOperationReply reply = new MemoryClusterOperationReply();
         reply.setResults(Collections.singletonMap(msg.getHostUuid(), outcome));
         if (!"success".equals(outcome)) {
-            reply.setError(new MemoryOperationException(MemoryClusterOperationReply.hostError(outcome).getCode(),
-                    "Host[" + msg.getHostUuid() + "] " + msg.getAction() + ": " + outcome).getErrorCode());
+            reply.setError(MemoryErrors.error(MemoryClusterOperationReply.hostError(outcome).getCode(),
+                    "Host[" + msg.getHostUuid() + "] " + msg.getAction() + ": " + outcome));
         }
         bus.reply(msg, reply);
     }
@@ -691,13 +695,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private void prepareBackend(String host, String candidateId, String actor, long deadline,
                                 Consumer<String> finish) {
         if (!preparing.add(host)) {
-            throw new MemoryOperationException("MEMORY_HOST_BUSY", "A writeback backend is already being prepared on this Host");
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY", "A writeback backend is already being prepared on this Host"));
         }
         // A preparation that does not start leaves the Host free for the next one.
         Defer.guard(() -> preparing.remove(host));
         if (!repository.runningTasks(Collections.singletonList(host), MemoryBackendPreparationRules.ACTION).isEmpty()) {
-            throw new MemoryOperationException("MEMORY_HOST_BUSY",
-                    "A writeback backend preparation on this Host still has an unconfirmed result");
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY",
+                    "A writeback backend preparation on this Host still has an unconfirmed result"));
         }
         long generation = repository.plan(host, null, "connect", actor, License.VALID, Origin.SYSTEM).generation;
         String task = repository.startTask(host, MemoryBackendPreparationRules.ACTION, actor, generation);
@@ -1100,14 +1104,14 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             if (response == null || !response.isSuccess() || response.state == null
                     || !msg.getHostUuid().equals(response.hostUuid)
                     || !msg.getHostUuid().equals(response.state.get("hostUuid"))) {
-                bus.replyErrorByMessageType(msg, new MemoryOperationException("MEMORY_BACKEND_QUERY_UNAVAILABLE",
-                        "Writeback device observation unavailable; no storage was modified").getErrorCode());
+                bus.replyErrorByMessageType(msg, MemoryErrors.error("MEMORY_BACKEND_QUERY_UNAVAILABLE",
+                        "Writeback device observation unavailable; no storage was modified"));
                 return;
             }
             ErrorableValue<MemoryWritebackBackendInventory> inventory = backendInventory(msg.getHostUuid(), response);
             if (!inventory.isSuccess()) {
-                bus.replyErrorByMessageType(msg, new MemoryOperationException("MEMORY_BACKEND_QUERY_UNAVAILABLE",
-                        "Writeback device observation is malformed; no storage was modified").getErrorCode());
+                bus.replyErrorByMessageType(msg, MemoryErrors.error("MEMORY_BACKEND_QUERY_UNAVAILABLE",
+                        "Writeback device observation is malformed; no storage was modified"));
                 return;
             }
             APIGetHostMemoryWritebackBackendsReply reply = new APIGetHostMemoryWritebackBackendsReply();
@@ -1149,7 +1153,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private MemoryHostSavingsSamples hostMetricSamples(List<String> hosts, long now) {
         MemoryMetricsExtensionPoint provider = hosts.isEmpty() ? null : metricProvider();
         MemoryHostSavingsSamples samples = provider == null ? null
-                : provider.hostSavings(hosts, now, MemoryOptimizationGlobalConfig.displayTtlMillis());
+                : provider.hostSavings(hosts, now, MemoryMetricsPresentation.DISPLAY_TTL_MILLIS);
         return samples == null ? new MemoryHostSavingsSamples(null, null) : samples;
     }
 
@@ -1184,7 +1188,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             finishInterruptedPreparations();
         }
         recordUnrecordedPreparations();
-        if (now - lastHistoryPurge >= MemoryOptimizationGlobalConfig.historyPurgeMillis()) {
+        if (now - lastHistoryPurge >= HISTORY_PURGE_MILLIS) {
             lastHistoryPurge = now;
             repository.purgeHistory(now);
         }
@@ -1194,10 +1198,15 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
     }
 
+    /** Hosts observed per 30-second pass: every Host within two passes, so inside the display sample lifetime. */
+    static int observationBatch(int hosts) {
+        return Math.max(MIN_OBSERVATION_BATCH, (hosts + 1) / 2);
+    }
+
     private void observeRuntime(Set<String> connected) {
         List<String> hosts = connected.stream().filter(destMaker::isManagedByUs).collect(Collectors.toList());
         List<String> batch = new ArrayList<>(observationCursor.next("global", hosts,
-                MemoryOptimizationGlobalConfig.observationBatch(hosts.size())));
+                observationBatch(hosts.size())));
         MemoryLifecycleHooks.Round observations = round("Memory observation", batch.size());
         for (String host : batch) { observe(host, observations); }
     }
@@ -1311,8 +1320,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> completion) {
         Map<String, Integer> communication = new LinkedHashMap<>();
-        communication.put("requestBytes", MemoryOptimizationGlobalConfig.positive(MemoryOptimizationGlobalConfig.REQUEST_BYTES, 1 << 20));
-        communication.put("responseBytes", MemoryOptimizationGlobalConfig.positive(MemoryOptimizationGlobalConfig.RESPONSE_BYTES, 16 << 20));
+        communication.put("requestBytes", AGENT_REQUEST_BYTES);
+        communication.put("responseBytes", AGENT_RESPONSE_BYTES);
         communication.put("communicationSeconds", MemoryOptimizationGlobalConfig.positive(MemoryOptimizationGlobalConfig.COMMUNICATION_SECONDS, 30));
         command = new LinkedHashMap<>(command); command.put("communication", communication);
         final Map<String, Object> dispatchedCommand = command;

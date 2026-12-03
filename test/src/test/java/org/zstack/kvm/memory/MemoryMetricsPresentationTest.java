@@ -35,7 +35,7 @@ public class MemoryMetricsPresentationTest {
         Map<String, Object> metrics = MemoryMetricsPresentation.metrics(savings, 100000);
         assertEquals(-20, ((Number) metrics.get("totalSavedEstimateBytes")).longValue());
         assertEquals(100000L, metrics.get("presentationTime"));
-        assertEquals(MemoryOptimizationGlobalConfig.displayTtlMillis(), metrics.get("displayTtlMillis"));
+        assertEquals(MemoryMetricsPresentation.DISPLAY_TTL_MILLIS, metrics.get("displayTtlMillis"));
         savings.put("sampleTime", 99000L);
         assertEquals("Fresh", MemoryMetricsPresentation.quality(savings, 100000));
         savings.put("sampleTime", 106000L);

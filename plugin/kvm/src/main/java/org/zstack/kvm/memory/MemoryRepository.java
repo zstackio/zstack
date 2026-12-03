@@ -11,7 +11,6 @@ import org.zstack.core.db.SQL;
 import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.UpdateQuery;
 import org.zstack.core.db.SQLBatchWithReturn;
-import org.zstack.header.host.HostCanonicalEvents;
 import org.zstack.header.allocator.HostCapacityVO;
 import org.zstack.header.allocator.HostCapacityVO_;
 import org.zstack.header.host.HostStatus;
@@ -46,6 +45,10 @@ import java.util.stream.Collectors;
  */
 public class MemoryRepository {
     private static final CLogger logger = Utils.getLogger(MemoryRepository.class);
+    /** The wait after a failed configuration; each further failure doubles it, up to MAX_RETRY_MILLIS. */
+    private static final long FIRST_RETRY_MILLIS = TimeUnit.SECONDS.toMillis(30);
+    /** How long a finished memory optimization operation is kept. */
+    static final long HISTORY_RETENTION_MILLIS = TimeUnit.DAYS.toMillis(7);
     static final String SUCCEEDED = "Succeeded";
     static final String RELEASED = "Released";
     static final String CONVERGING = "Converging";
@@ -84,7 +87,7 @@ public class MemoryRepository {
         }.execute();
     }
 
-    static MemoryOperationException error(String code, String message) { return new MemoryOperationException(code, message); }
+    static MemoryOperationException error(String code, String message) { return new MemoryOperationException(MemoryErrors.error(code, message)); }
 
     // ---------------------------------------------------------------- scope
 
@@ -559,19 +562,23 @@ public class MemoryRepository {
 
     /** A configuration re-enable resumes only a still-drained Host whose locked effective config wants ZRAM. */
     Planned planConfiguration(String host, ZramChange change, String actor, License license) {
-        return planWithDrainResume(host, "configure", change == ZramChange.REENABLED, actor, license);
+        return planWithDrainResume(host, "configure",
+                change == ZramChange.REENABLED ? DrainResumePolicy.ALLOW_RESUME : DrainResumePolicy.KEEP_DRAINED, actor, license);
     }
 
     /** A completed backend preparation resumes only a still-drained Host whose current config wants ZRAM. */
     Planned planAfterBackendPreparation(String host, String action, String actor, License license) {
-        return planWithDrainResume(host, action, true, actor, license);
+        return planWithDrainResume(host, action, DrainResumePolicy.ALLOW_RESUME, actor, license);
     }
 
-    private Planned planWithDrainResume(String host, String action, boolean mayResume, String actor, License license) {
+    /** Whether this plan may bring a drained Host back when its effective config wants ZRAM. */
+    private enum DrainResumePolicy { ALLOW_RESUME, KEEP_DRAINED }
+
+    private Planned planWithDrainResume(String host, String action, DrainResumePolicy policy, String actor, License license) {
         return transaction(em -> {
             validateResource(em, "Host", host);
             MemoryStateVO state = lockState(em, host);
-            boolean wantsZram = mayResume && Boolean.TRUE.equals(
+            boolean wantsZram = policy == DrainResumePolicy.ALLOW_RESUME && Boolean.TRUE.equals(
                     effectiveValues(em, host, hostCluster(host)).get(MemoryStandardField.ZRAM_ENABLED));
             boolean resume = shouldResumeAfterBackendPreparation(state.getControl(),
                     wantsZram ? ZramExpectation.RUNNING : ZramExpectation.NONE);
@@ -673,7 +680,7 @@ public class MemoryRepository {
     }
 
     static long retryDelay(int failures) {
-        return Math.min(MAX_RETRY_MILLIS, MemoryOptimizationGlobalConfig.firstRetryMillis() << Math.min(failures - 1, 10));
+        return Math.min(MAX_RETRY_MILLIS, FIRST_RETRY_MILLIS << Math.min(failures - 1, 10));
     }
 
     /** The Host must receive its generation again, for example after it reconnected. */
@@ -760,7 +767,7 @@ public class MemoryRepository {
      */
     public Outcome record(String host, long generation, MemoryAgentResponse response) {
         List<MemoryTaskFailureEvent> events = new ArrayList<>();
-        List<Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents = new ArrayList<>();
+        List<Supplier<List<MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents = new ArrayList<>();
         Outcome outcome = transaction(em -> {
             MemoryStateVO state = em.find(MemoryStateVO.class, host, LockModeType.PESSIMISTIC_WRITE);
             if (state == null || state.getDesiredRevision() != generation) {
@@ -842,7 +849,7 @@ public class MemoryRepository {
 
     /** Stores a read-only Agent observation; a newer generation on the Host triggers a resend. */
     public boolean observe(String host, MemoryAgentResponse response) {
-        List<Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents = new ArrayList<>();
+        List<Supplier<List<MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents = new ArrayList<>();
         boolean[] capabilitiesAccepted = {false};
         transaction(em -> {
             MemoryStateVO state = em.find(MemoryStateVO.class, host, LockModeType.PESSIMISTIC_WRITE);
@@ -880,9 +887,9 @@ public class MemoryRepository {
      */
     private static final class Observation {
         final SampleResult sample;
-        final Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents;
+        final Supplier<List<MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents;
         Observation(SampleResult sample,
-                    Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents) {
+                    Supplier<List<MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> serviceEvents) {
             this.sample = sample; this.serviceEvents = serviceEvents;
         }
     }
@@ -941,10 +948,10 @@ public class MemoryRepository {
         return stored != null && stored.get("bootId") != null && !sameBoot(stored, response.state);
     }
 
-    private void fire(List<Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents) {
-        for (Supplier<List<HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> changes : serviceEvents) {
-            for (HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData event : changes.get()) {
-                evtf.fire(HostCanonicalEvents.HOST_MEMORY_OPTIMIZATION_SERVICE_STATE_CHANGED_PATH, event);
+    private void fire(List<Supplier<List<MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>>> serviceEvents) {
+        for (Supplier<List<MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData>> changes : serviceEvents) {
+            for (MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData event : changes.get()) {
+                evtf.fire(MemoryCanonicalEvents.HOST_MEMORY_OPTIMIZATION_SERVICE_STATE_CHANGED_PATH, event);
             }
         }
     }
@@ -1022,8 +1029,9 @@ public class MemoryRepository {
         if (reason == null && observationUnreadable) {
             reason = OBSERVATION_UNREADABLE;
         }
-        if (reason == null && zramWanted && !zramSupported(observed)) {
-            // The Host leaves a ZRAM it cannot run unmanaged; say why it is not running.
+        if (reason == null && !zramSupported(observed)) {
+            // Said whether or not ZRAM is wanted: a Host that cannot run it never gets the switch turned on,
+            // so the missing precondition is shown with the switch off too.
             Object code = field(observed.get("capabilities"), "zramReasonCode");
             if (code == null || "".equals(code)) {
                 // An unsupported Host gives only its overall reason.
@@ -1055,7 +1063,7 @@ public class MemoryRepository {
 
     private static boolean freshSample(Long sampleTime, long now) {
         return sampleTime != null && sampleTime <= now
-                && sampleTime > now - MemoryOptimizationGlobalConfig.displayTtlMillis();
+                && sampleTime > now - MemoryMetricsPresentation.DISPLAY_TTL_MILLIS;
     }
 
     private static Map<String, Object> desired(MemoryStateVO state) {
@@ -1381,7 +1389,7 @@ public class MemoryRepository {
         // Only finished operations: a running or converging one still waits for its result.
         transaction(em -> SQL.New("delete from MemoryTaskVO t where t.status in (:finished) and t.lastOpDate < :before")
                 .param("finished", Arrays.asList(SUCCEEDED, FAILED, SUPERSEDED))
-                .param("before", new java.sql.Timestamp(now - MemoryOptimizationGlobalConfig.historyRetentionMillis())).execute());
+                .param("before", new java.sql.Timestamp(now - HISTORY_RETENTION_MILLIS)).execute());
     }
 
     static String trim(String value) {

@@ -8,8 +8,6 @@ import org.zstack.core.db.Q;
 import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.errorcode.ErrorFacade;
-import org.zstack.core.config.APIResetGlobalConfigMsg;
-import org.zstack.core.config.APIUpdateGlobalConfigMsg;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.apimediator.ApiMessageInterceptor;
 import org.zstack.header.apimediator.GlobalApiMessageInterceptor;
@@ -18,8 +16,6 @@ import org.zstack.header.message.APIMessage;
 import org.zstack.header.network.l2.APIAttachL2NetworkToClusterMsg;
 import org.zstack.header.network.l2.L2NetworkConstant;
 import org.zstack.header.network.l2.L2VlanNetworkVO;
-import org.zstack.kvm.memory.MemoryRepository;
-import org.zstack.resourceconfig.APIDeleteResourceConfigMsg;
 import org.zstack.kvm.xmlhook.*;
 import org.zstack.utils.CollectionDSL;
 import org.zstack.utils.network.NetworkUtils;
@@ -38,8 +34,6 @@ public class KVMApiInterceptor implements ApiMessageInterceptor, GlobalApiMessag
     private ErrorFacade errf;
     @Autowired
     private DatabaseFacade dbf;
-    @Autowired
-    private MemoryRepository memoryRepository;
 
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
@@ -53,38 +47,8 @@ public class KVMApiInterceptor implements ApiMessageInterceptor, GlobalApiMessag
             validate((APIUpdateVmUserDefinedXmlHookScriptMsg) msg);
         } else if (msg instanceof APIExpungeVmUserDefinedXmlHookScriptMsg) {
             validate((APIExpungeVmUserDefinedXmlHookScriptMsg) msg);
-        } else if (msg instanceof APIDeleteResourceConfigMsg) {
-            validate((APIDeleteResourceConfigMsg) msg);
-        } else if (msg instanceof APIResetGlobalConfigMsg) {
-            validate((APIResetGlobalConfigMsg) msg);
-        } else if (msg instanceof APIUpdateGlobalConfigMsg) {
-            validate((APIUpdateGlobalConfigMsg) msg);
         }
         return msg;
-    }
-
-    private void validate(APIDeleteResourceConfigMsg msg) {
-        String refusal = memoryRepository.capacityOverrideDeleteRefusal(
-                msg.getCategory(), msg.getName(), msg.getResourceUuid());
-        if (refusal != null) {
-            throw new ApiMessageInterceptionException(MemoryRepository.NOT_HOST_OR_CLUSTER.equals(refusal)
-                    ? argerr(ORG_ZSTACK_RESOURCECONFIG_10003, refusal)
-                    : operr(ORG_ZSTACK_RESOURCECONFIG_10003, refusal));
-        }
-    }
-
-    private void validate(APIResetGlobalConfigMsg msg) {
-        String refusal = memoryRepository.capacityGlobalResetRefusal();
-        if (refusal != null) {
-            throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_RESOURCECONFIG_10003, refusal));
-        }
-    }
-
-    private void validate(APIUpdateGlobalConfigMsg msg) {
-        String refusal = memoryRepository.capacityGlobalUpdateRefusal(msg.getCategory(), msg.getName(), msg.getValue());
-        if (refusal != null) {
-            throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_RESOURCECONFIG_10003, refusal));
-        }
     }
 
     private void validate(APIExpungeVmUserDefinedXmlHookScriptMsg msg) {
@@ -161,8 +125,7 @@ public class KVMApiInterceptor implements ApiMessageInterceptor, GlobalApiMessag
 
     @Override
     public List<Class> getMessageClassToIntercept() {
-        return CollectionDSL.list(APIAttachL2NetworkToClusterMsg.class,
-                APIDeleteResourceConfigMsg.class, APIResetGlobalConfigMsg.class, APIUpdateGlobalConfigMsg.class);
+        return CollectionDSL.list(APIAttachL2NetworkToClusterMsg.class);
     }
 
     @Override

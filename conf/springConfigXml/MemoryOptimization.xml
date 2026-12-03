@@ -30,4 +30,10 @@
             <zstack:extension interface="org.zstack.header.zql.MarshalZQLASTTreeExtensionPoint"/>
         </zstack:plugin>
     </bean>
+    <bean id="MemoryConfigurationGuard" class="org.zstack.kvm.memory.MemoryConfigurationGuard">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.header.Component"/>
+            <zstack:extension interface="org.zstack.header.apimediator.GlobalApiMessageInterceptor"/>
+        </zstack:plugin>
+    </bean>
 </beans>

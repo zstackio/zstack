@@ -10,6 +10,8 @@ import org.zstack.utils.logging.CLogger;
 /** Aggregate complete same-window Host samples; never join independent metric peaks. */
 public final class MemorySummaryRules {
     private static final CLogger logger = Utils.getLogger(MemorySummaryRules.class);
+    /** Samples within one 30-second window are summed together. */
+    private static final long SUMMARY_WINDOW_MILLIS = 30_000L;
     private MemorySummaryRules() { }
     /** Per-Host savings use the Host state projection; a Host without state stays Unknown. */
     public static List<MemoryHostSavingsInventory> hostDetails(List<String> hosts, List<MemoryStateVO> states,
@@ -50,7 +52,7 @@ public final class MemorySummaryRules {
         Set<String> expected = new HashSet<>(hosts);
         Map<String, HostMetrics> samples = new HashMap<>();
         Map<String, Integer> currentStatus = new LinkedHashMap<>();
-        long windowMillis = MemoryOptimizationGlobalConfig.summaryWindowMillis();
+        long windowMillis = SUMMARY_WINDOW_MILLIS;
         long bucket = -1;
         Map<String, MemoryStateVO> byHost = new HashMap<>();
         for (MemoryStateVO host : states) {
@@ -95,7 +97,7 @@ public final class MemorySummaryRules {
         }
         result.setCurrentStatus(currentStatus);
         result.setCurrentStatusSampleTime(now);
-        result.setCurrentStatusTtlMillis(MemoryOptimizationGlobalConfig.displayTtlMillis());
+        result.setCurrentStatusTtlMillis(MemoryMetricsPresentation.DISPLAY_TTL_MILLIS);
         long ordinary = 0, zero = 0, subtotal = 0, zram = 0, total = 0;
         long zramNormal = 0, zramWriteback = 0;
         int count = 0, ordinaryCount = 0, zeroCount = 0, totalCount = 0, zramCount = 0;
@@ -273,7 +275,7 @@ public final class MemorySummaryRules {
             return null;
         }
         m.sampleTime = timestamp;
-        if (m.sampleTime > now + 5000 || now - m.sampleTime >= MemoryOptimizationGlobalConfig.displayTtlMillis()) {
+        if (m.sampleTime > now + 5000 || now - m.sampleTime >= MemoryMetricsPresentation.DISPLAY_TTL_MILLIS) {
             return null;
         }
         JsonObject q = object(s, "metricQuality");
@@ -356,7 +358,7 @@ public final class MemorySummaryRules {
             increment(counts, "unknown");
             return;
         }
-        if (now - sample >= MemoryOptimizationGlobalConfig.displayTtlMillis()) {
+        if (now - sample >= MemoryMetricsPresentation.DISPLAY_TTL_MILLIS) {
             // Expired data is evidence of staleness only. It must not be used
             // to claim that optimization is currently enabled or disabled.
             increment(counts, "stale"); return;
@@ -419,7 +421,7 @@ public final class MemorySummaryRules {
         Long sampleTime = number(savings, "sampleTime");
         Long saved = number(savings, "totalSavedEstimateBytes");
         if (enabled && "Fresh".equals(string(savings, "quality")) && sampleTime != null && saved != null
-                && sampleTime <= now + 5000 && now - sampleTime < MemoryOptimizationGlobalConfig.displayTtlMillis()) {
+                && sampleTime <= now + 5000 && now - sampleTime < MemoryMetricsPresentation.DISPLAY_TTL_MILLIS) {
             increment(hostCounts, saved <= 0L ? "enabledNoSavings" : "active"); classified = true;
         }
         if (!classified) {

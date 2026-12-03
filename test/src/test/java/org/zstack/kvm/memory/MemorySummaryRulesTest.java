@@ -20,7 +20,7 @@ public class MemorySummaryRulesTest {
         fresh.put("formulaVersion", "mechanism-estimate-v1"); fresh.put("quality", "Fresh");
         fresh.put("sampleTime", now - 1000); fresh.put("totalSavedEstimateBytes", 120L); fresh.put("zramBytes", 20L);
         Map<String, Object> old = new LinkedHashMap<>(fresh);
-        old.put("sampleTime", now - MemoryOptimizationGlobalConfig.displayTtlMillis() - 1000);
+        old.put("sampleTime", now - MemoryMetricsPresentation.DISPLAY_TTL_MILLIS - 1000);
         MemoryStateVO a = current("a", now, "{}"), b = current("b", now, "{}");
         Map<String, Map<String, Object>> samples = new HashMap<>();
         samples.put("a", fresh); samples.put("b", old);

@@ -11,6 +11,8 @@ import org.zstack.utils.logging.CLogger;
 /** Replace cached Agent savings, never mutate the persisted observation. */
 final class MemoryMetricsPresentation {
     private static final CLogger logger = Utils.getLogger(MemoryMetricsPresentation.class);
+    /** How long a sample is shown: three of the management node's 30-second observation passes. */
+    static final long DISPLAY_TTL_MILLIS = 90_000L;
 
     private MemoryMetricsPresentation() { }
 
@@ -42,7 +44,7 @@ final class MemoryMetricsPresentation {
     static Map<String, Object> metrics(Map<String, Object> savings, long now) {
         Map<String, Object> metrics = savings == null ? new LinkedHashMap<>() : new LinkedHashMap<>(savings);
         if (savings != null) {
-            metrics.put("displayTtlMillis", MemoryOptimizationGlobalConfig.displayTtlMillis());
+            metrics.put("displayTtlMillis", MemoryMetricsPresentation.DISPLAY_TTL_MILLIS);
             metrics.put("presentationTime", now);
         }
         return metrics;
@@ -54,7 +56,7 @@ final class MemoryMetricsPresentation {
         Object quality = savings == null ? null : savings.get("quality");
         Long sampled = time instanceof Number ? ((Number) time).longValue() : null;
         return sampled == null || sampled > now + 5000 ? "Unknown"
-                : now - sampled >= MemoryOptimizationGlobalConfig.displayTtlMillis() ? "Stale"
+                : now - sampled >= MemoryMetricsPresentation.DISPLAY_TTL_MILLIS ? "Stale"
                 : quality instanceof String ? (String) quality : "Unknown";
     }
 }

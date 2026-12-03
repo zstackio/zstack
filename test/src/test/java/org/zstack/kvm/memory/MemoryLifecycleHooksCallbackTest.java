@@ -205,12 +205,15 @@ public class MemoryLifecycleHooksCallbackTest {
         FakeManager manager = new FakeManager();
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
         inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        Class<?> policy = Class.forName(MemoryLifecycleHooks.class.getName() + "$TargetReplyPolicy");
         java.lang.reflect.Method inspect = MemoryLifecycleHooks.class.getDeclaredMethod("inspectMigrationIdentities",
-                MemoryMigrationVO.class, boolean.class, java.util.function.BiConsumer.class, Runnable.class);
+                MemoryMigrationVO.class, policy, java.util.function.BiConsumer.class, Runnable.class);
         inspect.setAccessible(true);
         AtomicInteger calls = new AtomicInteger();
 
-        inspect.invoke(hooks, repository.hold, false, (java.util.function.BiConsumer<MemoryLifecycleHooks.VmIdentity,
+        Object allowUnknown = java.util.Arrays.stream(policy.getEnumConstants())
+                .filter(constant -> "ALLOW_UNKNOWN".equals(((Enum<?>) constant).name())).findFirst().get();
+        inspect.invoke(hooks, repository.hold, allowUnknown, (java.util.function.BiConsumer<MemoryLifecycleHooks.VmIdentity,
                 MemoryLifecycleHooks.VmIdentity>) (source, target) -> {
             calls.incrementAndGet();
             throw new IllegalStateException("simulated consumer failure");
@@ -1369,7 +1372,7 @@ public class MemoryLifecycleHooksCallbackTest {
     @Test public void aSourceStateDatabaseReadFailureDoesNotBlockOrdinaryMigration() throws Exception {
         FakeRepository repository = new FakeRepository() {
             @Override public MemoryStateVO state(String host) {
-                throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
+                throw new MemoryOperationException(MemoryErrors.error("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable"));
             }
         };
         FakeManager manager = new FakeManager();
@@ -1960,7 +1963,7 @@ public class MemoryLifecycleHooksCallbackTest {
                     }
                     if ("merge".equals(method.getName()) && failedMerges > 0) {
                         failedMerges--;
-                        throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
+                        throw new MemoryOperationException(MemoryErrors.error("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable"));
                     }
                     if ("merge".equals(method.getName())) {
                         hold = (MemoryMigrationVO) args[0];
@@ -2007,7 +2010,7 @@ public class MemoryLifecycleHooksCallbackTest {
         @Override protected <T> T transaction(java.util.function.Function<EntityManager, T> function) {
             if (failedTransactions > 0) {
                 failedTransactions--;
-                throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
+                throw new MemoryOperationException(MemoryErrors.error("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable"));
             }
             return function.apply(entityManager);
         }
@@ -2043,6 +2046,20 @@ public class MemoryLifecycleHooksCallbackTest {
         partial.state.put("inventoryComplete", false);
         assertTrue(MemoryLifecycleHooks.lifecycleFailure(MemoryLifecycleHooks.vmIdentity(partial, "vm-1"), partial)
                 .startsWith("VM_IDENTITY_UNKNOWN: "));
+    }
+
+    @Test public void aFailedReplyIsNoEvidenceAboutTheVmWhateverItCarries() {
+        MemoryAgentResponse answered = response("host-a", "instance-1");
+        assertTrue(MemoryLifecycleHooks.inventoryComplete(answered));
+        assertTrue(MemoryLifecycleHooks.vmIdentity(answered, "vm-1").authoritative);
+        // The same complete inventory in a failed reply proves neither presence nor absence.
+        MemoryAgentResponse failed = response("host-a", "instance-1");
+        failed.setSuccess(false);
+        assertFalse(MemoryLifecycleHooks.inventoryComplete(failed));
+        assertFalse(MemoryLifecycleHooks.vmIdentity(failed, "vm-1").authoritative);
+        MemoryAgentResponse failedWithoutVm = response("host-a", null);
+        failedWithoutVm.setSuccess(false);
+        assertFalse("a failed reply does not prove the VM left", MemoryLifecycleHooks.vmIdentity(failedWithoutVm, "vm-1").authoritative);
     }
 
     @Test public void aFailedAgentReplyAlwaysNamesAReason() {

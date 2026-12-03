@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import org.zstack.header.host.HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData;
+import org.zstack.kvm.memory.MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData;
 import org.zstack.utils.ExceptionDSL;
 import org.zstack.utils.gson.JSONObjectUtil;
 
@@ -31,7 +31,7 @@ public final class MemoryObservationRules {
         }
         Map<String, Object> state = response.state;
         Long sampled = exactLong(state.get("sampleTime"));
-        long ttl = MemoryOptimizationGlobalConfig.displayTtlMillis();
+        long ttl = MemoryMetricsPresentation.DISPLAY_TTL_MILLIS;
         long received = current.getLastSampleTime() == null ? now : current.getLastSampleTime();
         // Freshness is measured by the receive time passed by MemoryRepository; the Host's timestamp is only
         // used to order samples from that same Host because its clock can differ from this management node's.

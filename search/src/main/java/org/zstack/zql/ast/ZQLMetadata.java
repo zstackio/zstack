@@ -10,11 +10,9 @@ import org.zstack.header.search.Inventory;
 import org.zstack.header.search.Parent;
 import org.zstack.header.search.TypeField;
 import org.zstack.utils.*;
-import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Type;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -50,12 +48,10 @@ public class ZQLMetadata {
 
         private class FieldTypeMapping {
             Class inventoryFieldType;
-            Type inventoryFieldGenericType;
             Class voFieldType;
 
-            public FieldTypeMapping(Field inventoryField, Class voFieldType) {
-                this.inventoryFieldType = inventoryField.getType();
-                this.inventoryFieldGenericType = inventoryField.getGenericType();
+            public FieldTypeMapping(Class inventoryFieldType, Class voFieldType) {
+                this.inventoryFieldType = inventoryFieldType;
                 this.voFieldType = voFieldType;
             }
         }
@@ -74,7 +70,7 @@ public class ZQLMetadata {
                     }
                     Class inventoryFieldType = inventoryField.getType();
                     if (!inventoryFieldType.equals(voFieldType)) {
-                        typeMappingMap.put(it.getName(), new FieldTypeMapping(inventoryField, voFieldType));
+                        typeMappingMap.put(it.getName(), new FieldTypeMapping(inventoryFieldType, voFieldType));
                     }
                 } catch (Exception e) {
                     throw new CloudRuntimeException(e);
@@ -93,12 +89,6 @@ public class ZQLMetadata {
 
         public Object toInventoryFieldObject(String fieldName, Object value) {
             FieldTypeMapping mapping = typeMappingMap.get(fieldName);
-            if ("org.zstack.kvm.memory.HostMemoryStateInventory".equals(fullInventoryName())
-                    && "allowedActions".equals(fieldName) && mapping != null
-                    && mapping.inventoryFieldType == List.class && mapping.voFieldType == String.class
-                    && value instanceof String) {
-                return JSONObjectUtil.toList((String) value, mapping.inventoryFieldGenericType);
-            }
             if (mapping == null || TypeUtils.isZstackBeanPrimitive(mapping.voFieldType)) {
                 return value;
             }

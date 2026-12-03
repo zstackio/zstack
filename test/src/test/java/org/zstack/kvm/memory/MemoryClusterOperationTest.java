@@ -53,7 +53,7 @@ public class MemoryClusterOperationTest {
         @Override public List<String> targets(String scope, String resource) {
             if ("Host".equals(scope)) {
                 if (rejected.contains(resource)) {
-                    throw new MemoryOperationException("MEMORY_HOST_NOT_CONNECTED", "Host is not connected");
+                    throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_NOT_CONNECTED", "Host is not connected"));
                 }
                 return Collections.singletonList(resource);
             }
@@ -142,7 +142,9 @@ public class MemoryClusterOperationTest {
             reasons.put(host, response == null ? null : response.reasonCode);
             if (!CONVERGING.equals(status)) {
                 for (MemoryTaskVO task : tasks.values()) {
-                    if (host.equals(task.getHostUuid()) && CONVERGING.equals(task.getStatus())) {
+                    // As MemoryRepository.waitingTasks: only the tasks this generation covers.
+                    if (host.equals(task.getHostUuid()) && CONVERGING.equals(task.getStatus())
+                            && task.getDesiredRevision() <= generation) {
                         task.setStatus(status); task.setReason(response.reasonCode);
                     }
                 }
@@ -531,6 +533,29 @@ public class MemoryClusterOperationTest {
         assertEquals(1, manager.commands.size());
         manager.held.poll().accept(reply("Succeeded", null, null));
         assertEquals(Collections.singletonList("success"), manager.outcomes);
+    }
+
+    @Test public void anOlderGenerationResultDoesNotFinishTheNewerOperationOfTheHost() throws Exception {
+        setup();
+        manager.hostBus = bus(replies, manager);
+        for (String action : Arrays.asList("pause", "resume")) {
+            MemoryHostOperationMsg msg = new MemoryHostOperationMsg();
+            msg.setHostUuid("host1"); msg.setAction(action); msg.setAccountUuid("account"); msg.setUserUuid("user");
+            msg.setTimeout(7200000L);
+            invokeHostOperation(manager, msg);
+        }
+        assertEquals("the resume waits for the pause in flight", 1, manager.commands.size());
+        assertEquals(1L, manager.commands.get(0).get("generation"));
+
+        manager.held.poll().accept(reply("Succeeded", null, null));
+        assertEquals("only the pause has its result", Collections.singletonList("success"), manager.outcomes);
+        if (manager.held.isEmpty()) {
+            Method deliver = MemoryOptimizationManager.class.getDeclaredMethod("deliver", String.class);
+            deliver.setAccessible(true); deliver.invoke(manager, "host1");
+        }
+        assertEquals(2L, manager.commands.get(manager.commands.size() - 1).get("generation"));
+        manager.held.poll().accept(reply("Succeeded", null, null));
+        assertEquals(Arrays.asList("success", "success"), manager.outcomes);
     }
 
     @Test public void aDisconnectedHostDoesNotHoldTheClusterOperation() throws Exception {
@@ -1114,7 +1139,7 @@ public class MemoryClusterOperationTest {
                                 throw e.getCause();
                             }
                             MemoryOperationException rejected = (MemoryOperationException) e.getCause();
-                            ErrorCode error = new ErrorCode(); error.setCode(rejected.getCode()); error.setDetails(rejected.getMessage());
+                            ErrorCode error = new ErrorCode(); error.setCode(rejected.getCode()); error.setDetails(rejected.getErrorCode().getDetails());
                             MessageReply reply = new MessageReply(); reply.setError(error);
                             CloudBusCallBack callback = pending.remove(args[0]);
                             if (callback != null) {

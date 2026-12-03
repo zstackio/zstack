@@ -1,7 +1,6 @@
 package org.zstack.kvm.memory;
 
 import org.junit.Test;
-import org.zstack.header.host.HostCanonicalEvents;
 import org.zstack.utils.gson.JSONObjectUtil;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -67,7 +66,7 @@ public class MemoryObservationRulesTest {
         MemoryAgentResponse response = serviceObservation(now);
         response.state.put("ksm", Collections.singletonMap("serviceState", "failed"));
         assertEquals(1, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
-        response.state.put("sampleTime", now - MemoryOptimizationGlobalConfig.displayTtlMillis());
+        response.state.put("sampleTime", now - MemoryMetricsPresentation.DISPLAY_TTL_MILLIS);
         assertEquals("a slow Host clock does not suppress an alert received now", 1,
                 MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
         response.state.put("sampleTime", now + 6000);
@@ -91,7 +90,7 @@ public class MemoryObservationRulesTest {
         response.state.put("zram", Collections.singletonMap("serviceState", "failed"));
         String running = "{\"zram\":{\"serviceState\":\"active\"}}";
         assertEquals(1, MemoryObservationRules.serviceEvents("host", response, policy, running, now).size());
-        HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData event =
+        MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData event =
                 MemoryObservationRules.serviceEvents("host", response, policy, running, now).get(0);
         assertEquals("zram", event.getService());
         assertEquals("Failed", event.getStatus());
@@ -146,7 +145,7 @@ public class MemoryObservationRulesTest {
             status(response).put("backend_health", health);
             assertEquals("host skew " + skew + " must not suppress a newly received failure", 1,
                     MemoryObservationRules.serviceEvents("host", response, policy, null, receiveTime).size());
-            status(response).put("observed_at", timestamp(hostSample - MemoryOptimizationGlobalConfig.displayTtlMillis() - 1));
+            status(response).put("observed_at", timestamp(hostSample - MemoryMetricsPresentation.DISPLAY_TTL_MILLIS - 1));
             assertEquals("a genuinely stale native sample is still rejected", 0,
                     MemoryObservationRules.serviceEvents("host", response, policy, null, receiveTime).size());
         }
@@ -248,7 +247,7 @@ public class MemoryObservationRulesTest {
         zram.put("serviceState", "failed");
         String active = "{\"zram\":{\"serviceState\":\"active\"}}", failed = "{\"zram\":{\"serviceState\":\"failed\"}}";
         assertEquals(1, MemoryObservationRules.serviceEvents("host", response, policy, active, now).size());
-        HostCanonicalEvents.HostMemoryOptimizationServiceStateChangedData event =
+        MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData event =
                 MemoryObservationRules.serviceEvents("host", response, policy, active, now).get(0);
         assertEquals("zram", event.getService());
         assertEquals("Failed", event.getStatus());

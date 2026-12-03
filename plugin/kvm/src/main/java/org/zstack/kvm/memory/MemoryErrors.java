@@ -1,5 +1,8 @@
 package org.zstack.kvm.memory;
 
+import org.zstack.core.Platform;
+import org.zstack.header.errorcode.ErrorCode;
+
 public enum MemoryErrors {
     MEMORY_BACKEND_PREPARATION_INVALID("MEMORY_BACKEND_PREPARATION_INVALID", 11001),
     MEMORY_MIGRATION_HOLD_PENDING("MEMORY_MIGRATION_HOLD_PENDING", 11004),
@@ -43,6 +46,17 @@ public enum MemoryErrors {
     @Override
     public String toString() {
         return metadataCode;
+    }
+
+    /**
+     * The platform error of a memory business rejection: Platform.err resolves the declared metadata, counts the
+     * error and fills the default-locale message; the code stays the stable public business reason.
+     */
+    public static ErrorCode error(String code, String detail) {
+        MemoryErrors metadata = fromBusinessCode(code);
+        ErrorCode error = Platform.err("ORG_ZSTACK_MEMORY_" + metadata.getId(), metadata, "%s", detail == null ? "" : detail);
+        error.setCode(code);
+        return error;
     }
 
     public static MemoryErrors fromBusinessCode(String code) {

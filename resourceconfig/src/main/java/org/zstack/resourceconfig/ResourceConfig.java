@@ -190,11 +190,8 @@ public class ResourceConfig {
             globalConfig.getValidators().forEach(it ->
                     it.validateGlobalConfig(globalConfig.getCategory(), globalConfig.getName(), oldValue, newValue));
             validatorExtensions.forEach(it -> it.validateResourceConfig(resourceUuid, oldValue, newValue));
-            // A first override can replace an inherited parent value different from the global value.
-            String previousValue = originValue == null && !localUpdateExtensions.isEmpty()
-                    ? getResourceConfigValue(resourceUuid) : oldValue;
             updateValueInDb(resourceUuid, resourceType, newValue);
-            localUpdateExtensions.forEach(it -> it.updateResourceConfig(this, resourceUuid, resourceType, previousValue, newValue));
+            localUpdateExtensions.forEach(it -> it.updateResourceConfig(this, resourceUuid, resourceType, oldValue, newValue));
         }
 
         updateExtensions.forEach(it -> it.updateResourceConfig(this, resourceUuid, resourceType, oldValue, newValue));

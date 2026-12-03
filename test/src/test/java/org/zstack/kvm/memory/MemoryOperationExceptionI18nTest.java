@@ -11,7 +11,6 @@ import org.zstack.core.errorcode.GlobalErrorCodeI18nServiceImpl;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
-import org.zstack.kvm.KVMApiInterceptor;
 import org.zstack.resourceconfig.APIDeleteResourceConfigMsg;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.springframework.context.MessageSource;
@@ -116,13 +115,13 @@ public class MemoryOperationExceptionI18nTest {
 
     @Test
     public void deletingCapacityOverrideFromUnsupportedResourceIsAnArgumentError() throws Exception {
-        KVMApiInterceptor interceptor = new KVMApiInterceptor();
+        MemoryConfigurationGuard interceptor = new MemoryConfigurationGuard();
         MemoryRepository repository = new MemoryRepository() {
             @Override public String capacityOverrideDeleteRefusal(String category, String name, String resourceUuid) {
                 return MemoryRepository.NOT_HOST_OR_CLUSTER;
             }
         };
-        Field field = KVMApiInterceptor.class.getDeclaredField("memoryRepository");
+        Field field = MemoryConfigurationGuard.class.getDeclaredField("memoryRepository");
         field.setAccessible(true);
         field.set(interceptor, repository);
         APIDeleteResourceConfigMsg msg = new APIDeleteResourceConfigMsg();
@@ -141,13 +140,13 @@ public class MemoryOperationExceptionI18nTest {
     }
 
     @Test public void operationFailureCarriesItsResolvedErrorCodeFromConstruction() {
-        MemoryOperationException failure = new MemoryOperationException("MEMORY_INVALID_SCOPE", "invalid Host");
+        MemoryOperationException failure = new MemoryOperationException(MemoryErrors.error("MEMORY_INVALID_SCOPE", "invalid Host"));
         ErrorCode error = failure.getErrorCode();
         assertNotNull(error);
         assertSame(error, failure.getErrorCode());
         assertSame(error, failure.getErrorCode());
         assertEquals("MEMORY_INVALID_SCOPE", error.getCode());
-        assertEquals("invalid Host", failure.getMessage());
+        assertEquals("invalid Host", error.getDetails());
     }
 
     @Test
@@ -210,7 +209,7 @@ public class MemoryOperationExceptionI18nTest {
     @Test
     public void unknownBusinessCodeRetainsCodeAndDiagnostic() {
         String diagnostic = "unrecognized backend rejection detail";
-        ErrorCode code = new MemoryOperationException("MEMORY_UNDECLARED_REASON", diagnostic).getErrorCode();
+        ErrorCode code = MemoryErrors.error("MEMORY_UNDECLARED_REASON", diagnostic);
         assertEquals("MEMORY_UNDECLARED_REASON", code.getCode());
         assertEquals(diagnostic, code.getDetails());
         assertEquals("ORG_ZSTACK_MEMORY_11999", code.getGlobalErrorCode());
@@ -242,7 +241,9 @@ public class MemoryOperationExceptionI18nTest {
                     while (matcher.find()) {
                         String businessCode = matcher.group(1);
                         if ("MEMORY_ERROR".equals(businessCode)
-                                || "MEMORY_UNKNOWN_ERROR".equals(businessCode)) continue;
+                                || "MEMORY_UNKNOWN_ERROR".equals(businessCode)) {
+                            continue;
+                        }
                         businessCodes.add(businessCode);
                     }
                 } catch (Exception e) {
@@ -270,7 +271,7 @@ public class MemoryOperationExceptionI18nTest {
         Method method = MemoryLifecycleHooks.class.getDeclaredMethod("error", String.class, String.class);
         method.setAccessible(true);
         for (String businessCode : new String[]{"MEMORY_RESULT_UNKNOWN", "MEMORY_UNDECLARED_LIFECYCLE_ERROR"}) {
-            ErrorCode expected = new MemoryOperationException(businessCode, "same-boot identity unresolved").getErrorCode();
+            ErrorCode expected = MemoryErrors.error(businessCode, "same-boot identity unresolved");
             ErrorCode actual = (ErrorCode) method.invoke(new MemoryLifecycleHooks(), businessCode, "same-boot identity unresolved");
             assertEquals(expected.getCode(), actual.getCode());
             assertEquals(expected.getDescription(), actual.getDescription());
@@ -344,7 +345,7 @@ public class MemoryOperationExceptionI18nTest {
 
     private void assertLocalized(String businessCode, int metadataId, String diagnostic,
                                  String english, String chinese) {
-        ErrorCode code = new MemoryOperationException(businessCode, diagnostic).getErrorCode();
+        ErrorCode code = MemoryErrors.error(businessCode, diagnostic);
         assertEquals(businessCode, code.getCode());
         assertEquals(metadataDescription(metadataId), code.getDescription());
         assertEquals(diagnostic, code.getDetails());

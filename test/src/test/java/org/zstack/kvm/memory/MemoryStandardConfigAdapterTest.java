@@ -5,7 +5,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
-import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigBeforeUpdateExtensionPoint;
@@ -21,10 +20,9 @@ import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.resourceconfig.ResourceConfigInventory;
 import org.zstack.resourceconfig.ResourceConfigUpdateExtensionPoint;
-import org.zstack.resourceconfig.ResourceConfigVO;
+import org.zstack.resourceconfig.ResourceConfigValidatorExtensionPoint;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -120,30 +118,39 @@ public class MemoryStandardConfigAdapterTest {
         assertEquals(NONE, planned.get("overridden"));
     }
 
-    @Test public void firstHostOverrideReportsThePreviousClusterValueToLocalCallbacks() throws Exception {
-        GlobalConfig global = mock(GlobalConfig.class);
-        when(global.value()).thenReturn("false");
-        when(global.getCategory()).thenReturn("kvm");
-        when(global.getName()).thenReturn("memory.zram.enabled");
-        ResourceConfig resource = new ResourceConfig() {
-            { globalConfig = global; }
-            @Override protected String getResourceConfigValue(String uuid) { return "true"; }
-            @Override protected void updateValueInDb(String uuid, String type, String value) { }
+    @Test public void aFirstHostOverrideComparesWithTheClusterValueItInherited() throws Exception {
+        GlobalConfig zram = MemoryStandardField.ZRAM_ENABLED.config();
+        ResourceConfig resource = mock(ResourceConfig.class);
+        ResourceConfigFacade facade = mock(ResourceConfigFacade.class);
+        when(facade.getResourceConfig(anyString())).thenReturn(new ResourceConfig());
+        when(facade.getResourceConfig(zram.getIdentity())).thenReturn(resource);
+        ThreadFacade threads = mock(ThreadFacade.class);
+        doAnswer(call -> ((Task<?>) call.getArguments()[0]).call()).when(threads).submit(org.mockito.ArgumentMatchers.<Task<Void>>any());
+        PluginRegistry registry = (PluginRegistry) Proxy.newProxyInstance(PluginRegistry.class.getClassLoader(),
+                new Class<?>[]{PluginRegistry.class}, (proxy, method, args) ->
+                        "getExtensionList".equals(method.getName())
+                                ? Collections.singletonList((MemoryLicenseExtensionPoint) () -> Long.MAX_VALUE) : null);
+        MemoryRepository repository = new MemoryRepository() {
+            @Override public String standardChangeRefusal(MemoryStandardField changed, String resourceUuid, String newValue) {
+                return null;
+            }
         };
-        Field events = ResourceConfig.class.getDeclaredField("evtf");
-        events.setAccessible(true);
-        events.set(resource, mock(EventFacade.class));
-        List<String> prior = new ArrayList<>();
-        resource.installLocalUpdateExtension((config, uuid, type, oldValue, newValue) -> prior.add(oldValue));
-        Q noOverride = mock(Q.class, RETURNS_SELF);
-        Method write = ResourceConfig.class.getDeclaredMethod("updateValue",
-                String.class, String.class, String.class, boolean.class);
-        write.setAccessible(true);
-        try (MockedStatic<Q> queries = mockStatic(Q.class, withSettings().mockMaker(INLINE))) {
-            queries.when(() -> Q.New(ResourceConfigVO.class)).thenReturn(noOverride);
-            write.invoke(resource, "host", "HostVO", "true", true);
-        }
-        assertEquals(Collections.singletonList("true"), prior);
+        List<ZramChange> changes = new ArrayList<>();
+        new MemoryStandardConfigurationCoordinator(repository, registry, threads, (uuid, change) -> changes.add(change)).install(facade);
+        ArgumentCaptor<ResourceConfigValidatorExtensionPoint> validator = ArgumentCaptor.forClass(ResourceConfigValidatorExtensionPoint.class);
+        ArgumentCaptor<ResourceConfigUpdateExtensionPoint> update = ArgumentCaptor.forClass(ResourceConfigUpdateExtensionPoint.class);
+        verify(resource).installValidatorExtension(validator.capture());
+        verify(resource).installLocalUpdateExtension(update.capture());
+
+        // The global switch is on and the Host inherits the cluster's off: ResourceConfig reports the global value.
+        when(resource.getResourceConfigValue("host", String.class)).thenReturn("false");
+        validator.getValue().validateResourceConfig("host", "true", "true");
+        update.getValue().updateResourceConfig(resource, "host", "HostVO", "true", "true");
+        // The Host now has its own on: setting it again changes nothing.
+        when(resource.getResourceConfigValue("host", String.class)).thenReturn("true");
+        validator.getValue().validateResourceConfig("host", "true", "true");
+        update.getValue().updateResourceConfig(resource, "host", "HostVO", "true", "true");
+        assertEquals(Arrays.asList(REENABLED, NONE), changes);
     }
 
     @Test public void blankGlobalCapacityResetIsLeftForTheAtomicApiInterceptor() throws Exception {

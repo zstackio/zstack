@@ -33,17 +33,17 @@ public class MemoryClusterOperationReply extends MessageReply {
     /** "CODE: detail" names a memory error; anything else is a failed Host operation. */
     static MemoryOperationException hostError(String outcome) {
         if ("Canceled".equals(outcome)) {
-            return new MemoryOperationException("MEMORY_HOST_OPERATION_CANCELED", "the job was canceled before this Host");
+            return new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_OPERATION_CANCELED", "the job was canceled before this Host"));
         }
         int colon = outcome.indexOf(": ");
         String code = colon > 0 ? outcome.substring(0, colon) : outcome;
         String detail = colon > 0 ? outcome.substring(colon + 2) : outcome;
         if ("Skipped".equals(code)) {
-            return new MemoryOperationException("MEMORY_HOST_OPERATION_SKIPPED", detail);
+            return new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_OPERATION_SKIPPED", detail));
         }
         if (MemoryErrors.fromBusinessCode(code) != MemoryErrors.UNKNOWN) {
-            return new MemoryOperationException(code, detail);
+            return new MemoryOperationException(MemoryErrors.error(code, detail));
         }
-        return new MemoryOperationException("MEMORY_HOST_OPERATION_FAILED", "Failed".equals(code) ? detail : outcome);
+        return new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_OPERATION_FAILED", "Failed".equals(code) ? detail : outcome));
     }
 }

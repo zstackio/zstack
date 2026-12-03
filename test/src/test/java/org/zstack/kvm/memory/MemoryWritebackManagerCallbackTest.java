@@ -401,7 +401,7 @@ public class MemoryWritebackManagerCallbackTest {
         MemoryOptimizationManager manager = manager(new Capture());
         set(manager, "repository", new MemoryRepository() {
             @Override public void recordPreparedBackend(String host, String resource, long capacity) {
-                throw new MemoryOperationException("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable");
+                throw new MemoryOperationException(MemoryErrors.error("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable"));
             }
         });
         MemoryAgentResponse succeeded = new MemoryAgentResponse();
@@ -914,7 +914,7 @@ public class MemoryWritebackManagerCallbackTest {
         Capture capture = new Capture();
         MemoryOptimizationManager manager = manager(capture);
         monitoring(manager, now -> {
-            throw new MemoryOperationException("MEMORY_MONITORING_QUERY_UNAVAILABLE", "No management node answered the memory monitoring query");
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_MONITORING_QUERY_UNAVAILABLE", "No management node answered the memory monitoring query"));
         });
         try {
             invokeSummary(manager);
