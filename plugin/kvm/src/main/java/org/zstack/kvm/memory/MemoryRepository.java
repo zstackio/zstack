@@ -4,7 +4,6 @@ import com.google.gson.Gson;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.EventFacade;
-import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
@@ -26,6 +25,7 @@ import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.kvm.KVMConstant;
+import org.zstack.kvm.memory.MemoryStandardConfigurationCoordinator.ZramChange;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
@@ -316,6 +316,7 @@ public class MemoryRepository {
         for (String host : hosts) {
             String cluster = clusters.get(host);
             Map<MemoryStandardField, Object> values = effectiveValues(host, cluster, overrides);
+            boolean hostAffected = false;
             for (Map.Entry<MemoryStandardField, Object> change : changes.entrySet()) {
                 MemoryStandardField changedField = change.getKey();
                 boolean changedHostOwn = overrides.getOrDefault(host, Collections.emptyMap()).get(changedField) != null;
@@ -327,9 +328,13 @@ public class MemoryRepository {
                 if (!affected) {
                     continue;
                 }
+                hostAffected = true;
                 Object candidate = change.getValue();
                 values.put(changedField, kind == CapacityChange.REMOVE_OVERRIDE
                         ? inheritedCapacityValue(changedField, scope, cluster, overrides) : candidate);
+            }
+            if (!hostAffected) {
+                continue;
             }
             String refusal = MemoryStandardConfigurationCoordinator.capacityRefusal(
                     (Long) values.get(MemoryStandardField.ZRAM_LOGICAL_CAPACITY),
@@ -346,11 +351,11 @@ public class MemoryRepository {
         // Deleting the prepared backend is refused like updating it.
         for (MemoryStandardField recorded : MemoryStandardField.values()) {
             if (recorded.category().equals(category) && recorded.configName().equals(name)) {
-                try {
-                    MemoryStandardConfigurationCoordinator.requireConfigurable(recorded);
-                } catch (GlobalConfigException refused) {
-                    return refused.getMessage();
+                String refusal = MemoryStandardConfigurationCoordinator.configurationRefusal(recorded);
+                if (refusal != null) {
+                    return refusal;
                 }
+                break;
             }
         }
         MemoryStandardField field = capacityField(category, name);
@@ -403,13 +408,29 @@ public class MemoryRepository {
     }
 
     /** The KVM Hosts whose effective configuration a committed standard change may alter. */
-    public List<String> standardConfigurationTargets(String resourceUuid) {
+    Map<String, ZramChange> standardConfigurationTargets(String resourceUuid, ZramChange change) {
         return transaction(em -> {
             String scope = standardScope(em, resourceUuid);
+            Map<String, ZramChange> hosts = new LinkedHashMap<>();
             if (nonKvm(em, scope, resourceUuid)) {
-                return Collections.<String>emptyList();
+                return hosts;
             }
-            return targets(em, scope, resourceUuid == null ? "global" : resourceUuid);
+            targets(em, scope, resourceUuid == null ? "global" : resourceUuid).forEach(host -> hosts.put(host, change));
+            if (change == ZramChange.REENABLED && !hosts.isEmpty() && !"Host".equals(scope)) {
+                // An override below the changed scope keeps the Host's effective switch and drain in place.
+                String lowerScope = resourceUuid == null ? "(r.resourceUuid = h.uuid or r.resourceUuid = h.clusterUuid)"
+                        : "r.resourceUuid = h.uuid and h.clusterUuid = :cluster";
+                SQL overrides = SQL.New("select distinct h.uuid from HostVO h, ResourceConfigVO r where " + lowerScope
+                        + " and h.hypervisorType = :kvm and r.category = :category and r.name = :name"
+                        + " and trim(r.value) <> ''", String.class).param("kvm", KVMConstant.KVM_HYPERVISOR_TYPE)
+                        .param("category", MemoryStandardField.ZRAM_ENABLED.category())
+                        .param("name", MemoryStandardField.ZRAM_ENABLED.configName());
+                if (resourceUuid != null) {
+                    overrides.param("cluster", resourceUuid);
+                }
+                overrides.<String>list().forEach(host -> hosts.replace(host, ZramChange.NONE));
+            }
+            return hosts;
         });
     }
 
@@ -536,18 +557,29 @@ public class MemoryRepository {
         });
     }
 
+    /** A configuration re-enable resumes only a still-drained Host whose locked effective config wants ZRAM. */
+    Planned planConfiguration(String host, ZramChange change, String actor, License license) {
+        return planWithDrainResume(host, "configure", change == ZramChange.REENABLED, actor, license);
+    }
+
     /** A completed backend preparation resumes only a still-drained Host whose current config wants ZRAM. */
     Planned planAfterBackendPreparation(String host, String action, String actor, License license) {
+        return planWithDrainResume(host, action, true, actor, license);
+    }
+
+    private Planned planWithDrainResume(String host, String action, boolean mayResume, String actor, License license) {
         return transaction(em -> {
             validateResource(em, "Host", host);
             MemoryStateVO state = lockState(em, host);
-            boolean wantsZram = Boolean.TRUE.equals(
+            boolean wantsZram = mayResume && Boolean.TRUE.equals(
                     effectiveValues(em, host, hostCluster(host)).get(MemoryStandardField.ZRAM_ENABLED));
-            if (shouldResumeAfterBackendPreparation(state.getControl(),
-                    wantsZram ? ZramExpectation.RUNNING : ZramExpectation.NONE)) {
+            boolean resume = shouldResumeAfterBackendPreparation(state.getControl(),
+                    wantsZram ? ZramExpectation.RUNNING : ZramExpectation.NONE);
+            if (resume) {
                 state.setControl("active");
             }
-            return planLocked(em, host, state, action, actor, license, Origin.SYSTEM);
+            String plannedAction = resume && "configure".equals(action) ? "resume" : action;
+            return planLocked(em, host, state, plannedAction, actor, license, Origin.SYSTEM);
         });
     }
 
@@ -564,7 +596,7 @@ public class MemoryRepository {
             state.setDesiredRevision(generation); state.setDesired(desired);
             state.setStatus(CONVERGING); state.setReason(null); state.setFailures(0);
             state.setNextAttemptAt(System.currentTimeMillis());
-            finishTasks(em, host, generation - 1, SUPERSEDED, "Superseded by generation " + generation);
+            finishTasks(host, generation - 1, SUPERSEDED, "Superseded by generation " + generation);
         } else if (origin == Origin.OPERATOR && !CONVERGING.equals(state.getStatus())) {
             // An operator asking again resends the current generation, also to a Host that gave up.
             state.setStatus(CONVERGING); state.setFailures(0); state.setNextAttemptAt(System.currentTimeMillis());
@@ -608,7 +640,8 @@ public class MemoryRepository {
         }
         transaction(em -> {
             SQL.New(MemoryTaskVO.class).in(MemoryTaskVO_.uuid, tasks).eq(MemoryTaskVO_.status, RUNNING)
-                    .set(MemoryTaskVO_.status, FAILED).set(MemoryTaskVO_.reason, trim(reason)).update();
+                    .set(MemoryTaskVO_.status, FAILED).set(MemoryTaskVO_.reason, trim(reason))
+                    .set(MemoryTaskVO_.lastOpDate, new java.sql.Timestamp(System.currentTimeMillis())).update();
             return null;
         });
     }
@@ -632,29 +665,11 @@ public class MemoryRepository {
                 .collect(Collectors.toMap(MemoryTaskVO::getUuid, t -> t)));
     }
 
-    /** Whether the Host's effective configuration turns ZRAM on now. */
-    public boolean wantsZram(String host) {
-        return transaction(em -> Boolean.TRUE.equals(
-                effectiveValues(em, host, hostCluster(host)).get(MemoryStandardField.ZRAM_ENABLED)));
-    }
-
-    public boolean isDrained(String host) {
-        MemoryStateVO state = state(host);
-        return state != null && "drained".equals(state.getControl());
-    }
-
     /** Whether the Host's last observation proves that no service-owned ZRAM pool remains. */
     public boolean hasProvenNoPool(String host) {
         MemoryStateVO state = state(host);
-        if (state == null || state.getLastSampleTime() == null) {
-            return false;
-        }
-        long now = System.currentTimeMillis();
-        long received = state.getLastSampleTime();
-        if (now < received || now - received >= MemoryOptimizationGlobalConfig.displayTtlMillis()) {
-            return false;
-        }
-        return MemoryLifecycleHooks.hasProvenNoPoolGeneration(state.getState());
+        return state != null && freshSample(state.getLastSampleTime(), System.currentTimeMillis())
+                && MemoryLifecycleHooks.hasProvenNoPoolGeneration(state.getState());
     }
 
     static long retryDelay(int failures) {
@@ -700,7 +715,7 @@ public class MemoryRepository {
             String refusal = capacityRefusal(desired, capacity == null ? null : capacity.getTotalPhysicalMemory());
             if (refusal != null) {
                 state.setStatus(FAILED); state.setReason(trim(refusal)); state.setNextAttemptAt(null);
-                events.addAll(finishTasks(em, host, state.getDesiredRevision(), FAILED, trim(refusal)));
+                events.addAll(finishTasks(host, state.getDesiredRevision(), FAILED, trim(refusal)));
                 refreshHostState(em, state);
                 return null;
             }
@@ -764,12 +779,17 @@ public class MemoryRepository {
             if (SUCCEEDED.equals(status) && response.isSuccess()) {
                 state.setAppliedRevision(generation); state.setStatus(SUCCEEDED); state.setReason(null);
                 state.setFailures(0); state.setNextAttemptAt(null);
-                finishTasks(em, host, generation, SUCCEEDED, null);
+                finishTasks(host, generation, SUCCEEDED, null);
             } else if (response != null && "STALE_GENERATION".equals(response.reasonCode)
                     && hostGeneration(response) != null && hostGeneration(response) >= generation) {
                 // The Host took a later generation before this record existed, e.g. it was re-added;
                 // continue numbering above it so the Host accepts the current configuration.
                 state.setDesiredRevision(hostGeneration(response) + 1);
+                for (MemoryTaskVO task : waitingTasks(host, generation)) {
+                    if (task.getDesiredRevision() == generation) {
+                        task.setDesiredRevision(state.getDesiredRevision());
+                    }
+                }
                 state.setStatus(CONVERGING); state.setReason(null); state.setFailures(0);
                 state.setNextAttemptAt(now);
             } else if (CONVERGING.equals(status) && response.isSuccess()) {
@@ -781,7 +801,7 @@ public class MemoryRepository {
                 state.setFailures(failures); state.setReason(trim(reason));
                 if (failures >= FAILURES_BEFORE_FAILED) {
                     state.setStatus(FAILED); state.setNextAttemptAt(null);
-                    events.addAll(finishTasks(em, host, generation, FAILED, trim(reason)));
+                    events.addAll(finishTasks(host, generation, FAILED, trim(reason)));
                 } else {
                     state.setStatus(CONVERGING);
                     state.setNextAttemptAt(now + retryDelay(failures));
@@ -795,11 +815,14 @@ public class MemoryRepository {
         return outcome;
     }
 
-    private List<MemoryTaskFailureEvent> finishTasks(EntityManager em, String host, long generation, String status, String reason) {
-        List<MemoryTaskVO> tasks = Q.New(MemoryTaskVO.class).eq(MemoryTaskVO_.hostUuid, host)
-                .lte(MemoryTaskVO_.desiredRevision, generation).eq(MemoryTaskVO_.status, CONVERGING).list();
+    List<MemoryTaskVO> waitingTasks(String host, long throughRevision) {
+        return Q.New(MemoryTaskVO.class).eq(MemoryTaskVO_.hostUuid, host)
+                .lte(MemoryTaskVO_.desiredRevision, throughRevision).eq(MemoryTaskVO_.status, CONVERGING).list();
+    }
+
+    private List<MemoryTaskFailureEvent> finishTasks(String host, long generation, String status, String reason) {
         List<MemoryTaskFailureEvent> events = new ArrayList<>();
-        for (MemoryTaskVO task : tasks) {
+        for (MemoryTaskVO task : waitingTasks(host, generation)) {
             task.setStatus(status); task.setReason(reason);
             if (FAILED.equals(status) && task.getDesiredRevision() == generation) {
                 events.add(MemoryTaskFailureEvent.fromTask(task));
@@ -983,8 +1006,8 @@ public class MemoryRepository {
         }
         Map<String, Object> observed = Collections.emptyMap();
         boolean observationUnreadable = false;
-        boolean fresh = state.getLastSampleTime() != null
-                && System.currentTimeMillis() - state.getLastSampleTime() < MemoryOptimizationGlobalConfig.displayTtlMillis();
+        long now = System.currentTimeMillis();
+        boolean fresh = freshSample(state.getLastSampleTime(), now);
         if (fresh && state.getState() != null) {
             Map<String, Object> read = MemoryObservationRules.readJson(state.getState(), LinkedHashMap.class, String.format(
                     "Host[%s] stored memory observation is unreadable; it is shown as Unknown", state.getHostUuid()));
@@ -1028,6 +1051,11 @@ public class MemoryRepository {
             return FAILED;
         }
         return state.getReason() == null ? "Applying" : CONVERGING;
+    }
+
+    private static boolean freshSample(Long sampleTime, long now) {
+        return sampleTime != null && sampleTime <= now
+                && sampleTime > now - MemoryOptimizationGlobalConfig.displayTtlMillis();
     }
 
     private static Map<String, Object> desired(MemoryStateVO state) {

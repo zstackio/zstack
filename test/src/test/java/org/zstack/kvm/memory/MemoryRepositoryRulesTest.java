@@ -3,16 +3,30 @@ package org.zstack.kvm.memory;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.MockedStatic;
+import org.mockito.MockMakers;
 import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.config.GlobalConfig;
+import org.zstack.core.config.GlobalConfigFacade;
+import org.zstack.core.db.Q;
+import org.zstack.core.db.SQL;
+import org.zstack.core.db.UpdateQuery;
+import org.zstack.header.allocator.HostCapacityVO;
+import org.zstack.header.host.HostVO;
+import org.zstack.resourceconfig.ResourceConfigVO;
 
 import javax.persistence.EntityManager;
+import javax.persistence.Query;
+import javax.persistence.Tuple;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.sql.Timestamp;
 import java.util.*;
 import java.util.function.Function;
 
 import static org.junit.Assert.*;
+import static org.mockito.Mockito.*;
 
 /**
  * The repository rules that a running management node cannot be driven into: stored data that cannot be
@@ -22,7 +36,10 @@ public class MemoryRepositoryRulesTest {
     private MemoryStateVO stored;
     private HostMemoryStateVO publicState;
     private boolean failingFire;
+    private boolean pauseOnLock;
     private final List<Object> fired = new ArrayList<>();
+    private final List<MemoryTaskVO> waiting = new ArrayList<>();
+    private final List<MemoryTaskVO> persistedTasks = new ArrayList<>();
     private MemoryRepository repository;
     private EntityManager em;
     private Object encryptAspect;
@@ -53,17 +70,35 @@ public class MemoryRepositoryRulesTest {
         stored = new MemoryStateVO(); stored.setHostUuid("host1"); stored.setStatus(MemoryRepository.SUCCEEDED);
         stored.setDesiredRevision(3); stored.setAppliedRevision(3L); stored.setControl("active");
         stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{},\"writeback\":{}}");
+        Query stateInsert = (Query) Proxy.newProxyInstance(Query.class.getClassLoader(), new Class<?>[]{Query.class},
+                (proxy, method, args) -> "setParameter".equals(method.getName()) ? proxy
+                        : "executeUpdate".equals(method.getName()) ? 1 : null);
         em = (EntityManager) Proxy.newProxyInstance(EntityManager.class.getClassLoader(),
                 new Class<?>[]{EntityManager.class}, (proxy, method, args) -> {
-                    if ("find".equals(method.getName())) {
-                        return args[0] == MemoryStateVO.class ? stored : args[0] == HostMemoryStateVO.class ? publicState : null;
+                    if ("createNativeQuery".equals(method.getName())) {
+                        return stateInsert;
                     }
-                    if ("persist".equals(method.getName()) && args[0] instanceof HostMemoryStateVO) {
-                        publicState = (HostMemoryStateVO) args[0];
+                    if ("find".equals(method.getName())) {
+                        if (args[0] == MemoryStateVO.class) {
+                            if (args.length >= 3 && pauseOnLock) {
+                                stored.setControl("paused");
+                                pauseOnLock = false;
+                            }
+                            return stored;
+                        }
+                        return args[0] == HostMemoryStateVO.class ? publicState : null;
+                    }
+                    if ("persist".equals(method.getName())) {
+                        if (args[0] instanceof HostMemoryStateVO) {
+                            publicState = (HostMemoryStateVO) args[0];
+                        } else if (args[0] instanceof MemoryTaskVO) {
+                            persistedTasks.add((MemoryTaskVO) args[0]);
+                        }
                     }
                     return null;
                 });
         repository = new MemoryRepository() {
+            @Override List<MemoryTaskVO> waitingTasks(String host, long throughRevision) { return waiting; }
             @Override protected <T> T transaction(Function<EntityManager, T> function) { return function.apply(em); }
         };
         Field evtf = MemoryRepository.class.getDeclaredField("evtf"); evtf.setAccessible(true);
@@ -97,6 +132,59 @@ public class MemoryRepositoryRulesTest {
         return response;
     }
 
+    @Test public void configurationPlanRechecksPauseAfterAcquiringHostLock() throws Exception {
+        stored.setControl("drained");
+        stored.setDesired("{\"control\":\"drained\",\"ksm\":{},\"zram\":{},\"writeback\":{}}");
+        pauseOnLock = true;
+
+        GlobalConfigFacade facade = mock(GlobalConfigFacade.class);
+        Map<String, GlobalConfig> global = new HashMap<>();
+        for (MemoryStandardField field : MemoryStandardField.values()) {
+            if (!field.allows(MemoryStandardField.Scope.GLOBAL)) {
+                continue;
+            }
+            String value = field.config().getDefaultValue();
+            GlobalConfig config = mock(GlobalConfig.class);
+            when(config.value()).thenReturn(value);
+            when(config.getDefaultValue()).thenReturn(value);
+            global.put(GlobalConfig.produceIdentity(field.category(), field.configName()), config);
+        }
+        when(facade.getAllConfig()).thenReturn(global);
+        Field gcf = MemoryRepository.class.getDeclaredField("gcf");
+        gcf.setAccessible(true);
+        gcf.set(repository, facade);
+
+        Q hostType = mock(Q.class, RETURNS_SELF);
+        when(hostType.findValue()).thenReturn(org.zstack.kvm.KVMConstant.KVM_HYPERVISOR_TYPE);
+        Q hostCluster = mock(Q.class, RETURNS_SELF);
+        when(hostCluster.findValue()).thenReturn(null);
+        Q overrides = mock(Q.class, RETURNS_SELF);
+        when(overrides.list()).thenReturn(Collections.singletonList(
+                resourceOverride("host1", MemoryStandardField.ZRAM_ENABLED, "true")));
+
+        try (MockedStatic<Q> queries = mockStatic(Q.class, withSettings().mockMaker(MockMakers.INLINE))) {
+            queries.when(() -> Q.New(HostVO.class)).thenReturn(hostType, hostCluster, hostCluster,
+                    hostType, hostCluster, hostCluster);
+            queries.when(() -> Q.New(ResourceConfigVO.class)).thenReturn(overrides);
+
+            repository.planConfiguration("host1", MemoryStandardConfigurationCoordinator.ZramChange.REENABLED,
+                    "system:standard-config", MemoryRepository.License.VALID);
+            assertEquals("pause committed as the locked state is read", "paused", stored.getControl());
+            assertEquals("configure", persistedTasks.get(0).getAction());
+            Map<?, ?> pausedDesired = org.zstack.utils.gson.JSONObjectUtil.toObject(stored.getDesired(), LinkedHashMap.class);
+            assertEquals("paused", pausedDesired.get("control"));
+
+            // With no intervening pause, a still-drained Host resumes through the same path.
+            stored.setControl("drained");
+            stored.setDesired("{\"control\":\"drained\",\"ksm\":{},\"zram\":{},\"writeback\":{}}");
+            repository.planConfiguration("host1", MemoryStandardConfigurationCoordinator.ZramChange.REENABLED,
+                    "system:standard-config", MemoryRepository.License.VALID);
+        }
+
+        assertEquals("drained Host resumes when the locked state still allows it", "active", stored.getControl());
+        assertEquals("resume", persistedTasks.get(1).getAction());
+    }
+
     @Test public void aStoredCapacityPairAboveTheEnvelopeIsRefusedBeforeDelivery() {
         long memory = 16L << 30;
         // Values that each passed the API check alone, as a plan stores and pending() reads them back.
@@ -110,6 +198,108 @@ public class MemoryRepositoryRulesTest {
         assertNull(MemoryRepository.capacityRefusal(valid, memory));
         assertNull("an unlicensed plan sends no capacity", MemoryRepository.capacityRefusal(
                 Collections.singletonMap("zram", Collections.singletonMap("enabled", false)), memory));
+    }
+
+    @Test public void globalCapacityChangeDoesNotValidateAnUnchangedHostButStillValidatesInheritors() throws Exception {
+        GlobalConfigFacade facade = mock(GlobalConfigFacade.class);
+        GlobalConfig ramLimit = mock(GlobalConfig.class);
+        when(ramLimit.value()).thenReturn("5368709120");
+        when(facade.getAllConfig()).thenReturn(Collections.singletonMap(
+                MemoryStandardField.ZRAM_RAM_LIMIT.config().getIdentity(), ramLimit));
+        Field gcf = MemoryRepository.class.getDeclaredField("gcf");
+        gcf.setAccessible(true);
+        gcf.set(repository, facade);
+
+        Q hostTargets = mock(Q.class, RETURNS_SELF);
+        when(hostTargets.listValues()).thenReturn(Arrays.asList("host-a", "host-b"));
+        Q hostRows = mock(Q.class, RETURNS_SELF);
+        List<Tuple> members = Arrays.asList(hostRow("host-a", "cluster"), hostRow("host-b", "cluster"));
+        when(hostRows.listTuple()).thenReturn(members);
+        Q capacities = mock(Q.class, RETURNS_SELF);
+        Q overrides = mock(Q.class, RETURNS_SELF);
+        ResourceConfigVO hostLogical = resourceOverride("host-a", MemoryStandardField.ZRAM_LOGICAL_CAPACITY, "4294967296");
+        ResourceConfigVO hostRamLimit = resourceOverride("host-a", MemoryStandardField.ZRAM_RAM_LIMIT, "5368709120");
+        when(overrides.list()).thenReturn(Arrays.asList(hostLogical, hostRamLimit));
+
+        try (MockedStatic<Q> queries = mockStatic(Q.class, withSettings().mockMaker(MockMakers.INLINE))) {
+            queries.when(() -> Q.New(HostVO.class)).thenReturn(hostTargets, hostRows, hostTargets, hostRows);
+            queries.when(() -> Q.New(HostCapacityVO.class)).thenReturn(capacities);
+            queries.when(() -> Q.New(ResourceConfigVO.class)).thenReturn(overrides);
+
+            assertNull(repository.standardChangeRefusal(MemoryStandardField.ZRAM_LOGICAL_CAPACITY,
+                    null, "10737418240"));
+            assertTrue(repository.standardChangeRefusal(MemoryStandardField.ZRAM_LOGICAL_CAPACITY,
+                    null, "2147483648").contains("on Host host-b"));
+        }
+    }
+
+    @Test public void failingRunningTasksRefreshesLastOperationTimeInTheBulkUpdate() {
+        UpdateQuery query = mock(UpdateQuery.class, RETURNS_SELF);
+        long before = System.currentTimeMillis();
+
+        try (MockedStatic<SQL> sql = mockStatic(SQL.class, withSettings().mockMaker(MockMakers.INLINE))) {
+            sql.when(() -> SQL.New(MemoryTaskVO.class)).thenReturn(query);
+            repository.failRunningTasks(Collections.singletonList("task1"), "failure");
+        }
+
+        long after = System.currentTimeMillis();
+        verify(query).in(MemoryTaskVO_.uuid, Collections.singletonList("task1"));
+        verify(query).eq(MemoryTaskVO_.status, MemoryRepository.RUNNING);
+        verify(query).set(MemoryTaskVO_.status, MemoryRepository.FAILED);
+        verify(query).set(MemoryTaskVO_.reason, "failure");
+        verify(query).set(eq(MemoryTaskVO_.lastOpDate), argThat(value -> value instanceof Timestamp
+                && ((Timestamp) value).getTime() >= before && ((Timestamp) value).getTime() <= after));
+        verify(query).update();
+    }
+
+    @Test public void aFutureObservationIsNotFreshOrOfferedForDrain() {
+        stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":true}}");
+        stored.setLastSampleTime(System.currentTimeMillis() + 60000);
+        stored.setState("{\"control\":\"active\",\"zram\":{\"serviceState\":\"active\","
+                + "\"poolGeneration\":\"pool-1\",\"efficiencyEnabled\":true}}");
+
+        assertTrue(repository.refreshHostState(em, stored, null));
+
+        assertEquals("Unknown", publicState.getFeatureState());
+        assertFalse(publicState.getAllowedActions().contains("drain"));
+    }
+
+    private static Tuple hostRow(String host, String cluster) {
+        Tuple row = mock(Tuple.class);
+        when(row.get(0, String.class)).thenReturn(host);
+        when(row.get(1, String.class)).thenReturn(cluster);
+        return row;
+    }
+
+    private static ResourceConfigVO resourceOverride(String host, MemoryStandardField field, String value) {
+        ResourceConfigVO row = new ResourceConfigVO();
+        row.setResourceUuid(host);
+        row.setCategory(field.category());
+        row.setName(field.configName());
+        row.setValue(value);
+        return row;
+    }
+
+    @Test public void aTaskRenumberedAfterHostRejoinStillEmitsItsFailure() {
+        MemoryTaskVO task = new MemoryTaskVO();
+        task.setUuid("task1"); task.setHostUuid("host1"); task.setAction("Configure");
+        task.setStatus(MemoryRepository.CONVERGING); task.setDesiredRevision(3);
+        waiting.add(task);
+        MemoryAgentResponse stale = new MemoryAgentResponse();
+        stale.reasonCode = "STALE_GENERATION"; stale.acceptedGeneration = 8L;
+        repository.record("host1", 3, stale);
+        assertEquals(9, stored.getDesiredRevision());
+        assertEquals(9, task.getDesiredRevision());
+        for (int i = 0; i < 4; i++) {
+            repository.record("host1", 9, null);
+        }
+        assertTrue(fired.isEmpty());
+        repository.record("host1", 9, null);
+        assertEquals(MemoryRepository.FAILED, task.getStatus());
+        assertEquals(1, fired.size());
+        MemoryTaskFailureEvent event = (MemoryTaskFailureEvent) fired.get(0);
+        assertEquals(task.getUuid(), event.getTaskUuid());
+        assertEquals("AGENT_UNREACHABLE", event.getReason());
     }
 
     @Test public void retryDelayIsCappedAtTenMinutes() {

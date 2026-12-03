@@ -8,6 +8,7 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.kvm.KVMGlobalConfig;
 import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.resourceconfig.ResourceConfigInventory;
 
 import java.util.List;
 import java.util.function.BiConsumer;
@@ -38,11 +39,20 @@ public final class MemoryStandardConfigurationCoordinator {
                     validateChange(field, null, newValue);
                 }
             });
-            global.installLocalUpdateExtension((oldConfig, newConfig) -> changed(null, zramChange(field, newConfig.value())));
+            global.installLocalUpdateExtension((oldConfig, newConfig) ->
+                    changed(null, zramChange(field, oldConfig.value(), newConfig.value())));
             ResourceConfig resource = rcf.getResourceConfig(global.getIdentity());
             resource.installValidatorExtension((resourceUuid, oldValue, newValue) -> validateChange(field, resourceUuid, newValue));
-            resource.installLocalUpdateExtension((config, resourceUuid, resourceType, oldValue, newValue) ->
-                    changed(resourceUuid, zramChange(field, newValue)));
+            resource.installLocalUpdateExtension((config, resourceUuid, resourceType, oldValue, newValue) -> {
+                // A blank legacy switch inherited its first nonblank parent before this write.
+                if (isBlank(oldValue) && zramChange(field, oldValue, newValue) == ZramChange.REENABLED) {
+                    oldValue = config.getEffectiveResourceConfigs(resourceUuid).stream()
+                            .filter(row -> !resourceUuid.equals(row.getResourceUuid()))
+                            .map(ResourceConfigInventory::getValue).filter(value -> !isBlank(value))
+                            .findFirst().orElse(global.value());
+                }
+                changed(resourceUuid, zramChange(field, oldValue, newValue));
+            });
             resource.installLocalDeleteExtension((config, resourceUuid, resourceType, originValue) -> changed(resourceUuid, ZramChange.NONE));
         }
     }
@@ -93,9 +103,17 @@ public final class MemoryStandardConfigurationCoordinator {
 
     /** The prepared backend is recorded by PrepareHostMemoryWritebackBackend, not set as configuration. */
     public static void requireConfigurable(MemoryStandardField field) {
-        if (field == MemoryStandardField.WRITEBACK_BACKEND_RESOURCE || field == MemoryStandardField.WRITEBACK_BACKEND_CAPACITY) {
-            throw new GlobalConfigException(field.path() + " is recorded by PrepareHostMemoryWritebackBackend and cannot be changed");
+        String refusal = configurationRefusal(field);
+        if (refusal != null) {
+            throw new GlobalConfigException(refusal);
         }
+    }
+
+    static String configurationRefusal(MemoryStandardField field) {
+        if (field == MemoryStandardField.WRITEBACK_BACKEND_RESOURCE || field == MemoryStandardField.WRITEBACK_BACKEND_CAPACITY) {
+            return field.path() + " is recorded by PrepareHostMemoryWritebackBackend and cannot be changed";
+        }
+        return null;
     }
 
     private void validateChange(MemoryStandardField field, String resourceUuid, String newValue) {
@@ -130,8 +148,10 @@ public final class MemoryStandardConfigurationCoordinator {
         ZramChange or(ZramChange pending) { return this == REENABLED || pending == REENABLED ? REENABLED : NONE; }
     }
 
-    private static ZramChange zramChange(MemoryStandardField field, String value) {
-        return field == MemoryStandardField.ZRAM_ENABLED && "true".equalsIgnoreCase(value == null ? null : value.trim())
+    private static ZramChange zramChange(MemoryStandardField field, String oldValue, String newValue) {
+        return field == MemoryStandardField.ZRAM_ENABLED
+                && Boolean.parseBoolean(newValue == null ? null : newValue.trim())
+                && !Boolean.parseBoolean(oldValue == null ? null : oldValue.trim())
                 ? ZramChange.REENABLED : ZramChange.NONE;
     }
 

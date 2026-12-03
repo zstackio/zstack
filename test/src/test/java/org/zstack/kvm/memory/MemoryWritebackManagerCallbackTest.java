@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
@@ -104,6 +105,7 @@ public class MemoryWritebackManagerCallbackTest {
         Capture capture = new Capture();
         invokeWriteback(manager(capture));
         assertEquals(1, capture.sends.get());
+        assertTrue("inventory can be read during reconnect", capture.request.get().isNoStatusCheck());
         assertEquals("/memory/optimization/writeback-backends", capture.request.get().getPath());
         Map<String, Object> state = new LinkedHashMap<>();
         state.put("hostUuid", HOST);
@@ -228,7 +230,9 @@ public class MemoryWritebackManagerCallbackTest {
         CountDownLatch taskFinished = new CountDownLatch(1);
         AtomicReference<String> taskStatus = new AtomicReference<>();
         AtomicInteger plansAfterPreparation = new AtomicInteger();
+        AtomicBoolean connected = new AtomicBoolean(true);
         MemoryRepository repository = new MemoryRepository() {
+            @Override public boolean isConnected(String host) { return connected.get(); }
             @Override public Planned plan(String host, String control, String action, String actor, License license, Origin origin) {
                 return new Planned(7L, null);
             }
@@ -287,6 +291,7 @@ public class MemoryWritebackManagerCallbackTest {
         Map<?, ?> prepareCommand = org.zstack.utils.gson.JSONObjectUtil.toObject(
                 capture.request.get().getCommand(), Map.class);
         assertEquals("prepare", prepareCommand.get("action"));
+        assertFalse("disk preparation requires a connected Host", capture.request.get().isNoStatusCheck());
 
         // The request was dispatched, but its reply did not arrive before the operation deadline.
         capture.nextSend = new CountDownLatch(1);
@@ -325,6 +330,8 @@ public class MemoryWritebackManagerCallbackTest {
             assertTrue("recovery reads the receipt without dispatching another write", capture.awaitNextSend());
             Map<?, ?> recoveryCommand = org.zstack.utils.gson.JSONObjectUtil.toObject(
                     capture.request.get().getCommand(), Map.class);
+            assertFalse("named recovery can finalize maintenance and requires a connected Host",
+                    capture.request.get().isNoStatusCheck());
             assertFalse("receipt recovery resends no prepare", recoveryCommand.containsKey("action"));
             assertEquals("recovery uses the same durable task UUID", taskUuid, recoveryCommand.get("operationUuid"));
             assertEquals("recovery names the same request generation", 7L,
@@ -340,6 +347,7 @@ public class MemoryWritebackManagerCallbackTest {
             assertEquals("MEMORY_HOST_BUSY", ((MemoryOperationException) e.getCause()).getCode());
         }
 
+        connected.set(false);
         capture.nextSend = new CountDownLatch(1);
         manager.finishInterruptedPreparations();
         assertTrue("the same task is checked again after an unproven reply", capture.awaitNextSend());
@@ -347,6 +355,8 @@ public class MemoryWritebackManagerCallbackTest {
                 capture.request.get().getCommand(), Map.class);
         assertFalse("receipt recovery resends no prepare", recoveryCommand.containsKey("action"));
         assertEquals("recovery uses the same durable task UUID", taskUuid, recoveryCommand.get("operationUuid"));
+        assertTrue("the persisted receipt is readable during reconnect", capture.request.get().isNoStatusCheck());
+        assertFalse("a reconnect query cannot finalize maintenance", recoveryCommand.containsKey("generation"));
         capture.callback.get().run(agentReply(HOST, preparationReceipt(task, "APPLIED", HOST, candidateId).state));
         assertTrue("the same task is recorded after APPLIED is confirmed", taskFinished.await(5, TimeUnit.SECONDS));
         assertEquals(MemoryRepository.SUCCEEDED, taskStatus.get());
@@ -774,6 +784,7 @@ public class MemoryWritebackManagerCallbackTest {
         AtomicReference<String> finished = new AtomicReference<>();
         CountDownLatch taskFinished = new CountDownLatch(1);
         MemoryRepository repository = new MemoryRepository() {
+            @Override public boolean isConnected(String host) { return true; }
             @Override public java.util.List<String> hostsWithState() { return Collections.singletonList(HOST); }
             @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
                 return Collections.singletonMap(taskUuid, HOST);
@@ -811,6 +822,7 @@ public class MemoryWritebackManagerCallbackTest {
         AtomicReference<String> finished = new AtomicReference<>();
         CountDownLatch taskFinished = new CountDownLatch(1);
         MemoryRepository repository = new MemoryRepository() {
+            @Override public boolean isConnected(String host) { return true; }
             @Override public java.util.List<String> hostsWithState() { return Collections.singletonList(HOST); }
             @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
                 return Collections.singletonMap(taskUuid, HOST);
