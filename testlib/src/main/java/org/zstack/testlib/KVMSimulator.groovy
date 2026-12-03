@@ -350,7 +350,7 @@ class KVMSimulator implements Simulator {
             SecretHostDefineCmd cmd = JSONObjectUtil.toObject(e.body, SecretHostDefineCmd.class)
             String cacheKey = buildHostSecretCacheKey(hostUuid, cmd?.vmUuid, cmd?.purpose, cmd?.keyVersion, cmd?.usageInstance)
             def rsp = new SecretHostDefineResponse()
-            rsp.secretUuid = ensureSecretUuidCache.computeIfAbsent(cacheKey) { Platform.uuid }
+            rsp.secretUuid = ensureSecretUuidCache.computeIfAbsent(cacheKey) { cmd.secretUuid ?: Platform.uuid }
             return rsp
         }
 

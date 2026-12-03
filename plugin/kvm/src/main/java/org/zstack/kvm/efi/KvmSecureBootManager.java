@@ -346,6 +346,17 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
                                       KVMAgentCommands.ReadVmHostFileContentCmd cmd,
                                       KVMAgentCommands.ReadVmHostFileContentResponse readRsp,
                                       long timeBeforeSync) {
+        if (msg.isRequireAllFiles()) {
+            for (KVMAgentCommands.VmHostFileTO requested : cmd.getHostFiles()) {
+                KVMAgentCommands.VmHostFileTO file = readRsp.getHostFiles() == null ? null :
+                        findOneOrNull(readRsp.getHostFiles(), item -> requested.getPath().equals(item.getPath()));
+                if (file == null || file.getError() != null || file.getContentBase64() == null || file.getContentBase64().isEmpty()) {
+                    return operr(ORG_ZSTACK_KVM_10165, "cannot read required %s for VM[uuid:%s] on host[uuid:%s]: %s",
+                            requested.getType(), msg.getVmUuid(), msg.getHostUuid(),
+                            file != null && file.getError() != null ? file.getError() : "no content returned");
+                }
+            }
+        }
         final List<VmHostFileVO> existsFiles = Q.New(VmHostFileVO.class)
                 .eq(VmHostFileVO_.vmInstanceUuid, msg.getVmUuid())
                 .eq(VmHostFileVO_.hostUuid, msg.getHostUuid())

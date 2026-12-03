@@ -12,7 +12,6 @@ import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.workflow.SimpleFlowChain;
 import org.zstack.header.core.Completion;
-import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.core.workflow.FlowDoneHandler;
 import org.zstack.header.core.workflow.FlowErrorHandler;
@@ -74,11 +73,13 @@ import org.zstack.utils.logging.CLogger;
 import javax.persistence.Tuple;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.header.vm.additions.VmHostFileSyncReason.PreMigration;
@@ -110,6 +111,8 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
     private DatabaseFacade databaseFacade;
     @Autowired
     private KvmVmHostFileFactory vmHostFileFactory;
+    @Autowired
+    private VmTpmManager vmTpmManager;
     @Autowired
     private KvmSecureBootManager secureBootManager;
 
@@ -180,73 +183,35 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
     }
 
     private void prepareNvRamBeforeMigration(VmInstanceInventory vm, String dstHostUuid, Completion completion) {
-        if (dstHostUuid == null) {
+        String srcHostUuid = vm.getHostUuid();
+        if (dstHostUuid == null || Objects.equals(srcHostUuid, dstHostUuid)) {
             completion.success();
             return;
         }
 
-        boolean needRegisterNvRam = vmHostFileFactory.needRegister(NvRam, vm.getUuid());
-        if (!needRegisterNvRam) {
+        Set<VmHostFileType> types = vmTpmManager.vmHostFileTypeToSaveForVm(vm.getUuid());
+        if (types.isEmpty()) {
             completion.success();
             return;
         }
-
-        SimpleFlowChain.of("prepare-nvram-before-vm-" + vm.getUuid() + "-migrate")
-                .then("sync-vm-host-files-before-migration", trigger -> {
-                    String vmUuid = vm.getUuid();
-
-                    Tuple tuple = Q.New(VmInstanceVO.class)
-                            .eq(VmInstanceVO_.uuid, vmUuid)
-                            .select(VmInstanceVO_.hostUuid, VmInstanceVO_.lastHostUuid)
-                            .findTuple();
-                    String hostUuid = tuple.get(0, String.class);
-                    if (hostUuid == null) {
-                        hostUuid = tuple.get(1, String.class);
-                    }
-
-                    List<VmHostFileVO> fileList = Q.New(VmHostFileVO.class)
-                            .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
-                            .eq(VmHostFileVO_.hostUuid, hostUuid)
-                            .list();
-
-                    if (fileList.isEmpty()) {
-                        trigger.next();
-                        return;
-                    }
-
-                    if (fileList.stream().allMatch(it -> it.getChangeDate() == null)) {
-                        logger.debug(String.format("skip syncing VM host files before migration for VM[uuid=%s], " +
-                                "All files are clean (changeDate is null)", vmUuid));
-                        trigger.next();
-                        return;
-                    }
-
-                    SyncVmHostFilesFromHostMsg syncMsg = new SyncVmHostFilesFromHostMsg();
-                    syncMsg.setHostUuid(hostUuid);
-                    syncMsg.setVmUuid(vmUuid);
-                    syncMsg.setSyncReason(PreMigration.reason());
-
-                    for (VmHostFileVO file : fileList) {
-                        if (file.getType() == NvRam) {
-                            syncMsg.setNvRamPath(file.getPath());
-                        } else if (file.getType() == VmHostFileType.TpmState) {
-                            syncMsg.setTpmStateFolder(file.getPath());
-                        }
-                    }
-
-                    bus.makeLocalServiceId(syncMsg, VmInstanceConstant.SECURE_BOOT_SERVICE_ID);
-                    bus.send(syncMsg, new CloudBusCallBack(trigger) {
-                        @Override
-                        public void run(MessageReply reply) {
-                            if (reply.isSuccess()) {
+        SimpleFlowChain.of("prepare-host-files-before-vm-" + vm.getUuid() + "-migrate")
+                .then("sync-source-host-files", trigger -> syncMigrationFiles(vm.getUuid(), srcHostUuid,
+                        types, PreMigration.reason(), new Completion(trigger) {
+                            @Override
+                            public void success() {
                                 trigger.next();
-                                return;
                             }
-                            trigger.fail(reply.getError());
-                        }
-                    });
-                })
+
+                            @Override
+                            public void fail(ErrorCode errorCode) {
+                                trigger.fail(errorCode);
+                            }
+                        }))
                 .then("prepare-nvram-folder-on-dest-host", trigger -> {
+                    if (!types.contains(NvRam)) {
+                        trigger.next();
+                        return;
+                    }
                     VmHostFileTO to = new VmHostFileTO();
                     to.setPath(buildNvramFilePath(vm.getUuid()));
                     to.setType(NvRam.toString());
@@ -268,7 +233,6 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                         }
                     });
                 })
-                // TpmState folder is not needed to prepare
                 .propagateExceptionTo(completion)
                 .done(completion::success)
                 .error(completion::fail)
@@ -747,67 +711,126 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         });
     }
 
-    @Override
-    public void afterMigrateVm(VmInstanceInventory inv, String srcHostUuid, NoErrorCompletion completion) {
-        String destHostUuid = inv.getHostUuid();
-        String vmUuid = inv.getUuid();
-
-        List<VmHostFileVO> vmHostFiles = Q.New(VmHostFileVO.class)
-                .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
-                .eq(VmHostFileVO_.hostUuid, srcHostUuid)
-                .list();
-        if (vmHostFiles.isEmpty()) {
-            completion.done();
+    public void copyStoppedVmHostFiles(String vmUuid, String srcHostUuid, String destHostUuid, Completion completion) {
+        Set<VmHostFileType> types = vmTpmManager.vmHostFileTypeToSaveForVm(vmUuid);
+        if (types.isEmpty()) {
+            completion.success();
+            return;
+        }
+        if (srcHostUuid == null) {
+            completion.fail(operr(ORG_ZSTACK_KVM_10165, "cannot locate the source host of required files for VM[uuid:%s]", vmUuid));
             return;
         }
 
-        // clean up stale VmHostFileVO/VmHostFileContentVO on dest host
-        // before sync creates new records
-        List<VmHostFileVO> staleFiles = Q.New(VmHostFileVO.class)
-                .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
-                .eq(VmHostFileVO_.hostUuid, destHostUuid)
-                .list();
-        if (!staleFiles.isEmpty()) {
-            List<String> staleUuids = staleFiles.stream()
-                    .map(VmHostFileVO::getUuid)
-                    .collect(java.util.stream.Collectors.toList());
-            SQL.New(VmHostFileContentVO.class)
-                    .in(VmHostFileContentVO_.uuid, staleUuids)
-                    .delete();
-            SQL.New(VmHostFileVO.class)
-                    .in(VmHostFileVO_.uuid, staleUuids)
-                    .delete();
-            logger.debug(String.format("cleaned up %d stale VmHostFileVO/Content on dest host[uuid=%s] for VM[uuid=%s]",
-                    staleFiles.size(), destHostUuid, vmUuid));
-        }
+        syncMigrationFiles(vmUuid, srcHostUuid, types, PreMigration.reason(), new Completion(completion) {
+            @Override
+            public void success() {
+                List<VmHostFileTO> files = new ArrayList<>();
+                for (VmHostFileType type : types) {
+                    String path = buildPathForVmHostFileType(type, vmUuid);
+                    String fileUuid = Q.New(VmHostFileVO.class).eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
+                            .eq(VmHostFileVO_.hostUuid, srcHostUuid).eq(VmHostFileVO_.path, path)
+                            .select(VmHostFileVO_.uuid).findValue();
+                    VmHostFileContentVO content = fileUuid == null ? null :
+                            Q.New(VmHostFileContentVO.class).eq(VmHostFileContentVO_.uuid, fileUuid).find();
+                    if (content == null) {
+                        completion.fail(operr(ORG_ZSTACK_KVM_10165, "required %s was not saved for VM[uuid:%s]", type, vmUuid));
+                        return;
+                    }
+                    VmHostFileTO file = new VmHostFileTO();
+                    file.setType(type.toString());
+                    file.setPath(path);
+                    file.setFileFormat(content.getFormat().toString());
+                    file.setContentBase64(Base64.getEncoder().encodeToString(content.getContent()));
+                    file.setOperation(VmHostFileOperation.Write.toString());
+                    files.add(file);
+                }
+                RewriteVmHostFilesContext context = new RewriteVmHostFilesContext();
+                context.hostUuid = destHostUuid;
+                context.hostFiles = files;
+                rewriteVmHostFiles(context, new Completion(completion) {
+                    @Override
+                    public void success() {
+                        syncMigrationFiles(vmUuid, destHostUuid, types, PostMigration.reason(), completion);
+                    }
 
-        logger.info(String.format("sync VM host file[vmUuid=%s] from dest host[uuid=%s] after migration",
-                vmUuid, destHostUuid));
-        SyncVmHostFilesFromHostMsg syncMsg = new SyncVmHostFilesFromHostMsg();
-        syncMsg.setHostUuid(destHostUuid);
-        syncMsg.setVmUuid(vmUuid);
-        syncMsg.setSyncReason(PostMigration.reason());
-
-        for (VmHostFileVO file : vmHostFiles) {
-            if (file.getType() == NvRam) {
-                syncMsg.setNvRamPath(file.getPath());
-            } else if (file.getType() == VmHostFileType.TpmState) {
-                syncMsg.setTpmStateFolder(file.getPath());
-            } else {
-                logger.warn(String.format("unsupported vm host file type: %s, skip syncing for VM[uuid:%s]",
-                        file.getType(), vmUuid));
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        completion.fail(errorCode);
+                    }
+                });
             }
-        }
 
-        bus.makeLocalServiceId(syncMsg, VmInstanceConstant.SECURE_BOOT_SERVICE_ID);
-        bus.send(syncMsg, new CloudBusCallBack(completion) {
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
+    }
+
+    public void syncMigratedHostFiles(String vmUuid, String dstHostUuid, Completion completion) {
+        Set<VmHostFileType> types = vmTpmManager.vmHostFileTypeToSaveForVm(vmUuid);
+        syncMigrationFiles(vmUuid, dstHostUuid, types, PostMigration.reason(), new Completion(completion) {
+            @Override
+            public void success() {
+                completion.success();
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                // The VM is already running here. The tracker must retry on this host.
+                Timestamp now = Timestamp.from(Instant.now());
+                for (VmHostFileType type : types) {
+                    VmHostFileVO file = Q.New(VmHostFileVO.class).eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
+                            .eq(VmHostFileVO_.hostUuid, dstHostUuid).eq(VmHostFileVO_.type, type).find();
+                    if (file == null) {
+                        file = new VmHostFileVO();
+                        file.setUuid(Platform.getUuid());
+                        file.setVmInstanceUuid(vmUuid);
+                        file.setHostUuid(dstHostUuid);
+                        file.setType(type);
+                        file.setPath(buildPathForVmHostFileType(type, vmUuid));
+                        file.setCreateDate(now);
+                        file.setResourceName(type + " file for " + vmUuid);
+                        file.setChangeDate(now);
+                        file.setLastOpDate(now);
+                        databaseFacade.persist(file);
+                    } else {
+                        SQL.New(VmHostFileVO.class).eq(VmHostFileVO_.uuid, file.getUuid())
+                                .set(VmHostFileVO_.changeDate, now).set(VmHostFileVO_.lastOpDate, now).update();
+                    }
+                }
+                completion.fail(errorCode);
+            }
+        });
+    }
+
+    private void syncMigrationFiles(String vmUuid, String hostUuid, Set<VmHostFileType> types,
+                                    String reason, Completion completion) {
+        if (types.isEmpty()) {
+            completion.success();
+            return;
+        }
+        SyncVmHostFilesFromHostMsg msg = new SyncVmHostFilesFromHostMsg();
+        msg.setVmUuid(vmUuid);
+        msg.setHostUuid(hostUuid);
+        msg.setSyncReason(reason);
+        msg.setRequireAllFiles(true);
+        if (types.contains(NvRam)) {
+            msg.setNvRamPath(buildPathForVmHostFileType(NvRam, vmUuid));
+        }
+        if (types.contains(VmHostFileType.TpmState)) {
+            msg.setTpmStateFolder(buildPathForVmHostFileType(VmHostFileType.TpmState, vmUuid));
+        }
+        bus.makeLocalServiceId(msg, VmInstanceConstant.SECURE_BOOT_SERVICE_ID);
+        bus.send(msg, new CloudBusCallBack(completion) {
             @Override
             public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    logger.warn(String.format("failed to sync VM host file[vmUuid=%s] from host[uuid=%s] after migration, but tolerated: %s",
-                            vmUuid, destHostUuid, reply.getError().getReadableDetails()));
+                if (reply.isSuccess()) {
+                    completion.success();
+                } else {
+                    completion.fail(reply.getError());
                 }
-                completion.done();
             }
         });
     }
