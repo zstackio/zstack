@@ -2,14 +2,13 @@ package org.zstack.header.volume.encryption;
 
 import org.zstack.header.message.NeedReplyMessage;
 
-public class PrepareVolumeKeyForHostMsg extends NeedReplyMessage {
+public class CreateOrInheritVolumeKeyForHostMsg extends NeedReplyMessage {
     private String hostUuid;
     private String targetResourceType;
     private String targetResourceUuid;
     private String targetFormat;
     private String sourceResourceType;
     private String sourceResourceUuid;
-    private VolumeKeyPolicy keyPolicy;
 
     public String getHostUuid() {
         return hostUuid;
@@ -57,13 +56,5 @@ public class PrepareVolumeKeyForHostMsg extends NeedReplyMessage {
 
     public void setSourceResourceUuid(String sourceResourceUuid) {
         this.sourceResourceUuid = sourceResourceUuid;
-    }
-
-    public VolumeKeyPolicy getKeyPolicy() {
-        return keyPolicy;
-    }
-
-    public void setKeyPolicy(VolumeKeyPolicy keyPolicy) {
-        this.keyPolicy = keyPolicy;
     }
 }

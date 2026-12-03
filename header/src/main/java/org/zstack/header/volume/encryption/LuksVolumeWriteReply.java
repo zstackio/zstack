@@ -2,7 +2,7 @@ package org.zstack.header.volume.encryption;
 
 import org.zstack.header.message.MessageReply;
 
-public class RunLuksVolumeOperationReply extends MessageReply {
+public class LuksVolumeWriteReply extends MessageReply {
     private Long actualSize;
     private VolumeKeyRollbackInfo rollbackInfo;
 

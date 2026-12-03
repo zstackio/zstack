@@ -190,11 +190,19 @@ public class VolumeBase extends AbstractVolume implements Volume {
         refreshVO();
 
         VolumeInventory rootVolumeInventory = VolumeInventory.valueOf(self);
-        final long originSize = Q.New(ImageCacheVO.class)
+        Long cacheSize = Q.New(ImageCacheVO.class)
                 .select(ImageCacheVO_.size)
                 .limit(1)
                 .eq(ImageCacheVO_.imageUuid, self.getRootImageUuid())
                 .findValue();
+        Long imageSize = cacheSize != null ? cacheSize : Q.New(ImageVO.class)
+                .select(ImageVO_.size).eq(ImageVO_.uuid, self.getRootImageUuid()).findValue();
+        if (imageSize == null) {
+            reply.setError(operr(ORG_ZSTACK_STORAGE_VOLUME_10032, "cannot find source image size for reinit volume[uuid:%s]", self.getUuid()));
+            bus.reply(msg, reply);
+            return;
+        }
+        final long originSize = imageSize;
         // do the re-image op
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         List<String> systemTags = Q.New(SystemTagVO.class).select(SystemTagVO_.tag)
@@ -3129,6 +3137,11 @@ public class VolumeBase extends AbstractVolume implements Volume {
                             public void run(MessageReply reply) {
                                 if (reply.isSuccess()) {
                                     CreateVolumeSnapshotReply creply = (CreateVolumeSnapshotReply) reply;
+                                    if (msg.getSystemTags() != null) {
+                                        List<String> tags = new ArrayList<>(msg.getSystemTags());
+                                        tags.removeIf(VolumeSystemTags.ENCRYPTED::isMatch);
+                                        msg.setSystemTags(tags);
+                                    }
                                     tagMgr.createTagsFromAPICreateMessage(msg, creply.getInventory().getUuid(), VolumeSnapshotVO.class.getSimpleName());
                                     data.put("uuid", creply.getInventory().getUuid());
                                     trigger.next();

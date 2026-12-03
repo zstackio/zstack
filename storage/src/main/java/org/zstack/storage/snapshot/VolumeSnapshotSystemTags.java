@@ -1,5 +1,7 @@
 package org.zstack.storage.snapshot;
 
+import org.zstack.tag.SystemTag;
+import org.zstack.header.volume.VolumeConstant;
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO;
 import org.zstack.header.tag.TagDefinition;
 import org.zstack.tag.PatternedSystemTag;
@@ -9,6 +11,8 @@ import org.zstack.tag.PatternedSystemTag;
  */
 @TagDefinition
 public class VolumeSnapshotSystemTags {
+    public static SystemTag ENCRYPTED = new SystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG, VolumeSnapshotVO.class);
+
     public static String VOLUMESNAPSHOT_CREATED_BY_SYSTEM_TOKEN = "CreatedBySystem";
     public static PatternedSystemTag VOLUMESNAPSHOT_CREATED_BY_SYSTEM =
             new PatternedSystemTag(String.format("%s", VOLUMESNAPSHOT_CREATED_BY_SYSTEM_TOKEN), VolumeSnapshotVO.class);

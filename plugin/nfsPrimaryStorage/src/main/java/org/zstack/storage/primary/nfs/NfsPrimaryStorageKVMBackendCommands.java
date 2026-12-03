@@ -182,6 +182,8 @@ public class NfsPrimaryStorageKVMBackendCommands {
     }
 
     public static class CreateTemplateFromVolumeCmd extends NfsPrimaryStorageAgentCommand implements HasThreadContext{
+        @GrayVersion(value = "5.7.10")
+        public String resourceUuid;
         @GrayVersion(value = "5.0.0")
         private String installPath;
         @GrayVersion(value = "5.0.0")
@@ -235,6 +237,8 @@ public class NfsPrimaryStorageKVMBackendCommands {
     }
 
     public static class EstimateTemplateSizeCmd extends NfsPrimaryStorageAgentCommand {
+        @GrayVersion(value = "5.7.10")
+        public String resourceUuid;
         @GrayVersion(value = "5.0.0")
         private String volumePath;
 
@@ -481,6 +485,7 @@ public class NfsPrimaryStorageKVMBackendCommands {
     }
 
     public static class CreateVolumeWithBackingRsp extends NfsPrimaryStorageAgentResponse {
+        public Boolean luksVerified;
         @GrayVersion(value = "5.0.0")
         private long size;
         @GrayVersion(value = "5.0.0")

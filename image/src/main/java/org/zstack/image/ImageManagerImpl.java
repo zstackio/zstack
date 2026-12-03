@@ -1,5 +1,7 @@
 package org.zstack.image;
 
+import org.zstack.tag.ImageEncryptionSystemTags;
+import org.zstack.header.keyprovider.EncryptedResourceKeyManager;
 import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -103,6 +105,8 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
         ReportQuotaExtensionPoint, ResourceOwnerPreChangeExtensionPoint, HostAllocatorFilterExtensionPoint {
     private static final CLogger logger = Utils.getLogger(ImageManagerImpl.class);
 
+    @Autowired
+    private EncryptedResourceKeyManager keyManager;
     @Autowired
     private CloudBus bus;
     @Autowired
@@ -236,6 +240,7 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
             public void run(FlowTrigger trigger, Map data) {
                 // created before
                 createSysTag(msg, vo);
+                inheritImageKeyBinding(VolumeSnapshotVO.class, msg.getSnapshotUuid(), vo);
                 trigger.next();
             }
 
@@ -493,6 +498,7 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                         });
 
                         createSysTag(msg, image);
+                        inheritImageKeyBinding(VolumeVO.class, msg.getVolumeUuid(), image);
 
                         trigger.next();
                     }
@@ -1146,6 +1152,7 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
         });
     }
 
+    @Deferred
     private void createVolumeTemplateFromVolumeSnapshot(AddImageMessage msg, String snapshotUuid, ReturnValueCompletion<ImageInventory> completion) {
         ImageMessageFiller.fillFromSnapshot(msg, snapshotUuid);
 
@@ -1160,7 +1167,9 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
             imgvo.setUrl(String.format("volumeSnapshot://%s", snapshotUuid));
         });
 
+        Defer.guard(() -> dbf.remove(vo));
         createSysTag(msg, vo);
+        inheritImageKeyBinding(VolumeSnapshotVO.class, snapshotUuid, vo);
 
         if (msg.getBackupStorageUuids() == null || msg.getBackupStorageUuids().isEmpty()) {
             msg.setBackupStorageUuids(Collections.singletonList(null));
@@ -1274,6 +1283,12 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                 ImageSystemTags.TEMPORARY_IMAGE.getTagFormat(),
                 ImageVO.class.getSimpleName());
         return image;
+    }
+
+    private void inheritImageKeyBinding(Class<?> sourceType, String sourceUuid, ImageVO image) {
+        if (ImageEncryptionSystemTags.ENCRYPTED.hasTag(image.getUuid())) {
+            keyManager.copyKeyBinding(sourceType.getSimpleName(), sourceUuid, ImageVO.class.getSimpleName(), image.getUuid());
+        }
     }
 
     private void createSysTag(AddImageMessage msg, ImageVO vo) {
@@ -2104,6 +2119,7 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                         });
 
                         createSysTag(msgData, imageVO);
+                        inheritImageKeyBinding(VolumeVO.class, rootVolumeUuid, imageVO);
 
                         trigger.next();
                     }
@@ -2444,6 +2460,7 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                         });
 
                         createSysTag(msgData, image);
+                        inheritImageKeyBinding(VolumeVO.class, volumeUuid, image);
 
                         trigger.next();
                     }

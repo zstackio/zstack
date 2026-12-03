@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "實體主機公鑰必須為 32 位元組（X25519）",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "實體主機金鑰信封封裝器不可用，需要 premium crypto 模組",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "HPKE 封裝失敗：%s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "加密資源[類型：%s，UUID：%s]缺少金鑰繫結",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "雲端磁碟[UUID：%s]在主機[UUID：%s]上缺少快照加密材料",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "無法重設加密 ZBS 雲端磁碟[UUID：%s]，缺少來源映像檔[UUID：%s]的中繼資料",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "主儲存[uuid:%s]不支援加密雲端磁碟",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "加密雲端磁碟不能使用 Vhost 協議",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "加密雲端磁碟[uuid:%s]不能使用 Vhost 協議",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "加密雲端磁碟[uuid:%s]不能設為共享雲端磁碟",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "加密雲端磁碟[uuid:%s]不能設為共享雲端磁碟",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "加密雲端磁碟[uuid:%s]不能設為共享雲端磁碟",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "加密雲端磁碟[uuid:%s]不能設為共享雲端磁碟"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "加密雲端磁碟[uuid:%s]不能設為共享雲端磁碟",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "加密標籤無法變更既有磁碟[uuid:%s]的加密狀態",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "未安裝加密模組，無法管理資源加密金鑰",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "從 ImageStore 下載到 %s 的資料未通過 LUKS 驗證",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "匯出映像檔 NBD 鏈失敗：%s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "清理映像檔 NBD 鏈失敗：%s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "加密資源 %s[uuid:%s] 的金鑰參照缺少 Secret 參照",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "資源 %s[uuid:%s] 沒有可用的金鑰提供者",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "資源 %s[uuid:%s] 的金鑰參照含有舊版 wrappedDek，金鑰提供者類型[%s]不支援自動轉換",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "備份[uuid:%s]的加密狀態與匯入的中繼資料衝突",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "還原中繼資料後，加密備份[uuid:%s]缺少金鑰繫結"
 }

@@ -1,5 +1,9 @@
 package org.zstack.image;
 
+import java.util.List;
+import java.util.ArrayList;
+import org.zstack.header.storage.snapshot.VolumeSnapshotVO;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.compute.vm.VmExtraInfoGetter;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.config.schema.GuestOsCategory;
@@ -71,6 +75,7 @@ public class ImageMessageFiller {
     }
 
     public static void fillFromVolume(AddImageMessage msg, String volumeUuid) {
+        inheritEncryptionTag(msg, volumeUuid, VolumeVO.class);
         String vmUuid = Q.New(VolumeVO.class).eq(VolumeVO_.uuid, volumeUuid).select(VolumeVO_.vmInstanceUuid).findValue();
         if (vmUuid == null) {
             fillDefault(msg);
@@ -80,6 +85,7 @@ public class ImageMessageFiller {
     }
 
     public static void fillFromSnapshot(AddImageMessage msg, String volumeSnapshotUuid) {
+        inheritEncryptionTag(msg, volumeSnapshotUuid, VolumeSnapshotVO.class);
         String vmUuid = SQL.New("select vol.vmInstanceUuid from VolumeVO vol, VolumeSnapshotVO snap" +
                 " where snap.uuid = :snapUuid" +
                 " and vol.uuid = snap.volumeUuid", String.class)
@@ -91,6 +97,15 @@ public class ImageMessageFiller {
         } else {
             fillFromVm(msg, vmUuid);
         }
+    }
+
+    private static void inheritEncryptionTag(AddImageMessage msg, String sourceUuid, Class<?> sourceType) {
+        List<String> tags = msg.getSystemTags() == null ? new ArrayList<>() : new ArrayList<>(msg.getSystemTags());
+        tags.removeIf(ImageEncryptionSystemTags.ENCRYPTED::isMatch);
+        if (ImageEncryptionSystemTags.ENCRYPTED.hasTag(sourceUuid, sourceType)) {
+            tags.add(ImageEncryptionSystemTags.ENCRYPTED.getTagFormat());
+        }
+        msg.setSystemTags(tags);
     }
 
     private static void setBootModeIfAarch64(AddImageMessage msg) {

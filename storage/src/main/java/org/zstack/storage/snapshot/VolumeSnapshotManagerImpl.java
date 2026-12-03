@@ -1,5 +1,8 @@
 package org.zstack.storage.snapshot;
 
+import org.zstack.core.defer.Deferred;
+import org.zstack.core.defer.Defer;
+import org.zstack.header.keyprovider.EncryptedResourceKeyManager;
 import org.apache.commons.collections4.CollectionUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
@@ -81,6 +84,8 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
         CleanUpVmBackupExtensionPoint {
     private static final CLogger logger = Utils.getLogger(VolumeSnapshotManagerImpl.class);
     private String syncSignature;
+    @Autowired
+    private EncryptedResourceKeyManager keyManager;
     @Autowired
     private ThreadFacade thdf;
     @Autowired
@@ -688,6 +693,7 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
         }
 
         dbf.getEntityManager().remove(vo);
+        keyManager.removeKeyBinding(VolumeSnapshotVO.class.getSimpleName(), uuid);
 
         String sql = "delete from AccountResourceRefVO where resourceUuid = :vsUuid and resourceType = 'VolumeSnapshotVO'";
         Query q = dbf.getEntityManager().createQuery(sql);
@@ -753,6 +759,7 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
         bus.reply(msg, reply);
     }
 
+    @Deferred
     private VolumeSnapshotStruct getVolumeSnapshotStruct(CreateVolumeSnapshotMsg msg) {
         final VolumeVO vol = dbf.findByUuid(msg.getVolumeUuid(), VolumeVO.class);
         final String primaryStorageUuid = vol.getPrimaryStorageUuid();
@@ -800,10 +807,18 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
                     DebugUtils.Assert(false, "should not be here");
                 }
 
+                if (VolumeSystemTags.ENCRYPTED.hasTag(vol.getUuid())) {
+                    VolumeSnapshotSystemTags.ENCRYPTED.newSystemTagCreator(vo.getUuid()).create();
+                }
                 return s;
             }
         }.execute();
 
+        if (VolumeSnapshotSystemTags.ENCRYPTED.hasTag(vo.getUuid())) {
+            Defer.guard(() -> rollbackSnapshot(vo.getUuid()));
+            keyManager.copyKeyBinding(VolumeVO.class.getSimpleName(), vol.getUuid(),
+                    VolumeSnapshotVO.class.getSimpleName(), vo.getUuid());
+        }
         return struct;
     }
 
@@ -1192,6 +1207,13 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
                             trigger.fail(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_10018, "cannot find snapshot: %s", uuid));
                             return;
                         }
+                        if (VolumeSystemTags.ENCRYPTED.hasTag(vol.getUuid())) {
+                            if (!VolumeSnapshotSystemTags.ENCRYPTED.hasTag(uuid)) {
+                                VolumeSnapshotSystemTags.ENCRYPTED.newSystemTagCreator(uuid).create();
+                            }
+                            keyManager.copyKeyBinding(VolumeVO.class.getSimpleName(), vol.getUuid(),
+                                    VolumeSnapshotVO.class.getSimpleName(), uuid);
+                        }
                         List<PostMarkRootVolumeAsSnapshotExtension> extensions = pluginRgty.getExtensionList(PostMarkRootVolumeAsSnapshotExtension.class);
                         for(PostMarkRootVolumeAsSnapshotExtension extension : extensions){
                             extension.afterMarkRootVolumeAsSnapshot(VolumeSnapshotInventory.valueOf(vo));
@@ -1227,7 +1249,9 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
                 error(new FlowErrorHandler(msg) {
                     @Override
                     public void handle(ErrorCode errCode, Map data) {
-                        rollbackSnapshot(vo.getUuid());
+                        if (vo != null && vo.getUuid() != null) {
+                            rollbackSnapshot(vo.getUuid());
+                        }
                         ret.setError(errCode);
                         bus.reply(msg, ret);
                     }
@@ -1493,23 +1517,29 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
         new SQLBatch() {
             @Override
             protected void scripts() {
-                if (!q(VolumeSnapshotVO.class).eq(VolumeSnapshotVO_.volumeUuid, volumeUuid).isExists()) {
+                List<String> uuids = q(VolumeSnapshotVO.class).select(VolumeSnapshotVO_.uuid)
+                        .eq(VolumeSnapshotVO_.volumeUuid, volumeUuid).listValues();
+                if (uuids.isEmpty()) {
                     return;
                 }
 
+                List<String> encrypted = VolumeSnapshotSystemTags.ENCRYPTED.filterResourceHasTag(uuids);
                 List<String> treeUuids = q(VolumeSnapshotVO.class).select(VolumeSnapshotVO_.treeUuid).eq(VolumeSnapshotVO_.volumeUuid, volumeUuid).listValues();
 
-                sql(VolumeSnapshotTreeVO.class).in(VolumeSnapshotTreeVO_.uuid, treeUuids).delete();
+                dbf.removeByPrimaryKeysInCurrentTransaction(new HashSet<>(treeUuids), VolumeSnapshotTreeVO.class);
 
-                sql(VolumeSnapshotVO.class).eq(VolumeSnapshotVO_.volumeUuid, volumeUuid).delete();
+                dbf.removeByPrimaryKeysInCurrentTransaction(uuids, VolumeSnapshotVO.class);
 
                 if (volumeType == VolumeType.Root) {
-                    sql(VolumeSnapshotGroupVO.class).eq(VolumeSnapshotGroupVO_.vmInstanceUuid, vmUuid).delete();
+                    List<String> groups = q(VolumeSnapshotGroupVO.class).select(VolumeSnapshotGroupVO_.uuid)
+                            .eq(VolumeSnapshotGroupVO_.vmInstanceUuid, vmUuid).listValues();
+                    dbf.removeByPrimaryKeysInCurrentTransaction(groups, VolumeSnapshotGroupVO.class);
                 } else {
                     sql(VolumeSnapshotGroupRefVO.class).eq(VolumeSnapshotGroupRefVO_.volumeUuid, volumeUuid)
                             .set(VolumeSnapshotGroupRefVO_.snapshotDeleted, true)
                             .update();
                 }
+                encrypted.forEach(uuid -> keyManager.removeKeyBinding(VolumeSnapshotVO.class.getSimpleName(), uuid));
             }
         }.execute();
     }

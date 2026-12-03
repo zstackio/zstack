@@ -29,7 +29,9 @@ class NFSVFSPrimaryStorageTakeSnapshotBackend implements AbstractFileSystemBased
                 .eq(VolumeVO_.uuid, cmd.volumeUuid)
                 .findValue()
         VFS vfs = NfsPrimaryStorageSpec.vfs(primaryStorageUuid, spec)
-        if (cmd.isOnline()) {
+        if (cmd.isOnline() && cmd.addons?.volumeEncryption?.get(cmd.volumeUuid)) {
+            vfs.Assert(!vfs.exists(cmd.installPath), "encrypted live snapshot requires a fresh file")
+        } else if (cmd.isOnline()) {
             vfs.Assert(vfs.exists(cmd.installPath), "cannot find file[${cmd.installPath}]")
             vfs.delete(cmd.installPath)
         }

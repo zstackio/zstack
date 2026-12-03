@@ -4913,7 +4913,22 @@ public class KVMAgentCommands {
         }
     }
 
-    public static class TakeSnapshotCmd extends PrimaryStorageCommand implements HasThreadContext {
+    public static class TakeSnapshotCmd extends PrimaryStorageCommand implements HasThreadContext, Serializable {
+        @GrayVersion(value = "5.7.10")
+        @NoLogging
+        private Map<String, Object> addons;
+
+        public Map<String, Object> getAddons() {
+            if (addons == null) {
+                addons = new HashMap<>();
+            }
+            return addons;
+        }
+
+        public void setAddons(Map<String, Object> addons) {
+            this.addons = addons;
+        }
+
         @GrayVersion(value = "5.0.0")
         private String vmUuid;
         @GrayVersion(value = "5.0.0")

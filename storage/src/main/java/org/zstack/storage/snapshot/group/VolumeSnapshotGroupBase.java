@@ -52,7 +52,8 @@ import org.zstack.header.volume.VolumeVO_;
 import org.zstack.storage.snapshot.VolumeSnapshotGlobalConfig;
 import org.zstack.storage.snapshot.VolumeSnapshotGroupSystemTags;
 import org.zstack.tag.SystemTagCreator;
-import org.zstack.utils.DebugUtils;
+import org.zstack.header.keyprovider.EncryptedResourceKeyManager;
+import org.zstack.storage.snapshot.VolumeSnapshotSystemTags;
 import org.zstack.utils.TimeUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
@@ -86,6 +87,8 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
     private VmInstanceDeviceManager vidm;
     @Autowired
     private VmHostFileManager vmHostFileManager;
+    @Autowired
+    private EncryptedResourceKeyManager keyManager;
 
     public VolumeSnapshotGroupBase(VolumeSnapshotGroupVO self) {
         this.self = self;
@@ -306,6 +309,7 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         APIRevertVmFromSnapshotGroupEvent event = new APIRevertVmFromSnapshotGroupEvent(msg.getId());
         try {
             validateTpmRestoration();
+            validateSnapshotKeys();
         } catch (OperationFailureException e) {
             event.setError(e.getErrorCode());
             bus.publish(event);
@@ -336,13 +340,12 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
                 overlaySend(imsg, new CloudBusCallBack(trigger) {
                     @Override
                     public void run(MessageReply reply) {
+                        if (reply instanceof RevertVmFromSnapshotGroupInnerReply) {
+                            event.setResults(((RevertVmFromSnapshotGroupInnerReply) reply).getResults());
+                        }
                         if (!reply.isSuccess()) {
                             trigger.fail(reply.getError());
                             return;
-                        }
-
-                        if (reply instanceof RevertVmFromSnapshotGroupInnerReply) {
-                            event.setResults(((RevertVmFromSnapshotGroupInnerReply) reply).getResults());
                         }
 
                         trigger.next();
@@ -399,6 +402,16 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         }).start();
     }
 
+    private void validateSnapshotKeys() {
+        List<String> snapshots = getEffectiveSnapshots().stream()
+                .filter(snapshot -> !VolumeType.Memory.toString().equals(snapshot.getVolumeType()))
+                .map(VolumeSnapshotVO::getUuid).collect(Collectors.toList());
+        List<String> encryptedSnapshots = VolumeSnapshotSystemTags.ENCRYPTED.filterResourceHasTag(snapshots);
+        if (!encryptedSnapshots.isEmpty()) {
+            keyManager.validateSnapshotKeys(encryptedSnapshots);
+        }
+    }
+
     private void validateTpmRestoration() {
         if (VolumeSnapshotGroupSystemTags.WITH_TPM.hasTag(self.getUuid())) {
             VmTpmCreationValidator.validate(self.getVmInstanceUuid());
@@ -431,6 +444,7 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
             String tpmUuid, newCreateTpmUuid;
             String tpmKeyBackupUuid;
         }
+        boolean withMemory = snapshots.stream().anyMatch(snapshot -> VolumeType.Memory.toString().equals(snapshot.getVolumeType()));
         Context context = new Context();
         context.snapshotGroupHasTpm = VolumeSnapshotGroupSystemTags.WITH_TPM.hasTag(msg.getUuid());
         context.tpmUuid = Q.New(TpmVO.class)
@@ -648,14 +662,21 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
                             @Override
                             public void run(MessageReply r) {
                                 reply.addResult(new RevertSnapshotGroupResult(rmsg.getSnapshotUuid(), rmsg.getVolumeUuid(), r.getError()));
+                                if (withMemory && !r.isSuccess()) {
+                                    compl.addError(r.getError().withOpaque("volumeUuid", rmsg.getVolumeUuid())
+                                            .withOpaque("snapshotUuid", rmsg.getSnapshotUuid()));
+                                }
                                 compl.done();
                             }
                         });
                     }, concurrencyNum).run(new WhileDoneCompletion(msg) {
                         @Override
                         public void done(ErrorCodeList errorCodeList) {
-                            DebugUtils.Assert(errorCodeList.getCauses().isEmpty(), "no errorCode expected");
-                            trigger.next();
+                            if (errorCodeList.getCauses().isEmpty()) {
+                                trigger.next();
+                            } else {
+                                trigger.fail(errorCodeList.getCauses().get(0));
+                            }
                         }
                     });
                 })

@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "ホスト公開鍵の長さは 32 バイト（X25519）である必要があります",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "ホストのシークレットエンベロープを封印できません。premium crypto モジュールが必要です",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "HPKE による封印に失敗しました：%s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "暗号化リソース[タイプ：%s、UUID：%s]に鍵が関連付けられていません",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "ボリューム[UUID：%s]のスナップショット暗号化に必要な情報がホスト[UUID：%s]にありません",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "暗号化された ZBS ボリューム[UUID：%s]を再初期化できません。ソースイメージ[UUID：%s]のメタデータがありません",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "プライマリストレージ[uuid:%s]は暗号化ボリュームに対応していません",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "暗号化ボリュームでは Vhost プロトコルを使用できません",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "暗号化ボリューム[uuid:%s]では Vhost プロトコルを使用できません",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "暗号化ボリューム[uuid:%s]を共有可能に設定できません",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "暗号化ボリューム[uuid:%s]を共有可能に設定できません",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "暗号化ボリューム[uuid:%s]を共有可能に設定できません",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "暗号化ボリューム[uuid:%s]を共有可能に設定できません"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "暗号化ボリューム[uuid:%s]を共有可能に設定できません",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "暗号化タグでは既存のボリューム [uuid:%s] を変更できません",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "暗号化モジュールがインストールされていないため、リソースの暗号鍵を管理できません",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "ImageStore から %s へのダウンロードの LUKS 検証に失敗しました",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "イメージの NBD チェーンをエクスポートできませんでした：%s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "イメージの NBD チェーンをクリーンアップできませんでした：%s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "%s [uuid:%s] の鍵参照にシークレット参照がありません",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "%s [uuid:%s] に使用できる鍵プロバイダーがありません",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "%s [uuid:%s] の鍵参照に旧形式の wrappedDek が含まれています。プロバイダーの種類 [%s] は自動変換に対応していません",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "バックアップ [uuid:%s] の暗号化状態がインポートされたメタデータと矛盾しています",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "メタデータの復元後、暗号化バックアップ [uuid:%s] に鍵のバインドがありません"
 }

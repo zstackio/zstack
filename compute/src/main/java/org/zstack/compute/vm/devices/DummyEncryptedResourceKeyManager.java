@@ -32,13 +32,19 @@ public class DummyEncryptedResourceKeyManager implements EncryptedResourceKeyMan
         if (previousByCurrentResource.isEmpty()) {
             return true;
         }
-        throw new OperationFailureException(operr(ORG_ZSTACK_COMPUTE_VM_DEVICES_10009,
-                "crypto module is not installed, cannot compare resource encryption keys"));
+        throw new OperationFailureException(operr(ORG_ZSTACK_COMPUTE_VM_DEVICES_10015,
+                "crypto module is not installed, cannot manage resource encryption keys"));
+    }
+
+    @Override
+    public void validateSnapshotKeys(Collection<String> snapshotUuids) {
+        throw new OperationFailureException(operr(ORG_ZSTACK_COMPUTE_VM_DEVICES_10015,
+                "crypto module is not installed, cannot manage resource encryption keys"));
     }
 
     @Override
     public boolean copyKeyBinding(String sourceType, String sourceUuid, String targetType, String targetUuid) {
-        throw new OperationFailureException(operr(ORG_ZSTACK_COMPUTE_VM_DEVICES_10009,
+        throw new OperationFailureException(operr(ORG_ZSTACK_COMPUTE_VM_DEVICES_10015,
                 "crypto module is not installed, cannot manage resource encryption keys"));
     }
 

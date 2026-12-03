@@ -10032,13 +10032,18 @@ public class VmInstanceBase extends AbstractVmInstance {
             }
         }
 
-        // check image cache to ensure image type is not ISO
+        // check the source media type to exclude ISO images
         {
             SimpleQuery<ImageCacheVO> q = dbf.createQuery(ImageCacheVO.class);
             q.select(ImageCacheVO_.mediaType);
             q.add(ImageCacheVO_.imageUuid, Op.EQ, rootVolume.getRootImageUuid());
             q.setLimit(1);
             ImageConstant.ImageMediaType imageMediaType = q.findValue();
+            if (imageMediaType == null && VolumeProtocol.CBD.name().equals(rootVolume.getProtocol())
+                    && tagMgr.hasSystemTag(rootVolume.getUuid(), VolumeConstant.ENCRYPTED_VOLUME_TAG)) {
+                imageMediaType = Q.New(ImageVO.class).select(ImageVO_.mediaType)
+                        .eq(ImageVO_.uuid, rootVolume.getRootImageUuid()).findValue();
+            }
             if (imageMediaType == null) {
                 throw new OperationFailureException(err(
                 ORG_ZSTACK_COMPUTE_VM_10305,         VmErrors.RE_IMAGE_CANNOT_FIND_IMAGE_CACHE,

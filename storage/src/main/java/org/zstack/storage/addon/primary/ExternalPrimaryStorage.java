@@ -38,6 +38,8 @@ import org.zstack.header.host.HostVO_;
 import org.zstack.header.image.ImageConstant;
 import org.zstack.header.image.ImageInventory;
 import org.zstack.header.image.ImageVO;
+import org.zstack.header.volume.VolumeEncryptionState;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
@@ -2105,6 +2107,11 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
 
     @Override
     protected void handle(ReInitRootVolumeFromTemplateOnPrimaryStorageMsg msg) {
+        reinitRootVolumeFromTemplate(msg, null);
+    }
+
+    protected final void reinitRootVolumeFromTemplate(ReInitRootVolumeFromTemplateOnPrimaryStorageMsg msg,
+                                                     ImageInventory sourceForEncryptedVolume) {
         final ReInitRootVolumeFromTemplateOnPrimaryStorageReply reply = new ReInitRootVolumeFromTemplateOnPrimaryStorageReply();
 
         final FlowChain chain = FlowChainBuilder.newShareFlowChain();
@@ -2117,6 +2124,12 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
             public void setup() {
                 flow(new NoRollbackFlow() {
                     String __name__ = "download-image-to-cache";
+
+                    @Override
+                    public boolean skip(Map data) {
+                        return sourceForEncryptedVolume != null && ImageEncryptionSystemTags.getEncryptionState(
+                                sourceForEncryptedVolume.getUuid()) == VolumeEncryptionState.Encrypted;
+                    }
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
@@ -2143,8 +2156,8 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
                         CreateVolumeSpec spec = new CreateVolumeSpec();
                         spec.setName(buildReimageVolumeName(msg.getVolume().getUuid()));
                         spec.setUuid(msg.getVolume().getUuid());
-                        spec.setSize(msg.getVolume().getSize());
-                        controller.cloneVolume(installUrl, spec, new ReturnValueCompletion<VolumeStats>(trigger) {
+                        spec.setSize(sourceForEncryptedVolume == null ? msg.getVolume().getSize() : sourceForEncryptedVolume.getSize());
+                        ReturnValueCompletion<VolumeStats> completion = new ReturnValueCompletion<VolumeStats>(trigger) {
                             @Override
                             public void success(VolumeStats returnValue) {
                                 volumePath = returnValue.getInstallPath();
@@ -2155,7 +2168,14 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
                             public void fail(ErrorCode errorCode) {
                                 trigger.fail(errorCode);
                             }
-                        });
+                        };
+                        if (sourceForEncryptedVolume == null) {
+                            controller.cloneVolume(installUrl, spec, completion);
+                        } else {
+                            spec.setAllocatedUrl(msg.getAllocatedInstallUrl());
+                            String protocol = StringUtils.defaultIfEmpty(msg.getVolume().getProtocol(), getDefaultVolumeProtocol());
+                            createEncryptedVolume(spec, protocol, null, sourceForEncryptedVolume, installUrl, completion);
+                        }
                     }
                 });
 
