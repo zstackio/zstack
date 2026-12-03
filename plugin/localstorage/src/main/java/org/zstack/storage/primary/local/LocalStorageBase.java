@@ -3,7 +3,7 @@ package org.zstack.storage.primary.local;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.compute.host.VolumeMigrationTargetHostFilter;
-import org.zstack.compute.vm.devices.VmTpmManager;
+import org.zstack.kvm.tpm.KvmTpmExtensions;
 import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.cloudbus.EventFacade;
@@ -86,6 +86,8 @@ public class LocalStorageBase extends PrimaryStorageBase {
     protected PrimaryStoragePhysicalCapacityManager physicalCapacityMgr;
     @Autowired
     private LocalStorageImageCleaner imageCacheCleaner;
+    @Autowired
+    private KvmTpmExtensions tpmExtensions;
     @Autowired
     private EventFacade eventf;
     @Autowired
@@ -377,14 +379,6 @@ public class LocalStorageBase extends PrimaryStorageBase {
 
             @Override
             public void run(FlowTrigger trigger, Map data) {
-                // The volume's Migrating update has committed. AddTPM locks that
-                // same row and requires Ready, so no new TPM can pass this check.
-                if (VmTpmManager.findTpmUuidForVmOrNull(struct.getVmUuid()) != null) {
-                    trigger.fail(operr(ORG_ZSTACK_COMPUTE_VM_DEVICES_10013,
-                            "VM[uuid:%s] with vTPM cannot cold migrate its root volume to host[uuid:%s]",
-                            struct.getVmUuid(), msg.getDestHostUuid()));
-                    return;
-                }
                 ChangeVmStateMsg cmsg = new ChangeVmStateMsg();
                 cmsg.setStateEvent(VmInstanceStateEvent.volumeMigrating.toString());
                 cmsg.setVmInstanceUuid(struct.getVmUuid());
@@ -654,6 +648,31 @@ public class LocalStorageBase extends PrimaryStorageBase {
                     public void run(FlowTrigger trigger, Map data) {
                         callRootVolumeMigrationExtensions(VolumeInventory.valueOf(volume), ref.getHostUuid(),
                                 msg.getDestHostUuid(), false, new Completion(trigger) {
+                            @Override
+                            public void success() {
+                                trigger.next();
+                            }
+
+                            @Override
+                            public void fail(ErrorCode errorCode) {
+                                trigger.fail(errorCode);
+                            }
+                        });
+                    }
+                });
+
+                flow(new NoRollbackFlow() {
+                    String __name__ = "prepare-stopped-vm-host-files";
+
+                    @Override
+                    public boolean skip(Map data) {
+                        return volume.getType() != VolumeType.Root || volume.getVmInstanceUuid() == null;
+                    }
+
+                    @Override
+                    public void run(FlowTrigger trigger, Map data) {
+                        tpmExtensions.prepareColdMigration(volume.getVmInstanceUuid(), ref.getHostUuid(),
+                                msg.getDestHostUuid(), new Completion(trigger) {
                             @Override
                             public void success() {
                                 trigger.next();
