@@ -43,7 +43,7 @@ BEGIN
         update `zstack`.`schema_version` set `checksum`=-1455020895   where `script`='V5.1.4__schema.sql' and `checksum` <> -1455020895;
         update `zstack`.`schema_version` set `checksum`=569762641   where `script`='V5.4.0__schema.sql' and `checksum` <> 569762641;
         update `zstack`.`schema_version` set `checksum`=1175380657   where `script`='V5.4.2__schema.sql' and `checksum` <> 1175380657;
-        update `zstack`.`schema_version` set `checksum`=-1938386945 where `script`='V5.5.48.2__schema.sql' and `checksum`=-332281435 and `success`=1;
+        update `zstack`.`schema_version` set `checksum`=-1938386945 where `script`='V5.5.48.2__schema.sql' and `checksum`=-332281435;
     END IF;
 END $$
 
