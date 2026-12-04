@@ -653,9 +653,18 @@ class ZbsPrimaryStorageCase extends SubCase {
                 .findValue()
         assert !addonInfo.contains("127.0.1.3")
 
-        updateExternalPrimaryStorage {
+        Map oldMdsConfig = removed.config
+        String portUpdate = mdsConfigFor(["operator@127.0.1.2:44", "root@127.0.1.1:33"])
+        def stale = oldMdsConfig + [mdsUrls: ["root@127.0.1.1:2222", oldMdsConfig.mdsUrls[1]]]
+        def stalePortResult = new UpdateExternalPrimaryStorageAction(uuid: ps.uuid, config: portUpdate,
+                oldConfig: JsonOutput.toJson(stale), sessionId: adminSession()).call()
+        assert stalePortResult.error?.details?.contains("config has been modified by another operation") :
+                "a stale SSH port in oldConfig must prevent the update"
+
+        def edited = updateExternalPrimaryStorage {
             uuid = ps.uuid
-            config = mdsConfigFor(["operator@127.0.1.2:44", "root@127.0.1.1:33"])
+            config = portUpdate
+            oldConfig = JsonOutput.toJson(oldMdsConfig)
         }
         assert JSONObjectUtil.toObject(storedZbsConfig(ps.uuid), Config.class).mdsUrls ==
                 ["operator:undefined@127.0.1.2:44", "root:password@127.0.1.1:33"]
@@ -668,8 +677,13 @@ class ZbsPrimaryStorageCase extends SubCase {
 
         def restored = updateExternalPrimaryStorage {
             uuid = ps.uuid
-            config = "{\"mdsUrls\":[\"root:password@127.0.1.1\",\"root:password@127.0.1.2\",\"root:password@127.0.1.3\"],\"logicalPoolName\":\"lpool1\"}"
+            config = mdsConfigFor(["root@127.0.1.1", "root:rot@ted:password@127.0.1.2", "root:password@127.0.1.3"])
+            def urls = edited.addonInfo.mdsInfos.collect { "${it.username}:undefined@${it.addr}:${it.port as int}" }
+            oldConfig = JsonOutput.toJson(edited.config + [mdsUrls: urls])
         }
+        assert JSONObjectUtil.toObject(storedZbsConfig(ps.uuid), Config.class).mdsUrls ==
+                ["root:password@127.0.1.1", "root:rot@ted:password@127.0.1.2", "root:password@127.0.1.3"] :
+                "a redacted oldConfig must allow rotating one password while preserving the omitted password"
         assert restored.addonInfo.mdsInfos*.addr == ["127.0.1.1", "127.0.1.2", "127.0.1.3"] :
                 "update event must restore MDS .3: expected=3 actual=${restored.addonInfo.mdsInfos*.addr}"
 

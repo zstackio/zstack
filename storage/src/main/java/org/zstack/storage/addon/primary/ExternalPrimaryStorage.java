@@ -2,6 +2,7 @@ package org.zstack.storage.addon.primary;
 
 import com.google.common.collect.Interner;
 import com.google.common.collect.Interners;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.apache.commons.collections.CollectionUtils;
@@ -272,8 +273,19 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
     private boolean compareAndSetConfig(String expectedConfig, String currentConfig, String config) {
         try {
             JsonParser parser = new JsonParser();
-            if (!parser.parse(expectedConfig).equals(parser.parse(currentConfig))) {
-                return false;
+            JsonElement expected = parser.parse(expectedConfig);
+            JsonElement current = parser.parse(currentConfig);
+            if (!expected.equals(current)) {
+                if (!expected.isJsonObject() || !current.isJsonObject()) {
+                    return false;
+                }
+                Map expectedFields = JSONObjectUtil.toObject(expected, LinkedHashMap.class);
+                Map currentFields = JSONObjectUtil.toObject(current, LinkedHashMap.class);
+                ExternalPrimaryStorageInventory.desensitizeConfig(expectedFields);
+                ExternalPrimaryStorageInventory.desensitizeConfig(currentFields);
+                if (!expectedFields.equals(currentFields)) {
+                    return false;
+                }
             }
         } catch (JsonParseException e) {
             return false;
