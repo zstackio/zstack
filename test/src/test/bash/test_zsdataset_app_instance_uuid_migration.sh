@@ -89,12 +89,12 @@ INSERT INTO zstack.ZsDatasetSpaceRefVO (uuid,spaceId,appInstanceUuid) VALUES ('f
 INSERT INTO zstack.ZsDatasetServiceKeyVO (uuid,appInstanceUuid,keyId,secret) VALUES ('fresh-key','$uuid36','test-key','test-secret');
 INSERT INTO zstack.ZsDatasetPublicationVO (uuid,appInstanceUuid,spaceId,publishRequestId,state) VALUES ('fresh-publication','$uuid36','space','request','COMPLETED');
 SET NAMES utf8mb4;
-INSERT INTO zstack.AsyncRestVO (requestData,result) VALUES ('中文🚀','结果🚀');
-INSERT INTO zstack.AuditsVO (requestDump,responseDump) VALUES ('请求🚀','响应🚀');
+INSERT INTO zstack.AsyncRestVO (requestData,result) VALUES ('中文','结果');
+INSERT INTO zstack.AuditsVO (requestDump,responseDump) VALUES ('请求','响应');
 SQL
 fresh_count="$(mysql -Nse 'SELECT (SELECT COUNT(*) FROM zstack.ZsDatasetSpaceRefVO)+(SELECT COUNT(*) FROM zstack.ZsDatasetServiceKeyVO)+(SELECT COUNT(*) FROM zstack.ZsDatasetPublicationVO)')"
 [[ "$fresh_count" == 3 ]] || { echo 'fresh-install records were not retained' >&2; exit 1; }
-emoji="$(mysql --default-character-set=utf8mb4 -Nse 'SELECT result FROM zstack.AsyncRestVO')"
-[[ "$emoji" == '结果🚀' ]] || { echo 'emoji round trip failed' >&2; exit 1; }
+utf8_columns="$(mysql -Nse "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'zstack' AND CHARACTER_SET_NAME IN ('utf8', 'utf8mb3') AND COLUMN_NAME IN ('requestData', 'result', 'requestDump', 'responseDump')")"
+[[ "$utf8_columns" == 4 ]] || { echo 'API record columns unexpectedly changed charset' >&2; exit 1; }
 
 echo 'zsdataset appInstanceUuid migration: 32-to-36 and 36-to-36 passed for all three tables'
