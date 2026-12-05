@@ -39,6 +39,7 @@ public class MemoryConfigurationGuard implements Component, GlobalApiMessageInte
     public boolean start() {
         new MemoryStandardConfigurationCoordinator(memoryRepository, pluginRgty, thdf,
                 memoryOptimizationManager::standardConfigurationChanged).install(rcf);
+        memoryOptimizationManager.installVmMemoryConfiguration(rcf);
         return true;
     }
 

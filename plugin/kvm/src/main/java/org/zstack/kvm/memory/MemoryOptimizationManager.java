@@ -11,6 +11,7 @@ import org.zstack.core.cloudbus.MessageSafe;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.GlobalConfig;
+import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.core.config.GlobalConfigInitExtensionPoint;
 import org.zstack.core.config.GlobalConfigVO;
 import org.zstack.core.config.GlobalConfigVO_;
@@ -32,6 +33,7 @@ import org.zstack.header.host.HostAfterConnectedExtensionPoint;
 import org.zstack.header.host.HostConstant;
 import org.zstack.header.host.HostInventory;
 import org.zstack.header.host.HostVO;
+import org.zstack.compute.host.HostSystemTags;
 import org.zstack.header.longjob.LongJobConstants;
 import org.zstack.header.longjob.LongJobInventory;
 import org.zstack.header.longjob.SubmitLongJobMsg;
@@ -86,6 +88,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     @Autowired private AccountManager accountManager;
     @Autowired private MemoryLifecycleHooks lifecycleHooks;
     @Autowired private ResourceDestinationMaker destMaker;
+    private MemoryVmConfiguration vmConfiguration;
     private final AtomicBoolean ticking = new AtomicBoolean();
     /** Hosts with an apply in flight from this management node. */
     private final Set<String> delivering = ConcurrentHashMap.newKeySet();
@@ -241,8 +244,12 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (message instanceof APIMessage) {
             checkReadAuthorization((APIMessage) message);
         }
-        if (message instanceof APIGetHostMemoryWritebackBackendsMsg) {
+        if (message instanceof MemoryVmConfigurationMsg) {
+            vmConfiguration.handle((MemoryVmConfigurationMsg) message);
+        } else if (message instanceof APIGetHostMemoryWritebackBackendsMsg) {
             writebackBackends((APIGetHostMemoryWritebackBackendsMsg) message);
+        } else if (message instanceof APIGetHostMemorySwapDisksMsg) {
+            swapDisks((APIGetHostMemorySwapDisksMsg) message);
         } else if (message instanceof APIGetMemorySummaryMsg) {
             summary((APIGetMemorySummaryMsg) message);
         } else if (message instanceof MemoryClusterOperationMsg) {
@@ -252,6 +259,12 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         } else if (message instanceof APIPrepareHostMemoryWritebackBackendMsg) {
             APIPrepareHostMemoryWritebackBackendEvent event = new APIPrepareHostMemoryWritebackBackendEvent(message.getId());
             submitLongJob((APICreateMessage) message, ((APIPrepareHostMemoryWritebackBackendMsg) message).getUuid(), event, event::setInventory);
+        } else if (message instanceof APIPrepareHostMemorySwapDiskMsg) {
+            APIPrepareHostMemorySwapDiskEvent event = new APIPrepareHostMemorySwapDiskEvent(message.getId());
+            submitLongJob((APICreateMessage) message, ((APIPrepareHostMemorySwapDiskMsg) message).getUuid(), event, event::setInventory);
+        } else if (message instanceof APIDisableHostMemorySwapDiskMsg) {
+            APIDisableHostMemorySwapDiskEvent event = new APIDisableHostMemorySwapDiskEvent(message.getId());
+            submitLongJob((APICreateMessage) message, ((APIDisableHostMemorySwapDiskMsg) message).getUuid(), event, event::setInventory);
         } else if (message instanceof APIRecoverVmMemoryMigrationHoldMsg) {
             APIRecoverVmMemoryMigrationHoldEvent event = new APIRecoverVmMemoryMigrationHoldEvent(message.getId());
             submitLongJob((APICreateMessage) message, ((APIRecoverVmMemoryMigrationHoldMsg) message).getUuid(), event, event::setInventory);
@@ -460,6 +473,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (MemoryBackendPreparationRules.ACTION.equals(msg.getAction())) {
             MemoryBackendPreparationRules.validate(msg.getCandidateId());
             prepareBackend(host, msg.getCandidateId(), actor, deadline, finish);
+            return;
+        }
+        if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) || MemorySwapDiskRules.DISABLE.equals(msg.getAction())) {
+            if (MemorySwapDiskRules.PREPARE.equals(msg.getAction())) { MemoryBackendPreparationRules.validate(msg.getCandidateId()); }
+            swapDiskOperation(host, msg, deadline, finish);
             return;
         }
         String control = PAUSE.equals(msg.getAction()) ? "paused" : RESUME.equals(msg.getAction()) ? "active"
@@ -1120,6 +1138,92 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         });
     }
 
+    private void swapDisks(APIGetHostMemorySwapDisksMsg msg) {
+        repository.targets("Host", msg.getHostUuid());
+        call(msg.getHostUuid(), "swap-disks", command(msg.getHostUuid(), Platform.getUuid()), response -> {
+            ErrorableValue<MemorySwapDiskInventory> inventory = response == null || !response.isSuccess()
+                    || response.state == null ? null : swapDiskInventory(msg.getHostUuid(), response);
+            if (inventory == null || !inventory.isSuccess()) {
+                bus.replyErrorByMessageType(msg, MemoryErrors.error("MEMORY_BACKEND_QUERY_UNAVAILABLE",
+                        "Swap disk observation unavailable or malformed; no storage was modified"));
+                return;
+            }
+            APIGetHostMemorySwapDisksReply reply = new APIGetHostMemorySwapDisksReply();
+            reply.setInventory(inventory.result);
+            bus.reply(msg, reply);
+        });
+    }
+
+    @ExceptionSafe
+    ErrorableValue<MemorySwapDiskInventory> swapDiskInventory(String host, MemoryAgentResponse response) {
+        return ErrorableValue.of(MemorySwapDiskInventory.fromAgentState(host, response.hostUuid, response.state));
+    }
+
+    /**
+     * Prepares or disables the Host's swap disk in one Agent request; the Agent checks the disk and the Host again
+     * and refuses what it cannot do. It holds the Host like a writeback preparation, so the two never interleave.
+     */
+    @Deferred
+    private void swapDiskOperation(String host, MemoryHostOperationMsg msg, long deadline, Consumer<String> finish) {
+        if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) && !repository.wantsSwap(host)) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", "Select the swap reclaim backend before preparing a disk"));
+        }
+        if (!preparing.add(host)) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY", "A disk is already being prepared on this Host"));
+        }
+        Defer.guard(() -> preparing.remove(host));
+        AtomicBoolean answered = new AtomicBoolean();
+        Consumer<String> done = outcome -> {
+            if (!answered.compareAndSet(false, true)) { return; }
+            preparing.remove(host);
+            deliver(host);
+            finish.accept(outcome);
+        };
+        Map<String, Object> command = command(host, Platform.getUuid());
+        boolean prepare = MemorySwapDiskRules.PREPARE.equals(msg.getAction());
+        command.put("action", prepare ? "prepare" : "disable");
+        if (prepare) {
+            command.put("candidateId", msg.getCandidateId());
+            // The administrator confirmed overwriting a disk with data by asking for it.
+            command.put("overwrite", msg.isOverwrite());
+        }
+        afterApplyInFlight(host, deadline, () -> call(host, "swap-disks", command, response -> {
+            String outcome = swapDiskOutcome(response);
+            if ("success".equals(outcome)) {
+                saveSwapDevices(host, response.state);
+            }
+            done.accept(outcome);
+        }), done);
+    }
+
+    /** Update the Host tag only from a reported value after the disk operation succeeded. */
+    private void saveSwapDevices(String host, Map<String, Object> state) {
+        Object swapDevices = state == null ? null : state.get("swapDevices");
+        if (!(swapDevices instanceof String)) {
+            logger.warn(String.format("Host[%s] completed its swap disk operation but swapDevices was unknown; preserving the last tag", host));
+            return;
+        }
+        try {
+            HostSystemTags.saveSwapDevices(host, (String) swapDevices);
+        } catch (RuntimeException e) {
+            logger.warn(String.format("Host[%s] completed its swap disk operation but swapDevices tag refresh failed", host), e);
+        }
+    }
+
+    /** "success", or the reason the Agent refused or could not finish, as a memory error outcome. */
+    static String swapDiskOutcome(MemoryAgentResponse response) {
+        if (response != null && response.isSuccess() && MemoryRepository.SUCCEEDED.equals(response.status)) {
+            return "success";
+        }
+        if (response == null || response.status == null) { return "Failed: AGENT_UNREACHABLE"; }
+        String reason = response.reasonCode != null ? response.reasonCode : response.reason;
+        // SWAP_DISK_COMMAND_FAILED and SWAP_DISK_REQUEST_FAILED are failures of a step, not refusals of the request.
+        boolean refused = response.reasonCode != null && !response.reasonCode.startsWith("SWAP_DISK_COMMAND_FAILED")
+                && !"SWAP_DISK_REQUEST_FAILED".equals(response.reasonCode);
+        return (refused ? "MEMORY_BACKEND_PREPARATION_INVALID: " : "Failed: ") + reason
+                + (response.details == null ? "" : " " + response.details);
+    }
+
     /** The Agent inventory as the API shows it; an inventory the Agent malformed is an error value. */
     @ExceptionSafe
     ErrorableValue<MemoryWritebackBackendInventory> backendInventory(String host, MemoryAgentResponse response) {
@@ -1313,6 +1417,20 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         command.put("hostUuid", host); command.put("operationUuid", operation); return command;
     }
 
+    /** Installs the save-then-apply handling of the VM memory configurations. */
+    public void installVmMemoryConfiguration(ResourceConfigFacade configs) {
+        vmConfiguration = new MemoryVmConfiguration(bus, thdf, repository, this);
+        vmConfiguration.install(configs);
+    }
+
+    void checkConfigurationLicense() {
+        if (license() != License.VALID) { throw new org.zstack.core.config.GlobalConfigException("A valid Cloud License is required for memory configuration changes"); }
+    }
+
+    void reconcileVmConfiguration(String vm, Consumer<MemoryAgentResponse> completion) {
+        vmConfiguration.reconcile(vm, completion);
+    }
+
     /** Runs a follow-up step off the callback thread after the given delay. */
     void later(Runnable task, long seconds) {
         thdf.submitTimeoutTask(task::run, TimeUnit.SECONDS, seconds);
@@ -1323,6 +1441,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         communication.put("requestBytes", AGENT_REQUEST_BYTES);
         communication.put("responseBytes", AGENT_RESPONSE_BYTES);
         communication.put("communicationSeconds", MemoryOptimizationGlobalConfig.positive(MemoryOptimizationGlobalConfig.COMMUNICATION_SECONDS, 30));
+        if ("swap-disks".equals(action) && command.get("action") != null) {
+            communication.put("communicationSeconds", Math.max(MemorySwapDiskRules.AGENT_SECONDS, communication.get("communicationSeconds")));
+        } else if ("vm-efficiency".equals(action) && Boolean.FALSE.equals(command.get("ksmEnabled"))
+                && ("check-ksm".equals(command.get("action")) || "set-ksm".equals(command.get("action")))) {
+            // Up to 120s for the unmerge estimate, 15s for the Host lock and reply margin.
+            communication.put("communicationSeconds", Math.max(180, communication.get("communicationSeconds")));
+        }
         command = new LinkedHashMap<>(command); command.put("communication", communication);
         final Map<String, Object> dispatchedCommand = command;
         KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();

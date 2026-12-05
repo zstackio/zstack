@@ -6,12 +6,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.defer.Defer;
 import org.zstack.core.defer.Deferred;
+import org.zstack.core.progress.ProgressReportService;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ExceptionSafe;
 import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.host.*;
 import org.zstack.header.vm.*;
+import org.zstack.kvm.KVMAgentCommands.MigrateVmCmd;
+import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 import javax.persistence.LockModeType;
@@ -25,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Never changes CPU controller, multipath, VM XML or the migration data path. */
+/** Protects service-owned pools across the platform's existing migration lifecycle. */
 public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, HostDeleteExtensionPoint,
         VmInstanceStartExtensionPoint, VmInstanceStopExtensionPoint, VmInstanceDestroyExtensionPoint,
         VmJustAfterDeleteFromDbExtensionPoint {
@@ -34,7 +37,12 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     private static final int VM_BIND_BATCH = 32;
     @Autowired private MemoryRepository repository;
     @Autowired private MemoryOptimizationManager manager;
+    @Autowired private ResourceConfigFacade rcf;
     private final MemoryBatchCursor bindingCursor = new MemoryBatchCursor();
+    /** VMs whose binding request is still waiting in the VM's queue or at the Agent. */
+    private final Set<String> reconcilingBindings = ConcurrentHashMap.newKeySet();
+    /** The source hold each VM's current migration confirmed; only that hold may be taken for a direct migration. */
+    private final Map<String, String> confirmedHolds = new ConcurrentHashMap<>();
 
     private MemoryStateVO state(String host) { return repository.state(host); }
 
@@ -50,13 +58,66 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     private void record(MemoryMigrationVO hold) {
+        record(hold, null);
+    }
+
+    private void record(MemoryMigrationVO hold, Side confirmedSide) {
         repository.transaction(em -> {
             MemoryMigrationVO existing = em.find(MemoryMigrationVO.class, hold.vmUuid, LockModeType.PESSIMISTIC_WRITE);
             if (existing != null && !Objects.equals(existing.operationUuid, hold.operationUuid)) {
                 return null;
             }
+            mergeDirectRecord(hold, existing, confirmedSide);
             em.merge(hold); em.flush(); return null;
         });
+    }
+
+    /**
+     * The two Hosts of a cold-page direct migration answer independently, and result collection may finish after
+     * either of them: one side's write never overwrites the other side's hold, a released side or newer counters.
+     */
+    private static void mergeDirectRecord(MemoryMigrationVO hold, MemoryMigrationVO existing, Side confirmedSide) {
+        if (existing == null || !hold.swapDirect) {
+            return;
+        }
+        if (existing.swapDirectState != null) {
+            Map<String, Object> current = new Gson().fromJson(existing.swapDirectState, Map.class);
+            if (hold.swapDirectState != null) {
+                Map<String, Object> candidate = new Gson().fromJson(hold.swapDirectState, Map.class);
+                candidate.putAll(current);
+                current = candidate;
+            }
+            hold.swapDirectState = new Gson().toJson(current);
+        }
+        if (confirmedSide != Side.SOURCE || "Released".equals(existing.sourceHoldStatus)) {
+            hold.sourceHoldStatus = existing.sourceHoldStatus;
+        }
+        if (confirmedSide != Side.TARGET || "Released".equals(existing.targetHoldStatus)) {
+            hold.targetHoldStatus = existing.targetHoldStatus;
+        }
+        if ("Released".equals(existing.status)
+                || "Released".equals(hold.sourceHoldStatus) && "Released".equals(hold.targetHoldStatus)) {
+            hold.status = "Released";
+            hold.reason = null;
+        } else if (confirmedSide != null) {
+            if ("Unknown".equals(hold.sourceHoldStatus) || "Unknown".equals(hold.targetHoldStatus)) {
+                hold.status = "Unknown";
+                hold.reason = "Migration hold result must be reconciled on both Hosts";
+            } else if (!Objects.equals(hold.sourceHoldStatus, hold.targetHoldStatus)) {
+                hold.status = "Preparing";
+                hold.reason = null;
+            } else if ("Held".equals(hold.sourceHoldStatus)) {
+                hold.status = "Held";
+                hold.reason = null;
+            }
+        } else if ("Unknown".equals(existing.status)) {
+            hold.status = "Unknown";
+            if (hold.reason == null) {
+                hold.reason = existing.reason;
+            }
+        } else if ("Held".equals(hold.status) && !Objects.equals(hold.sourceHoldStatus, hold.targetHoldStatus)) {
+            hold.status = "Preparing";
+        }
     }
 
     /** The hold takes the status only once it is recorded; a failed write leaves it as it was. */
@@ -137,6 +198,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     @Override public void preMigrateVm(VmInstanceInventory vm, String target, Completion completion) {
+        confirmedHolds.remove(vm.getUuid());
         AtomicBoolean answered = new AtomicBoolean();
         Runnable allowMigration = () -> {
             if (answered.compareAndSet(false, true)) {
@@ -193,6 +255,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 hold.poolGeneration = pool; hold.sourceInstanceGeneration = instance; record(hold);
                 hold(hold, "acquire", result -> {
                     if (result == HoldResult.CONFIRMED) {
+                        confirmedHolds.put(hold.vmUuid, hold.operationUuid);
                         allowMigration.run();
                         return;
                     }
@@ -263,6 +326,351 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         }, allowMigration);
     }
 
+    /**
+     * The source's written-back pages. Only a complete scan, or a pool without a writeback
+     * disk, counts them exactly; a partial or refused scan is replaced by its upper bound:
+     * every page the source has swapped out.
+     */
+    static Object writebackPages(Map<?, ?> sourceState) {
+        if (sourceState == null) {
+            return null;
+        }
+        Object pages = sourceState.get("backingPages");
+        Object quality = sourceState.get("backingEstimate");
+        if (!"native_get_pagemap".equals(quality) && !"no_backing_device".equals(quality)) {
+            try {
+                pages = String.valueOf(Long.parseLong(String.valueOf(sourceState.get("coldBytes"))) / 4096);
+            } catch (NumberFormatException unknown) {
+                // keep the estimate
+            }
+        }
+        return pages;
+    }
+
+    /** Read only the latest Host observation; an absent or mismatched cache cannot grant support. */
+    private String directCapabilityRejection(String host) {
+        final MemoryStateVO observed;
+        try {
+            observed = state(host);
+        } catch (RuntimeException unreadable) {
+            logger.warn(String.format("Cannot read optional direct-migration capability for Host[%s]", host), unreadable);
+            return "HOST_CAPABILITY_UNAVAILABLE";
+        }
+        if (observed == null || observed.getState() == null) {
+            return "HOST_CAPABILITY_UNKNOWN";
+        }
+        try {
+            Map<?, ?> raw = new Gson().fromJson(observed.getState(), Map.class);
+            Map<?, ?> caps = raw != null && raw.get("capabilities") instanceof Map ? (Map<?, ?>) raw.get("capabilities") : null;
+            Map<?, ?> direct = caps != null && caps.get("swapDirect") instanceof Map ? (Map<?, ?>) caps.get("swapDirect") : null;
+            Map<?, ?> zram = raw != null && raw.get("zram") instanceof Map ? (Map<?, ?>) raw.get("zram") : null;
+            Object boot = raw == null ? null : raw.get("bootId");
+            Object pool = zram == null ? null : zram.get("poolGeneration");
+            if (direct == null || !(boot instanceof String) || ((String) boot).isEmpty()
+                    || !Objects.equals(boot, direct.get("bootId")) || !Objects.equals(pool, direct.get("poolGeneration"))) {
+                return "HOST_CAPABILITY_IDENTITY_UNKNOWN";
+            }
+            if (Boolean.TRUE.equals(direct.get("supported")) && pool instanceof String && !((String) pool).isEmpty()
+                    && !"none".equals(pool)) {
+                return null;
+            }
+            return direct.get("reasonCode") instanceof String ? (String) direct.get("reasonCode") : "HOST_CAPABILITY_UNCONFIRMED";
+        } catch (RuntimeException unreadable) {
+            return "HOST_CAPABILITY_UNREADABLE";
+        }
+    }
+
+    /** An operator may turn cold-page direct migration off for a cluster or a host. */
+    private boolean directDisabled(String host) {
+        return !Boolean.TRUE.equals(rcf.getResourceConfigValue(MemoryStandardGlobalConfig.SWAP_DIRECT_ENABLED, host, Boolean.class));
+    }
+
+    /** Why this command cannot be a cold-page direct migration, or null when both Hosts may try it. */
+    private String directRejection(MigrateVmCmd cmd, String source, String target) {
+        boolean directCommand = !cmd.isMigrateFromDestination()
+                && (cmd.getDisks() == null || cmd.getDisks().isEmpty())
+                && !"FullCopy".equals(cmd.getStorageMigrationPolicy())
+                && !"IncCopy".equals(cmd.getStorageMigrationPolicy());
+        if (!directCommand) {
+            return "SOURCE_DRIVEN_SHARED_STORAGE_PRECOPY_REQUIRED";
+        }
+        try {
+            if (directDisabled(source) || directDisabled(target)) {
+                return "SWAP_DIRECT_DISABLED";
+            }
+        } catch (RuntimeException failure) {
+            logger.warn(String.format("Cannot read optional direct-migration configuration for VM[%s]; "
+                    + "continue with ordinary migration", cmd.getVmUuid()), failure);
+            return "SWAP_DIRECT_CONFIGURATION_UNAVAILABLE";
+        }
+        String rejection = directCapabilityRejection(source);
+        if (rejection != null) {
+            return "SOURCE " + rejection;
+        }
+        rejection = directCapabilityRejection(target);
+        return rejection == null ? null : "TARGET " + rejection;
+    }
+
+    /**
+     * Chooses the migration method once the actual storage and direction parameters are known, before the
+     * migrate command is sent. Cold-page direct migration needs a confirmed hold on both Hosts; any other outcome,
+     * a failure included, sends the ordinary migration, like the source hold's owner-approved fail-open.
+     */
+    public void prepareMigrationCommand(MigrateVmCmd cmd, String source, String target, Completion completion) {
+        final long started = System.nanoTime();
+        String vm = cmd.getVmUuid();
+        AtomicBoolean answered = new AtomicBoolean();
+        // The direct path holds the answer as a Runnable, not the Completion: a lambda that captures a Completion
+        // is woven by AsyncSafeAspect, which would fail the migration instead of letting safely() go ordinary.
+        Runnable answerDirect = completion::success;
+        Consumer<String> ordinary = reason -> {
+            if (answered.compareAndSet(false, true)) {
+                cmd.setSwapDirect(null);
+                migrationSelection(vm, false, reason, started);
+                completion.success();
+            }
+        };
+        // A prior hold left untouched by this migration's preflight is never taken over.
+        String own = confirmedHolds.remove(vm);
+        safely(vm, "cold-page direct migration selection", () -> {
+            String rejection = directRejection(cmd, source, target);
+            MemoryMigrationVO hold = repository.transaction(em -> em.find(MemoryMigrationVO.class, vm));
+            boolean sourceHeld = hold != null && hold.operationUuid != null && hold.operationUuid.equals(own)
+                    && !hold.swapDirect && "Held".equals(hold.status)
+                    && "Held".equals(hold.sourceHoldStatus)
+                    && source.equals(hold.sourceHostUuid) && target.equals(hold.targetHostUuid);
+            if (rejection != null) {
+                if (sourceHeld) {
+                    // Shown with the hold: why this migration was not a direct one.
+                    safely(vm, "direct migration rejection recording", () -> {
+                        hold.reason = rejection;
+                        record(hold);
+                    }, () -> { });
+                }
+                ordinary.accept(rejection);
+                return;
+            }
+            if (!sourceHeld) {
+                ordinary.accept("SOURCE_MIGRATION_HOLD_UNCONFIRMED");
+                return;
+            }
+            hold.swapDirect = true;
+            record(hold);
+            prepareDirectTarget(hold, new Completion(null) {
+                @Override public void success() {
+                    safely(vm, "cold-page direct migration command", () -> {
+                        Map<String, Object> direct = directMigrationCommand(vm, source, target);
+                        if (direct == null) {
+                            fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Direct migration protection is no longer available"));
+                            return;
+                        }
+                        if (!answered.compareAndSet(false, true)) {
+                            return;
+                        }
+                        cmd.setSwapDirect(direct);
+                        // Preserve the global XBZRLE setting; only this command changes.
+                        cmd.setXbzrle(false);
+                        migrationSelection(vm, true, null, started);
+                        answerDirect.run();
+                    }, () -> fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Cannot prepare the direct migration command")));
+                }
+                @Override public void fail(ErrorCode errorCode) {
+                    returnToOrdinary(hold, hold.reason == null && errorCode != null ? errorCode.getDetails() : hold.reason,
+                            ordinary);
+                }
+            });
+        }, () -> ordinary.accept("SWAP_DIRECT_SELECTION_FAILED"));
+    }
+
+    /**
+     * No migrate command has been sent. Release only the target's extra hold and budget; the ordinary migration
+     * keeps its source hold. A target release that is not confirmed is left for the reconcile.
+     */
+    private void returnToOrdinary(MemoryMigrationVO hold, String reason, Consumer<String> ordinary) {
+        holdSide(hold, Side.TARGET, "release", released -> safely(hold.vmUuid, "return to ordinary migration", () -> {
+            if (released != HoldResult.CONFIRMED) {
+                logger.error(String.format("VM[%s] cold-page direct hold %s on target Host[%s] was not confirmed"
+                        + " released; the migration goes on the ordinary way and the reconcile releases it",
+                        hold.vmUuid, hold.operationUuid, hold.targetHostUuid));
+                ordinary.accept(reason);
+                return;
+            }
+            repository.transaction(em -> {
+                MemoryMigrationVO current = em.find(MemoryMigrationVO.class, hold.vmUuid, LockModeType.PESSIMISTIC_WRITE);
+                if (current == null || !hold.operationUuid.equals(current.operationUuid)
+                        || !"Held".equals(current.sourceHoldStatus) || !"Released".equals(current.targetHoldStatus)) {
+                    return null;
+                }
+                current.swapDirect = false; current.swapDirectState = null;
+                current.status = "Held"; current.reason = MemoryRepository.trim(reason);
+                em.merge(current); em.flush(); return null;
+            });
+            ordinary.accept(reason);
+        }, () -> ordinary.accept(reason)));
+    }
+
+    private void migrationSelection(String vm, boolean direct, String reason, long started) {
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        String detail = String.format("VM[%s] migration method=%s, direct eligibility elapsed=%d ms%s", vm,
+                direct ? "cold-page-direct" : "ordinary", elapsed, reason == null ? "" : ", reason=" + reason);
+        logger.info(detail);
+        try {
+            ProgressReportService.taskProgress("%s", detail);
+        } catch (RuntimeException unavailable) {
+            logger.debug("Migration selection remains in the management-node log", unavailable);
+        }
+    }
+
+    private void prepareDirectTarget(MemoryMigrationVO hold, Completion completion) {
+        Runnable unrecorded = () -> completion.fail(error("MEMORY_RESULT_UNKNOWN",
+                "Cold-page direct preparation could not be recorded"));
+        safely(hold.vmUuid, "target state request for direct migration", () -> manager.call(hold.targetHostUuid, "state",
+                command(hold, hold.targetHostUuid), response -> safely(hold.vmUuid, "target state for direct migration", () -> {
+            String pool = inventoryComplete(response) ? stateString(response, "poolGeneration", "pool_generation") : null;
+            VmIdentity target = vmIdentity(response, hold.vmUuid);
+            if (pool == null || "none".equals(pool) || !target.authoritative || target.present) {
+                completion.fail(error("MEMORY_RESULT_UNKNOWN", "Destination pool or VM absence cannot be confirmed"));
+                return;
+            }
+            // Persist the destination intent before sending acquire: a lost response
+            // must still be recoverable after a management-node restart.
+            hold.targetPoolGeneration = pool;
+            record(hold);
+            holdSide(hold, Side.TARGET, "acquire", acquired -> {
+                if (acquired != HoldResult.CONFIRMED) {
+                    completion.fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Destination active operations were not confirmed held"));
+                    return;
+                }
+                directPreflight(hold, Side.SOURCE, null, sourceState -> directPreflight(hold, Side.TARGET, sourceState,
+                        targetState -> safely(hold.vmUuid, "cold-page direct preparation recording", () -> {
+                    if (sourceState == null || targetState == null
+                            || !Objects.equals(sourceState.get("compressor"), targetState.get("compressor"))) {
+                        completion.fail(error("MEMORY_INVALID_REQUEST",
+                                hold.reason == null ? "Cold-page direct compressors differ" : hold.reason));
+                        return;
+                    }
+                    Map<String, Object> prepared = new LinkedHashMap<>();
+                    prepared.put("operationUuid", hold.operationUuid);
+                    prepared.put("source", sourceState);
+                    prepared.put("destination", targetState);
+                    hold.swapDirectState = new Gson().toJson(prepared);
+                    record(hold);
+                    // The first target hold quiesces native writeback. Grant its
+                    // temporary quota only after the source estimate is durable.
+                    holdSide(hold, Side.TARGET, "acquire", budget -> {
+                        if (budget == HoldResult.CONFIRMED) {
+                            completion.success();
+                        } else {
+                            completion.fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Destination writeback budget was not confirmed"));
+                        }
+                    });
+                }, unrecorded)));
+            });
+        }, unrecorded)), unrecorded);
+    }
+
+    private void directPreflight(MemoryMigrationVO hold, Side side, Map<?, ?> sourceInfo, Consumer<Map<?, ?>> completion) {
+        boolean source = side == Side.SOURCE;
+        if (!source && sourceInfo == null) {
+            completion.accept(null);
+            return;
+        }
+        String host = source ? hold.sourceHostUuid : hold.targetHostUuid;
+        Map<String, Object> query = command(hold, host);
+        if (!source) {
+            query.put("swapDirectMemoryBytes", sourceInfo.get("memoryBytes"));
+            query.put("swapDirectColdBytes", sourceInfo.get("coldBytes"));
+            if (sourceInfo.get("coldPoolBytes") != null) {
+                query.put("swapDirectColdPoolBytes", sourceInfo.get("coldPoolBytes"));
+            }
+            Object pages = writebackPages(sourceInfo);
+            if (pages != null) {
+                query.put("swapDirectWritebackPages", pages);
+            }
+        }
+        query.put("swapDirectPreflight", true); query.put("swapDirectSource", source);
+        query.put("poolGeneration", source ? hold.poolGeneration : hold.targetPoolGeneration);
+        query.put("expectedInstanceGeneration", source ? hold.sourceInstanceGeneration : null);
+        Runnable unready = () -> completion.accept(null);
+        safely(hold.vmUuid, side + " cold-page preflight request", () -> manager.call(host, "state", query, response -> {
+            Map<?, ?>[] ready = new Map<?, ?>[1];
+            safely(hold.vmUuid, side + " cold-page preflight", () -> {
+                Object raw = response != null && response.isSuccess() && response.state != null
+                        ? response.state.get("swapDirect") : null;
+                Map<?, ?> info = raw instanceof Map ? (Map<?, ?>) raw : null;
+                if (info != null && Boolean.TRUE.equals(info.get("supported"))
+                        && info.get("protocol") instanceof Number && ((Number) info.get("protocol")).intValue() == 1
+                        && host.equals(info.get("hostUuid"))
+                        && Objects.equals(query.get("poolGeneration"), info.get("poolGeneration"))) {
+                    ready[0] = info;
+                } else {
+                    hold.reason = side + " cold-page preflight: " + (info != null && info.get("reasonCode") != null
+                            ? info.get("reasonCode") : MemoryOptimizationManager.failure(response));
+                }
+            }, () -> { });
+            completion.accept(ready[0]);
+        }), unready);
+    }
+
+    /** Only a persisted, fully held operation may reach the hypervisor command. */
+    public Map<String, Object> directMigrationCommand(String vm, String source, String target) {
+        return repository.transaction(em -> {
+            MemoryMigrationVO hold = em.find(MemoryMigrationVO.class, vm, LockModeType.PESSIMISTIC_WRITE);
+            if (hold == null || !hold.swapDirect || "Released".equals(hold.status)) {
+                return null;
+            }
+            if (!"Held".equals(hold.status) || !"Held".equals(hold.sourceHoldStatus) || !"Held".equals(hold.targetHoldStatus)
+                    || !source.equals(hold.sourceHostUuid) || !target.equals(hold.targetHostUuid) || hold.swapDirectState == null) {
+                throw new MemoryOperationException(error("MEMORY_MIGRATION_HOLD_PENDING",
+                        "Cold-page direct migration is not prepared on both Hosts"));
+            }
+            Map<String, Object> command = new Gson().fromJson(hold.swapDirectState, Map.class);
+            // Recorded before the command leaves; a failed write sends the migration the ordinary way.
+            Map<String, Object> issued = new LinkedHashMap<>(command);
+            issued.put(DIRECT_COMMAND_ISSUED, true);
+            hold.swapDirectState = new Gson().toJson(issued); em.merge(hold); em.flush();
+            return command;
+        });
+    }
+
+    public void recordDirectMigrationResult(String vm, Map<String, Object> request, Map<String, Object> result, boolean source) {
+        if (request == null || result == null) {
+            return;
+        }
+        try {
+            repository.transaction(em -> {
+                MemoryMigrationVO hold = em.find(MemoryMigrationVO.class, vm, LockModeType.PESSIMISTIC_WRITE);
+                if (hold == null || !hold.swapDirect || !hold.operationUuid.equals(request.get("operationUuid"))) {
+                    return null;
+                }
+                Map<String, Object> recorded = new Gson().fromJson(hold.swapDirectState, Map.class);
+                if (recorded == null) {
+                    recorded = new LinkedHashMap<>();
+                }
+                recorded.put(source ? "sourceResult" : "destinationResult", result);
+                hold.swapDirectState = new Gson().toJson(recorded); em.merge(hold); em.flush(); return null;
+            });
+            if (source && result.get("fallback") != null) {
+                // The source Agent's last check, or QEMU before it sent any memory, refused
+                // the direct path and the Agent went on with an ordinary migration.
+                String detail = String.format("VM[%s] migration method=ordinary, reason=%s", vm, result.get("fallback"));
+                logger.info(detail);
+                ProgressReportService.taskProgress("%s", detail);
+            }
+            // Both ends report the counters under QEMU's names: the Agent drops libvirt's prefix.
+            if (source && Boolean.TRUE.equals(result.get("managed"))) {
+                ProgressReportService.taskProgress(
+                        "Cold-page migration: compressed objects %s, compressed payload bytes %s, backing pages sent %s, cached pages sent %s",
+                        result.get("compressed-objects-sent"), result.get("compressed-bytes-sent"),
+                        result.get("backing-pages-sent"), result.get("cached-pages-sent"));
+            }
+        } catch (RuntimeException failure) {
+            // Accounting must not turn a completed hypervisor migration into a
+            // failed VM placement callback or prevent its hold reconciliation.
+            logger.warn(String.format("Cannot record cold-page migration counters for VM[%s]", vm), failure);
+        }
+    }
+
     private Map<String, Object> command(MemoryMigrationVO hold) {
         return command(hold, hold.sourceHostUuid);
     }
@@ -279,37 +687,80 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     /** Whether the source Agent confirmed a hold action. */
     private enum HoldResult { CONFIRMED, UNCONFIRMED }
 
+    /** A cold-page direct migration holds both Hosts; every other migration holds only its source. */
     private void hold(MemoryMigrationVO hold, String action, Consumer<HoldResult> completion) {
-        hold(hold, action, 1, completion);
-    }
-
-    private void hold(MemoryMigrationVO hold, String action, int attempt, Consumer<HoldResult> completion) {
-        AtomicBoolean completed = new AtomicBoolean();
-        hold(hold, action, attempt, completion, completed);
-    }
-
-    private void hold(MemoryMigrationVO hold, String action, int attempt, Consumer<HoldResult> completion,
-                      AtomicBoolean completed) {
-        Map<String, Object> command = command(hold);
-        command.put("holdAction", action); command.put("poolGeneration", hold.poolGeneration);
-        String what = String.format("migration hold %s %s on source Host[%s]", action, hold.operationUuid,
-                hold.sourceHostUuid);
-        Runnable unconfirmed = () -> finishHold(completed, completion, HoldResult.UNCONFIRMED);
-        safely(hold.vmUuid, what + " request", () -> manager.call(hold.sourceHostUuid, "migration-hold", command, response -> {
-            if (response != null && response.isSuccess() && "Converging".equals(response.status) && attempt < HOLD_ATTEMPTS) {
-                safely(hold.vmUuid, what + " retry scheduling", () -> manager.later(
-                        () -> hold(hold, action, attempt + 1, completion, completed),
-                        response.retryAfterSeconds == null ? 5 : Math.max(1, response.retryAfterSeconds)), unconfirmed);
+        holdSide(hold, Side.SOURCE, action, source -> {
+            if (!hold.swapDirect) {
+                completion.accept(source);
                 return;
             }
-            boolean confirmed = MemoryResultRules.succeeded(hold.operationUuid, response);
-            safely(hold.vmUuid, what + " result recording", () -> {
-                record(hold, confirmed ? ("acquire".equals(action) ? "Held" : "Released") : "Unknown", confirmed ? null
-                        : MemoryRepository.trim("Migration hold result must be reconciled: "
-                        + MemoryOptimizationManager.failure(response)));
-                finishHold(completed, completion, confirmed ? HoldResult.CONFIRMED : HoldResult.UNCONFIRMED);
-            }, unconfirmed);
-        }), unconfirmed);
+            holdSide(hold, Side.TARGET, action, target -> completion.accept(
+                    source == HoldResult.CONFIRMED && target == HoldResult.CONFIRMED
+                            ? HoldResult.CONFIRMED : HoldResult.UNCONFIRMED));
+        });
+    }
+
+    private void holdSide(MemoryMigrationVO hold, Side side, String action, Consumer<HoldResult> completion) {
+        holdSide(hold, side, action, 1, completion, new AtomicBoolean());
+    }
+
+    private void holdSide(MemoryMigrationVO hold, Side side, String action, int attempt, Consumer<HoldResult> completion,
+                          AtomicBoolean completed) {
+        boolean source = side == Side.SOURCE;
+        String host = source ? hold.sourceHostUuid : hold.targetHostUuid;
+        String pool = source ? hold.poolGeneration : hold.targetPoolGeneration;
+        String status = source ? hold.sourceHoldStatus : hold.targetHoldStatus;
+        String what = String.format("migration hold %s %s on %s Host[%s]", action, hold.operationUuid,
+                source ? "source" : "target", host);
+        Runnable unconfirmed = () -> finishHold(completed, completion, HoldResult.UNCONFIRMED);
+        // A retry runs outside the migration callback: a failed Host lookup there, like any other step,
+        // leaves the side unconfirmed for the reconcile and lets the migration go on.
+        safely(hold.vmUuid, what + " request", () -> {
+            if ("release".equals(action) && ("Released".equals(status) || pool == null || !hostExists(host))) {
+                // The side was already released, its acquire was never sent, or its Host is gone.
+                recordHoldResult(hold, side, "Released", null);
+                finishHold(completed, completion, HoldResult.CONFIRMED);
+                return;
+            }
+            Map<String, Object> command = command(hold, host);
+            command.put("holdAction", action); command.put("poolGeneration", pool);
+            if (!source && "acquire".equals(action) && hold.swapDirectState != null) {
+                Map<?, ?> prepared = new Gson().fromJson(hold.swapDirectState, Map.class);
+                Object pages = writebackPages((Map<?, ?>) prepared.get("source"));
+                if (pages != null) {
+                    command.put("writebackPages", pages);
+                }
+            }
+            manager.call(host, "migration-hold", command, response -> {
+                if (response != null && response.isSuccess() && "Converging".equals(response.status) && attempt < HOLD_ATTEMPTS) {
+                    safely(hold.vmUuid, what + " retry scheduling", () -> manager.later(
+                            () -> holdSide(hold, side, action, attempt + 1, completion, completed),
+                            response.retryAfterSeconds == null ? 5 : Math.max(1, response.retryAfterSeconds)), unconfirmed);
+                    return;
+                }
+                boolean confirmed = MemoryResultRules.succeeded(hold.operationUuid, response);
+                safely(hold.vmUuid, what + " result recording", () -> {
+                    recordHoldResult(hold, side, confirmed ? ("acquire".equals(action) ? "Held" : "Released") : "Unknown",
+                            confirmed ? null : MemoryRepository.trim("Migration hold result must be reconciled: "
+                                    + MemoryOptimizationManager.failure(response)));
+                    finishHold(completed, completion, confirmed ? HoldResult.CONFIRMED : HoldResult.UNCONFIRMED);
+                }, unconfirmed);
+            });
+        }, unconfirmed);
+    }
+
+    /** Without cold-page direct migration the source side's result is the hold's own. */
+    private void recordHoldResult(MemoryMigrationVO hold, Side side, String status, String reason) {
+        if (side == Side.SOURCE) {
+            hold.sourceHoldStatus = status;
+        } else {
+            hold.targetHoldStatus = status;
+        }
+        if (hold.swapDirect) {
+            record(hold, side);
+        } else {
+            record(hold, status, reason);
+        }
     }
 
     private void finishHold(AtomicBoolean completed, Consumer<HoldResult> completion, HoldResult result) {
@@ -471,10 +922,31 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
      * ZRAM service, is needed only to bind it; a target without a service-owned pool
      * has nothing to bind, even when its service is not running. A running service
      * whose pool could not be read may still own one, so it proves nothing.
+     * A cold-page direct migration always needs the target instance generation.
      */
     private boolean targetExpected(MemoryMigrationVO hold, VmIdentity target) {
         return target.authoritative && target.present && !target.poolUnread
-                && (target.generation != null || target.featureAbsent || target.poolAbsent);
+                && (target.generation != null || !directCommandIssued(hold) && (target.featureAbsent || target.poolAbsent));
+    }
+
+    /** Marks a direct row whose command was handed to the hypervisor; it is never sent to an Agent. */
+    private static final String DIRECT_COMMAND_ISSUED = "commandIssued";
+
+    /**
+     * Only a migration whose direct command was issued, and not turned back to ordinary by the source Agent, puts
+     * cold pages in the target pool. Any other direct row follows the ordinary identity and binding rules;
+     * its target hold is still released.
+     */
+    private static boolean directCommandIssued(MemoryMigrationVO hold) {
+        if (!hold.swapDirect || hold.swapDirectState == null) {
+            return false;
+        }
+        Map<?, ?> state = new Gson().fromJson(hold.swapDirectState, Map.class);
+        if (state == null || !Boolean.TRUE.equals(state.get(DIRECT_COMMAND_ISSUED))) {
+            return false;
+        }
+        Object source = state.get("sourceResult");
+        return !(source instanceof Map && ((Map<?, ?>) source).get("fallback") != null);
     }
 
     /** What a Host's VM inventory proves about one VM: nothing, its absence or its presence. */
@@ -531,7 +1003,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 Runnable targetFailure = targetReply == TargetReplyPolicy.REQUIRED ? fail : () ->
                         deliver.accept(sourceIdentity, new VmIdentity(Presence.UNKNOWN, null, null));
                 safely(hold.vmUuid, "target VM identity request", () ->
-                        identityOn(hold, hold.targetHostUuid, targetIdentity -> safely(hold.vmUuid,
+                        targetIdentityOn(hold, targetIdentity -> safely(hold.vmUuid,
                                 "target VM identity query", () -> deliver.accept(sourceIdentity, targetIdentity),
                                 targetFailure)), targetFailure);
         }, fail)), fail);
@@ -562,8 +1034,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 if (!identity.authoritative || !identity.present) {
                     finish.accept(false);
                 } else if (!identity.poolUnread && (identity.featureAbsent || identity.poolAbsent)) {
-                    // Only fresh Agent state can prove that no target ZRAM binding is needed.
-                    finish.accept(requirement == BindingRequirement.ALLOW_NO_POOL);
+                    // Only fresh Agent state can prove that no target ZRAM binding is needed. The cold pages
+                    // of a direct migration are in the target pool, so its target must be bound.
+                    finish.accept(requirement == BindingRequirement.ALLOW_NO_POOL && !hold.swapDirect);
                 } else if (identity.generation == null || identity.poolUnread
                         || (requirement == BindingRequirement.REQUIRE_BINDING
                         && !identity.generation.equals(hold.targetInstanceGeneration))) {
@@ -572,16 +1045,26 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     if (hold.targetInstanceGeneration == null) {
                         command.put("expectedInstanceGeneration", identity.generation);
                     }
-                    safely(hold.vmUuid, "target VM bind request", () -> manager.call(host, "vm-efficiency", command,
-                            result -> safely(hold.vmUuid, "target VM bind result", () -> finish.accept(
-                                    MemoryResultRules.succeeded(hold.operationUuid, result)), onFailure)), onFailure);
+                    sendVmBinding(hold, host, command, "target VM bind", finish, onFailure);
                 }
             }, onFailure)), onFailure);
             return;
         }
-        safely(hold.vmUuid, "source VM bind request", () -> manager.call(host, "vm-efficiency", command,
-                response -> safely(hold.vmUuid, "source VM bind result", () -> finish.accept(
-                        MemoryResultRules.succeeded(hold.operationUuid, response)), onFailure)), onFailure);
+        sendVmBinding(hold, host, command, "source VM bind", finish, onFailure);
+    }
+
+    /** A bind carries the VM's current reclaim participation, so a migration keeps the VM's opt-out. */
+    private void sendVmBinding(MemoryMigrationVO hold, String host, Map<String, Object> command, String what,
+                               Consumer<Boolean> finish, Runnable onFailure) {
+        safely(hold.vmUuid, what + " request", () -> {
+            command.put("participation", participation(hold.vmUuid));
+            manager.call(host, "vm-efficiency", command, result -> safely(hold.vmUuid, what + " result",
+                    () -> finish.accept(MemoryResultRules.succeeded(hold.operationUuid, result)), onFailure));
+        }, onFailure);
+    }
+
+    private String participation(String vmUuid) {
+        return "deny".equals(repository.vmReclaimMode(vmUuid)) ? "deny" : "allow";
     }
 
     /** Bind existing/rerun VMs only after a confirmed Host policy and fresh inventory. */
@@ -596,7 +1079,20 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             return;
         }
         Map<?, ?> vms = (Map<?, ?>) response.state.get("vms");
-        Map<String, Map<String, Object>> candidates = new LinkedHashMap<>();
+        List<String> vmUuids = new ArrayList<>();
+        for (Map.Entry<?, ?> item : vms.entrySet()) {
+            if (item.getKey() instanceof String && item.getValue() instanceof Map) {
+                vmUuids.add((String) item.getKey());
+            }
+        }
+        Map<String, String> modes;
+        try {
+            modes = repository.vmReclaimModes(vmUuids);
+        } catch (RuntimeException e) {
+            logger.warn("VM memory configuration is unknown on Host " + host, e);
+            return;
+        }
+        Set<String> candidates = new LinkedHashSet<>();
         for (Map.Entry<?, ?> item : vms.entrySet()) {
             if (!(item.getKey() instanceof String) || !(item.getValue() instanceof Map)) {
                 continue;
@@ -607,26 +1103,42 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 continue;
             }
             Map<?, ?> vm = (Map<?, ?>) item.getValue();
-            // The service reports its binding as binding_generation and binding_mode.
-            if (generation.equals(vm.get("binding_generation")) && "auto".equals(vm.get("binding_mode"))) {
+            String mode = modes.get(uuid);
+            if (mode == null) {
+                logger.warn("VM memory configuration is unknown: " + uuid);
                 continue;
             }
-            Map<String, Object> command = new LinkedHashMap<>();
-            command.put("hostUuid", host); command.put("operationUuid", UUID.randomUUID().toString().replace("-", ""));
-            command.put("resourceUuid", uuid); command.put("scope", "VM"); command.put("action", "bind");
-            command.put("expectedInstanceGeneration", generation);
-            candidates.put(uuid, command);
+            // The service reports its binding as binding_generation and binding_mode.
+            if (generation.equals(vm.get("binding_generation")) && mode.equals(vm.get("binding_mode"))) {
+                continue;
+            }
+            candidates.add(uuid);
         }
-        List<String> batch = new ArrayList<>(bindingCursor.next(host, candidates.keySet(),
-                VM_BIND_BATCH));
+        List<String> batch = new ArrayList<>(bindingCursor.next(host, candidates, VM_BIND_BATCH));
         Round round = new Round(String.format("Host[%s] VM memory optimization bindings", host), batch.size());
         for (String uuid : batch) {
-            Map<String, Object> command = candidates.get(uuid);
-            String operation = (String) command.get("operationUuid");
-            // Advance even on a failure; the next authoritative sample binds it again.
-            manager.call(host, "vm-efficiency", command, reply -> round.finished(uuid,
-                    MemoryResultRules.succeeded(operation, reply) ? null : String.format("%s (operation %s)",
-                            reply == null ? "AGENT_UNREACHABLE" : reply.reasonCode, operation)));
+            // One binding per VM at a time: a VM busy with a long operation would otherwise
+            // collect the same request again at every observation.
+            if (!reconcilingBindings.add(uuid)) {
+                round.finished(uuid, null);
+                continue;
+            }
+            // Route to the VM owner and reread placement/generation/config inside its lifecycle queue.
+            AtomicBoolean done = new AtomicBoolean();
+            try {
+                manager.reconcileVmConfiguration(uuid, reply -> {
+                    if (done.compareAndSet(false, true)) {
+                        reconcilingBindings.remove(uuid);
+                        round.finished(uuid, reply != null && reply.isSuccess() ? null : MemoryOptimizationManager.failure(reply));
+                    }
+                });
+            } catch (RuntimeException failure) {
+                // A request that could not be sent releases the VM for the next observation.
+                if (done.compareAndSet(false, true)) {
+                    reconcilingBindings.remove(uuid);
+                    round.finished(uuid, String.valueOf(failure.getMessage()));
+                }
+            }
         }
     }
 
@@ -855,6 +1367,12 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             command.put("hostUuid", host); command.put("operationUuid", operation);
             command.put("resourceUuid", inv.getUuid()); command.put("scope", "VM");
             command.put("action", "bind"); command.put("expectedInstanceGeneration", generation);
+            try {
+                command.put("participation", participation(inv.getUuid()));
+            } catch (RuntimeException e) {
+                round.finished(inv.getUuid(), "VM_CONFIGURATION_UNKNOWN");
+                return;
+            }
             manager.call(host, "vm-efficiency", command, reply -> {
                 boolean succeeded = MemoryResultRules.succeeded(operation, reply);
                 round.finished(inv.getUuid(), succeeded ? null : MemoryOptimizationManager.failure(reply));
@@ -1030,8 +1548,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             hold.targetInstanceGeneration = target.generation;
             record(hold);
         }
-        // A target without a service-owned pool has nothing to bind.
-        if (target.generation != null && !target.featureAbsent && !target.poolAbsent && !target.poolUnread) {
+        // A target without a service-owned pool has nothing to bind; a direct migration's target always has one.
+        if (directCommandIssued(hold) || target.generation != null && !target.featureAbsent && !target.poolAbsent && !target.poolUnread) {
             rebind(recoveryOperation(hold), Side.TARGET, rebound -> {
                 if (rebound) {
                     releaseRecoveredHold(hold, done);
@@ -1081,6 +1599,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             }
             MemoryMigrationVO operation = recoveryOperation(hold);
             operation.targetHostUuid = currentHost;
+            // The VM reached this Host by a later ordinary migration: its pool proves its binding, not the old
+            // direct migration. The original hold is still released on both of its Hosts.
+            operation.swapDirect = false;
             AtomicBoolean releaseStarted = new AtomicBoolean();
             identityOn(operation, currentHost, identity -> {
                 if (!identity.present || !targetExpected(operation, identity)) {
@@ -1140,22 +1661,42 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         operation.poolGeneration = hold.poolGeneration;
         operation.sourceInstanceGeneration = hold.sourceInstanceGeneration;
         operation.targetInstanceGeneration = hold.targetInstanceGeneration;
+        // Binding follows the migration actually made; releasing still uses the hold's own row.
+        operation.swapDirect = directCommandIssued(hold);
         operation.status = hold.status;
         return operation;
     }
 
     private void identityOn(MemoryMigrationVO hold, String host, Consumer<VmIdentity> completion) {
+        identityOn(hold, host, command(hold, host), completion);
+    }
+
+    private void identityOn(MemoryMigrationVO hold, String host, Map<String, Object> query, Consumer<VmIdentity> completion) {
         if (!hostExists(host)) {
             completion.accept(new VmIdentity(Presence.ABSENT, null, null));
             return;
         }
-        manager.call(host, "state", command(hold, host), response -> {
+        manager.call(host, "state", query, response -> {
             // An answer that cannot be read proves nothing about the VM; the caller is answered either way.
             VmIdentity[] identity = {new VmIdentity(Presence.UNKNOWN, null, null)};
             safely(hold.vmUuid, String.format("VM identity read on Host[%s]", host),
                     () -> identity[0] = vmIdentity(response, hold.vmUuid), () -> { });
+            if (hold.swapDirectState != null && response != null && response.state != null
+                    && response.state.get("swapDirectResult") instanceof Map) {
+                recordDirectMigrationResult(hold.vmUuid, command(hold),
+                        (Map<String, Object>) response.state.get("swapDirectResult"), false);
+            }
             completion.accept(identity[0]);
         });
+    }
+
+    /** The target of a cold-page direct migration also reports the migration's result counters. */
+    private void targetIdentityOn(MemoryMigrationVO hold, Consumer<VmIdentity> completion) {
+        Map<String, Object> query = command(hold, hold.targetHostUuid);
+        if (hold.swapDirect) {
+            query.put("swapDirectResult", true);
+        }
+        identityOn(hold, hold.targetHostUuid, query, completion);
     }
 
     private boolean hostExists(String host) {
@@ -1169,6 +1710,17 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     /** Close locally only when both identities prove acquire was never sent; a partial identity remains Unknown. */
     private void releaseRecoveredHold(MemoryMigrationVO hold, Completion completion) {
         boolean acquireNotSent = hold.poolGeneration == null && hold.sourceInstanceGeneration == null;
+        if (hold.swapDirect && hold.poolGeneration != null && hold.sourceInstanceGeneration != null) {
+            // Each Host releases its own hold; a deleted Host's side is closed locally.
+            hold(hold, "release", result -> {
+                if (result == HoldResult.CONFIRMED) {
+                    completion.success();
+                } else {
+                    completion.fail(error("MEMORY_RESULT_UNKNOWN", "Migration hold release remains unknown"));
+                }
+            });
+            return;
+        }
         if (acquireNotSent) {
             hold.status = "Released"; hold.reason = "Migration preflight failed before native hold acquire"; record(hold);
             completion.success();

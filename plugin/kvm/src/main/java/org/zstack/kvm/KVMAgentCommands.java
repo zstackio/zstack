@@ -797,6 +797,8 @@ public class KVMAgentCommands {
         private String cpuCache;
         @GrayVersion(value = "5.0.0")
         private String deployMode;
+        @GrayVersion(value = "5.5.48")
+        private String swapDevices;
         @GrayVersion(value = "5.0.0")
         private List<String> ipAddresses;
         @GrayVersion(value = "5.0.0")
@@ -1086,6 +1088,14 @@ public class KVMAgentCommands {
 
         public void setDeployMode(String deployMode) {
             this.deployMode = deployMode;
+        }
+
+        public String getSwapDevices() {
+            return swapDevices;
+        }
+
+        public void setSwapDevices(String swapDevices) {
+            this.swapDevices = swapDevices;
         }
 
         public String getCpuFeatureMd5() {
@@ -4466,6 +4476,17 @@ public class KVMAgentCommands {
     }
 
     public static class MigrateVmCmd extends AgentCommand implements HasThreadContext {
+        @GrayVersion(value = "5.5.48")
+        private Boolean noSharePages;
+        public Boolean getNoSharePages() { return noSharePages; }
+        public void setNoSharePages(Boolean value) { noSharePages = value; }
+
+        @GrayVersion(value = "5.5.48")
+        private Map<String, Object> swapDirect;
+
+        public Map<String, Object> getSwapDirect() { return swapDirect; }
+        public void setSwapDirect(Map<String, Object> swapDirect) { this.swapDirect = swapDirect; }
+
         @GrayVersion(value = "5.0.0")
         private String vmUuid;
         @GrayVersion(value = "5.0.0")
@@ -4649,6 +4670,9 @@ public class KVMAgentCommands {
     }
 
     public static class MigrateVmResponse extends AgentResponse {
+        private Map<String, Object> swapDirect;
+        public Map<String, Object> getSwapDirect() { return swapDirect; }
+        public void setSwapDirect(Map<String, Object> swapDirect) { this.swapDirect = swapDirect; }
     }
 
     public static class VmGetCpuXmlCmd extends AgentCommand{

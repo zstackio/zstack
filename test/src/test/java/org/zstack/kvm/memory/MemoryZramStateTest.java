@@ -49,6 +49,16 @@ public class MemoryZramStateTest {
         assertEquals("Active", state(reclaiming(), zramWanted(), "Applied"));
     }
 
+    @Test public void aHostReclaimingToASwapDiskHasZramDisabled() {
+        Map<String, Object> disk = zramWanted();
+        disk.put("reclaim", Collections.singletonMap("backend", "swap"));
+        assertEquals("Disabled", state(reclaiming(), disk, "Applied"));
+        Map<String, Object> noZram = reclaiming();
+        ((Map<String, Object>) noZram.get("capabilities")).put("zram", false);
+        assertEquals("a swap-disk Host does not use ZRAM, even where ZRAM cannot run", "Disabled",
+                state(noZram, disk, "Applied"));
+    }
+
     @Test public void onlyKsmWorkingIsNotZramActive() {
         // KSM keeps the Host's overall feature state Active while ZRAM is off.
         Map<String, Object> observed = reclaiming();
