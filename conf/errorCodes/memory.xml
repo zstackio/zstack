@@ -1,0 +1,22 @@
+<error>
+    <prefix>MEMORY_ERROR</prefix>
+    <code><id>11001</id><description>Backend Preparation Invalid in memory optimization</description></code>
+    <code><id>11004</id><description>Migration Hold Pending in memory optimization</description></code>
+    <code><id>11006</id><description>Result Unknown in memory optimization</description></code>
+    <code><id>11008</id><description>Invalid Runtime Setting in memory optimization</description></code>
+    <code><id>11009</id><description>Backend Query Unavailable in memory optimization</description></code>
+    <code><id>11011</id><description>Instance Changed in memory optimization</description></code>
+    <code><id>11012</id><description>Invalid Request in memory optimization</description></code>
+    <code><id>11013</id><description>License Unavailable in memory optimization</description></code>
+    <code><id>11016</id><description>Permission Denied in memory optimization</description></code>
+    <code><id>11021</id><description>Host Busy in memory optimization</description></code>
+    <code><id>11024</id><description>Invalid Action in memory optimization</description></code>
+    <code><id>11027</id><description>Invalid Scope in memory optimization</description></code>
+    <code><id>11045</id><description>Memory Optimization Service Has Not Stopped</description></code>
+    <code><id>11047</id><description>Host Operation Failed in memory optimization</description></code>
+    <code><id>11048</id><description>Result Converging in memory optimization</description></code>
+    <code><id>11049</id><description>Host Operation Canceled in memory optimization</description></code>
+    <code><id>11050</id><description>Host Operation Skipped in memory optimization</description></code>
+    <code><id>11051</id><description>Monitoring Query Unavailable in memory optimization</description></code>
+    <code><id>11999</id><description>Unknown memory optimization error</description></code>
+</error>

@@ -192,3 +192,61 @@ CREATE TABLE IF NOT EXISTS `zstack`.`VmVfL2ReservationVO` (
   KEY `idxVfL2SourceHost` (`sourceHostUuid`),
   CONSTRAINT `fkVfL2Vm` FOREIGN KEY (`vmUuid`) REFERENCES `VmInstanceEO` (`uuid`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+-- Memory optimization final schema (four tables from the verified phase-one final schema).
+CREATE TABLE IF NOT EXISTS `zstack`.`HostMemoryStateVO` (
+  `hostUuid` varchar(32) NOT NULL,
+  `status` varchar(32) NOT NULL,
+  `featureState` varchar(32) NOT NULL,
+  `reason` varchar(2048) DEFAULT NULL,
+  `allowedActions` text,
+  `activeJobUuid` varchar(32) DEFAULT NULL,
+  `lastObservedAt` bigint(20) DEFAULT NULL,
+  `createDate` timestamp NOT NULL DEFAULT '2000-01-01 00:00:00',
+  `lastOpDate` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `zramState` varchar(32) DEFAULT NULL,
+  PRIMARY KEY (`hostUuid`),
+  CONSTRAINT `fkHostMemoryStateVOHostEO` FOREIGN KEY (`hostUuid`) REFERENCES `HostEO` (`uuid`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+CREATE TABLE IF NOT EXISTS `zstack`.`MemoryMigrationVO` (
+  `vmUuid` varchar(32) NOT NULL,
+  `operationUuid` varchar(32) NOT NULL,
+  `sourceHostUuid` varchar(32) NOT NULL,
+  `targetHostUuid` varchar(32) NOT NULL,
+  `poolGeneration` varchar(128) DEFAULT NULL,
+  `sourceInstanceGeneration` varchar(128) DEFAULT NULL,
+  `targetInstanceGeneration` varchar(128) DEFAULT NULL,
+  `status` varchar(32) NOT NULL,
+  `reason` varchar(2048) DEFAULT NULL,
+  PRIMARY KEY (`vmUuid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+CREATE TABLE IF NOT EXISTS `zstack`.`MemoryStateVO` (
+  `hostUuid` varchar(32) NOT NULL,
+  `desiredRevision` bigint(20) NOT NULL DEFAULT '0',
+  `appliedRevision` bigint(20) DEFAULT NULL,
+  `status` varchar(32) NOT NULL,
+  `reason` varchar(2048) DEFAULT NULL,
+  `capabilities` text,
+  `state` mediumtext,
+  `lastSampleTime` bigint(20) DEFAULT NULL,
+  `createDate` timestamp NOT NULL DEFAULT '2000-01-01 00:00:00',
+  `lastOpDate` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `control` varchar(16) NOT NULL DEFAULT 'active',
+  `desired` text,
+  `failures` int(11) NOT NULL DEFAULT '0',
+  `nextAttemptAt` bigint(20) DEFAULT NULL,
+  PRIMARY KEY (`hostUuid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+CREATE TABLE IF NOT EXISTS `zstack`.`MemoryTaskVO` (
+  `uuid` varchar(32) NOT NULL,
+  `hostUuid` varchar(32) DEFAULT NULL,
+  `actorUuid` varchar(80) NOT NULL,
+  `action` varchar(32) NOT NULL,
+  `status` varchar(32) NOT NULL,
+  `reason` varchar(2048) DEFAULT NULL,
+  `desiredRevision` bigint(20) NOT NULL,
+  `createDate` timestamp NOT NULL DEFAULT '2000-01-01 00:00:00',
+  `lastOpDate` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`uuid`),
+  KEY `memory_task_host_status` (`hostUuid`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
