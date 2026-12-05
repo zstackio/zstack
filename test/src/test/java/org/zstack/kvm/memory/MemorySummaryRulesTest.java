@@ -40,6 +40,22 @@ public class MemorySummaryRulesTest {
         assertTrue(hosts.get(2).getMetrics().isEmpty());
         assertNull(hosts.get(2).getSampleTime());
     }
+    @Test public void hotMemoryServiceStateUsesOnlyCurrentHostObservations() {
+        String absent = "{\"hotMemory\":{\"serviceState\":\"absent\"}}";
+        List<MemoryHostSavingsInventory> hosts = MemorySummaryRules.hostDetails(
+                Arrays.asList("absent", "oldAgent", "expired", "future", "failedRead"),
+                Arrays.asList(current("absent", now, absent), current("oldAgent", now, "{}"),
+                        current("expired", now - MemoryMetricsPresentation.DISPLAY_TTL_MILLIS, absent),
+                        current("future", now + 5001, absent),
+                        current("failedRead", now, "{\"hotMemory\":{\"serviceState\":\"unknown\"}}")),
+                Collections.emptyMap(), now);
+        assertEquals("absent", hosts.get(0).getHotMemoryServiceState());
+        assertNull(hosts.get(1).getHotMemoryServiceState());
+        assertNull(hosts.get(2).getHotMemoryServiceState());
+        assertNull(hosts.get(3).getHotMemoryServiceState());
+        assertEquals("unknown", hosts.get(4).getHotMemoryServiceState());
+    }
+
     @Test public void aHostWhoseSampleCannotBeReadIsCountedOnceAsUnknown() {
         // Paused is seen before the unreadable sample time; the Host is not counted twice.
         String state = "{\"control\":\"paused\",\"ksm\":{\"enabled\":true},"
@@ -138,6 +154,61 @@ public class MemorySummaryRulesTest {
         assertEquals(Long.valueOf(300), result.getTotalSavedEstimateBytes());
         assertEquals(Long.valueOf(240), result.getKsmTotalBytes());
         assertEquals(2, result.getCoveredHosts()); assertEquals("Fresh", result.getQuality());
+    }
+    @Test public void diskSwapIsIncludedOnceInTheExistingTotalWithoutAddingASummaryField() {
+        MemoryStateVO row = sample("a", now, ",\"diskSwapBytes\":50,\"metricQuality\":{"
+                + "\"ksm_ordinary\":\"observed\",\"ksm_zero\":\"observed\","
+                + "\"ksm_total\":\"observed\",\"zram\":\"observed\",\"disk_swap\":\"observed\"}") ;
+        row.setState(row.getState().replace("\"totalSavedEstimateBytes\":150", "\"totalSavedEstimateBytes\":200"));
+        MemorySummaryInventory result = MemorySummaryRules.summarize(Collections.singletonList("a"),
+                Collections.singletonList(row), now);
+        assertEquals(Long.valueOf(200), result.getTotalSavedEstimateBytes());
+        assertEquals(1, result.getMetricCoverage().get("diskSwapBytes").get("coveredHosts"));
+        assertEquals("Fresh", result.getMetricCoverage().get("diskSwapBytes").get("quality"));
+    }
+    @Test public void disabledDiskSwapZeroIsCoveredAsDisabledWhileObservedZeroIsFresh() {
+        MemoryStateVO disabled = current("disabled", now,
+                "{\"savings\":{\"formulaVersion\":\"mechanism-estimate-v1\","
+                        + "\"quality\":\"Partial\",\"sampleTime\":300000,\"diskSwapBytes\":0,"
+                        + "\"metricQuality\":{\"disk_swap\":\"disabled\"}}}");
+        MemorySummaryInventory result = MemorySummaryRules.summarize(Collections.singletonList("disabled"),
+                Collections.singletonList(disabled), now);
+        assertEquals(1, result.getMetricCoverage().get("diskSwapBytes").get("coveredHosts"));
+        assertEquals("Disabled", result.getMetricCoverage().get("diskSwapBytes").get("quality"));
+        assertEquals("a disabled zero is a known part, as for ZRAM and zero pages", "Partial", result.getQuality());
+        assertNotNull(result.getSampleTime());
+
+        MemoryStateVO observed = current("observed", now,
+                "{\"savings\":{\"formulaVersion\":\"mechanism-estimate-v1\","
+                        + "\"quality\":\"Partial\",\"sampleTime\":300000,\"diskSwapBytes\":0,"
+                        + "\"metricQuality\":{\"disk_swap\":\"observed\"}}}");
+        result = MemorySummaryRules.summarize(Collections.singletonList("observed"),
+                Collections.singletonList(observed), now);
+        assertEquals(1, result.getMetricCoverage().get("diskSwapBytes").get("coveredHosts"));
+        assertEquals("Fresh", result.getMetricCoverage().get("diskSwapBytes").get("quality"));
+    }
+    @Test public void disabledDiskSwapDoesNotExcludeHostFromTheExistingTotal() {
+        MemoryStateVO disabled = sample("disabled", now,
+                ",\"diskSwapBytes\":0,\"metricQuality\":{"
+                        + "\"ksm_ordinary\":\"observed\",\"ksm_zero\":\"observed\","
+                        + "\"ksm_total\":\"observed\",\"zram\":\"observed\","
+                        + "\"disk_swap\":\"disabled\"}");
+        MemorySummaryInventory result = MemorySummaryRules.summarize(Collections.singletonList("disabled"),
+                Collections.singletonList(disabled), now);
+        assertEquals(Long.valueOf(150), result.getTotalSavedEstimateBytes());
+        assertEquals(1, result.getCoveredHosts());
+        assertEquals(1, result.getMetricCoverage().get("diskSwapBytes").get("coveredHosts"));
+        assertEquals("Disabled", result.getMetricCoverage().get("diskSwapBytes").get("quality"));
+    }
+    @Test public void reconciledKsmTotalMayExceedTheInstantaneousKsmCounterSubtotal() {
+        MemoryStateVO row = sample("a", now, "");
+        row.setState(row.getState().replace("\"ksmTotalBytes\":120", "\"ksmTotalBytes\":8192")
+                .replace("\"totalSavedEstimateBytes\":150", "\"totalSavedEstimateBytes\":8222"));
+        MemorySummaryInventory result = MemorySummaryRules.summarize(Collections.singletonList("a"),
+                Collections.singletonList(row), now);
+        assertEquals(Long.valueOf(8192), result.getKsmTotalBytes());
+        assertEquals(Long.valueOf(8222), result.getTotalSavedEstimateBytes());
+        assertEquals(1, result.getCoveredHosts());
     }
     @Test public void missingOrWrongFormulaAndIncompleteQualityAreNotCompleteSamples() {
         MemoryStateVO missing = sample("a", now, "");
