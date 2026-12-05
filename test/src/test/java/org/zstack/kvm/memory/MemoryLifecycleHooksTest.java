@@ -54,4 +54,18 @@ public class MemoryLifecycleHooksTest {
         new MemoryLifecycleHooks.Round("Host[host-a] VM bindings", 1, quiet::add).finished("vm-1", null);
         assertTrue(quiet.isEmpty());
     }
+
+    @Test
+    public void writebackPagesReadsColdBytesStoredAsJsonNumbers() {
+        Map<String, Object> state = new HashMap<>();
+        state.put("backingPages", "1");
+        state.put("backingEstimate", "partial");
+        state.put("coldBytes", 4294967296.0);
+        assertEquals("1048576", MemoryLifecycleHooks.writebackPages(state));
+        state.put("coldBytes", "8192");
+        assertEquals("2", MemoryLifecycleHooks.writebackPages(state));
+        state.put("coldBytes", null);
+        assertEquals("1", MemoryLifecycleHooks.writebackPages(state));
+    }
 }
+
