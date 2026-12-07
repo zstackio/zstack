@@ -353,17 +353,49 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         return pages;
     }
 
+    /** How a migration moves its cold pages: the methods recorded in the task progress. */
+    static final String METHOD_ORDINARY = "ordinary";
+    static final String METHOD_DIRECT = "cold-page-direct";
+    static final String METHOD_SOURCE_READ = "source-direct-read";
+
+    /** What a Host's latest observation proves about cold-page direct migration. */
+    static final class DirectCapability {
+        /** Why the observation proves nothing at all, or null. */
+        final String unknown;
+        /** An Agent before source-direct read: it reports only the full direct support. */
+        final boolean legacy;
+        /** The Host can read its cold pages back and send them as ordinary pages. */
+        final boolean sourceRead;
+        /** The Host can move cold pages as cold pages, to or from another such Host. */
+        final boolean targetInstall;
+        final String sourceReason;
+        final String targetReason;
+        final Object backend;
+        final Object protocol;
+
+        DirectCapability(String unknown) {
+            this(unknown, false, false, false, unknown, unknown, null, null);
+        }
+
+        DirectCapability(String unknown, boolean legacy, boolean sourceRead, boolean targetInstall,
+                         String sourceReason, String targetReason, Object backend, Object protocol) {
+            this.unknown = unknown; this.legacy = legacy; this.sourceRead = sourceRead; this.targetInstall = targetInstall;
+            this.sourceReason = sourceReason; this.targetReason = targetReason;
+            this.backend = backend; this.protocol = protocol;
+        }
+    }
+
     /** Read only the latest Host observation; an absent or mismatched cache cannot grant support. */
-    private String directCapabilityRejection(String host) {
+    private DirectCapability directCapability(String host) {
         final MemoryStateVO observed;
         try {
             observed = state(host);
         } catch (RuntimeException unreadable) {
             logger.warn(String.format("Cannot read optional direct-migration capability for Host[%s]", host), unreadable);
-            return "HOST_CAPABILITY_UNAVAILABLE";
+            return new DirectCapability("HOST_CAPABILITY_UNAVAILABLE");
         }
         if (observed == null || observed.getState() == null) {
-            return "HOST_CAPABILITY_UNKNOWN";
+            return new DirectCapability("HOST_CAPABILITY_UNKNOWN");
         }
         try {
             Map<?, ?> raw = new Gson().fromJson(observed.getState(), Map.class);
@@ -374,15 +406,22 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             Object pool = zram == null ? null : zram.get("poolGeneration");
             if (direct == null || !(boot instanceof String) || ((String) boot).isEmpty()
                     || !Objects.equals(boot, direct.get("bootId")) || !Objects.equals(pool, direct.get("poolGeneration"))) {
-                return "HOST_CAPABILITY_IDENTITY_UNKNOWN";
+                return new DirectCapability("HOST_CAPABILITY_IDENTITY_UNKNOWN");
             }
-            if (Boolean.TRUE.equals(direct.get("supported")) && pool instanceof String && !((String) pool).isEmpty()
-                    && !"none".equals(pool)) {
-                return null;
+            boolean pooled = pool instanceof String && !((String) pool).isEmpty() && !"none".equals(pool);
+            String reason = direct.get("reasonCode") instanceof String ? (String) direct.get("reasonCode") : "HOST_CAPABILITY_UNCONFIRMED";
+            if (!direct.containsKey("sourceRead")) {
+                boolean supported = pooled && Boolean.TRUE.equals(direct.get("supported"));
+                return new DirectCapability(null, true, false, supported, reason, reason, null, null);
             }
-            return direct.get("reasonCode") instanceof String ? (String) direct.get("reasonCode") : "HOST_CAPABILITY_UNCONFIRMED";
+            boolean sourceRead = pooled && Boolean.TRUE.equals(direct.get("sourceRead"));
+            boolean targetInstall = sourceRead && Boolean.TRUE.equals(direct.get("targetInstall"));
+            return new DirectCapability(null, false, sourceRead, targetInstall,
+                    direct.get("sourceReasonCode") instanceof String ? (String) direct.get("sourceReasonCode") : reason,
+                    direct.get("targetReasonCode") instanceof String ? (String) direct.get("targetReasonCode") : reason,
+                    direct.get("backend"), direct.get("protocol"));
         } catch (RuntimeException unreadable) {
-            return "HOST_CAPABILITY_UNREADABLE";
+            return new DirectCapability("HOST_CAPABILITY_UNREADABLE");
         }
     }
 
@@ -391,36 +430,89 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         return !Boolean.TRUE.equals(rcf.getResourceConfigValue(MemoryStandardGlobalConfig.SWAP_DIRECT_ENABLED, host, Boolean.class));
     }
 
-    /** Why this command cannot be a cold-page direct migration, or null when both Hosts may try it. */
-    private String directRejection(MigrateVmCmd cmd, String source, String target) {
+    /** The method chosen from the cached observations, and why it is not the full direct one. */
+    static final class Selection {
+        final String method;
+        final String reason;
+        /** The source can read its cold pages back, should the full direct preparation fail. */
+        final boolean sourceRead;
+
+        Selection(String method, String reason, boolean sourceRead) {
+            this.method = method; this.reason = reason; this.sourceRead = sourceRead;
+        }
+    }
+
+    private static Selection ordinarySelection(String reason) {
+        return new Selection(METHOD_ORDINARY, reason, false);
+    }
+
+    /**
+     * Chooses from the cached observations only, without an Agent call. Source-direct read needs nothing from the
+     * destination: an unknown, older or unqualified destination still gets it when the source qualifies.
+     */
+    private Selection selectMethod(MigrateVmCmd cmd, String source, String target) {
         boolean directCommand = !cmd.isMigrateFromDestination()
                 && (cmd.getDisks() == null || cmd.getDisks().isEmpty())
                 && !"FullCopy".equals(cmd.getStorageMigrationPolicy())
                 && !"IncCopy".equals(cmd.getStorageMigrationPolicy());
         if (!directCommand) {
-            return "SOURCE_DRIVEN_SHARED_STORAGE_PRECOPY_REQUIRED";
+            return ordinarySelection("SOURCE_DRIVEN_SHARED_STORAGE_PRECOPY_REQUIRED");
         }
         try {
-            if (directDisabled(source) || directDisabled(target)) {
-                return "SWAP_DIRECT_DISABLED";
+            if (directDisabled(source)) {
+                return ordinarySelection("SOURCE SWAP_DIRECT_DISABLED");
+            }
+            if (directDisabled(target)) {
+                return ordinarySelection("TARGET SWAP_DIRECT_DISABLED");
             }
         } catch (RuntimeException failure) {
             logger.warn(String.format("Cannot read optional direct-migration configuration for VM[%s]; "
                     + "continue with ordinary migration", cmd.getVmUuid()), failure);
-            return "SWAP_DIRECT_CONFIGURATION_UNAVAILABLE";
+            return ordinarySelection("SWAP_DIRECT_CONFIGURATION_UNAVAILABLE");
         }
-        String rejection = directCapabilityRejection(source);
-        if (rejection != null) {
-            return "SOURCE " + rejection;
+        DirectCapability from = directCapability(source);
+        if (from.unknown != null) {
+            return ordinarySelection("SOURCE " + from.unknown);
         }
-        rejection = directCapabilityRejection(target);
-        return rejection == null ? null : "TARGET " + rejection;
+        DirectCapability to = directCapability(target);
+        if (from.legacy) {
+            // An older source Agent: the full direct migration with an equally old destination, or none.
+            if (!from.targetInstall) {
+                return ordinarySelection("SOURCE " + from.targetReason);
+            }
+            if (to.unknown != null) {
+                return ordinarySelection("TARGET " + to.unknown);
+            }
+            if (!to.legacy) {
+                return ordinarySelection("SWAP_DIRECT_PROTOCOL_MISMATCH");
+            }
+            return to.targetInstall ? new Selection(METHOD_DIRECT, null, false)
+                    : ordinarySelection("TARGET " + to.targetReason);
+        }
+        if (!from.sourceRead) {
+            return ordinarySelection("SOURCE " + from.sourceReason);
+        }
+        String reason = to.unknown != null ? "TARGET " + to.unknown
+                : to.legacy ? (to.targetInstall ? "SWAP_DIRECT_PROTOCOL_MISMATCH" : "TARGET " + to.targetReason)
+                : !Objects.equals(from.backend, to.backend) ? "SWAP_DIRECT_BACKEND_MISMATCH"
+                : !from.targetInstall ? "SOURCE " + from.targetReason
+                : !to.targetInstall ? "TARGET " + to.targetReason
+                : !sameProtocol(from.protocol, to.protocol) ? "SWAP_DIRECT_PROTOCOL_MISMATCH"
+                : null;
+        return reason == null ? new Selection(METHOD_DIRECT, null, true) : new Selection(METHOD_SOURCE_READ, reason, true);
+    }
+
+    /** JSON numbers come back as doubles: 2 and 2.0 are the same protocol. */
+    private static boolean sameProtocol(Object one, Object other) {
+        return one instanceof Number && other instanceof Number && ((Number) one).intValue() == ((Number) other).intValue();
     }
 
     /**
      * Chooses the migration method once the actual storage and direction parameters are known, before the
-     * migrate command is sent. Cold-page direct migration needs a confirmed hold on both Hosts; any other outcome,
-     * a failure included, sends the ordinary migration, like the source hold's owner-approved fail-open.
+     * migrate command is sent. A full direct migration needs a confirmed hold on both Hosts; source-direct read
+     * only the source hold. Any other outcome, a failure included, sends the ordinary migration, like the source
+     * hold's owner-approved fail-open. A full direct preparation that fails after the destination hold is
+     * released still reads the cold pages back when the source can.
      */
     public void prepareMigrationCommand(MigrateVmCmd cmd, String source, String target, Completion completion) {
         final long started = System.nanoTime();
@@ -432,32 +524,46 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         Consumer<String> ordinary = reason -> {
             if (answered.compareAndSet(false, true)) {
                 cmd.setSwapDirect(null);
-                migrationSelection(vm, false, reason, started);
+                migrationSelection(vm, METHOD_ORDINARY, reason, started);
                 completion.success();
             }
+        };
+        BiConsumer<Map<String, Object>, String> sendDirect = (direct, reason) -> {
+            if (!answered.compareAndSet(false, true)) {
+                return;
+            }
+            cmd.setSwapDirect(direct);
+            // Preserve the global XBZRLE setting; only this command changes.
+            cmd.setXbzrle(false);
+            migrationSelection(vm, "source".equals(direct.get("mode")) ? METHOD_SOURCE_READ : METHOD_DIRECT, reason, started);
+            answerDirect.run();
         };
         // A prior hold left untouched by this migration's preflight is never taken over.
         String own = confirmedHolds.remove(vm);
         safely(vm, "cold-page direct migration selection", () -> {
-            String rejection = directRejection(cmd, source, target);
+            Selection selection = selectMethod(cmd, source, target);
             MemoryMigrationVO hold = repository.transaction(em -> em.find(MemoryMigrationVO.class, vm));
             boolean sourceHeld = hold != null && hold.operationUuid != null && hold.operationUuid.equals(own)
                     && !hold.swapDirect && "Held".equals(hold.status)
                     && "Held".equals(hold.sourceHoldStatus)
                     && source.equals(hold.sourceHostUuid) && target.equals(hold.targetHostUuid);
-            if (rejection != null) {
+            if (METHOD_ORDINARY.equals(selection.method)) {
                 if (sourceHeld) {
                     // Shown with the hold: why this migration was not a direct one.
                     safely(vm, "direct migration rejection recording", () -> {
-                        hold.reason = rejection;
+                        hold.reason = selection.reason;
                         record(hold);
                     }, () -> { });
                 }
-                ordinary.accept(rejection);
+                ordinary.accept(selection.reason);
                 return;
             }
             if (!sourceHeld) {
                 ordinary.accept("SOURCE_MIGRATION_HOLD_UNCONFIRMED");
+                return;
+            }
+            if (METHOD_SOURCE_READ.equals(selection.method)) {
+                sourceRead(hold, selection.reason, ordinary, sendDirect);
                 return;
             }
             hold.swapDirect = true;
@@ -470,37 +576,90 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                             fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Direct migration protection is no longer available"));
                             return;
                         }
-                        if (!answered.compareAndSet(false, true)) {
-                            return;
-                        }
-                        cmd.setSwapDirect(direct);
-                        // Preserve the global XBZRLE setting; only this command changes.
-                        cmd.setXbzrle(false);
-                        migrationSelection(vm, true, null, started);
-                        answerDirect.run();
+                        sendDirect.accept(direct, null);
                     }, () -> fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Cannot prepare the direct migration command")));
                 }
                 @Override public void fail(ErrorCode errorCode) {
-                    returnToOrdinary(hold, hold.reason == null && errorCode != null ? errorCode.getDetails() : hold.reason,
-                            ordinary);
+                    String reason = hold.reason == null && errorCode != null ? errorCode.getDetails() : hold.reason;
+                    // A source that refused its own preflight cannot read its cold pages back either.
+                    boolean readBack = selection.sourceRead && reason != null && !reason.startsWith("SOURCE ");
+                    returnToOrdinary(hold, reason, ordinary, readBack ? released -> sourceRead(hold, released, ordinary, sendDirect) : ordinary);
                 }
             });
         }, () -> ordinary.accept("SWAP_DIRECT_SELECTION_FAILED"));
     }
 
     /**
-     * No migrate command has been sent. Release only the target's extra hold and budget; the ordinary migration
-     * keeps its source hold. A target release that is not confirmed is left for the reconcile.
+     * Source-direct read: the source reads its cold pages back and sends them as ordinary pages, so only its hold
+     * is kept and the destination takes an ordinary stream. The source's own last check decides.
      */
-    private void returnToOrdinary(MemoryMigrationVO hold, String reason, Consumer<String> ordinary) {
-        holdSide(hold, Side.TARGET, "release", released -> safely(hold.vmUuid, "return to ordinary migration", () -> {
-            if (released != HoldResult.CONFIRMED) {
+    private void sourceRead(MemoryMigrationVO hold, String reason, Consumer<String> ordinary,
+                            BiConsumer<Map<String, Object>, String> sendDirect) {
+        String what = "source-direct read preparation";
+        safely(hold.vmUuid, what, () -> directPreflight(hold, Side.SOURCE, null, true, sourceState ->
+                safely(hold.vmUuid, what + " recording", () -> {
+            if (sourceState == null) {
+                String refused = hold.reason == null ? reason : hold.reason;
+                repository.transaction(em -> {
+                    MemoryMigrationVO current = em.find(MemoryMigrationVO.class, hold.vmUuid, LockModeType.PESSIMISTIC_WRITE);
+                    if (current != null && hold.operationUuid.equals(current.operationUuid)) {
+                        current.reason = MemoryRepository.trim(refused);
+                        em.merge(current); em.flush();
+                    }
+                    return null;
+                });
+                ordinary.accept(refused);
+                return;
+            }
+            Map<String, Object> command = issueSourceRead(hold, sourceState, reason);
+            if (command == null) {
+                ordinary.accept(reason);
+                return;
+            }
+            sendDirect.accept(command, reason);
+        }, () -> ordinary.accept(reason))), () -> ordinary.accept(reason));
+    }
+
+    /**
+     * Records the source-direct read command before it leaves. swapDirect stays false on purpose: it means a
+     * destination hold and cold pages to bind there, and source-direct read has neither.
+     */
+    private Map<String, Object> issueSourceRead(MemoryMigrationVO hold, Map<?, ?> sourceState, String reason) {
+        return repository.transaction(em -> {
+            MemoryMigrationVO current = em.find(MemoryMigrationVO.class, hold.vmUuid, LockModeType.PESSIMISTIC_WRITE);
+            if (current == null || !hold.operationUuid.equals(current.operationUuid) || current.swapDirect
+                    || !"Held".equals(current.status) || !"Held".equals(current.sourceHoldStatus)) {
+                return null;
+            }
+            Map<String, Object> command = new LinkedHashMap<>();
+            command.put("operationUuid", hold.operationUuid);
+            command.put("mode", "source");
+            command.put("source", sourceState);
+            Map<String, Object> issued = new LinkedHashMap<>(command);
+            issued.put(DIRECT_COMMAND_ISSUED, true);
+            current.swapDirectState = new Gson().toJson(issued);
+            current.reason = MemoryRepository.trim(reason);
+            em.merge(current); em.flush();
+            hold.swapDirect = false; hold.swapDirectState = current.swapDirectState; hold.reason = current.reason;
+            return command;
+        });
+    }
+
+    /**
+     * No migrate command has been sent. Release only the target's extra hold and budget; the migration keeps its
+     * source hold. Once the release is confirmed {@code released} goes on; a target release that is not confirmed
+     * is left for the reconcile and the migration goes the ordinary way.
+     */
+    private void returnToOrdinary(MemoryMigrationVO hold, String reason, Consumer<String> ordinary, Consumer<String> released) {
+        holdSide(hold, Side.TARGET, "release", result -> safely(hold.vmUuid, "return to ordinary migration", () -> {
+            if (result != HoldResult.CONFIRMED) {
                 logger.error(String.format("VM[%s] cold-page direct hold %s on target Host[%s] was not confirmed"
                         + " released; the migration goes on the ordinary way and the reconcile releases it",
                         hold.vmUuid, hold.operationUuid, hold.targetHostUuid));
                 ordinary.accept(reason);
                 return;
             }
+            boolean[] recorded = {false};
             repository.transaction(em -> {
                 MemoryMigrationVO current = em.find(MemoryMigrationVO.class, hold.vmUuid, LockModeType.PESSIMISTIC_WRITE);
                 if (current == null || !hold.operationUuid.equals(current.operationUuid)
@@ -509,16 +668,21 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 }
                 current.swapDirect = false; current.swapDirectState = null;
                 current.status = "Held"; current.reason = MemoryRepository.trim(reason);
-                em.merge(current); em.flush(); return null;
+                em.merge(current); em.flush(); recorded[0] = true; return null;
             });
-            ordinary.accept(reason);
+            if (recorded[0]) {
+                hold.swapDirect = false; hold.swapDirectState = null;
+                released.accept(reason);
+            } else {
+                ordinary.accept(reason);
+            }
         }, () -> ordinary.accept(reason)));
     }
 
-    private void migrationSelection(String vm, boolean direct, String reason, long started) {
+    private void migrationSelection(String vm, String method, String reason, long started) {
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
         String detail = String.format("VM[%s] migration method=%s, direct eligibility elapsed=%d ms%s", vm,
-                direct ? "cold-page-direct" : "ordinary", elapsed, reason == null ? "" : ", reason=" + reason);
+                method, elapsed, reason == null ? "" : ", reason=" + reason);
         logger.info(detail);
         try {
             ProgressReportService.taskProgress("%s", detail);
@@ -535,7 +699,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             String pool = inventoryComplete(response) ? stateString(response, "poolGeneration", "pool_generation") : null;
             VmIdentity target = vmIdentity(response, hold.vmUuid);
             if (pool == null || "none".equals(pool) || !target.authoritative || target.present) {
-                completion.fail(error("MEMORY_RESULT_UNKNOWN", "Destination pool or VM absence cannot be confirmed"));
+                // Destination pool or VM absence cannot be confirmed.
+                completion.fail(error("MEMORY_RESULT_UNKNOWN", "TARGET HOST_CAPABILITY_UNCONFIRMED"));
                 return;
             }
             // Persist the destination intent before sending acquire: a lost response
@@ -544,15 +709,19 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             record(hold);
             holdSide(hold, Side.TARGET, "acquire", acquired -> {
                 if (acquired != HoldResult.CONFIRMED) {
-                    completion.fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Destination active operations were not confirmed held"));
+                    // Destination active operations were not confirmed held.
+                    completion.fail(error("MEMORY_MIGRATION_HOLD_PENDING", "TARGET HOST_CAPABILITY_UNCONFIRMED"));
                     return;
                 }
-                directPreflight(hold, Side.SOURCE, null, sourceState -> directPreflight(hold, Side.TARGET, sourceState,
+                directPreflight(hold, Side.SOURCE, null, false, sourceState -> directPreflight(hold, Side.TARGET, sourceState, false,
                         targetState -> safely(hold.vmUuid, "cold-page direct preparation recording", () -> {
-                    if (sourceState == null || targetState == null
-                            || !Objects.equals(sourceState.get("compressor"), targetState.get("compressor"))) {
+                    String mismatch = sourceState == null || targetState == null ? null : directMismatch(sourceState, targetState);
+                    if (sourceState == null || targetState == null || mismatch != null) {
+                        if (mismatch != null) {
+                            hold.reason = mismatch;
+                        }
                         completion.fail(error("MEMORY_INVALID_REQUEST",
-                                hold.reason == null ? "Cold-page direct compressors differ" : hold.reason));
+                                hold.reason == null ? "TARGET HOST_CAPABILITY_UNCONFIRMED" : hold.reason));
                         return;
                     }
                     Map<String, Object> prepared = new LinkedHashMap<>();
@@ -575,7 +744,20 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         }, unrecorded)), unrecorded);
     }
 
-    private void directPreflight(MemoryMigrationVO hold, Side side, Map<?, ?> sourceInfo, Consumer<Map<?, ?>> completion) {
+    /** Why the two prepared ends cannot move cold pages as cold pages, or null. */
+    private static String directMismatch(Map<?, ?> source, Map<?, ?> target) {
+        if (!Objects.equals(source.get("backend"), target.get("backend"))) {
+            return "SWAP_DIRECT_BACKEND_MISMATCH";
+        }
+        if (!sameProtocol(source.get("protocol"), target.get("protocol"))) {
+            return "SWAP_DIRECT_PROTOCOL_MISMATCH";
+        }
+        return Objects.equals(source.get("compressor"), target.get("compressor")) ? null : "SWAP_DIRECT_COMPRESSOR_MISMATCH";
+    }
+
+    /** {@code sourceRead}: the source alone is asked whether it can read its cold pages back. */
+    private void directPreflight(MemoryMigrationVO hold, Side side, Map<?, ?> sourceInfo, boolean sourceRead,
+                                 Consumer<Map<?, ?>> completion) {
         boolean source = side == Side.SOURCE;
         if (!source && sourceInfo == null) {
             completion.accept(null);
@@ -595,6 +777,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             }
         }
         query.put("swapDirectPreflight", true); query.put("swapDirectSource", source);
+        query.put("swapDirectMode", sourceRead ? "source" : "full");
         query.put("poolGeneration", source ? hold.poolGeneration : hold.targetPoolGeneration);
         query.put("expectedInstanceGeneration", source ? hold.sourceInstanceGeneration : null);
         Runnable unready = () -> completion.accept(null);
@@ -604,8 +787,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 Object raw = response != null && response.isSuccess() && response.state != null
                         ? response.state.get("swapDirect") : null;
                 Map<?, ?> info = raw instanceof Map ? (Map<?, ?>) raw : null;
-                if (info != null && Boolean.TRUE.equals(info.get("supported"))
-                        && info.get("protocol") instanceof Number && ((Number) info.get("protocol")).intValue() == 1
+                if (info != null && Boolean.TRUE.equals(info.get("supported")) && info.get("protocol") instanceof Number
                         && host.equals(info.get("hostUuid"))
                         && Objects.equals(query.get("poolGeneration"), info.get("poolGeneration"))) {
                     ready[0] = info;
@@ -646,7 +828,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         try {
             repository.transaction(em -> {
                 MemoryMigrationVO hold = em.find(MemoryMigrationVO.class, vm, LockModeType.PESSIMISTIC_WRITE);
-                if (hold == null || !hold.swapDirect || !hold.operationUuid.equals(request.get("operationUuid"))) {
+                // A full direct migration or a source-direct read issued for this operation.
+                if (hold == null || hold.swapDirectState == null || !hold.operationUuid.equals(request.get("operationUuid"))) {
                     return null;
                 }
                 Map<String, Object> recorded = new Gson().fromJson(hold.swapDirectState, Map.class);
@@ -664,7 +847,11 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 ProgressReportService.taskProgress("%s", detail);
             }
             // Both ends report the counters under QEMU's names: the Agent drops libvirt's prefix.
-            if (source && Boolean.TRUE.equals(result.get("managed"))) {
+            if (source && Boolean.TRUE.equals(result.get("source-only"))) {
+                ProgressReportService.taskProgress(
+                        "Cold-page migration: source-direct read, swapped-in pages sent %s, cached pages sent %s",
+                        result.get("swapin-pages-sent"), result.get("cached-pages-sent"));
+            } else if (source && Boolean.TRUE.equals(result.get("managed"))) {
                 ProgressReportService.taskProgress(
                         "Cold-page migration: compressed objects %s, compressed payload bytes %s, backing pages sent %s, cached pages sent %s",
                         result.get("compressed-objects-sent"), result.get("compressed-bytes-sent"),

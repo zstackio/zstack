@@ -2594,7 +2594,8 @@ public class MemoryLifecycleHooksCallbackTest {
             assertNull(cmd.getSwapDirect()); assertTrue(cmd.isXbzrle());
             assertFalse(repository.hold.swapDirect); assertEquals("Held", repository.hold.sourceHoldStatus);
             assertNull(repository.hold.targetHoldStatus);
-            assertEquals("SWAP_DIRECT_DISABLED", repository.hold.reason);
+            // The record names the Host whose setting turned it off.
+            assertEquals(("host-a".equals(off) ? "SOURCE" : "TARGET") + " SWAP_DIRECT_DISABLED", repository.hold.reason);
         }
     }
 
@@ -2752,6 +2753,150 @@ public class MemoryLifecycleHooksCallbackTest {
                 }
             }
         }
+    }
+
+    /** An Agent that reports source-direct read: what this Host can do as a source and as a destination. */
+    private static String sourceReadObservation(boolean sourceRead, boolean targetInstall, String targetReason,
+                                                int protocol, String backend) {
+        Map<String, Object> proof = new HashMap<>();
+        proof.put("bootId", "boot"); proof.put("poolGeneration", "pool-1");
+        proof.put("supported", sourceRead && targetInstall);
+        proof.put("sourceRead", sourceRead); proof.put("targetInstall", targetInstall);
+        if (!sourceRead) {
+            proof.put("sourceReasonCode", "SWAP_DIRECT_LIBVIRT_CAPABILITY_UNCONFIRMED");
+        }
+        if (!targetInstall) {
+            proof.put("targetReasonCode", targetReason); proof.put("reasonCode", targetReason);
+        }
+        proof.put("protocol", protocol); proof.put("backend", backend); proof.put("backendGeneration", "pool-1");
+        Map<String, Object> raw = new HashMap<>();
+        raw.put("bootId", "boot"); raw.put("zram", Collections.singletonMap("poolGeneration", "pool-1"));
+        raw.put("capabilities", Collections.singletonMap("swapDirect", proof));
+        return new com.google.gson.Gson().toJson(raw);
+    }
+
+    /** A manager whose Hosts answer the preflights; {@code sourceReady} is the source's own last check. */
+    private static FakeManager preflightManager(List<String> steps, boolean sourceReady, String targetCompressor) {
+        return new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                MemoryAgentResponse answer = response(host, null);
+                if ("state".equals(action)) {
+                    answer.state.put("poolGeneration", "pool-target");
+                    if (Boolean.TRUE.equals(command.get("swapDirectPreflight"))) {
+                        steps.add("preflight-" + host + "-" + command.get("swapDirectMode"));
+                        Map<String, Object> info = new HashMap<>();
+                        boolean ready = !"host-a".equals(host) || sourceReady;
+                        info.put("supported", ready);
+                        info.put("reasonCode", "SWAP_DIRECT_RUNNING_QEMU_PROTOCOL_UNCONFIRMED");
+                        info.put("protocol", 2); info.put("backend", "zram"); info.put("hostUuid", host);
+                        info.put("poolGeneration", command.get("poolGeneration")); info.put("swapType", 3);
+                        info.put("compressor", "host-b".equals(host) ? targetCompressor : "lzo-rle");
+                        info.put("memoryBytes", "8589934592"); info.put("coldBytes", "4096"); info.put("backingPages", "1");
+                        answer.state.put("swapDirect", info);
+                    }
+                } else if ("migration-hold".equals(action)) {
+                    assertEquals("the ordinary source hold stays untouched", "host-b", host);
+                    steps.add(command.containsKey("writebackPages") ? "budget" : (String) command.get("holdAction"));
+                } else {
+                    fail("unexpected action " + action);
+                }
+                callback.accept(answer);
+            }
+        };
+    }
+
+    /** Source-direct read needs nothing from the destination: whatever it is, the source alone decides. */
+    @Test public void aDestinationThatCannotTakeColdPagesGetsThemReadBackOnTheSource() throws Exception {
+        String abi = "SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED";
+        String ready = sourceReadObservation(true, true, null, 2, "zram");
+        String[][] cases = {
+                {ready, sourceReadObservation(true, false, abi, 2, "zram"), "TARGET " + abi},
+                {ready, "{}", "TARGET HOST_CAPABILITY_IDENTITY_UNKNOWN"},
+                {ready, directHostObservation("boot", "pool-1", true), "SWAP_DIRECT_PROTOCOL_MISMATCH"},
+                {ready, sourceReadObservation(true, true, null, 2, "swap"), "SWAP_DIRECT_BACKEND_MISMATCH"},
+                {ready, sourceReadObservation(true, true, null, 3, "zram"), "SWAP_DIRECT_PROTOCOL_MISMATCH"},
+                {sourceReadObservation(true, false, abi, 2, "zram"), ready, "SOURCE " + abi},
+        };
+        for (String[] c : cases) {
+            FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+            repository.hostObservations.put("host-a", c[0]); repository.hostObservations.put("host-b", c[1]);
+            List<String> steps = new ArrayList<>();
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+            inject(hooks, "repository", repository); inject(hooks, "manager", preflightManager(steps, true, "lzo-rle"));
+            MigrateVmCmd cmd = migrationCommand(true);
+            assertArrayEquals(c[2], new boolean[]{true, false}, selectMigration(hooks, cmd));
+            assertEquals(c[2], Collections.singletonList("preflight-host-a-source"), steps);
+            assertNotNull(c[2], cmd.getSwapDirect());
+            assertEquals("source", cmd.getSwapDirect().get("mode"));
+            assertEquals("op-1", cmd.getSwapDirect().get("operationUuid"));
+            assertNotNull(cmd.getSwapDirect().get("source")); assertNull(cmd.getSwapDirect().get("destination"));
+            assertFalse("only this command leaves XBZRLE off", cmd.isXbzrle());
+            // Only the source is held: no destination hold, no cold pages to bind there.
+            assertFalse(repository.hold.swapDirect); assertNull(repository.hold.targetHoldStatus);
+            assertEquals(c[2], repository.hold.reason);
+            assertTrue(repository.hold.swapDirectState, repository.hold.swapDirectState.contains("\"mode\":\"source\""));
+        }
+    }
+
+    @Test public void aSourceThatCannotReadItsColdPagesBackMigratesTheOrdinaryWay() throws Exception {
+        // The cached observation already says no: no Agent call.
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hostObservations.put("host-a", sourceReadObservation(false, false, "SWAP_DIRECT_LIBVIRT_CAPABILITY_UNCONFIRMED", 2, "zram"));
+        repository.hostObservations.put("host-b", sourceReadObservation(true, true, null, 2, "zram"));
+        List<String> steps = new ArrayList<>();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", preflightManager(steps, true, "lzo-rle"));
+        MigrateVmCmd cmd = migrationCommand(true);
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+        assertTrue(steps.isEmpty()); assertNull(cmd.getSwapDirect()); assertTrue(cmd.isXbzrle());
+        assertEquals("SOURCE SWAP_DIRECT_LIBVIRT_CAPABILITY_UNCONFIRMED", repository.hold.reason);
+        // The source's last check refuses (a VM started before its QEMU was upgraded): ordinary.
+        repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hostObservations.put("host-a", sourceReadObservation(true, true, null, 2, "zram"));
+        repository.hostObservations.put("host-b", "{}");
+        hooks = new MemoryLifecycleHooks();
+        FakeRepository stored = repository;
+        FakeManager refusing = preflightManager(steps, false, "lzo-rle");
+        inject(hooks, "repository", repository); inject(hooks, "manager", new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                // The database row is separate from the selection's snapshot: the reason must be written to it.
+                stored.hold = storedCopy(stored.hold);
+                refusing.call(host, action, command, callback);
+            }
+        });
+        cmd = migrationCommand(true);
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+        assertEquals(Collections.singletonList("preflight-host-a-source"), steps);
+        assertNull(cmd.getSwapDirect()); assertTrue(cmd.isXbzrle()); assertFalse(repository.hold.swapDirect);
+        assertTrue(repository.hold.reason, repository.hold.reason.contains("SWAP_DIRECT_RUNNING_QEMU_PROTOCOL_UNCONFIRMED"));
+    }
+
+    @Test public void aFullDirectPreparationThatFailsReadsTheColdPagesBackOnceTheDestinationIsReleased() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        for (String host : Arrays.asList("host-a", "host-b")) {
+            repository.hostObservations.put(host, sourceReadObservation(true, true, null, 2, "zram"));
+        }
+        List<String> steps = new ArrayList<>();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", preflightManager(steps, true, "zstd"));
+        MigrateVmCmd cmd = migrationCommand(true);
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+        assertEquals(Arrays.asList("acquire", "preflight-host-a-full", "preflight-host-b-full", "release",
+                "preflight-host-a-source"), steps);
+        assertEquals("source", cmd.getSwapDirect().get("mode")); assertFalse(cmd.isXbzrle());
+        assertFalse(repository.hold.swapDirect); assertEquals("Released", repository.hold.targetHoldStatus);
+        assertEquals("SWAP_DIRECT_COMPRESSOR_MISMATCH", repository.hold.reason);
+    }
+
+    @Test public void theCountersOfASourceDirectReadAreRecordedWithItsHold() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hold.swapDirectState = "{\"operationUuid\":\"op-1\",\"mode\":\"source\",\"commandIssued\":true}";
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        Map<String, Object> request = new HashMap<>(); request.put("operationUuid", "op-1"); request.put("mode", "source");
+        Map<String, Object> result = new HashMap<>(); result.put("source-only", true); result.put("swapin-pages-sent", 9);
+        hooks.recordDirectMigrationResult("vm-1", request, result, true);
+        assertTrue(repository.hold.swapDirectState, repository.hold.swapDirectState.contains("swapin-pages-sent"));
+        assertFalse(repository.hold.swapDirect);
     }
 
     @Test public void migrationRebindRetainsTheCurrentVmReclaimOptOut() throws Exception {
