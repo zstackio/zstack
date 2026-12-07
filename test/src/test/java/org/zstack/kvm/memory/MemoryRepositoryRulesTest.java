@@ -6,6 +6,7 @@ import org.junit.Test;
 import org.mockito.MockedStatic;
 import org.mockito.MockMakers;
 import org.zstack.core.cloudbus.EventFacade;
+import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacade;
@@ -114,8 +115,52 @@ public class MemoryRepositoryRulesTest {
                 }));
     }
 
+    @Test public void batchConfigLookupMayConsumeResolvedVmIds() throws Exception {
+        Field facade = MemoryRepository.class.getDeclaredField("rcf");
+        facade.setAccessible(true);
+        facade.set(repository, Proxy.newProxyInstance(ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{ResourceConfigFacade.class}, (proxy, method, args) -> {
+                    List<?> pending = (List<?>) args[1];
+                    pending.removeAll(Arrays.asList("vm1", "vm2"));
+                    Map<String, Boolean> values = new HashMap<>();
+                    values.put("vm1", true);
+                    values.put("vm2", false);
+                    return values;
+                }));
+        List<String> requested = Collections.unmodifiableList(Arrays.asList("vm1", "vm2", "missing"));
+        Map<String, String> modes = repository.vmReclaimModes(requested);
+        assertEquals("auto", modes.get("vm1"));
+        assertEquals("deny", modes.get("vm2"));
+        assertFalse(modes.containsKey("missing"));
+    }
+
     @After public void restore() throws Exception {
         registryField.set(encryptAspect, previousRegistry);
+    }
+
+    @Test public void anAgentAcknowledgementWithoutTheRequestedSwapBackendIsAFailedAttempt() {
+        stored.setDesiredRevision(4);
+        stored.setDesired("{\"control\":\"active\",\"reclaim\":{\"backend\":\"swap\"}}");
+        repository.record("host1", 4, ksmSample(4, "active"));
+        assertEquals(MemoryRepository.CONVERGING, stored.getStatus());
+        assertEquals(Long.valueOf(3), stored.getAppliedRevision());
+        assertEquals(1, stored.getFailures());
+        assertEquals("SWAP_DISK_NOT_ENABLED", stored.getReason());
+        for (int i = 1; i < MemoryRepository.FAILURES_BEFORE_FAILED; i++) {
+            repository.record("host1", 4, ksmSample(4, "active"));
+        }
+        assertEquals("an older Agent that never enables the swap disk ends the tasks", MemoryRepository.FAILED, stored.getStatus());
+    }
+
+    @Test public void anApplyReplyOlderThanTheStoredSampleDoesNotConfirmTheGeneration() {
+        stored.setDesiredRevision(4);
+        MemoryAgentResponse reply = ksmSample(4, "active");
+        long sampled = ((Number) reply.state.get("sampleTime")).longValue();
+        stored.setState("{\"sampleTime\":" + (sampled + 1000) + "}");
+        stored.setStatus(MemoryRepository.CONVERGING);
+        repository.record("host1", 4, reply);
+        assertEquals(Long.valueOf(3), stored.getAppliedRevision());
+        assertEquals(MemoryRepository.CONVERGING, stored.getStatus());
     }
 
     private static MemoryAgentResponse ksmSample(long generation, String tunedState) {

@@ -5,6 +5,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.config.GlobalConfigFacade;
+import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
@@ -78,6 +80,7 @@ public class MemoryRepository {
     @Autowired private DatabaseFacade dbf;
     @Autowired private EventFacade evtf;
     @Autowired private GlobalConfigFacade gcf;
+    @Autowired private ResourceConfigFacade rcf;
     private final MemoryStandardConfigAdapter standardConfigs = new MemoryStandardConfigAdapter();
     private static final Gson GSON = new Gson();
 
@@ -508,10 +511,24 @@ public class MemoryRepository {
             zram.put("enabled", Boolean.FALSE);
         }
         Map<String, Object> desired = new LinkedHashMap<>();
+        if (license == License.VALID) {
+            Object backend = values.get(MemoryStandardField.RECLAIM_BACKEND);
+            desired.put("reclaim", Collections.singletonMap("backend", backend == null ? "zram" : backend));
+            if ("swap".equals(backend)) {
+                // Older Agents ignore reclaim.backend. Leave their running pool and tuning alone.
+                zram.clear();
+                writeback.clear();
+            }
+        }
         desired.put("control", control);
         desired.put("ksm", ksm);
         desired.put("zram", zram);
         desired.put("writeback", writeback);
+        // Observation has its own service lifecycle; ZRAM control and reclaim gates do not drive it.
+        Map<String, Object> hotMemory = new LinkedHashMap<>();
+        hotMemory.put("enabled", values.get(MemoryStandardField.HOT_MEMORY_ENABLED));
+        hotMemory.put("interval", values.get(MemoryStandardField.HOT_MEMORY_INTERVAL));
+        desired.put("hotMemory", hotMemory);
         return desired;
     }
 
@@ -672,6 +689,10 @@ public class MemoryRepository {
                 .collect(Collectors.toMap(MemoryTaskVO::getUuid, t -> t)));
     }
 
+    boolean wantsSwap(String host) {
+        return transaction(em -> "swap".equals(effectiveValues(em, host, hostCluster(host)).get(MemoryStandardField.RECLAIM_BACKEND)));
+    }
+
     /** Whether the Host's last observation proves that no service-owned ZRAM pool remains. */
     public boolean hasProvenNoPool(String host) {
         MemoryStateVO state = state(host);
@@ -779,10 +800,21 @@ public class MemoryRepository {
             }
             long now = System.currentTimeMillis();
             // An apply reply is a sample too: a service the apply started again is reported like an observed one.
-            serviceEvents.add(observe(state, response, now).serviceEvents);
+            Observation observation = observe(state, response, now);
+            serviceEvents.add(observation.serviceEvents);
+            if (observation.sample == SampleResult.STALE) {
+                // A newer observation was stored: this reply cannot confirm the generation, which is sent again.
+                return null;
+            }
             String status = response == null ? null : response.status;
             String reason = response == null ? "AGENT_UNREACHABLE"
                     : response.reasonCode != null ? response.reasonCode : response.reason;
+            if (SUCCEEDED.equals(status) && response.isSuccess() && swapMissing(desired(state), response.state)) {
+                // An older Agent can acknowledge a generation without recognizing the requested backend:
+                // counted as a failed attempt, so an Agent that never enables it ends as Failed.
+                status = FAILED;
+                reason = "SWAP_DISK_NOT_ENABLED";
+            }
             if (SUCCEEDED.equals(status) && response.isSuccess()) {
                 state.setAppliedRevision(generation); state.setStatus(SUCCEEDED); state.setReason(null);
                 state.setFailures(0); state.setNextAttemptAt(null);
@@ -1112,6 +1144,11 @@ public class MemoryRepository {
     }
 
     /** The observed Host contradicts its applied desired configuration. */
+    private static boolean swapMissing(Map<String, Object> desired, Map<String, Object> observed) {
+        return "active".equals(desired.get("control")) && "swap".equals(field(desired.get("reclaim"), "backend"))
+                && (observed == null || !"swap".equals(field(observed.get("reclaim"), "backend")));
+    }
+
     static boolean drifted(Map<String, Object> desired, Map<String, Object> observed) {
         Object control = desired.get("control"), observedControl = observed.get("control");
         if ("drained".equals(control)) {
@@ -1124,6 +1161,9 @@ public class MemoryRepository {
         }
         if (!"active".equals(control)) {
             return false;
+        }
+        if (swapMissing(desired, observed)) {
+            return true;
         }
         // A service back on its packaged observe-only config (e.g. after a reinstall) or with reclaim
         // turned off on the Host no longer reclaims.
@@ -1150,10 +1190,14 @@ public class MemoryRepository {
 
     /**
      * Whether ZRAM itself works on the Host, apart from KSM (featureState) and from the delivery of the
-     * configuration (status). The first that holds: Unsupported, Disabled, Failed, Unknown, Drained, Paused,
-     * Preparing (no pool yet), Inactive (a pool that does not reclaim), Active.
+     * configuration (status). The first that holds: Disabled (reclaiming to a swap disk), Unsupported, Disabled,
+     * Failed, Unknown, Drained, Paused, Preparing (no pool yet), Inactive (a pool that does not reclaim), Active.
      */
     static String zramState(Map<String, Object> observed, Map<String, Object> desired, String status) {
+        // A Host that reclaims to a swap disk does not use ZRAM, whatever its ZRAM switch or support says.
+        if (desired != null && "swap".equals(field(desired.get("reclaim"), "backend"))) {
+            return "Disabled";
+        }
         if (!observed.isEmpty() && !zramSupported(observed)) {
             return "Unsupported";
         }
@@ -1340,6 +1384,32 @@ public class MemoryRepository {
         VmPlacement(VmInstanceState state, String hostUuid) { this.state = state; this.hostUuid = hostUuid; }
     }
 
+    public String vmReclaimMode(String vmUuid) {
+        Boolean enabled = rcf.getResourceConfigValue(MemoryStandardGlobalConfig.VM_ZRAM_RECLAIM_ENABLED, vmUuid, Boolean.class);
+        if (enabled == null) { throw error("VM_CONFIGURATION_UNKNOWN", "VM reclaim configuration is unavailable"); }
+        return enabled ? "auto" : "deny";
+    }
+
+    public Map<String, String> vmReclaimModes(List<String> vmUuids) {
+        Map<String, Boolean> values = rcf.getResourceConfigValues(
+                MemoryStandardGlobalConfig.VM_ZRAM_RECLAIM_ENABLED, new ArrayList<>(vmUuids), Boolean.class);
+        Map<String, String> modes = new HashMap<>();
+        for (String vmUuid : vmUuids) {
+            Boolean enabled = values.get(vmUuid);
+            if (enabled != null) { modes.put(vmUuid, enabled ? "auto" : "deny"); }
+        }
+        return modes;
+    }
+
+    ResourceConfig vmPageSharingConfig() {
+        return rcf.getResourceConfig("vmMemory.memory.backing.share.pages");
+    }
+
+    public Boolean vmSharePages(String vmUuid) {
+        ResourceConfig config = vmPageSharingConfig();
+        return config == null ? null : config.getResourceConfigValue(vmUuid, Boolean.class);
+    }
+
     public VmPlacement vmPlacement(String vmUuid) {
         return transaction(em -> Q.New(VmInstanceVO.class).select(VmInstanceVO_.state, VmInstanceVO_.hostUuid)
                 .eq(VmInstanceVO_.uuid, vmUuid).listTuple().stream()
@@ -1351,16 +1421,22 @@ public class MemoryRepository {
         return transaction(em -> Q.New(HostVO.class).eq(HostVO_.uuid, host).isExists());
     }
 
-    /** The Unknown holds of a source, and the unreleased holds of VMs that no longer exist. */
+    /**
+     * The Unknown holds of a source, and the unreleased holds of VMs that no longer exist.
+     * A hold whose VM is migrating belongs to that migration: its preparation may pass
+     * through Unknown and settle it again.
+     */
     public List<MemoryMigrationVO> unknownOrOrphanedHolds(String sourceHost) {
-        return transaction(em -> SQL.New("from MemoryMigrationVO m where m.sourceHostUuid = :host and (m.status = :unknown"
+        return transaction(em -> SQL.New("from MemoryMigrationVO m where (m.sourceHostUuid = :host or m.swapDirect = true and m.targetHostUuid = :host) and (m.status = :unknown"
+                + " and not exists (select v.uuid from VmInstanceVO v where v.uuid = m.vmUuid and v.state = :migrating)"
                 + " or m.status <> :released and not exists (select v.uuid from VmInstanceVO v where v.uuid = m.vmUuid))",
-                MemoryMigrationVO.class).param("host", sourceHost).param("unknown", "Unknown").param("released", RELEASED).list());
+                MemoryMigrationVO.class).param("host", sourceHost).param("unknown", "Unknown").param("released", RELEASED)
+                .param("migrating", VmInstanceState.Migrating).list());
     }
 
     /** The Preparing or Held holds of a source whose VM is not migrating. */
     public List<MemoryMigrationVO> settledHolds(String sourceHost) {
-        return transaction(em -> SQL.New("from MemoryMigrationVO m where m.sourceHostUuid = :host and m.status in (:held)"
+        return transaction(em -> SQL.New("from MemoryMigrationVO m where (m.sourceHostUuid = :host or m.swapDirect = true and m.targetHostUuid = :host) and m.status in (:held)"
                 + " and exists (select v.uuid from VmInstanceVO v where v.uuid = m.vmUuid and v.state <> :migrating)",
                 MemoryMigrationVO.class).param("host", sourceHost).param("held", Arrays.asList("Preparing", "Held"))
                 .param("migrating", VmInstanceState.Migrating).list());

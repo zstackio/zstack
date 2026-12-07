@@ -9,6 +9,7 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.host.HostInventory;
 import org.zstack.header.vm.VmInstanceInventory;
+import org.zstack.kvm.KVMAgentCommands.MigrateVmCmd;
 
 import javax.persistence.EntityManager;
 import javax.persistence.LockModeType;
@@ -326,7 +327,7 @@ public class MemoryLifecycleHooksCallbackTest {
         hold.sourceInstanceGeneration = "instance-source";
         FakeManager manager = new FakeManager();
         MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
-        inject(hooks, "manager", manager);
+        inject(hooks, "repository", new FakeRepository()); inject(hooks, "manager", manager);
         Class<?> sideType = Class.forName(MemoryLifecycleHooks.class.getName() + "$Side");
         Object targetSide = Enum.valueOf((Class<Enum>) sideType, "TARGET");
         java.lang.reflect.Method rebind = MemoryLifecycleHooks.class.getDeclaredMethod(
@@ -378,7 +379,7 @@ public class MemoryLifecycleHooksCallbackTest {
         FakeRepository repository = heldMigration();
         FakeManager manager = new FakeManager();
         migrate(repository, manager);
-        assertFalse(manager.bindCommand.containsKey("participation"));
+        assertEquals("allow", manager.bindCommand.get("participation"));
         assertFalse(manager.bindCommand.containsKey("licensePermit"));
         assertEquals("Released", repository.hold.status);
     }
@@ -1680,6 +1681,114 @@ public class MemoryLifecycleHooksCallbackTest {
         return state;
     }
 
+    /** A direct migration whose command was handed to the hypervisor. */
+    private static void issuedDirect(MemoryMigrationVO hold) {
+        hold.swapDirect = true; hold.swapDirectState = "{\"commandIssued\":true}";
+    }
+
+    /** A separate row, as the database returns: changing it leaves a caller's earlier snapshot as it was. */
+    private static MemoryMigrationVO storedCopy(MemoryMigrationVO hold) {
+        MemoryMigrationVO copy = new MemoryMigrationVO();
+        copy.vmUuid = hold.vmUuid; copy.operationUuid = hold.operationUuid;
+        copy.sourceHostUuid = hold.sourceHostUuid; copy.targetHostUuid = hold.targetHostUuid;
+        copy.poolGeneration = hold.poolGeneration; copy.targetPoolGeneration = hold.targetPoolGeneration;
+        copy.sourceHoldStatus = hold.sourceHoldStatus; copy.targetHoldStatus = hold.targetHoldStatus;
+        copy.swapDirect = hold.swapDirect; copy.swapDirectState = hold.swapDirectState;
+        copy.sourceInstanceGeneration = hold.sourceInstanceGeneration;
+        copy.targetInstanceGeneration = hold.targetInstanceGeneration;
+        copy.status = hold.status; copy.reason = hold.reason;
+        return copy;
+    }
+
+    @Test public void aFailedHostLookupWhenAskingABusyHostAgainLeavesTheHoldForTheReconcile() throws Exception {
+        boolean[] lookupFails = {false};
+        FakeRepository repository = new FakeRepository() {
+            @Override public boolean hostExists(String host) {
+                if (lookupFails[0]) {
+                    throw new IllegalStateException("simulated Host lookup failure");
+                }
+                return super.hostExists(host);
+            }
+        };
+        repository.hold = heldMigration().hold;
+        List<Runnable> retries = new ArrayList<>();
+        List<String> holds = new ArrayList<>();
+        FakeManager manager = new FakeManager() {
+            @Override void later(Runnable task, long seconds) { retries.add(task); }
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                if (!"migration-hold".equals(action)) {
+                    super.call(host, action, command, callback);
+                    return;
+                }
+                holds.add(String.valueOf(command.get("holdAction")));
+                MemoryAgentResponse answer = response(host, null);
+                answer.status = "Converging"; answer.reasonCode = "HOST_OPERATION_IN_PROGRESS";
+                callback.accept(answer);
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+        hooks.afterMigrateVm(vm, "host-a", done);
+        assertEquals(1, retries.size());
+
+        // The retry runs later, outside the migration callback.
+        lookupFails[0] = true;
+        retries.get(0).run();
+
+        assertEquals(1, done.calls);
+        assertEquals(Collections.singletonList("release"), holds);
+        assertNotEquals("the reconcile still releases the hold", "Released", repository.hold.status);
+    }
+
+    @Test public void aDirectRowThatWentTheOrdinaryWayFollowsTheOrdinaryTargetRules() throws Exception {
+        // The return to ordinary was not recorded: the row is still direct, but its command was never issued.
+        FakeRepository repository = heldMigration();
+        repository.hold.swapDirect = true; repository.hold.swapDirectState = "{}";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Unknown";
+        repository.hostsWithoutPool.add("host-b");
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("state".equals(action) && "host-b".equals(host)) {
+                    MemoryAgentResponse answer = response(host, null);
+                    ((Map<String, Object>) answer.state.get("vms")).put("vm-1", new HashMap<>());
+                    answer.state.put("managed", false);
+                    Map<String, Object> capabilities = new HashMap<>(); answer.state.put("capabilities", capabilities);
+                    capabilities.put("service", false);
+                    callback.accept(answer);
+                } else {
+                    super.call(host, action, command, callback);
+                }
+            }
+        };
+        migrate(repository, manager);
+        assertEquals("an ordinary migration to a Host without a pool needs no target generation",
+                "Released", repository.hold.status);
+        assertNull(manager.bindCommand);
+    }
+
+    @Test public void anOldDirectHoldIsReleasedWhenTheVmMovedOnToAHostWithoutAPool() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold);
+        repository.hold.status = "Unknown"; repository.vmHost = "host-c";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        repository.hold.targetPoolGeneration = "pool-target";
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-c", "instance-c"); manager.noPoolHosts.add("host-c");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+
+        assertTrue(failure[0], recover(hooks, "host-c", failure));
+
+        assertFalse("C was reached the ordinary way and has nothing to bind", manager.calls.contains("host-c:bind"));
+        assertTrue("both Hosts of the old direct hold release it",
+                manager.calls.contains("host-a:release") && manager.calls.contains("host-b:release"));
+        assertEquals("Released", repository.hold.status);
+    }
+
     private static FakeRepository heldMigration() {
         FakeRepository repository = new FakeRepository();
         MemoryMigrationVO hold = new MemoryMigrationVO();
@@ -1897,16 +2006,15 @@ public class MemoryLifecycleHooksCallbackTest {
         Map<String, Object> state = new HashMap<>(); state.put("inventoryComplete", true);
         state.put("vms", Collections.singletonMap("vm-1", vm)); response.state = state;
         hooks.reconcileObservedBindings("host-a", response);
-        assertFalse(manager.bindCommand.containsKey("participation"));
-        assertEquals("new-instance", manager.bindCommand.get("expectedInstanceGeneration"));
-        manager.bindCommand = null;
+        assertEquals("vm-1", manager.reconciledVm);
+        manager.reconciledVm = null;
         // The service reports a bound VM with these wire names; such a VM is not bound again.
         vm.put("binding_generation", "new-instance"); vm.put("binding_mode", "auto");
         hooks.reconcileObservedBindings("host-a", response);
-        assertNull("a VM already bound at its instance generation is not bound again", manager.bindCommand);
+        assertNull("a VM already bound at its instance generation is not bound again", manager.reconciledVm);
         vm.remove("binding_generation"); state.put("inventoryComplete", false);
         hooks.reconcileObservedBindings("host-a", response);
-        assertNull(manager.bindCommand);
+        assertNull("an incomplete inventory must not trigger VM configuration reconciliation", manager.reconciledVm);
     }
 
     private static MemoryAgentResponse response(String host, String generation) {
@@ -1922,10 +2030,772 @@ public class MemoryLifecycleHooksCallbackTest {
         return response;
     }
 
+    @Test public void directMigrationWithoutTargetGenerationKeepsHoldsUnknown() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold);
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("host-b".equals(host) && "state".equals(action)) {
+                    MemoryAgentResponse answer = response(host, null);
+                    answer.state.put("managed", true);
+                    answer.state.put("vms", Collections.singletonMap("vm-1", Collections.emptyMap()));
+                    Map<String, Object> capabilities = new HashMap<>(); capabilities.put("service", true);
+                    capabilities.put("zram", false); answer.state.put("capabilities", capabilities);
+                    capabilities.put("zramReasonCode", "UNSUPPORTED_RECLAIM_KERNEL");
+                    callback.accept(answer);
+                } else {
+                    super.call(host, action, command, callback);
+                }
+            }
+        };
+        migrate(repository, manager);
+        assertNull(manager.bindCommand);
+        assertNull(manager.revokeCommand);
+        assertEquals("Unknown", repository.hold.status);
+    }
+
+    private static boolean reconcile(MemoryLifecycleHooks hooks, String[] failure) {
+        final boolean[] success = {false};
+        hooks.reconcileMigrationHold("vm-1", "op-1", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { success[0] = true; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) { failure[0] = errorCode.getDetails(); }
+        });
+        return success[0];
+    }
+
+    @Test public void directOperatorRecoveryKeepsHoldWhenTargetGenerationIsUnknown() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.status = "Unknown"; issuedDirect(repository.hold);
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        repository.hold.targetPoolGeneration = "pool-target";
+        repository.hostsWithoutPool.add("host-b"); repository.vmHost = "host-b";
+        PlacementManager manager = new PlacementManager();
+        manager.listedWithoutGeneration.add("host-b");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+        assertFalse(recover(hooks, "host-b", failure));
+        assertNotNull("missing target identity must return a recovery failure", failure[0]);
+        assertTrue("the direct target must not fall back to the source generation", manager.calls.isEmpty());
+        assertEquals("Unknown", repository.hold.status);
+        assertEquals("Held", repository.hold.sourceHoldStatus);
+        assertEquals("Held", repository.hold.targetHoldStatus);
+    }
+
+    @Test public void deletedSourceHostIsAbsentDuringAutomaticDirectHoldRecovery() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold);
+        repository.hold.status = "Unknown";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        repository.hold.poolGeneration = "pool-source"; repository.hold.targetPoolGeneration = "pool-target";
+        repository.vmDeleted = true; repository.deletedHosts.add("host-a");
+        PlacementManager manager = new PlacementManager();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        hooks.reconcileUnknownMigrationHolds("host-b");
+        assertEquals("Released", repository.hold.status);
+        assertTrue("the live target Host is still queried", manager.stateCalls.contains("host-b"));
+        assertFalse("the deleted source Host is not queried", manager.stateCalls.contains("host-a"));
+        assertTrue("the live target hold is released", manager.calls.contains("host-b:release"));
+        assertFalse("the deleted source Host receives no release", manager.calls.contains("host-a:release"));
+    }
+
+    @Test public void directMigrationReleasesEachPoolUsingItsOwnGeneration() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold);
+        repository.hold.targetPoolGeneration = "pool-destination";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        Map<String, Map<String, Object>> releases = new LinkedHashMap<>();
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                if ("migration-hold".equals(action)) {
+                    releases.put(host, new LinkedHashMap<>(command));
+                }
+                super.call(host, action, command, callback);
+            }
+        };
+        migrate(repository, manager);
+        assertEquals("release", releases.get("host-a").get("holdAction"));
+        assertEquals("host-a", releases.get("host-a").get("hostUuid"));
+        assertEquals("pool-1", releases.get("host-a").get("poolGeneration"));
+        assertEquals("release", releases.get("host-b").get("holdAction"));
+        assertEquals("host-b", releases.get("host-b").get("hostUuid"));
+        assertEquals("pool-destination", releases.get("host-b").get("poolGeneration"));
+        assertEquals("Released", repository.hold.sourceHoldStatus);
+        assertEquals("Released", repository.hold.targetHoldStatus);
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void lostDestinationReleaseCannotBeReportedAsReleased() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold);
+        repository.hold.targetPoolGeneration = "pool-destination";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                if ("host-b".equals(host) && "migration-hold".equals(action)) {
+                    callback.accept(null);
+                } else {
+                    super.call(host, action, command, callback);
+                }
+            }
+        };
+        migrate(repository, manager);
+        assertEquals("Released", repository.hold.sourceHoldStatus);
+        assertEquals("Unknown", repository.hold.targetHoldStatus);
+        assertEquals("Unknown", repository.hold.status);
+        // The same persisted intent is retried; its source release is already confirmed.
+        List<String> retries = new ArrayList<>();
+        migrate(repository, new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                if ("migration-hold".equals(action)) {
+                    retries.add(host);
+                }
+                super.call(host, action, command, callback);
+            }
+        });
+        assertEquals(Collections.singletonList("host-b"), retries);
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void commandRequiresBothConfirmedHoldsAndMatchingPlacement() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.swapDirect = true; repository.hold.swapDirectState = "{\"operationUuid\":\"op-1\"}";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Unknown";
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        try {
+            hooks.directMigrationCommand("vm-1", "host-a", "host-b");
+            fail("unknown target must reject");
+        } catch (MemoryOperationException expected) {
+            assertEquals("MEMORY_MIGRATION_HOLD_PENDING", expected.getCode());
+        }
+        repository.hold.targetHoldStatus = "Held";
+        assertEquals("op-1", hooks.directMigrationCommand("vm-1", "host-a", "host-b").get("operationUuid"));
+        try {
+            hooks.directMigrationCommand("vm-1", "host-a", "another-host");
+            fail("target changed");
+        } catch (MemoryOperationException expected) {
+            // the placement no longer matches the prepared holds
+        }
+        repository.hold.status = "Released";
+        assertNull(hooks.directMigrationCommand("vm-1", "host-a", "host-b"));
+    }
+
+    @Test public void anOrdinaryMigrationChosenByTheSourceAgentKeepsBothHoldsForTheirRelease() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.swapDirect = true; repository.hold.swapDirectState = "{}";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        hooks.recordDirectMigrationResult("vm-1", Collections.singletonMap("operationUuid", "op-1"),
+                Collections.singletonMap("fallback", "SWAP_DIRECT_GUEST_MEMORY_UNSUPPORTED"), true);
+        assertTrue(repository.hold.swapDirectState.contains("SWAP_DIRECT_GUEST_MEMORY_UNSUPPORTED"));
+        assertTrue("the destination hold and its writeback quota are still released after the migration",
+                repository.hold.swapDirect);
+        java.lang.reflect.Method issued = MemoryLifecycleHooks.class.getDeclaredMethod("directCommandIssued", MemoryMigrationVO.class);
+        issued.setAccessible(true);
+        repository.hold.swapDirectState = "{\"commandIssued\":true,\"sourceResult\":{\"fallback\":\"SWAP_DIRECT_GUEST_MEMORY_UNSUPPORTED\"}}";
+        assertFalse("a migration the source Agent turned back follows the ordinary target rules",
+                (Boolean) issued.invoke(null, repository.hold));
+        repository.hold.swapDirectState = "{\"commandIssued\":true,\"sourceResult\":{\"managed\":true}}";
+        assertTrue((Boolean) issued.invoke(null, repository.hold));
+        assertEquals("Held", repository.hold.targetHoldStatus);
+    }
+
+    @Test public void shortcutHoldReleaseReportsDatabaseWriteFailure() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.swapDirect = false; repository.hold.poolGeneration = null;
+        repository.failedMerges = 1;
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        java.lang.reflect.Method release = MemoryLifecycleHooks.class.getDeclaredMethod(
+                "hold", MemoryMigrationVO.class, String.class, Consumer.class);
+        release.setAccessible(true);
+        String[] result = {null};
+        release.invoke(hooks, repository.hold, "release", (Consumer<Object>) value -> result[0] = String.valueOf(value));
+        assertEquals("the no-RPC shortcut must report a failed write like the RPC branch", "UNCONFIRMED", result[0]);
+        assertEquals(0, repository.failedMerges);
+    }
+
+    @Test public void failedCounterWriteDoesNotFailTheCompletedMigrationCallback() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.swapDirect = true; repository.hold.swapDirectState = "{}";
+        repository.failedMerges = 1;
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        hooks.recordDirectMigrationResult("vm-1", Collections.singletonMap("operationUuid", "op-1"),
+                Collections.singletonMap("pages-received", 1025), false);
+        assertEquals("Held", repository.hold.status);
+        assertEquals(0, repository.failedMerges);
+    }
+
+    @Test public void holdResultMergePreservesAnUnknownOtherHostSide() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.swapDirect = true;
+        repository.hold.sourceHoldStatus = "Held";
+        repository.hold.targetHoldStatus = "Unknown";
+        repository.hold.status = "Unknown";
+
+        MemoryMigrationVO stale = heldMigration().hold;
+        stale.swapDirect = true;
+        stale.sourceHoldStatus = "Held";
+        stale.targetHoldStatus = "Held";
+        stale.status = "Held";
+
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        Class<?> sideClass = Class.forName(MemoryLifecycleHooks.class.getName() + "$Side");
+        Object source = Enum.valueOf((Class<Enum>) sideClass, "SOURCE");
+        java.lang.reflect.Method result = MemoryLifecycleHooks.class.getDeclaredMethod(
+                "recordHoldResult", MemoryMigrationVO.class, sideClass, String.class, String.class);
+        result.setAccessible(true);
+        result.invoke(hooks, stale, source, "Held", null);
+
+        assertEquals("Held", repository.hold.sourceHoldStatus);
+        assertEquals("Unknown", repository.hold.targetHoldStatus);
+        assertEquals("Unknown", repository.hold.status);
+        Object target = Enum.valueOf((Class<Enum>) sideClass, "TARGET");
+        MemoryMigrationVO latest = heldMigration().hold;
+        latest.swapDirect = true; latest.sourceHoldStatus = "Held"; latest.targetHoldStatus = "Held";
+        latest.status = "Held"; latest.reason = "stale diagnostic";
+        result.invoke(hooks, latest, target, "Held", null);
+        assertEquals("Held", repository.hold.status);
+        assertNull("a confirmed pair clears an old Unknown reason", repository.hold.reason);
+    }
+
+    @Test public void staleHoldCannotEraseCountersOrReacquireAReleasedSide() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.swapDirect = true;
+        repository.hold.sourceHoldStatus = "Released"; repository.hold.targetHoldStatus = "Unknown";
+        repository.hold.status = "Unknown";
+        repository.hold.swapDirectState = "{\"sourceResult\":{\"pages-sent\":1024}}";
+        MemoryMigrationVO stale = heldMigration().hold;
+        stale.swapDirect = true; stale.sourceHoldStatus = "Held"; stale.targetHoldStatus = "Held";
+        stale.swapDirectState = "{\"operationUuid\":\"op-1\"}";
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        java.lang.reflect.Method record = MemoryLifecycleHooks.class.getDeclaredMethod("record", MemoryMigrationVO.class);
+        record.setAccessible(true); record.invoke(hooks, stale);
+        assertEquals("Released", repository.hold.sourceHoldStatus);
+        assertEquals("Unknown", repository.hold.status);
+        assertTrue(repository.hold.swapDirectState.contains("pages-sent"));
+    }
+
+    @Test public void rejectedOrdinaryMigrationStillCompletesWhenDiagnosticRecordFails() throws Exception {
+        FakeRepository repository = heldMigration();
+        repository.hold.sourceHoldStatus = "Held";
+        repository.failedMerges = 1;
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        inject(hooks, "rcf", Proxy.newProxyInstance(org.zstack.resourceconfig.ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{org.zstack.resourceconfig.ResourceConfigFacade.class},
+                (proxy, method, args) -> false));
+        boolean[] completed = {false};
+        MigrateVmCmd command = migrationCommand(true);
+        ownHold(hooks);
+        hooks.prepareMigrationCommand(command, "host-a", "host-b", new org.zstack.header.core.Completion(null) {
+            @Override public void success() { completed[0] = true; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode error) { org.junit.Assert.fail(error.getDetails()); }
+        });
+        assertTrue("a diagnostic persistence failure cannot hold up ordinary migration", completed[0]);
+        assertEquals(0, repository.failedMerges);
+    }
+
+    @Test public void deletedSourceIsNotRevokedAfterTargetOnlyRecovery() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold); repository.hold.status = "Unknown";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        repository.hold.targetInstanceGeneration = "instance-target";
+        repository.hold.targetPoolGeneration = "pool-target";
+        repository.deletedHosts.add("host-a"); repository.vmHost = "host-b";
+        PlacementManager manager = new PlacementManager(); manager.instances.put("host-b", "instance-target");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+        assertTrue(failure[0], reconcile(hooks, failure));
+        assertFalse("the deleted source cannot be revoked", manager.calls.contains("host-a:revoke"));
+        assertTrue(manager.calls.contains("host-b:bind"));
+        assertTrue(manager.calls.contains("host-b:release"));
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void directRecoveryStillBindsTargetWhenItsCachedZramPoolIsAbsent() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold); repository.hold.status = "Unknown";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        repository.hold.poolGeneration = "pool-source"; repository.hold.targetPoolGeneration = "pool-target";
+        repository.hold.targetInstanceGeneration = "instance-target";
+        repository.hostsWithoutPool.add("host-b"); repository.vmHost = "host-b";
+        PlacementManager manager = new PlacementManager(); manager.instances.put("host-b", "instance-target");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+        assertTrue(failure[0], reconcile(hooks, failure));
+        assertTrue("the direct target binding is required even when its cached ZRAM pool is absent",
+                manager.calls.contains("host-b:bind"));
+    }
+
+    @Test public void directRecoveryKeepsHoldWhenFreshTargetConfirmsNoZram() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold);
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        repository.hold.poolGeneration = "pool-source"; repository.hold.targetPoolGeneration = "pool-target";
+        repository.hold.targetInstanceGeneration = "instance-target";
+        repository.hostsWithoutPool.add("host-b"); repository.vmHost = "host-b";
+        PlacementManager manager = new PlacementManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                if ("state".equals(action) && "host-b".equals(host)) {
+                    stateCalls.add(host);
+                    MemoryAgentResponse answer = response(host, instances.get(host));
+                    Map<String, Object> capabilities = new HashMap<>();
+                    capabilities.put("zram", false); capabilities.put("zramReasonCode", "UNSUPPORTED_OS_RELEASE");
+                    answer.state.put("capabilities", capabilities);
+                    callback.accept(answer);
+                    return;
+                }
+                super.call(host, action, command, callback);
+            }
+        };
+        manager.instances.put("host-b", "instance-target");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        String[] failure = {null};
+        assertFalse(reconcile(hooks, failure));
+        assertNotNull("an unsafe direct target must complete recovery with an error", failure[0]);
+        assertTrue(failure[0], failure[0].contains("Target VM binding"));
+        assertFalse("a confirmed no-ZRAM target must not receive an invalid bind", manager.calls.contains("host-b:bind"));
+        assertFalse("the source hold is kept until the target binding is safe", manager.calls.contains("host-a:release"));
+        assertEquals("Held", repository.hold.sourceHoldStatus);
+        assertEquals("Held", repository.hold.targetHoldStatus);
+    }
+
+    @Test public void directPreparationGrantsQuotaAfterBothPreflightsAndWaitsForItsResult() throws Exception {
+        // A complete scan is used as counted, and so is a pool without a writeback disk;
+        // a partial scan is replaced by all swapped-out pages.
+        String[][] estimates = {{"native_get_pagemap", "625004"}, {"native_get_pagemap_partial", "1048576"},
+                {"no_backing_device", "0"}};
+        for (int round = 0; round < 6; round++) {
+            boolean acceptBudget = round < 3;
+            String[] estimate = estimates[round % 3];
+            FakeRepository repository = heldMigration();
+            repository.hold.swapDirect = true;
+            repository.hold.sourceHoldStatus = "Held";
+            List<String> steps = new ArrayList<>();
+            FakeManager manager = new FakeManager() {
+                @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                    MemoryAgentResponse answer = response(host, null);
+                    if ("state".equals(action)) {
+                        answer.state.put("poolGeneration", "pool-target");
+                        if (Boolean.TRUE.equals(command.get("swapDirectPreflight"))) {
+                            steps.add("preflight-" + host);
+                            Map<String, Object> info = new HashMap<>();
+                            info.put("supported", true); info.put("protocol", 1); info.put("hostUuid", host);
+                            info.put("poolGeneration", command.get("poolGeneration")); info.put("compressor", "lzo-rle");
+                            info.put("memoryBytes", "8589934592"); info.put("coldBytes", "4294967296");
+                            if ("host-a".equals(host)) {
+                                info.put("backingPages", "no_backing_device".equals(estimate[0]) ? "0" : "625004");
+                                info.put("backingEstimate", estimate[0]);
+                            } else {
+                                // the destination check is told how many written-back pages are coming
+                                assertEquals(estimate[1], command.get("swapDirectWritebackPages"));
+                            }
+                            answer.state.put("swapDirect", info);
+                        }
+                    } else if ("migration-hold".equals(action)) {
+                        assertEquals("host-b", host);
+                        if (command.containsKey("writebackPages")) {
+                            steps.add("quota");
+                            assertNotNull(repository.hold.swapDirectState);
+                            assertEquals(estimate[1], command.get("writebackPages"));
+                            if (!acceptBudget) {
+                                callback.accept(null);
+                                return;
+                            }
+                        } else {
+                            steps.add("hold");
+                        }
+                    }
+                    callback.accept(answer);
+                }
+            };
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+            inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+            boolean[] result = new boolean[2];
+            org.zstack.header.core.Completion completion = new org.zstack.header.core.Completion(null) {
+                @Override public void success() { result[0] = true; }
+                @Override public void fail(org.zstack.header.errorcode.ErrorCode error) { result[1] = true; }
+            };
+            java.lang.reflect.Method prepare = MemoryLifecycleHooks.class.getDeclaredMethod("prepareDirectTarget",
+                    MemoryMigrationVO.class, org.zstack.header.core.Completion.class);
+            prepare.setAccessible(true); prepare.invoke(hooks, repository.hold, completion);
+            assertEquals(Arrays.asList("hold", "preflight-host-a", "preflight-host-b", "quota"), steps);
+            assertEquals(acceptBudget, result[0]); assertEquals(!acceptBudget, result[1]);
+            assertEquals(acceptBudget ? "Held" : "Unknown", repository.hold.targetHoldStatus);
+        }
+    }
+
+    private static String directHostObservation(String boot, String pool, boolean supported) {
+        Map<String, Object> proof = new HashMap<>();
+        proof.put("bootId", boot); proof.put("poolGeneration", pool); proof.put("supported", supported);
+        proof.put("reasonCode", "SWAP_DIRECT_LIBVIRT_CAPABILITY_UNCONFIRMED");
+        Map<String, Object> raw = new HashMap<>();
+        raw.put("bootId", "boot"); raw.put("zram", Collections.singletonMap("poolGeneration", "pool-1"));
+        raw.put("capabilities", Collections.singletonMap("swapDirect", proof));
+        return new com.google.gson.Gson().toJson(raw);
+    }
+
+    /** Marks heldMigration's hold as the one this migration's preflight confirmed. */
+    @SuppressWarnings("unchecked")
+    private static void ownHold(MemoryLifecycleHooks hooks) throws Exception {
+        java.lang.reflect.Field field = MemoryLifecycleHooks.class.getDeclaredField("confirmedHolds");
+        field.setAccessible(true);
+        ((Map<String, String>) field.get(hooks)).put("vm-1", "op-1");
+    }
+
+    @Test public void aPriorHoldThisMigrationDidNotConfirmIsNotTakenForADirectMigration() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hold.reason = "prior";
+        for (String host : Arrays.asList("host-a", "host-b")) {
+            repository.hostObservations.put(host, directHostObservation("boot", "pool-1", true));
+        }
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        inject(hooks, "manager", new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                fail("a hold of an earlier migration must not be prepared for this one: " + action);
+            }
+        });
+        inject(hooks, "rcf", Proxy.newProxyInstance(org.zstack.resourceconfig.ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{org.zstack.resourceconfig.ResourceConfigFacade.class}, (proxy, method, args) -> true));
+        MigrateVmCmd cmd = migrationCommand(true); boolean[] result = new boolean[2];
+        hooks.prepareMigrationCommand(cmd, "host-a", "host-b", new org.zstack.header.core.Completion(null) {
+            @Override public void success() { result[0] = true; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode error) { result[1] = true; }
+        });
+        assertArrayEquals(new boolean[]{true, false}, result);
+        assertNull(cmd.getSwapDirect());
+        assertFalse(repository.hold.swapDirect);
+        assertEquals("the earlier hold is left as it was", "prior", repository.hold.reason);
+    }
+
+    @Test public void aBindingRequestThatCannotBeSentReleasesTheVmForTheNextObservation() throws Exception {
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        int[] sent = {0};
+        inject(hooks, "manager", new FakeManager() {
+            @Override void reconcileVmConfiguration(String vm, Consumer<MemoryAgentResponse> callback) {
+                sent[0]++;
+                throw new IllegalStateException("no route to the VM owner");
+            }
+        });
+        inject(hooks, "repository", new FakeRepository() {
+            @Override public MemoryStateVO state(String host) {
+                MemoryStateVO state = new MemoryStateVO();
+                state.setStatus("Succeeded"); state.setDesiredRevision(1L); state.setAppliedRevision(1L);
+                return state;
+            }
+        });
+        MemoryAgentResponse response = new MemoryAgentResponse();
+        Map<String, Object> state = new HashMap<>(); state.put("inventoryComplete", true);
+        state.put("vms", Collections.singletonMap("vm-1", Collections.singletonMap("instanceGeneration", "new-instance")));
+        response.state = state;
+        hooks.reconcileObservedBindings("host-a", response);
+        hooks.reconcileObservedBindings("host-a", response);
+        assertEquals("a failed send leaves no claim behind", 2, sent[0]);
+    }
+
+    private static MigrateVmCmd migrationCommand(boolean xbzrle) {
+        MigrateVmCmd cmd = new MigrateVmCmd(); cmd.setVmUuid("vm-1"); cmd.setXbzrle(xbzrle); return cmd;
+    }
+
+    private static boolean[] selectMigration(MemoryLifecycleHooks hooks, MigrateVmCmd cmd) throws Exception {
+        return selectMigration(hooks, cmd, Collections.emptySet());
+    }
+
+    /** Hosts in {@code directOff} have cold-page direct migration turned off, through their cluster or themselves. */
+    private static boolean[] selectMigration(MemoryLifecycleHooks hooks, MigrateVmCmd cmd, Set<String> directOff) throws Exception {
+        inject(hooks, "rcf", Proxy.newProxyInstance(org.zstack.resourceconfig.ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{org.zstack.resourceconfig.ResourceConfigFacade.class}, (proxy, method, args) -> {
+                    assertEquals("getResourceConfigValue", method.getName());
+                    assertSame(MemoryStandardGlobalConfig.SWAP_DIRECT_ENABLED, args[0]);
+                    return !directOff.contains((String) args[1]);
+                }));
+        boolean[] result = new boolean[2];
+        ownHold(hooks);
+        hooks.prepareMigrationCommand(cmd, "host-a", "host-b", new org.zstack.header.core.Completion(null) {
+            @Override public void success() { result[0] = true; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode error) { result[1] = true; }
+        });
+        return result;
+    }
+
+    @Test public void unprovenOrStaleHostCacheAddsNoRpcOrHoldAndPreservesOrdinaryXbzrle() throws Exception {
+        List<String> observations = Arrays.asList("{}", "not-json", directHostObservation("boot", "pool-1", false),
+                directHostObservation("old-boot", "pool-1", true), directHostObservation("boot", "old-pool", true));
+        for (String rejectedHost : Arrays.asList("host-a", "host-b")) {
+            for (String observation : observations) {
+                for (boolean xbzrle : new boolean[]{false, true}) {
+                    FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+                    repository.hostObservations.put("host-a", directHostObservation("boot", "pool-1", true));
+                    repository.hostObservations.put("host-b", directHostObservation("boot", "pool-1", true));
+                    repository.hostObservations.put(rejectedHost, observation);
+                    MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+                    inject(hooks, "manager", new FakeManager() {
+                        @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                            fail("cache rejection must not issue an Agent RPC: " + action);
+                        }
+                    });
+                    MigrateVmCmd cmd = migrationCommand(xbzrle);
+                    assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+                    assertNull(cmd.getSwapDirect()); assertEquals(xbzrle, cmd.isXbzrle());
+                    assertFalse(repository.hold.swapDirect); assertEquals("Held", repository.hold.sourceHoldStatus);
+                    assertNull(repository.hold.targetPoolGeneration); assertNull(repository.hold.targetHoldStatus);
+                    assertTrue(repository.hold.reason, repository.hold.reason.startsWith("host-a".equals(rejectedHost) ? "SOURCE " : "TARGET "));
+                }
+            }
+        }
+    }
+
+    @Test public void unreadableOptionalCapabilityCacheUsesOrdinaryMigration() throws Exception {
+        FakeRepository repository = new FakeRepository() {
+            @Override public MemoryStateVO state(String host) {
+                if ("host-b".equals(host)) {
+                    throw new IllegalStateException("optional Host observation unavailable");
+                }
+                return super.state(host);
+            }
+        };
+        repository.hold = heldMigration().hold;
+        repository.hold.sourceHoldStatus = "Held";
+        repository.hostObservations.put("host-a", directHostObservation("boot", "pool-1", true));
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository);
+        inject(hooks, "manager", new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command,
+                                Consumer<MemoryAgentResponse> callback) {
+                fail("optional capability read failure must not block the ordinary migration: " + action);
+            }
+        });
+        MigrateVmCmd cmd = migrationCommand(true);
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+        assertNull(cmd.getSwapDirect()); assertTrue(cmd.isXbzrle());
+        assertFalse(repository.hold.swapDirect);
+        assertTrue(repository.hold.reason, repository.hold.reason.contains("TARGET HOST_CAPABILITY_UNAVAILABLE"));
+    }
+
+    @Test public void directMigrationTurnedOffOnEitherHostMigratesTheOrdinaryWayWithoutAgentCalls() throws Exception {
+        for (String off : Arrays.asList("host-a", "host-b")) {
+            FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+            for (String host : Arrays.asList("host-a", "host-b")) {
+                repository.hostObservations.put(host, directHostObservation("boot", "pool-1", true));
+            }
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+            inject(hooks, "manager", new FakeManager() {
+                @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                    fail("a migration with direct migration turned off must not issue an Agent RPC: " + action);
+                }
+            });
+            MigrateVmCmd cmd = migrationCommand(true);
+            assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd, Collections.singleton(off)));
+            assertNull(cmd.getSwapDirect()); assertTrue(cmd.isXbzrle());
+            assertFalse(repository.hold.swapDirect); assertEquals("Held", repository.hold.sourceHoldStatus);
+            assertNull(repository.hold.targetHoldStatus);
+            assertEquals("SWAP_DIRECT_DISABLED", repository.hold.reason);
+        }
+    }
+
+    @Test public void cachedSupportStillRejectsNonSharedOrDestinationDrivenCommandsBeforeExtraHolds() throws Exception {
+        for (int mode = 0; mode < 4; mode++) {
+            FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+            for (String host : Arrays.asList("host-a", "host-b")) {
+                repository.hostObservations.put(host, directHostObservation("boot", "pool-1", true));
+            }
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+            inject(hooks, "manager", new FakeManager() {
+                @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                    fail("incompatible command must not acquire extra holds");
+                }
+            });
+            MigrateVmCmd cmd = migrationCommand(true);
+            if (mode == 0) {
+                cmd.setMigrateFromDestination(true);
+            } else if (mode == 1) {
+                cmd.setDisks(Collections.singletonMap("disk", null));
+            } else if (mode == 2) {
+                cmd.setStorageMigrationPolicy("FullCopy");
+            } else {
+                cmd.setStorageMigrationPolicy("IncCopy");
+            }
+            assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+            assertNull(cmd.getSwapDirect()); assertTrue(cmd.isXbzrle());
+            assertEquals("SOURCE_DRIVEN_SHARED_STORAGE_PRECOPY_REQUIRED", repository.hold.reason);
+        }
+    }
+
+    @Test public void optionalDirectConfigurationFailureKeepsOrdinaryMigrationAvailable() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        for (String host : Arrays.asList("host-a", "host-b")) {
+            repository.hostObservations.put(host, directHostObservation("boot", "pool-1", true));
+        }
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        int[] configReads = {0};
+        inject(hooks, "rcf", Proxy.newProxyInstance(org.zstack.resourceconfig.ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{org.zstack.resourceconfig.ResourceConfigFacade.class}, (proxy, method, args) -> {
+                    configReads[0]++;
+                    throw new IllegalStateException("resource config store unavailable");
+                }));
+        MigrateVmCmd ordinary = migrationCommand(true); boolean[] result = new boolean[2];
+        ownHold(hooks);
+        hooks.prepareMigrationCommand(ordinary, "host-a", "host-b", new org.zstack.header.core.Completion(null) {
+            @Override public void success() { result[0] = true; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode error) { result[1] = true; }
+        });
+        assertEquals(1, configReads[0]); assertArrayEquals(new boolean[]{true, false}, result);
+        assertNull(ordinary.getSwapDirect()); assertTrue(ordinary.isXbzrle());
+        assertEquals("Held", repository.hold.sourceHoldStatus);
+        assertEquals("SWAP_DIRECT_CONFIGURATION_UNAVAILABLE", repository.hold.reason);
+    }
+
+    @Test public void unsupportedMigrationShapeDoesNotReadOptionalDirectConfiguration() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks(); inject(hooks, "repository", repository);
+        int[] configReads = {0};
+        inject(hooks, "rcf", Proxy.newProxyInstance(org.zstack.resourceconfig.ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{org.zstack.resourceconfig.ResourceConfigFacade.class}, (proxy, method, args) -> {
+                    configReads[0]++;
+                    throw new IllegalStateException("must not read optional config for this command");
+                }));
+        MigrateVmCmd command = migrationCommand(true); command.setMigrateFromDestination(true); boolean[] result = new boolean[2];
+        ownHold(hooks);
+        hooks.prepareMigrationCommand(command, "host-a", "host-b", new org.zstack.header.core.Completion(null) {
+            @Override public void success() { result[0] = true; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode error) { result[1] = true; }
+        });
+        assertEquals(0, configReads[0]); assertArrayEquals(new boolean[]{true, false}, result);
+        assertNull(command.getSwapDirect());
+        assertEquals("SOURCE_DRIVEN_SHARED_STORAGE_PRECOPY_REQUIRED", repository.hold.reason);
+    }
+
+    /** Every failed preparation migrates the ordinary way and keeps the source hold; only a confirmed pair goes direct. */
+    @Test public void automaticDirectSelectionAndPreflightFallbackKeepTheOrdinarySourceHold() throws Exception {
+        for (String failure : Arrays.asList("none", "source-protocol", "target-protocol", "compressor", "target-identity",
+                "budget", "cleanup", "source-released", "direct-command-read")) {
+            FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+            for (String host : Arrays.asList("host-a", "host-b")) {
+                repository.hostObservations.put(host, directHostObservation("boot", "pool-1", true));
+            }
+            List<String> steps = new ArrayList<>();
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+            inject(hooks, "repository", repository);
+            inject(hooks, "manager", new FakeManager() {
+                @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                    MemoryAgentResponse answer = response(host, null);
+                    if ("state".equals(action)) {
+                        answer.state.put("poolGeneration", "pool-target");
+                        if ("target-identity".equals(failure)) {
+                            answer.state.put("inventoryComplete", false);
+                        }
+                        if (Boolean.TRUE.equals(command.get("swapDirectPreflight"))) {
+                            steps.add("preflight-" + host);
+                            Map<String, Object> info = new HashMap<>();
+                            boolean supported = !("source-protocol".equals(failure) && "host-a".equals(host)
+                                    || ("target-protocol".equals(failure) || "cleanup".equals(failure)
+                                    || "source-released".equals(failure)) && "host-b".equals(host));
+                            info.put("supported", supported); info.put("reasonCode", "RUNNING_PROTOCOL_UNCONFIRMED");
+                            info.put("protocol", 1); info.put("hostUuid", host); info.put("poolGeneration", command.get("poolGeneration"));
+                            info.put("compressor", "compressor".equals(failure) && "host-b".equals(host) ? "zstd" : "lzo-rle");
+                            info.put("memoryBytes", "8589934592"); info.put("coldBytes", "4096"); info.put("backingPages", "1");
+                            answer.state.put("swapDirect", info);
+                        }
+                    } else if ("migration-hold".equals(action)) {
+                        assertEquals("ordinary source hold must stay untouched", "host-b", host);
+                        if ("source-released".equals(failure) && "release".equals(command.get("holdAction"))) {
+                            // Only the stored row changes: the callback still holds its earlier snapshot with Held.
+                            MemoryMigrationVO stored = storedCopy(repository.hold);
+                            stored.sourceHoldStatus = "Released";
+                            repository.hold = stored;
+                        }
+                        steps.add(command.containsKey("writebackPages") ? "budget" : (String) command.get("holdAction"));
+                        if ("direct-command-read".equals(failure) && command.containsKey("writebackPages")) {
+                            // The budget result is recorded; the read of the prepared command then fails once.
+                            repository.findsBeforeFailure = 1;
+                        }
+                        if ("budget".equals(failure) && command.containsKey("writebackPages")
+                                || "cleanup".equals(failure) && "release".equals(command.get("holdAction"))) {
+                            callback.accept(null);
+                            return;
+                        }
+                    } else {
+                        fail("unexpected action " + action);
+                    }
+                    callback.accept(answer);
+                }
+            });
+            MigrateVmCmd cmd = migrationCommand(true);
+            boolean[] result = selectMigration(hooks, cmd);
+            assertArrayEquals(failure, new boolean[]{true, false}, result);
+            assertEquals("source-released".equals(failure) ? "Released" : "Held", repository.hold.sourceHoldStatus);
+            if ("none".equals(failure)) {
+                assertNotNull(cmd.getSwapDirect()); assertFalse(cmd.isXbzrle());
+                assertEquals(Arrays.asList("acquire", "preflight-host-a", "preflight-host-b", "budget"), steps);
+                assertEquals("Held", repository.hold.targetHoldStatus); assertTrue(repository.hold.swapDirect);
+                continue;
+            }
+            assertNull(failure, cmd.getSwapDirect()); assertTrue(cmd.isXbzrle());
+            if ("cleanup".equals(failure) || "source-released".equals(failure)) {
+                // The direct row stays for the reconcile to release; the migration still goes on the ordinary way.
+                assertTrue(repository.hold.swapDirect);
+                assertEquals("cleanup".equals(failure) ? "Unknown" : "Released", repository.hold.targetHoldStatus);
+            } else {
+                assertFalse(failure, repository.hold.swapDirect); assertEquals("Held", repository.hold.status);
+                assertEquals("Released", repository.hold.targetHoldStatus); assertNull(repository.hold.swapDirectState);
+                assertNotNull(repository.hold.reason);
+                if (failure.endsWith("protocol")) {
+                    assertTrue(repository.hold.reason.contains("RUNNING_PROTOCOL_UNCONFIRMED"));
+                }
+                if (!"target-identity".equals(failure)) {
+                    assertEquals("release", steps.get(steps.size() - 1));
+                }
+            }
+        }
+    }
+
+    @Test public void migrationRebindRetainsTheCurrentVmReclaimOptOut() throws Exception {
+        FakeRepository repository = heldMigration(); repository.reclaimMode = "deny";
+        FakeManager manager = new FakeManager();
+        migrate(repository, manager);
+        assertEquals("deny", manager.bindCommand.get("participation"));
+        assertEquals("Released", repository.hold.status);
+    }
+
+    @Test public void aBindingStillWaitingIsNotRequestedAgainByTheNextObservation() throws Exception {
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        List<Consumer<MemoryAgentResponse>> waiting = new ArrayList<>();
+        FakeManager manager = new FakeManager() {
+            @Override void reconcileVmConfiguration(String vm, Consumer<MemoryAgentResponse> callback) { waiting.add(callback); }
+        };
+        inject(hooks, "manager", manager);
+        inject(hooks, "repository", new FakeRepository() {
+            @Override public MemoryStateVO state(String host) {
+                MemoryStateVO state = new MemoryStateVO();
+                state.setStatus("Succeeded"); state.setDesiredRevision(1L); state.setAppliedRevision(1L);
+                return state;
+            }
+        });
+        MemoryAgentResponse response = new MemoryAgentResponse();
+        Map<String, Object> state = new HashMap<>(); state.put("inventoryComplete", true);
+        state.put("vms", Collections.singletonMap("vm-1", Collections.singletonMap("instanceGeneration", "new-instance")));
+        response.state = state;
+        hooks.reconcileObservedBindings("host-a", response);
+        hooks.reconcileObservedBindings("host-a", response);
+        assertEquals("the VM is busy: its binding is requested once", 1, waiting.size());
+        waiting.remove(0).accept(response("host-a", null));
+        hooks.reconcileObservedBindings("host-a", response);
+        assertEquals("an answered binding may be requested again", 1, waiting.size());
+    }
+
     private static class FakeManager extends MemoryOptimizationManager {
         final List<String> calls = new ArrayList<>();
         Map<String, Object> bindCommand;
         Map<String, Object> revokeCommand;
+        String reconciledVm;
+        @Override void reconcileVmConfiguration(String vm, Consumer<MemoryAgentResponse> callback) {
+            reconciledVm = vm; callback.accept(response("host-a", null));
+        }
         @Override void later(Runnable task, long seconds) { task.run(); }
         @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
             calls.add(host + ":" + action);
@@ -1951,7 +2821,25 @@ public class MemoryLifecycleHooksCallbackTest {
 
     private static class FakeRepository extends MemoryRepository {
         MemoryMigrationVO hold;
+        String reclaimMode = "auto";
+        Boolean sharePages = true;
+        boolean reclaimModeUnavailable;
+        @Override public String vmReclaimMode(String vm) {
+            if (reclaimModeUnavailable) {
+                throw new MemoryOperationException(MemoryErrors.error("VM_CONFIGURATION_UNKNOWN", "configuration unavailable"));
+            }
+            return reclaimMode;
+        }
+        @Override public Map<String, String> vmReclaimModes(List<String> vms) {
+            Map<String, String> modes = new HashMap<>();
+            for (String vm : vms) {
+                modes.put(vm, reclaimMode);
+            }
+            return modes;
+        }
+        @Override public Boolean vmSharePages(String vm) { return sharePages; }
         int failedMerges;
+        int findsBeforeFailure = -1;
         int failedTransactions;
         int targetQueries;
         boolean failTargetQueries;
@@ -1959,6 +2847,9 @@ public class MemoryLifecycleHooksCallbackTest {
                 EntityManager.class.getClassLoader(), new Class[]{EntityManager.class}, (proxy, method, args) -> {
                     if ("find".equals(method.getName()) && args != null && args.length >= 2
                             && args[0] == MemoryMigrationVO.class) {
+                        if (findsBeforeFailure >= 0 && findsBeforeFailure-- == 0) {
+                            throw new MemoryOperationException(MemoryErrors.error("MEMORY_TEST_DATABASE_UNAVAILABLE", "database unavailable"));
+                        }
                         return hold;
                     }
                     if ("merge".equals(method.getName()) && failedMerges > 0) {
@@ -2000,12 +2891,14 @@ public class MemoryLifecycleHooksCallbackTest {
         }
         @Override public List<MemoryMigrationVO> unknownOrOrphanedHolds(String sourceHost) {
             boolean listed = hold != null && ("Unknown".equals(hold.status) || vmDeleted && !"Released".equals(hold.status));
-            return listed && hold.sourceHostUuid.equals(sourceHost) ? Collections.singletonList(hold) : Collections.emptyList();
+            return listed && (hold.sourceHostUuid.equals(sourceHost) || hold.swapDirect && hold.targetHostUuid.equals(sourceHost))
+                    ? Collections.singletonList(hold) : Collections.emptyList();
         }
         @Override public List<MemoryMigrationVO> settledHolds(String sourceHost) {
             boolean settled = hold != null && ("Preparing".equals(hold.status) || "Held".equals(hold.status))
                     && !vmDeleted && !"Migrating".equals(vmState);
-            return settled && hold.sourceHostUuid.equals(sourceHost) ? Collections.singletonList(hold) : Collections.emptyList();
+            return settled && (hold.sourceHostUuid.equals(sourceHost) || hold.swapDirect && hold.targetHostUuid.equals(sourceHost))
+                    ? Collections.singletonList(hold) : Collections.emptyList();
         }
         @Override protected <T> T transaction(java.util.function.Function<EntityManager, T> function) {
             if (failedTransactions > 0) {
@@ -2014,13 +2907,16 @@ public class MemoryLifecycleHooksCallbackTest {
             }
             return function.apply(entityManager);
         }
+        final Map<String, String> hostObservations = new HashMap<>();
         final Set<String> hostsWithoutPool = new HashSet<>();
+        long lastSampleTime = System.currentTimeMillis();
         String sourceState = "{\"zram\":{\"poolGeneration\":\"pool-1\"}}";
         @Override public MemoryStateVO state(String host) {
             MemoryStateVO state = new MemoryStateVO(); state.setHostUuid("host-a");
             state.setStatus("Succeeded"); state.setDesiredRevision(1L); state.setAppliedRevision(1L);
             state.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}");
-            state.setState(hostsWithoutPool.contains(host) ? "{}" : sourceState);
+            state.setLastSampleTime(lastSampleTime);
+            state.setState(hostObservations.getOrDefault(host, hostsWithoutPool.contains(host) ? "{}" : sourceState));
             return state;
         }
     }
@@ -2072,5 +2968,218 @@ public class MemoryLifecycleHooksCallbackTest {
         reply.reasonCode = "STALE_GENERATION";
         assertEquals("STALE_GENERATION", MemoryOptimizationManager.failure(reply));
         assertEquals("AGENT_UNREACHABLE", MemoryOptimizationManager.failure(null));
+    }
+
+    @Test public void vmConfigurationReadsLatestValueInsideTheVmLifecycleQueue() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.coordinator.handle(f.message(MemoryVmConfigurationMsg.Action.RECONCILE));
+        assertEquals("Vm-vm-1", f.queued.getSyncSignature());
+        assertNull(f.manager.bindCommand);
+        f.repository.reclaimMode = "deny";
+        f.runQueued();
+        assertTrue(f.reply.isSuccess());
+        assertEquals("deny", f.manager.bindCommand.get("participation"));
+        assertEquals("VM", f.manager.bindCommand.get("scope"));
+        assertEquals("current-instance", f.manager.bindCommand.get("expectedInstanceGeneration"));
+        assertEquals(1, f.completed);
+        f.repository.reclaimMode = "auto";
+        f.coordinator.handle(f.message(MemoryVmConfigurationMsg.Action.RECONCILE));
+        f.runQueued();
+        assertEquals("allow", f.manager.bindCommand.get("participation"));
+    }
+
+    @Test public void aBindingReadsOnlyTheVmIdentityAndPageSharingAppliesTheSavedValue() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.RECONCILE));
+        assertEquals(Boolean.TRUE, f.stateCommand.get("vmIdentity"));
+        assertFalse("a binding does not observe the whole Host", f.stateCommand.containsKey("vmMemoryState"));
+        // The setting was saved before it is applied: the running VM gets the saved value.
+        f.repository.sharePages = false;
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertEquals(Boolean.TRUE, f.stateCommand.get("vmMemoryState"));
+        assertEquals("set-ksm", f.ksmCommand.get("action"));
+        assertEquals(Boolean.FALSE, f.ksmCommand.get("ksmEnabled"));
+        assertFalse(f.ksmCommand.containsKey("vmIdentity"));
+        assertTrue(f.reply.isSuccess());
+        assertEquals(Boolean.TRUE, f.reply.getState().get("applied"));
+    }
+
+    @Test public void missingVmMemoryObservationLeavesTheSavedValueForTheNextStart() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.sharePages = false;
+        f.omitVmMemoryState = true;
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertFalse(f.reply.isSuccess());
+        assertEquals("KSM_RUNTIME_STATE_UNKNOWN", f.reply.getError().getDetails());
+        assertNull("the old Agent did not prove a live change; nothing is applied", f.ksmCommand);
+        assertEquals("the saved value is kept", Boolean.FALSE, f.repository.sharePages);
+    }
+
+    @Test public void aFailedApplyKeepsTheSavedValueAndAResubmitAppliesIt() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.sharePages = false;
+        f.proof.put("backends", Collections.singletonList(Collections.singletonMap("merge", true)));
+        f.loseAgentReply = true;
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertFalse(f.reply.isSuccess());
+        assertEquals("one apply, and no inverse write", Collections.singletonList(false), f.writes);
+        assertEquals(Boolean.FALSE, f.repository.sharePages);
+        // Submitting the setting again applies it.
+        f.loseAgentReply = false;
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertTrue(f.reply.isSuccess());
+        assertEquals(Arrays.asList(false, false), f.writes);
+    }
+
+    @Test public void aStoppedVmTakesTheSavedValueAtItsNextStart() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.vmState = "Stopped";
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertTrue(f.reply.isSuccess());
+        assertNull("no Agent call for a stopped VM", f.stateCommand);
+    }
+
+    @Test public void vmConfigurationFailureWithoutMessageStillReturnsAnError() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.failObservationWithoutMessage = true;
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertFalse(f.reply.isSuccess());
+        assertNotNull(f.reply.getError());
+        assertEquals("VM_MEMORY_OBSERVATION_UNAVAILABLE", f.reply.getError().getDetails());
+    }
+
+    @Test public void explicitlyUnsupportedVmMemoryTakesTheSavedValueAtTheNextStart() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.sharePages = false;
+        f.proof.put("supported", false);
+        f.proof.put("reasonCode", "NO_NVME_CONTROLLER");
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertFalse(f.reply.isSuccess());
+        assertEquals("KSM_RUNTIME_UNSUPPORTED_NEXT_START", f.reply.getError().getDetails());
+        assertNull("no live QMP write is possible on this platform", f.ksmCommand);
+        assertEquals("the value stays saved for the next start", Boolean.FALSE, f.repository.sharePages);
+    }
+
+    @Test public void runningVmWithMatchingSavedKsmValueStillReappliesRuntimeState() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.sharePages = false;
+        f.proof.put("backends", Collections.singletonList(Collections.singletonMap("merge", true)));
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertEquals("a running VM is checked and applied after every save", Collections.singletonList(false), f.writes);
+        assertNull(f.reply.getError());
+        assertEquals(Boolean.TRUE, f.reply.getState().get("applied"));
+    }
+
+    @Test public void vmConfigurationDoesNotModifyAnUnknownOrReplacedVm() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.vmState = "Unknown";
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.RECONCILE));
+        assertFalse(f.reply.isSuccess()); assertNull(f.manager.bindCommand);
+        f.repository.vmState = "Running"; f.vm.remove("instanceGeneration");
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.RECONCILE));
+        assertFalse(f.reply.isSuccess()); assertNull(f.manager.bindCommand);
+        assertEquals(2, f.completed);
+    }
+
+    private static class VmConfigurationFixture {
+        final FakeRepository repository = new FakeRepository();
+        final Map<String, Object> vm = new HashMap<>(), proof = new HashMap<>();
+        final Deque<org.zstack.core.thread.ChainTask> pendingTasks = new ArrayDeque<>();
+        org.zstack.core.thread.ChainTask queued;
+        MemoryVmConfigurationMsg.Reply reply;
+        int completed;
+        boolean failObservationWithoutMessage;
+        boolean omitVmMemoryState, loseAgentReply;
+        List<Boolean> writes = new ArrayList<>();
+        Map<String, Object> stateCommand, ksmCommand;
+        final FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                if (!"state".equals(action)) {
+                    if ("set-ksm".equals(command.get("action"))) {
+                        ksmCommand = new HashMap<>(command);
+                        boolean enabled = (Boolean) command.get("ksmEnabled");
+                        writes.add(enabled);
+                        if (loseAgentReply) {
+                            callback.accept(null);
+                            return;
+                        }
+                        proof.put("backends", Collections.singletonList(Collections.singletonMap("merge", enabled)));
+                        MemoryAgentResponse answer = response(host, "current-instance");
+                        answer.operationUuid = (String) command.get("operationUuid");
+                        answer.state.put("applied", true);
+                        callback.accept(answer);
+                        return;
+                    }
+                    super.call(host, action, command, answer -> {
+                        answer.operationUuid = (String) command.get("operationUuid");
+                        callback.accept(answer);
+                    });
+                    return;
+                }
+                stateCommand = new HashMap<>(command);
+                if (failObservationWithoutMessage) {
+                    throw new IllegalStateException();
+                }
+                MemoryAgentResponse observed = response(host, "current-instance");
+                observed.state.put("vms", Collections.singletonMap("vm-1", vm));
+                if (!omitVmMemoryState) {
+                    observed.state.put("vmMemoryState", proof);
+                }
+                callback.accept(observed);
+            }
+        };
+        MemoryVmConfiguration coordinator;
+        VmConfigurationFixture() {
+            repository.lastSampleTime = System.currentTimeMillis();
+            vm.put("instanceGeneration", "current-instance");
+            proof.put("instanceGeneration", "current-instance"); proof.put("supported", true);
+            proof.put("backends", Collections.singletonList(Collections.singletonMap("merge", false)));
+            coordinator = new MemoryVmConfiguration(bus(true), threads(true), repository, manager);
+        }
+        /** A CloudBus that delivers to this VM owner; the owner's queue is run by the test. */
+        org.zstack.core.cloudbus.CloudBus bus(boolean owner) {
+            return (org.zstack.core.cloudbus.CloudBus) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class[]{org.zstack.core.cloudbus.CloudBus.class}, (proxy, method, args) -> {
+                    if (owner && "reply".equals(method.getName())) {
+                        reply = (MemoryVmConfigurationMsg.Reply) args[1];
+                    }
+                    if ("send".equals(method.getName()) && args.length == 2
+                            && args[1] instanceof org.zstack.core.cloudbus.CloudBusCallBack) {
+                        MemoryVmConfigurationMsg msg = (MemoryVmConfigurationMsg) args[0];
+                        handle(msg);
+                        ((org.zstack.core.cloudbus.CloudBusCallBack) args[1]).run(reply);
+                    }
+                    return null;
+                });
+        }
+        org.zstack.core.thread.ThreadFacade threads(boolean owner) {
+            return (org.zstack.core.thread.ThreadFacade) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class[]{org.zstack.core.thread.ThreadFacade.class}, (proxy, method, args) -> {
+                    if (owner && "chainSubmit".equals(method.getName())) {
+                        pendingTasks.add((org.zstack.core.thread.ChainTask) args[0]); queued = pendingTasks.peek();
+                    }
+                    return null;
+                });
+        }
+        MemoryVmConfigurationMsg message(MemoryVmConfigurationMsg.Action action) {
+            MemoryVmConfigurationMsg msg = new MemoryVmConfigurationMsg();
+            msg.setVmUuid("vm-1"); msg.setAction(action); return msg;
+        }
+        void handle(MemoryVmConfigurationMsg msg) {
+            coordinator.handle(msg);
+            if (queued != null) {
+                runQueued();
+            }
+        }
+        void runQueued() {
+            org.zstack.core.thread.ChainTask task = pendingTasks.remove();
+            queued = pendingTasks.peek();
+            task.run(() -> completed++);
+        }
+        void runAllQueued() {
+            while (!pendingTasks.isEmpty()) {
+                runQueued();
+            }
+        }
     }
 }
