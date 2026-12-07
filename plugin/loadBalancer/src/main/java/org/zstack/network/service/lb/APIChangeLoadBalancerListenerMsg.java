@@ -81,10 +81,6 @@ public class APIChangeLoadBalancerListenerMsg extends APIMessage implements Load
     @APIParam(validValues = {"301", "302", "303", "307", "308"}, required = false)
     private Integer statusCode;
 
-    @APIParam(required = false, validValues = {LoadBalancerConstants.TCP_PROXY_PROTOCOL_V1,
-            LoadBalancerConstants.TCP_PROXY_PROTOCOL_V2, LoadBalancerConstants.TCP_PROXY_PROTOCOL_DISABLE})
-    private String tcpProxyProtocol;
-
     @APINoSee
     private String loadBalancerUuid;
 
@@ -254,14 +250,6 @@ public class APIChangeLoadBalancerListenerMsg extends APIMessage implements Load
 
     public void setStatusCode(Integer statusCode) {
         this.statusCode = statusCode;
-    }
-
-    public String getTcpProxyProtocol() {
-        return tcpProxyProtocol;
-    }
-
-    public void setTcpProxyProtocol(String tcpProxyProtocol) {
-        this.tcpProxyProtocol = tcpProxyProtocol;
     }
 
     @Override

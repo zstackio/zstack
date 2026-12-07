@@ -76,8 +76,4 @@ public class LoadBalancerSystemTags {
     public static final String HTTP_MODE_TOKEN = "httpMode";
     public static PatternedSystemTag HTTP_MODE= new PatternedSystemTag(String.format("httpMode::{%s}", HTTP_MODE_TOKEN), LoadBalancerListenerVO.class);
 
-    public static final String TCP_PROXY_PROTOCOL_TOKEN = "tcpProxyProtocol";
-    public static PatternedSystemTag TCP_PROXY_PROTOCOL = new PatternedSystemTag(
-            String.format("tcpProxyProtocol::{%s}", TCP_PROXY_PROTOCOL_TOKEN), LoadBalancerListenerVO.class);
-
 }

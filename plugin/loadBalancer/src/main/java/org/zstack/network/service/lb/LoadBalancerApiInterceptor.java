@@ -643,12 +643,6 @@ public class LoadBalancerApiInterceptor implements ApiMessageInterceptor, Global
         });
     }
 
-    private void validateTcpProxyProtocol(String listenerProtocol, String tcpProxyProtocol) {
-        if (tcpProxyProtocol != null && !LB_PROTOCOL_TCP.equals(listenerProtocol)) {
-            throw new ApiMessageInterceptionException(argerr("tcpProxyProtocol is only supported by TCP load balancer listeners"));
-        }
-    }
-
     private void validate(APICreateLoadBalancerListenerMsg msg) {
         if (msg.getInstancePort() == null) {
             msg.setInstancePort(msg.getLoadBalancerPort());
@@ -656,13 +650,6 @@ public class LoadBalancerApiInterceptor implements ApiMessageInterceptor, Global
         if (msg.getProtocol() == null) {
             msg.setProtocol(LoadBalancerConstants.LB_PROTOCOL_TCP);
         }
-        validateTcpProxyProtocol(msg.getProtocol(), msg.getTcpProxyProtocol());
-        if (msg.getTcpProxyProtocol() != null && !TCP_PROXY_PROTOCOL_DISABLE.equals(msg.getTcpProxyProtocol())) {
-            insertTagIfNotExisting(msg, LoadBalancerSystemTags.TCP_PROXY_PROTOCOL,
-                    LoadBalancerSystemTags.TCP_PROXY_PROTOCOL.instantiateTag(
-                            map(e(LoadBalancerSystemTags.TCP_PROXY_PROTOCOL_TOKEN, msg.getTcpProxyProtocol()))));
-        }
-
         if (msg.getHealthCheckProtocol() == null) {
             if (LoadBalancerConstants.LB_PROTOCOL_UDP.equals(msg.getProtocol())) {
                 msg.setHealthCheckProtocol(LoadBalancerConstants.HEALTH_CHECK_TARGET_PROTOCL_UDP);
@@ -1112,8 +1099,6 @@ public class LoadBalancerApiInterceptor implements ApiMessageInterceptor, Global
         LoadBalancerListenerVO listener = Q.New(LoadBalancerListenerVO.class).
                 eq(LoadBalancerListenerVO_.uuid,msg.getUuid())
                 .find();
-
-        validateTcpProxyProtocol(listener.getProtocol(), msg.getTcpProxyProtocol());
 
         if ((msg.getRedirectPort() != null || msg.getStatusCode() != null) && (msg.getHttpRedirectHttps() == null || HttpRedirectHttps.disable.toString().equals(msg.getHttpRedirectHttps()))) {
             throw new ApiMessageInterceptionException(argerr("could not assign redirect port or status code without specifying http redirect https"));

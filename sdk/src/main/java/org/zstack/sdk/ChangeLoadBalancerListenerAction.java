@@ -91,9 +91,6 @@ public class ChangeLoadBalancerListenerAction extends AbstractAction {
     @Param(required = false, validValues = {"301","302","303","307","308"}, nonempty = false, nullElements = false, emptyString = true, noTrim = false)
     public java.lang.Integer statusCode;
 
-    @Param(required = false, validValues = {"v1","v2","disable"}, nonempty = false, nullElements = false, emptyString = true, noTrim = false)
-    public java.lang.String tcpProxyProtocol;
-
     @Param(required = false)
     public java.util.List systemTags;
 
