@@ -58,10 +58,6 @@ public class APICreateLoadBalancerListenerMsg extends APICreateMessage implement
             LoadBalanceSecurityPolicyConstant.TLS_CIPHER_POLICY_1_2_STRICT_WITH_1_3}, required = false)
     private String securityPolicyType;
 
-    @APIParam(required = false, validValues = {LoadBalancerConstants.TCP_PROXY_PROTOCOL_V1,
-            LoadBalancerConstants.TCP_PROXY_PROTOCOL_V2, LoadBalancerConstants.TCP_PROXY_PROTOCOL_DISABLE})
-    private String tcpProxyProtocol;
-
     @Override
     public String getLoadBalancerUuid() {
         return loadBalancerUuid;
@@ -181,14 +177,6 @@ public class APICreateLoadBalancerListenerMsg extends APICreateMessage implement
 
     public void setSecurityPolicyType(String securityPolicyType) {
         this.securityPolicyType = securityPolicyType;
-    }
-
-    public String getTcpProxyProtocol() {
-        return tcpProxyProtocol;
-    }
-
-    public void setTcpProxyProtocol(String tcpProxyProtocol) {
-        this.tcpProxyProtocol = tcpProxyProtocol;
     }
 
     public static APICreateLoadBalancerListenerMsg __example__() {

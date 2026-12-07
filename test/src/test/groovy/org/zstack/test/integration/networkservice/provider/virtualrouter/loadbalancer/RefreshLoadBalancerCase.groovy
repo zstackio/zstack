@@ -175,43 +175,12 @@ class RefreshLoadBalancerCase extends SubCase {
             loadBalancerPort = 44
             instancePort = 22
             name = "test-listener"
-            tcpProxyProtocol = "v1"
         } as LoadBalancerListenerInventory
-
-        VirtualRouterLoadBalancerBackend.RefreshLbCmd cmd = null
-        env.afterSimulator(VirtualRouterLoadBalancerBackend.REFRESH_LB_PATH) { rsp, HttpEntity<String> e ->
-            cmd = JSONObjectUtil.toObject(e.body, VirtualRouterLoadBalancerBackend.RefreshLbCmd.class)
-            return rsp
-        }
-        def tcpProxyTags = {
-            cmd.lbs.find { it.listenerUuid == listener1.uuid }.parameters.findAll { it.startsWith("tcpProxyProtocol::") }
-        }
 
         addVmNicToLoadBalancer {
             vmNicUuids = [vm.getVmNics().get(0).uuid]
             listenerUuid = listener1.uuid
         }
-        assert tcpProxyTags() == ["tcpProxyProtocol::v1"]
-
-        changeLoadBalancerListener {
-            uuid = listener1.uuid
-            tcpProxyProtocol = "v2"
-        }
-        assert tcpProxyTags() == ["tcpProxyProtocol::v2"]
-
-        cmd = null
-        changeLoadBalancerListener {
-            uuid = listener1.uuid
-            maxConnection = 100
-        }
-        assert tcpProxyTags() == ["tcpProxyProtocol::v2"]
-
-        changeLoadBalancerListener {
-            uuid = listener1.uuid
-            tcpProxyProtocol = "disable"
-        }
-        assert tcpProxyTags().isEmpty()
-        env.cleanAfterSimulatorHandlers()
 
         def listener = createLoadBalancerListener {
             loadBalancerUuid = lb.uuid
@@ -237,7 +206,7 @@ class RefreshLoadBalancerCase extends SubCase {
             listenerUuid = listener.uuid
         }
 
-        cmd = null
+        VirtualRouterLoadBalancerBackend.RefreshLbCmd cmd = null
         def count = 0
         env.afterSimulator(VirtualRouterLoadBalancerBackend.REFRESH_LB_PATH) { rsp, HttpEntity<String> e ->
             cmd = JSONObjectUtil.toObject(e.body, VirtualRouterLoadBalancerBackend.RefreshLbCmd.class)

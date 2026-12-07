@@ -198,16 +198,6 @@ doc {
 					since "4.1"
 					values ("tls_cipher_policy_default","tls_cipher_policy_1_0","tls_cipher_policy_1_1","tls_cipher_policy_1_2","tls_cipher_policy_1_2_strict","tls_cipher_policy_1_2_strict_with_1_3")
 				}
-				column {
-					name "tcpProxyProtocol"
-					enclosedIn "params"
-					desc "TCP监听器向后端发送PROXY协议的版本，默认关闭"
-					location "body"
-					type "String"
-					optional true
-					since "4.8.40"
-					values ("v1","v2","disable")
-				}
 			}
         }
 
