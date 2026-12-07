@@ -36,6 +36,94 @@ class CheckSchemaUpgradeCase extends SubCase {
         testLoadBalancerListenerDataPlaneUpgradeSchema()
         testZnsSegmentOperationContextUpgradeSchema()
         testHistoricalAffinityGroupZoneUpgrade()
+        testSharedLicenseStrategyUpgrade()
+    }
+
+    void testSharedLicenseStrategyUpgrade() {
+        Properties properties = new Properties()
+        getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
+            properties.load(it)
+        }
+        Sql db = Sql.newInstance(
+                System.getProperty("DB.url", properties.getProperty("DB.url")),
+                System.getProperty("DB.user", properties.getProperty("DB.user")),
+                System.getProperty("DB.password", properties.getProperty("DB.password")),
+                "com.mysql.jdbc.Driver")
+        def tables = [
+                LicenseAuthorizedNodeVO: "LicenseStrategyUpgradeTestNodeVO",
+                SystemTagVO: "LicenseStrategyUpgradeTestTagVO",
+                GlobalConfigVO: "LicenseStrategyUpgradeTestConfigVO"
+        ]
+        def created = []
+        try {
+            db.execute("CREATE TABLE zstack.${tables.LicenseAuthorizedNodeVO} (uuid varchar(32), type varchar(64))".toString())
+            created.add(tables.LicenseAuthorizedNodeVO)
+            db.execute("CREATE TABLE zstack.${tables.SystemTagVO} (resourceUuid varchar(32), resourceType varchar(64), tag text)".toString())
+            created.add(tables.SystemTagVO)
+            db.execute("""CREATE TABLE zstack.${tables.GlobalConfigVO}
+                (category varchar(64), name varchar(255), description varchar(1024), defaultValue text, value text)""".toString())
+            created.add(tables.GlobalConfigVO)
+            File schema = Paths.get("../conf/db/upgrade/V5.7.0__schema.sql").toFile()
+            String migration = schema.text.split(';').find {
+                it.contains('INSERT INTO `zstack`.`GlobalConfigVO`') && it.contains("'license.strategy'")
+            }
+            assert migration != null: "The 5.7.0 upgrade must migrate the shared license strategy"
+            tables.each { name, table -> migration = migration.replace("`${name}`".toString(), "`${table}`".toString()) }
+
+            db.execute("INSERT INTO zstack.LicenseStrategyUpgradeTestNodeVO VALUES ('self', 'Self'), ('target', 'Target')")
+            db.execute(migration)
+            assert db.rows("SELECT value FROM zstack.LicenseStrategyUpgradeTestConfigVO").isEmpty():
+                "A shared license server must keep its default local strategy"
+
+            db.execute("DELETE FROM zstack.LicenseStrategyUpgradeTestNodeVO WHERE type = 'Target'")
+            db.execute("INSERT INTO zstack.LicenseStrategyUpgradeTestNodeVO VALUES ('source', 'Source')")
+            db.execute(migration)
+            assert db.rows("SELECT value FROM zstack.LicenseStrategyUpgradeTestConfigVO").isEmpty():
+                "A Source left by an incomplete unregister must keep the default strategy"
+
+            db.execute("INSERT INTO zstack.LicenseStrategyUpgradeTestTagVO VALUES " +
+                    "('source', 'LicenseAuthorizedNodeVO', 'authorizedAccess::test-id::'), " +
+                    "('other', 'LicenseAuthorizedNodeVO', 'authorizedAccess::test-id::test-secret')")
+            db.execute(migration)
+            assert db.rows("SELECT value FROM zstack.LicenseStrategyUpgradeTestConfigVO").isEmpty()
+            db.execute("UPDATE zstack.LicenseStrategyUpgradeTestTagVO SET tag = 'authorizedAccess::test-id::test-secret' " +
+                    "WHERE resourceUuid = 'source'")
+
+            db.execute("INSERT INTO zstack.LicenseStrategyUpgradeTestNodeVO VALUES ('extra', 'Source')")
+            db.execute(migration)
+            assert db.rows("SELECT value FROM zstack.LicenseStrategyUpgradeTestConfigVO").isEmpty()
+            db.execute("DELETE FROM zstack.LicenseStrategyUpgradeTestNodeVO WHERE uuid = 'extra'")
+
+            db.execute("DELETE FROM zstack.LicenseStrategyUpgradeTestNodeVO WHERE type = 'Self'")
+            db.execute(migration)
+            assert db.rows("SELECT value FROM zstack.LicenseStrategyUpgradeTestConfigVO").isEmpty()
+            db.execute("INSERT INTO zstack.LicenseStrategyUpgradeTestNodeVO VALUES ('self', 'Self')")
+
+            db.execute("INSERT INTO zstack.LicenseStrategyUpgradeTestConfigVO VALUES " +
+                    "('mevoco', 'other.name', '', '', 'other-name'), ('other', 'license.strategy', '', '', 'other-category')")
+            2.times { db.execute(migration) }
+            String strategyCondition = "category = 'mevoco' AND name = 'license.strategy'"
+            def strategies = db.rows("SELECT category, name, defaultValue, value FROM zstack.LicenseStrategyUpgradeTestConfigVO WHERE " + strategyCondition)
+            assert strategies.collect { [it.category, it.name, it.defaultValue, it.value] } ==
+                    [['mevoco', 'license.strategy', 'local', 'shareServer']]:
+                "A legacy client must get one shareServer strategy with local as the default, got ${strategies}"
+
+            ['local', 'lsclient'].each { String existingStrategy ->
+                db.executeUpdate("UPDATE zstack.LicenseStrategyUpgradeTestConfigVO SET value = ? WHERE " + strategyCondition, [existingStrategy])
+                db.execute(migration)
+                def values = db.rows("SELECT value FROM zstack.LicenseStrategyUpgradeTestConfigVO WHERE " + strategyCondition)*.value
+                assert values == [existingStrategy]:
+                    "An existing ${existingStrategy} strategy must be preserved, got ${values}"
+            }
+            assert db.rows("SELECT value FROM zstack.LicenseStrategyUpgradeTestConfigVO WHERE NOT (" + strategyCondition + ")")*.value.sort() ==
+                    ['other-category', 'other-name']
+        } finally {
+            try {
+                created.reverseEach { table -> db.execute("DROP TABLE zstack.${table}".toString()) }
+            } finally {
+                db.close()
+            }
+        }
     }
 
     void testLoadBalancerListenerDataPlaneUpgradeSchema() {
