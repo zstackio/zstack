@@ -3595,6 +3595,15 @@ public class KVMAgentCommands {
 
     public static class WriteVmHostFileContentCmd extends AgentCommand {
         private List<VmHostFileTO> hostFiles = new ArrayList<>();
+        private boolean cleanupNewFilesOnFailure;
+
+        public boolean isCleanupNewFilesOnFailure() {
+            return cleanupNewFilesOnFailure;
+        }
+
+        public void setCleanupNewFilesOnFailure(boolean cleanupNewFilesOnFailure) {
+            this.cleanupNewFilesOnFailure = cleanupNewFilesOnFailure;
+        }
 
         public List<VmHostFileTO> getHostFiles() {
             return hostFiles;
