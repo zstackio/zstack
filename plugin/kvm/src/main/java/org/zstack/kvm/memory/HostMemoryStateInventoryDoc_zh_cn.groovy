@@ -10,6 +10,7 @@ doc {
     field { name "zramState"; desc "ZRAM池与回收的状态，不表示KSM状态：Active（正在回收）、Inactive（压缩池在但未回收）、Preparing（压缩池未建好）、Paused、Drained、Disabled（配置关闭）、Unsupported、Failed或Unknown（无观测或服务未运行）。Failed不是运行实况，表示平台最近一次向该物理机下发配置失败（与status为Failed一致）；其余取值为运行实况。非Active时原因见reason。"; type "String"; since "5.7.0" }
     field { name "reason"; desc "阻塞或失败原因；物理机不能运行ZRAM时为ZRAM_UNSUPPORTED: 原因码（如HOST_PSI_UNAVAILABLE），与内存压缩开关是否打开无关。"; type "String"; since "5.7.0" }
     field { name "allowedActions"; desc "当前可执行的操作，前端据此显示按钮。"; type "List"; since "5.7.0" }
+    field { name "serviceProtection"; desc "物理机自身服务内存保护的汇总：status（Protected、PartiallyProtected、Unsupported、Disabled）、scale（保留内存不足时保留值的缩小比例）、truncatedSlices（内存上限小于保留值之和的slice）、manualDropIns（手工写过保护配置的单元）、unprotected（未生效的单元及原因）。最近没有有效上报时为空。"; type "Map"; since "5.7.10" }
     field { name "activeJobUuid"; desc "正在该物理机上执行的内存优化长任务UUID；没有时为空。"; type "String"; since "5.7.0" }
     field { name "lastObservedAt"; desc "最近一次观测时间，Unix epoch毫秒。"; type "Long"; since "5.7.0" }
     field { name "createDate"; desc "创建时间"; type "Timestamp"; since "5.7.0" }

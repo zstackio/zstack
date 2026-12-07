@@ -12,6 +12,11 @@ import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.core.config.GlobalConfigUpdateExtensionPoint;
+import org.zstack.header.physicalserver.PhysicalServerResourceAssignmentFactory;
+import org.zstack.header.physicalserver.RoleServiceManifest;
+import org.zstack.physicalserver.PhysicalServerResourceAssignmentGlobalConfig;
+import org.zstack.utils.SizeUtils;
 import org.zstack.core.config.GlobalConfigInitExtensionPoint;
 import org.zstack.core.config.GlobalConfigVO;
 import org.zstack.core.config.GlobalConfigVO_;
@@ -88,6 +93,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     @Autowired private AccountManager accountManager;
     @Autowired private MemoryLifecycleHooks lifecycleHooks;
     @Autowired private ResourceDestinationMaker destMaker;
+    @Autowired private ResourceConfigFacade rcf;
+    /** When each Host last got its service protection; cleared when a switch or the reserved memory changes. */
+    private final Map<String, Long> protectionSent = new ConcurrentHashMap<>();
     private MemoryVmConfiguration vmConfiguration;
     private final AtomicBoolean ticking = new AtomicBoolean();
     /** Hosts with an apply in flight from this management node. */
@@ -138,7 +146,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private static final long HOST_STEP_MIN_WAIT = TimeUnit.MINUTES.toMillis(1);
 
     @Override public String getId() { return bus.makeLocalServiceId(SERVICE_ID); }
-    @Override public boolean start() { return true; }
+    @Override public boolean start() {
+        GlobalConfigUpdateExtensionPoint resend = (oldConfig, newConfig) -> protectionSent.clear();
+        PhysicalServerResourceAssignmentGlobalConfig.ENABLED.installUpdateExtension(resend);
+        MemoryStandardGlobalConfig.SERVICE_PROTECTION_ENABLED.installUpdateExtension(resend);
+        KVMGlobalConfig.RESERVED_MEMORY_CAPACITY.installUpdateExtension(resend);
+        return true;
+    }
     @Override public boolean stop() { stopped = true; return true; }
 
     /**
@@ -206,6 +220,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         thdf.submit(new Task<Void>() {
             @Override public String getName() { return "memory-host-connected-" + hostUuid; }
             @Override public Void call() {
+                protect(hostUuid);
                 planConnected(hostUuid);
                 observe(hostUuid);
                 finishInterruptedPreparations(hostUuid);
@@ -1283,6 +1298,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             }
             lastObservation = now;
             observeRuntime(connected);
+            protectDue(connected, now);
             // Each management node keeps the public state of the Hosts it manages, as it observes them.
             // A Host whose stored configuration cannot be read gets it written again by a new plan.
             for (String unreadable : repository.refreshHostStates(repository.hostsWithState().stream()
@@ -1300,6 +1316,41 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (observation) {
             planLicenseChange(connected);
         }
+    }
+
+    /** Hosts sent their service protection again per 30-second pass, the same batches as the observation. */
+    private void protectDue(Set<String> connected, long now) {
+        protectionSent.keySet().retainAll(connected);
+        List<String> due = connected.stream().filter(destMaker::isManagedByUs)
+                .filter(host -> now - protectionSent.getOrDefault(host, 0L) >= MemoryServiceProtection.RESEND_MILLIS)
+                .collect(Collectors.toList());
+        due.stream().limit(observationBatch(due.size())).forEach(this::protect);
+    }
+
+    /** Keeps the Host's own services from swap, reclaim and the OOM killer while resource isolation is on (FR-34). */
+    @ExceptionSafe
+    void protect(String host) {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("hostUuid", host);
+        boolean enabled = PhysicalServerResourceAssignmentGlobalConfig.ENABLED.value(Boolean.class)
+                && MemoryStandardGlobalConfig.SERVICE_PROTECTION_ENABLED.value(Boolean.class);
+        command.put("enabled", enabled);
+        if (enabled) {
+            List<RoleServiceManifest> roles = new ArrayList<>();
+            for (PhysicalServerResourceAssignmentFactory factory : pluginRgty.getExtensionList(PhysicalServerResourceAssignmentFactory.class)) {
+                roles.add(factory.roleServices());
+            }
+            command.put("budgetBytes", SizeUtils.sizeStringToBytes(
+                    rcf.getResourceConfigValue(KVMGlobalConfig.RESERVED_MEMORY_CAPACITY, host, String.class)));
+            command.put("entries", MemoryServiceProtection.entries(roles, MemoryServiceProtection.rules()));
+        }
+        // A Host that fails gets it again at the next resend, not every pass.
+        protectionSent.put(host, System.currentTimeMillis());
+        call(host, MemoryServiceProtection.AGENT_ACTION, command, response -> {
+            if (response == null || !response.isSuccess()) {
+                logger.warn(String.format("Host[%s] service protection was not applied: %s", host, failure(response)));
+            }
+        });
     }
 
     /** Hosts observed per 30-second pass: every Host within two passes, so inside the display sample lifetime. */

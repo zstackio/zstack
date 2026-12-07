@@ -16,7 +16,7 @@ services:
     restartable: false
   - name: prometheus
     handleType: SYSTEMD_UNIT
-    value: prometheus.service
+    value: prometheus2.service
     required: false
     restartable: true
   - name: pushgateway
@@ -74,3 +74,28 @@ services:
     value: zstack_service_exporter.service
     required: false
     restartable: true
+  - name: zstack-license-server
+    handleType: SYSTEMD_UNIT
+    value: zstack-license-server.service
+    required: false
+    restartable: true
+  - name: zstack-marketplace-server
+    handleType: SYSTEMD_UNIT
+    value: zstack-marketplace-server.service
+    required: false
+    restartable: true
+  - name: redis
+    handleType: SYSTEMD_UNIT
+    value: redis.service
+    required: false
+    restartable: true
+  - name: pm2-zstack
+    handleType: SYSTEMD_UNIT
+    value: pm2-zstack.service
+    required: false
+    restartable: false
+  - name: aios-management-node-nginx
+    handleType: SYSTEMD_UNIT
+    value: aios-management-node-nginx.service
+    required: false
+    restartable: false

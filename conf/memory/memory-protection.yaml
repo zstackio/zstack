@@ -1,0 +1,52 @@
+# The Host's own services are kept from swap, keep their reserved memory and are killed last.
+# Every service and slice in physical-server-roles/*.yaml is protected with the defaults below,
+# unless a service here gives other values. The services here that are in no role manifest are
+# protected only: they are not moved into a role slice.
+# Reserved memory (MemoryMin, never reclaimed) of a service: min(Host memory x memoryMinRatio,
+# memoryMinCap); all of them together at most the Host's kvm.reservedMemory, shrunk by one factor
+# when above it.
+# oomScoreAdjust: -1000 is never killed; VMs keep their priority levels (-950, -900, 0).
+defaults:
+  memoryMinRatio: 0.001
+  memoryMinCap: 64M
+  oomScoreAdjust: -990
+services:
+  # Role services with other values
+  - value: zstack-kvmagent.service
+    memoryMinRatio: 0.005
+    memoryMinCap: 256M
+  - value: zstack-management-node.service
+    memoryMinRatio: 0.06
+    memoryMinCap: 8G
+  - value: mariadb.service
+    memoryMinRatio: 0.03
+    memoryMinCap: 4G
+  - value: prometheus2.service
+    memoryMinRatio: 0.03
+    memoryMinCap: 2G
+  - value: pm2-zstack.service
+    memoryMinRatio: 0.01
+    memoryMinCap: 1G
+  # Under high availability the management node runs in root's sessions: kept from swap and its
+  # process killed last, no reserved memory (it would not reach the session groups inside).
+  - value: user-0.slice
+    managementNode: true
+  # System services in no role
+  - value: libvirtd.service
+    keepOomScoreAdjust: true
+  - value: sshd.service
+    memoryMinCap: 32M
+    oomScoreAdjust: -1000
+  - value: systemd-logind.service
+    memoryMinCap: 16M
+  - value: dbus.service
+    memoryMinCap: 16M
+  - value: sanlock.service
+  - value: wdmd.service
+  - value: lvmlockd.service
+  - value: iscsid.service
+  - value: multipathd.service
+  - value: zstack-ha.service
+    memoryMinCap: 32M
+  - value: keepalived.service
+    memoryMinCap: 16M

@@ -15,6 +15,7 @@ public class HostMemoryStateInventory {
     private String zramState;
     private String reason;
     private List<String> allowedActions;
+    private Map<String, Object> serviceProtection;
     private String activeJobUuid;
     private Long lastObservedAt;
     private Timestamp createDate;
@@ -29,6 +30,8 @@ public class HostMemoryStateInventory {
         inventory.reason = vo.getReason();
         inventory.allowedActions = vo.getAllowedActions() == null ? Collections.emptyList()
                 : JSONObjectUtil.toObject(vo.getAllowedActions(), ArrayList.class);
+        inventory.serviceProtection = vo.getServiceProtection() == null ? null
+                : JSONObjectUtil.toObject(vo.getServiceProtection(), LinkedHashMap.class);
         inventory.activeJobUuid = vo.getActiveJobUuid();
         inventory.lastObservedAt = vo.getLastObservedAt();
         inventory.createDate = vo.getCreateDate();
@@ -65,6 +68,8 @@ public class HostMemoryStateInventory {
     public void setReason(String value) { reason = value; }
     public List<String> getAllowedActions() { return allowedActions; }
     public void setAllowedActions(List<String> value) { allowedActions = value; }
+    public Map<String, Object> getServiceProtection() { return serviceProtection; }
+    public void setServiceProtection(Map<String, Object> value) { serviceProtection = value; }
     public String getActiveJobUuid() { return activeJobUuid; }
     public void setActiveJobUuid(String value) { activeJobUuid = value; }
     public Long getLastObservedAt() { return lastObservedAt; }

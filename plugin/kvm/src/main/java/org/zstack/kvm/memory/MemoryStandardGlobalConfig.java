@@ -59,4 +59,8 @@ public class MemoryStandardGlobalConfig {
     @GlobalConfigDef(defaultValue = "true", description = "Migrate cold pages directly between ZRAM pools; false always migrates the ordinary way")
     @BindResourceConfig({HostVO.class, ClusterVO.class})
     public static GlobalConfig SWAP_DIRECT_ENABLED = new GlobalConfig(CATEGORY, "memory.swapDirect.enabled");
+
+    @GlobalConfigValidation(validValues = {"true", "false"})
+    @GlobalConfigDef(defaultValue = "true", description = "Keep the Hosts' own services from swap, reclaim and the OOM killer while physical server resource assignment is enabled")
+    public static GlobalConfig SERVICE_PROTECTION_ENABLED = new GlobalConfig(CATEGORY, "memory.serviceProtection.enabled");
 }

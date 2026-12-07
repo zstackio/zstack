@@ -241,7 +241,7 @@ class ManagementNodeResourceAssignmentCase extends SubCase {
         assert restarted*.serviceName == ["prometheus"] :
                 "targeted restart must select only prometheus: " +
                         "expected=[prometheus] actual=${restarted*.serviceName}"
-        assert restarted[0].value == "prometheus.service" :
+        assert restarted[0].value == "prometheus2.service" :
                 "restart must use the stable systemd unit from the manifest: " + "actual=${restarted[0].value}"
 
         restartPhysicalServerManagedServices {

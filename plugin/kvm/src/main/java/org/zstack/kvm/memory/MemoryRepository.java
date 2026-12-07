@@ -1075,6 +1075,7 @@ public class MemoryRepository {
         row.setFeatureState(featureState(observed, zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE));
         row.setZramState(zramState(observed, desired, row.getStatus()));
         row.setAllowedActions(JSONObjectUtil.toJsonString(allowedActions(state.getControl(), state.getStatus(), observed)));
+        row.setServiceProtection(MemoryServiceProtection.summary(observed.get("serviceProtection")));
         row.setLastObservedAt(state.getLastSampleTime());
         if (created) {
             em.persist(row);

@@ -49,3 +49,14 @@ services:
     value: pushgateway.service
     required: false
     restartable: true
+  # Stopping zram-memory leaves the ZRAM device in place: a restart only pauses tuning and writeback.
+  - name: zram-memory
+    handleType: SYSTEMD_UNIT
+    value: zram-memory.service
+    required: false
+    restartable: true
+  - name: zstack-memory-observer
+    handleType: SYSTEMD_UNIT
+    value: zstack-memory-observer.service
+    required: false
+    restartable: true

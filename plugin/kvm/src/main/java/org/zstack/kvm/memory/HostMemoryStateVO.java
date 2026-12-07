@@ -36,6 +36,12 @@ public class HostMemoryStateVO {
     public String getAllowedActions() { return allowedActions; }
     public void setAllowedActions(String value) { allowedActions = value; }
 
+    /** The service protection summary of the Host's last report, JSON; null while none is fresh. */
+    @Column(columnDefinition = "TEXT")
+    private String serviceProtection;
+    public String getServiceProtection() { return serviceProtection; }
+    public void setServiceProtection(String value) { serviceProtection = value; }
+
 
     @Column(length = 32)
     private String activeJobUuid;

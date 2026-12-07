@@ -52,6 +52,14 @@ public class HostMemoryStateInventory  {
         return this.allowedActions;
     }
 
+    public java.util.Map serviceProtection;
+    public void setServiceProtection(java.util.Map serviceProtection) {
+        this.serviceProtection = serviceProtection;
+    }
+    public java.util.Map getServiceProtection() {
+        return this.serviceProtection;
+    }
+
     public java.lang.String activeJobUuid;
     public void setActiveJobUuid(java.lang.String activeJobUuid) {
         this.activeJobUuid = activeJobUuid;

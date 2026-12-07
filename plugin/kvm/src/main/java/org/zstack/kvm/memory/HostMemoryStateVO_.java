@@ -13,6 +13,7 @@ public class HostMemoryStateVO_ {
     public static volatile SingularAttribute<HostMemoryStateVO, String> zramState;
     public static volatile SingularAttribute<HostMemoryStateVO, String> reason;
     public static volatile SingularAttribute<HostMemoryStateVO, String> allowedActions;
+    public static volatile SingularAttribute<HostMemoryStateVO, String> serviceProtection;
     public static volatile SingularAttribute<HostMemoryStateVO, String> activeJobUuid;
     public static volatile SingularAttribute<HostMemoryStateVO, Long> lastObservedAt;
     public static volatile SingularAttribute<HostMemoryStateVO, Timestamp> createDate;
