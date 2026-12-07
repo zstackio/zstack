@@ -2040,6 +2040,8 @@ public class CloudOperationsErrorCode {
 
     public static final String ORG_ZSTACK_HA_10056 = "ORG_ZSTACK_HA_10056";
 
+    public static final String ORG_ZSTACK_HA_10057 = "ORG_ZSTACK_HA_10057";
+
     public static final String ORG_ZSTACK_NETWORK_SERVICE_SLB_10000 = "ORG_ZSTACK_NETWORK_SERVICE_SLB_10000";
 
     public static final String ORG_ZSTACK_NETWORK_SERVICE_SLB_10001 = "ORG_ZSTACK_NETWORK_SERVICE_SLB_10001";

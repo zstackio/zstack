@@ -2588,7 +2588,7 @@ public class KVMHost extends HostBase implements Host {
 
     protected void handle(final CheckVmStateOnHypervisorMsg msg) {
         final CheckVmStateOnHypervisorReply reply = new CheckVmStateOnHypervisorReply();
-        if (self.getStatus() != HostStatus.Connected) {
+        if (!msg.isNoStatusCheck() && self.getStatus() != HostStatus.Connected) {
             reply.setError(operr(ORG_ZSTACK_KVM_10047, "the host[uuid:%s, status:%s] is not Connected", self.getUuid(), self.getStatus()));
             bus.reply(msg, reply);
             return;
