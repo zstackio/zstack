@@ -309,6 +309,29 @@ public class MemoryRepositoryRulesTest {
         assertFalse(publicState.getAllowedActions().contains("drain"));
     }
 
+    @Test public void theHostStateShowsWhatColdPageDirectMigrationTheHostCanDo() {
+        stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":true}}");
+        stored.setLastSampleTime(System.currentTimeMillis());
+        stored.setState("{\"control\":\"active\",\"capabilities\":{\"swapDirect\":{\"supported\":false,"
+                + "\"sourceRead\":true,\"targetInstall\":false,\"targetReasonCode\":\"SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED\","
+                + "\"backend\":\"zram\",\"protocol\":2,\"bootId\":\"boot\",\"poolGeneration\":\"pool-1\"}}}");
+
+        assertTrue(repository.refreshHostState(em, stored, null));
+
+        Map<?, ?> capability = HostMemoryStateInventory.valueOf(publicState).getSwapDirectCapability();
+        assertEquals(Boolean.TRUE, capability.get("sourceRead"));
+        assertEquals(Boolean.FALSE, capability.get("targetInstall"));
+        assertEquals("SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED", capability.get("targetReasonCode"));
+        assertEquals("zram", capability.get("backend"));
+        assertEquals("the protocol version stays an integer", "2", String.valueOf(capability.get("protocol")));
+        assertFalse("only the summary is shown, not the Agent's identities", capability.containsKey("poolGeneration"));
+
+        stored.setState("{\"control\":\"active\"}");
+        assertTrue(repository.refreshHostState(em, stored, null));
+        assertNull("an Agent that reports no capability shows it as unknown",
+                HostMemoryStateInventory.valueOf(publicState).getSwapDirectCapability());
+    }
+
     private static Tuple hostRow(String host, String cluster) {
         Tuple row = mock(Tuple.class);
         when(row.get(0, String.class)).thenReturn(host);

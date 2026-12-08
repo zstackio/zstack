@@ -47,6 +47,11 @@ public class HostMemoryStateVO {
     public Long getLastObservedAt() { return lastObservedAt; }
     public void setLastObservedAt(Long value) { lastObservedAt = value; }
 
+    @Column(columnDefinition = "TEXT")
+    private String swapDirectCapability;
+    public String getSwapDirectCapability() { return swapDirectCapability; }
+    public void setSwapDirectCapability(String value) { swapDirectCapability = value; }
+
     @Column(nullable = false)
     private java.sql.Timestamp createDate;
     public java.sql.Timestamp getCreateDate() { return createDate; }
