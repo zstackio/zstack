@@ -38,6 +38,8 @@ import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.gson.JSONObjectUtil
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * Created by MaJin on 2017-06-19.
  */
@@ -378,14 +380,16 @@ class AddRulesRemoteGroupsCase extends SubCase{
         def l3 = env.inventoryByName("l3") as org.zstack.sdk.L3NetworkInventory
         def image = env.inventoryByName("image") as ImageInventory
         def instanceOffering = env.inventoryByName("instanceOffering") as InstanceOfferingInventory
-        List<String> actuallyHostUuids = Collections.synchronizedList(new ArrayList<String>())
+        Map<String, Map> updatesByHost = new ConcurrentHashMap<>()
 
-        KVMAgentCommands.UpdateGroupMemberCmd ucmd
-        env.simulator(KVMSecurityGroupBackend.SECURITY_GROUP_UPDATE_GROUP_MEMBER ){ HttpEntity<String> e ->
-            String huuid = e.getHeaders().getFirst(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID)
-            actuallyHostUuids.add(huuid)
-            ucmd = JSONObjectUtil.toObject(e.getBody(), KVMAgentCommands.UpdateGroupMemberCmd.class)
-            return new KVMAgentCommands.ApplySecurityGroupRuleResponse()
+        env.afterSimulator(KVMSecurityGroupBackend.SECURITY_GROUP_UPDATE_GROUP_MEMBER) { rsp, HttpEntity<String> request ->
+            String hostUuid = request.headers.getFirst(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID)
+            def command = JSONObjectUtil.toObject(request.body, KVMAgentCommands.UpdateGroupMemberCmd.class)
+            def member = command.updateGroupTOs.find { it.securityGroupUuid == sgUuid }
+            if (member != null) {
+                updatesByHost.put(hostUuid, [member: member, response: rsp])
+            }
+            return rsp
         }
 
         def vm_5 = createVmInstance {
@@ -396,15 +400,17 @@ class AddRulesRemoteGroupsCase extends SubCase{
             systemTags = ["l3::${l3.uuid}::SecurityGroupUuids::${sgUuid}".toString()]
         } as VmInstanceInventory
 
-        retryInSecs{
-            assert ucmd != null
+        String memberIp = vm_5.vmNics[0].ip
+        assert memberIp : "the new VM must have a member IP"
+        retryInSecs {
+            assert updatesByHost.keySet().containsAll(expectHostUuids) : "missing member updates: expected=${expectHostUuids}, actual=${updatesByHost.keySet()}"
+            expectHostUuids.each { hostUuid ->
+                def observed = updatesByHost.get(hostUuid)
+                assert observed.response.success : "member update must succeed: host=${hostUuid}, error=${observed.response.error}"
+                assert observed.member.actionCode == SecurityGroupMembersTO.ACTION_CODE_UPDATE_GROUP_MEMBER
+                assert observed.member.securityGroupVmIps.contains(memberIp) : "member IP must reach host ${hostUuid}: expected=${memberIp}, actual=${observed.member.securityGroupVmIps}"
+            }
         }
-
-        List<String> actuallyTransportVmIps = ucmd.updateGroupTOs.get(0).securityGroupVmIps
-        assert actuallyHostUuids.containsAll(expectHostUuids)
-        assert ucmd.updateGroupTOs.size() == 1
-        assert ucmd.updateGroupTOs.get(0).securityGroupUuid == sgUuid
-        assert ucmd.updateGroupTOs.get(0).actionCode == SecurityGroupMembersTO.ACTION_CODE_UPDATE_GROUP_MEMBER
 
         destroyVmInstance {
             uuid = vm_5.uuid
