@@ -1952,6 +1952,13 @@ public class LoadBalancerBase {
                     updateLoadBalancerListenerSystemTag(LoadBalancerSystemTags.STATUS_CODE, msg.getUuid(), LoadBalancerSystemTags.STATUS_CODE_TOKEN, msg.getStatusCode());
                 }
 
+                if (LoadBalancerConstants.TCP_PROXY_PROTOCOL_DISABLE.equals(msg.getTcpProxyProtocol())) {
+                    LoadBalancerSystemTags.TCP_PROXY_PROTOCOL.delete(msg.getUuid());
+                } else if (msg.getTcpProxyProtocol() != null) {
+                    updateLoadBalancerListenerSystemTag(LoadBalancerSystemTags.TCP_PROXY_PROTOCOL, msg.getUuid(),
+                            LoadBalancerSystemTags.TCP_PROXY_PROTOCOL_TOKEN, msg.getTcpProxyProtocol());
+                }
+
                 if (msg.getConnectionIdleTimeout() != null) {
                     updateLoadBalancerListenerSystemTag(LoadBalancerSystemTags.CONNECTION_IDLE_TIMEOUT, msg.getUuid(), LoadBalancerSystemTags.CONNECTION_IDLE_TIMEOUT_TOKEN, msg.getConnectionIdleTimeout());
                 }

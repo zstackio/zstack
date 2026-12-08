@@ -246,6 +246,16 @@ doc {
 					since "4.7.21"
 					values ("301","302","303","307","308")
 				}
+				column {
+					name "tcpProxyProtocol"
+					enclosedIn "changeLoadBalancerListener"
+					desc "TCP监听器向后端发送PROXY协议的版本，disable表示关闭，省略时保留原配置"
+					location "body"
+					type "String"
+					optional true
+					since "4.8.40"
+					values ("v1","v2","disable")
+				}
 			}
         }
 
