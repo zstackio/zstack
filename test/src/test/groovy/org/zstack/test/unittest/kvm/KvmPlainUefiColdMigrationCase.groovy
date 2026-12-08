@@ -18,7 +18,6 @@ import org.zstack.header.core.Completion
 import org.zstack.header.core.ReturnValueCompletion
 import org.zstack.header.errorcode.ErrorCode
 import org.zstack.header.host.CheckFileOnHostReply
-import org.zstack.header.message.MessageReply
 import org.zstack.header.message.NeedReplyMessage
 import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmInstanceVO
@@ -186,7 +185,7 @@ class KvmPlainUefiColdMigrationCase {
     }
 
     @Test
-    void firstTpmBootReadsPlainNvRamAndVerifiesTheManagedDestination() {
+    void copiesPlainNvRamBeforeFirstTpmBoot() {
         def records = mockRecordedFileTypes([])
         when(extension.vmTpmManager.vmHostFileTypeToSaveForVm(vmUuid)).thenAnswer {
             [VmHostFileType.NvRam, VmHostFileType.TpmState] as Set
@@ -198,15 +197,16 @@ class KvmPlainUefiColdMigrationCase {
         String nvRamPath = KVMConstant.buildNvramFilePath(vmUuid)
         String tpmPath = KVMConstant.buildTpmStateFilePath(vmUuid)
         def sourceFiles = [:]
+        def targetFiles = [:]
+        def pathsChecked
         def syncs = []
         extension.bus = mock(CloudBus)
         doAnswer { call ->
-            def checks = call.arguments[0].collectEntries { [(it.hostUuid): it.paths] }
-            assert checks == [source: [tpmPath, nvRamPath], target: [tpmPath]]
-            call.arguments[1].run([new CheckFileOnHostReply(existPaths: sourceFiles), new CheckFileOnHostReply(existPaths: [:])])
+            pathsChecked = call.arguments[0].collectEntries { [(it.hostUuid): it.paths] }
+            call.arguments[1].run([new CheckFileOnHostReply(existPaths: sourceFiles), new CheckFileOnHostReply(existPaths: targetFiles)])
         }.when(extension.bus).send((List) anyList(), (CloudBusListCallBack) any(CloudBusListCallBack))
         doAnswer { call ->
-            syncs << [msg: call.arguments[0], callback: call.arguments[1]]
+            syncs << call.arguments[0]
             return null
         }.when(extension.bus).send((NeedReplyMessage) any(NeedReplyMessage), (CloudBusCallBack) any(CloudBusCallBack))
 
@@ -219,17 +219,21 @@ class KvmPlainUefiColdMigrationCase {
         respond([success: true, hostFiles: [[type: 'NvRam', vmUuid: vmUuid, fileFormat: 'Raw', contentBase64: 'YQ==']]])
         def write = requests.last()
         def file = write.cmd.hostFiles[0]
-        assert [write.host, file.vmUuid, file.path, file.contentBase64] == ['target', null, nvRamPath, 'YQ==']
-        respond([success: true])
-        assert syncs*.msg*.hostUuid == ['target']
-        assert syncs[0].msg.nvRamPath == nvRamPath && syncs[0].msg.requireAllFiles
+        assert [write.host, file.vmUuid, file.path, file.contentBase64] == ['target', vmUuid, null, 'YQ==']
+        assert pathsChecked == [source: [tpmPath, nvRamPath], target: [tpmPath, nvRamPath]]
         verify(done, never()).success()
-        syncs[0].callback.run(new MessageReply())
+        respond([success: true])
         verify(done).success()
+        assert syncs.empty
 
-        sourceFiles[nvRamPath] = ''
+        [sourceFiles, targetFiles].each { files ->
+            files[nvRamPath] = ''
+            extension.copyStoppedVmHostFiles(vmUuid, 'source', 'target', mock(Completion))
+            files.clear()
+        }
+        when(records.resultList).thenReturn([VmHostFileType.NvRam.name()])
         extension.copyStoppedVmHostFiles(vmUuid, 'source', 'target', mock(Completion))
-        assert syncs.last().msg.hostUuid == 'source' && syncs.last().msg.nvRamPath == nvRamPath
+        assert syncs.size() == 3 && syncs.every { it.hostUuid == 'source' && it.nvRamPath == nvRamPath && it.requireAllFiles }
         assert requests.size() == 2
     }
 
