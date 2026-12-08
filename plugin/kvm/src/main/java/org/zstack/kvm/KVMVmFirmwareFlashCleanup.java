@@ -165,7 +165,7 @@ public class KVMVmFirmwareFlashCleanup extends AbstractService implements VmJust
         return new JsonLabel().get(GENERATION_LABEL_PREFIX + vmUuid, String.class);
     }
 
-    private void recordFirmwareHosts(String vmUuid, String... hostUuids) {
+    public static void recordFirmwareHosts(String vmUuid, String... hostUuids) {
         Set<String> hosts = new HashSet<>(Arrays.asList(hostUuids));
         hosts.remove(null);
         for (String hostUuid : hosts) {
