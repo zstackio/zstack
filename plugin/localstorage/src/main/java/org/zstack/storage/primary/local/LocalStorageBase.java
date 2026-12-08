@@ -840,8 +840,19 @@ public class LocalStorageBase extends PrimaryStorageBase {
                                 completion.done();
                             }
                         };
-                        callRootVolumeMigrationExtensions(VolumeInventory.valueOf(volume), ref.getHostUuid(),
-                                msg.getDestHostUuid(), true, networkCompletion);
+                        if (volume.getType() != VolumeType.Root) {
+                            networkCompletion.success();
+                            return;
+                        }
+
+                        tpmExtensions.cleanupColdMigrationSourceSecret(volume.getVmInstanceUuid(), ref.getHostUuid(),
+                                new NoErrorCompletion(networkCompletion) {
+                                    @Override
+                                    public void done() {
+                                        callRootVolumeMigrationExtensions(VolumeInventory.valueOf(volume), ref.getHostUuid(),
+                                                msg.getDestHostUuid(), true, networkCompletion);
+                                    }
+                                });
                     }
                 });
 
