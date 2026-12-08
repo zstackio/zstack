@@ -357,6 +357,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     static final String METHOD_ORDINARY = "ordinary";
     static final String METHOD_DIRECT = "cold-page-direct";
     static final String METHOD_SOURCE_READ = "source-direct-read";
+    /** Task progress of the chosen method; its arguments are the method and the reason code ("" when none). */
+    static final String MIGRATION_METHOD_PROGRESS = "Memory migration method: %s, reason: %s";
 
     /** What a Host's latest observation proves about cold-page direct migration. */
     static final class DirectCapability {
@@ -679,13 +681,18 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         }, () -> ordinary.accept(reason)));
     }
 
+    /** Writes the platform task progress of the current migration. */
+    void taskProgress(String fmt, Object... args) {
+        ProgressReportService.taskProgress(fmt, args);
+    }
+
     private void migrationSelection(String vm, String method, String reason, long started) {
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
         String detail = String.format("VM[%s] migration method=%s, direct eligibility elapsed=%d ms%s", vm,
                 method, elapsed, reason == null ? "" : ", reason=" + reason);
         logger.info(detail);
         try {
-            ProgressReportService.taskProgress("%s", detail);
+            taskProgress(MIGRATION_METHOD_PROGRESS, method, reason == null ? "" : reason);
         } catch (RuntimeException unavailable) {
             logger.debug("Migration selection remains in the management-node log", unavailable);
         }
@@ -839,20 +846,24 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 recorded.put(source ? "sourceResult" : "destinationResult", result);
                 hold.swapDirectState = new Gson().toJson(recorded); em.merge(hold); em.flush(); return null;
             });
+        } catch (RuntimeException failure) {
+            // The task progress below still tells what the migration did.
+            logger.warn(String.format("Cannot record cold-page migration result for VM[%s]", vm), failure);
+        }
+        try {
             if (source && result.get("fallback") != null) {
                 // The source Agent's last check, or QEMU before it sent any memory, refused
                 // the direct path and the Agent went on with an ordinary migration.
-                String detail = String.format("VM[%s] migration method=ordinary, reason=%s", vm, result.get("fallback"));
-                logger.info(detail);
-                ProgressReportService.taskProgress("%s", detail);
+                logger.info(String.format("VM[%s] migration method=ordinary, reason=%s", vm, result.get("fallback")));
+                taskProgress(MIGRATION_METHOD_PROGRESS, METHOD_ORDINARY, String.valueOf(result.get("fallback")));
             }
             // Both ends report the counters under QEMU's names: the Agent drops libvirt's prefix.
             if (source && Boolean.TRUE.equals(result.get("source-only"))) {
-                ProgressReportService.taskProgress(
+                taskProgress(
                         "Cold-page migration: source-direct read, swapped-in pages sent %s, cached pages sent %s",
                         result.get("swapin-pages-sent"), result.get("cached-pages-sent"));
             } else if (source && Boolean.TRUE.equals(result.get("managed"))) {
-                ProgressReportService.taskProgress(
+                taskProgress(
                         "Cold-page migration: compressed objects %s, compressed payload bytes %s, backing pages sent %s, cached pages sent %s",
                         result.get("compressed-objects-sent"), result.get("compressed-bytes-sent"),
                         result.get("backing-pages-sent"), result.get("cached-pages-sent"));
@@ -860,7 +871,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         } catch (RuntimeException failure) {
             // Accounting must not turn a completed hypervisor migration into a
             // failed VM placement callback or prevent its hold reconciliation.
-            logger.warn(String.format("Cannot record cold-page migration counters for VM[%s]", vm), failure);
+            logger.warn(String.format("Cannot report cold-page migration counters for VM[%s]", vm), failure);
         }
     }
 

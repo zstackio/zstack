@@ -1076,6 +1076,7 @@ public class MemoryRepository {
         row.setZramState(zramState(observed, desired, row.getStatus()));
         row.setAllowedActions(JSONObjectUtil.toJsonString(allowedActions(state.getControl(), state.getStatus(), observed)));
         row.setLastObservedAt(state.getLastSampleTime());
+        row.setSwapDirectCapability(swapDirectCapability(observed));
         if (created) {
             em.persist(row);
         }
@@ -1261,6 +1262,24 @@ public class MemoryRepository {
             return "Disabled";
         }
         return "Unknown";
+    }
+
+    /** What the Host reports it can do in a cold-page direct migration; null while unknown. */
+    static String swapDirectCapability(Map<String, Object> observed) {
+        Object proof = field(observed.get("capabilities"), "swapDirect");
+        if (!(proof instanceof Map)) {
+            return null;
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        for (String key : Arrays.asList("sourceRead", "targetInstall", "sourceReasonCode", "targetReasonCode",
+                "reasonCode", "backend", "protocol")) {
+            Object value = ((Map<?, ?>) proof).get(key);
+            if (value != null) {
+                // The protocol version is an integer; JSON numbers come back as doubles.
+                summary.put(key, value instanceof Number ? (Object) ((Number) value).intValue() : value);
+            }
+        }
+        return JSONObjectUtil.toJsonString(summary);
     }
 
     static List<String> allowedActions(String control, String status, Map<String, Object> observed) {

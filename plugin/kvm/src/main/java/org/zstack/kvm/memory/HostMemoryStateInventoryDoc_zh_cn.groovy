@@ -11,6 +11,7 @@ doc {
     field { name "reason"; desc "阻塞或失败原因；物理机不能运行ZRAM时为ZRAM_UNSUPPORTED: 原因码（如HOST_PSI_UNAVAILABLE），与内存压缩开关是否打开无关。"; type "String"; since "5.7.0" }
     field { name "allowedActions"; desc "当前可执行的操作，前端据此显示按钮。"; type "List"; since "5.7.0" }
     field { name "activeJobUuid"; desc "正在该物理机上执行的内存优化长任务UUID；没有时为空。"; type "String"; since "5.7.0" }
+    field { name "swapDirectCapability"; desc "冷页直传能力，取自最近一次有效观测：sourceRead（能否源端直读）、targetInstall（能否作为目的端直接装入）、sourceReasonCode/targetReasonCode/reasonCode（不具备时的原因码）、backend（回收后端 zram 或 swap）、protocol（直传协议版本）。观测过期、物理机代理未上报时为空，表示未知。不可作为查询条件。"; type "LinkedHashMap"; since "5.7.10" }
     field { name "lastObservedAt"; desc "最近一次观测时间，Unix epoch毫秒。"; type "Long"; since "5.7.0" }
     field { name "createDate"; desc "创建时间"; type "Timestamp"; since "5.7.0" }
     field { name "lastOpDate"; desc "最后一次修改时间"; type "Timestamp"; since "5.7.0" }
