@@ -4310,57 +4310,47 @@ public class VmInstanceBase extends AbstractVmInstance {
                 });
 
                 flow(new NoRollbackFlow() {
-                    String __name__ = "recover-root-volume";
+                    String __name__ = "recover-vm-volumes";
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
-                        RecoverVolumeMsg msg = new RecoverVolumeMsg();
-                        msg.setVolumeUuid(self.getRootVolumeUuid());
-                        bus.makeTargetServiceIdByResourceUuid(msg, VolumeConstant.SERVICE_ID, self.getRootVolumeUuid());
-                        bus.send(msg, new CloudBusCallBack(trigger) {
+                        Map<String, VolumeType> volumes = new HashMap<>();
+                        VolumeVO root = self.getRootVolume();
+                        if (root == null || root.getStatus() != VolumeStatus.Ready) {
+                            volumes.put(self.getRootVolumeUuid(), VolumeType.Root);
+                        }
+                        for (VolumeVO vol : self.getAllVolumes(v -> v.getStatus() == VolumeStatus.Deleted)) {
+                            if (vol.getType() == VolumeType.Memory || vol.getType() == VolumeType.Cache) {
+                                volumes.put(vol.getUuid(), vol.getType());
+                            }
+                        }
+
+                        new While<>(volumes.keySet()).step((uuid, c) -> {
+                            RecoverVolumeMsg msg = new RecoverVolumeMsg();
+                            msg.setVolumeUuid(uuid);
+                            bus.makeTargetServiceIdByResourceUuid(msg, VolumeConstant.SERVICE_ID, uuid);
+                            bus.send(msg, new CloudBusCallBack(c) {
+                                @Override
+                                public void run(MessageReply reply) {
+                                    if (!reply.isSuccess()) {
+                                        if (volumes.get(uuid) == VolumeType.Cache) {
+                                            logger.debug(String.format("failed to recover cache volume[%s]: %s",
+                                                    uuid, reply.getError()));
+                                        } else {
+                                            c.addError(reply.getError());
+                                        }
+                                    }
+                                    c.done();
+                                }
+                            });
+                        }, volumes.size()).run(new WhileDoneCompletion(trigger) {
                             @Override
-                            public void run(MessageReply reply) {
-                                if (!reply.isSuccess()) {
-                                    trigger.fail(reply.getError());
+                            public void done(ErrorCodeList errors) {
+                                if (!errors.getCauses().isEmpty()) {
+                                    trigger.fail(errors.getCauses().get(0));
                                 } else {
                                     trigger.next();
                                 }
-                            }
-                        });
-                    }
-                });
-
-                flow(new NoRollbackFlow() {
-                    String __name__ = "recover-cache-volume";
-
-                    @Override
-                    public void run(final FlowTrigger trigger, Map data) {
-                        List<String> cacheVolumeUuids = self.getAllVolumes().stream()
-                                .filter(vol -> vol.getType().equals(VolumeType.Cache))
-                                .map(VolumeVO::getUuid)
-                                .collect(Collectors.toList());
-
-                        List<RecoverVolumeMsg> rmsgs = new ArrayList<>();
-                        for (String volumeUuid : cacheVolumeUuids) {
-                            RecoverVolumeMsg rmsg = new RecoverVolumeMsg();
-                            rmsg.setVolumeUuid(volumeUuid);
-                            bus.makeTargetServiceIdByResourceUuid(rmsg, VolumeConstant.SERVICE_ID, volumeUuid);
-                            rmsgs.add(rmsg);
-                        }
-
-                        new While<>(rmsgs).each((rmsg, c) -> bus.send(rmsg, new CloudBusCallBack(c) {
-                            @Override
-                            public void run(MessageReply reply) {
-                                if (!reply.isSuccess()) {
-                                    logger.debug("failed to recover cache volume");
-                                }
-
-                                c.done();
-                            }
-                        })).run(new WhileDoneCompletion(trigger) {
-                            @Override
-                            public void done(ErrorCodeList errorCodeList) {
-                                trigger.next();
                             }
                         });
                     }
