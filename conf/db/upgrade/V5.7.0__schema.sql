@@ -250,3 +250,19 @@ CREATE TABLE IF NOT EXISTS `zstack`.`MemoryTaskVO` (
   PRIMARY KEY (`uuid`),
   KEY `memory_task_host_status` (`hostUuid`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+-- Older shared license clients stored their server registration without a strategy.
+INSERT INTO `zstack`.`GlobalConfigVO` (`category`, `name`, `description`, `defaultValue`, `value`)
+SELECT 'mevoco', 'license.strategy', 'License strategy', 'local', 'shareServer'
+FROM DUAL
+WHERE (SELECT COUNT(*) FROM `zstack`.`LicenseAuthorizedNodeVO` WHERE `type` = 'Source') = 1
+AND EXISTS (SELECT 1 FROM `zstack`.`LicenseAuthorizedNodeVO` WHERE `type` = 'Self')
+AND EXISTS (
+    SELECT 1 FROM `zstack`.`LicenseAuthorizedNodeVO` node
+    JOIN `zstack`.`SystemTagVO` credential ON credential.`resourceUuid` = node.`uuid`
+    WHERE node.`type` = 'Source' AND credential.`resourceType` = 'LicenseAuthorizedNodeVO'
+    AND credential.`tag` REGEXP '^authorizedAccess::[^:[:space:]]+::[^:[:space:]]+$'
+)
+AND NOT EXISTS (
+    SELECT 1 FROM `zstack`.`GlobalConfigVO` WHERE `category` = 'mevoco' AND `name` = 'license.strategy'
+);
