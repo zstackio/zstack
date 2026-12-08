@@ -44,4 +44,12 @@ public class PolicyStatement  {
         return this.resources;
     }
 
+    public java.util.List targetResourceTypes;
+    public void setTargetResourceTypes(java.util.List targetResourceTypes) {
+        this.targetResourceTypes = targetResourceTypes;
+    }
+    public java.util.List getTargetResourceTypes() {
+        return this.targetResourceTypes;
+    }
+
 }

@@ -562,6 +562,14 @@ public class RBAC {
         return policyDecision;
     }
 
+    public static Set<String> getScopedResourceTypes(String apiName) {
+        return entityFormatters.entrySet().stream()
+                .filter(entry -> entry.getKey().getName().equals(apiName))
+                .flatMap(entry -> entry.getValue().stream())
+                .flatMap(formatter -> formatter.getScopedResourceTypes().stream())
+                .collect(Collectors.toSet());
+    }
+
     public static RBACEntity formatRBACEntity(RBACEntity entity) {
         Class apiClass = entity.getApiMessage().getClass();
         List<RBACEntityFormatter> formatters = entityFormatters.get(apiClass);

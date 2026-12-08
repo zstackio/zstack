@@ -1595,6 +1595,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
     }
 
     private void validate(APICreatePolicyMsg msg) {
+        PolicyUtils.validateResourceTypeScopes(msg.getStatements());
         boolean sessionAccessToAdminActions = new CheckIfSessionCanOperationAdminPermission().check(msg.getSession());
 
         for (PolicyStatement s : msg.getStatements()) {

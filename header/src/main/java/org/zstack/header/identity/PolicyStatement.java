@@ -14,6 +14,8 @@ public class PolicyStatement {
     private List<String> principals;
     private List<String> actions;
     private List<String> resources;
+    // Null preserves the legacy unscoped grant.
+    private List<String> targetResourceTypes;
 
     public String toJSON() {
         return JSONObjectUtil.toJsonString(this);
@@ -63,6 +65,14 @@ public class PolicyStatement {
         this.resources = resources;
     }
 
+    public List<String> getTargetResourceTypes() {
+        return targetResourceTypes;
+    }
+
+    public void setTargetResourceTypes(List<String> targetResourceTypes) {
+        this.targetResourceTypes = targetResourceTypes;
+    }
+
     public void addAction(String a) {
         if (actions == null) {
             actions = new ArrayList<>();
@@ -81,6 +91,7 @@ public class PolicyStatement {
         private List<String> principals;
         private List<String> actions;
         private List<String> resources;
+        private List<String> targetResourceTypes;
 
         private PolicyStatementBuilder() {
         }
@@ -110,6 +121,11 @@ public class PolicyStatement {
             return this;
         }
 
+        public PolicyStatementBuilder targetResourceTypes(List<String> targetResourceTypes) {
+            this.targetResourceTypes = targetResourceTypes;
+            return this;
+        }
+
         public PolicyStatement build() {
             PolicyStatement policyStatement = new PolicyStatement();
             DebugUtils.Assert(effect != null, "effect cannot be null");
@@ -118,6 +134,7 @@ public class PolicyStatement {
             policyStatement.setPrincipals(principals);
             policyStatement.setActions(actions);
             policyStatement.setResources(resources);
+            policyStatement.setTargetResourceTypes(targetResourceTypes);
             return policyStatement;
         }
     }
