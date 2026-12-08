@@ -1124,7 +1124,9 @@ public class MemoryRepository {
         if (!ksmEnabled && !zramEnabled) {
             return false;
         }
-        if (Boolean.FALSE.equals(field(observed.get("capabilities"), "supported"))) {
+        if (Boolean.FALSE.equals(field(observed.get("capabilities"), "supported"))
+                || MemoryLifecycleHooks.swapGeneration(observed) != null) {
+            // Nor is there a service to bind VMs to on a disk-swap Host.
             return false;
         }
         return ksmEnabled && !Boolean.FALSE.equals(field(observed.get("capabilities"), "ksm"))
