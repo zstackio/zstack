@@ -52,9 +52,37 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     }
 
     /** Only a service-owned ZRAM pool creates a migration hold. KSM-only state does not. */
-    private boolean managedZram(String host) {
+    /** A service-owned ZRAM pool or the disk-swap backend's swap disk: either is held while a VM migrates. */
+    private boolean managedBackend(String host) {
         MemoryStateVO state = state(host);
-        return state != null && hasPoolGeneration(state.getState());
+        if (state == null) {
+            return false;
+        }
+        Map<?, ?> observed = state.getState() == null ? null
+                : MemoryObservationRules.readJson(state.getState(), LinkedHashMap.class, "memory backend is unreadable");
+        return swapGeneration(observed) != null || hasPoolGeneration(state.getState());
+    }
+
+    /**
+     * The generation of the disk-swap backend's swap disk, or null when the Host does not reclaim to one. It
+     * stands for the pool generation of a ZRAM pool: the holds and preflights of that Host name it.
+     */
+    static String swapGeneration(Map<?, ?> observed) {
+        Object reclaim = observed == null ? null : observed.get("reclaim");
+        if (!(reclaim instanceof Map) || !"swap".equals(((Map<?, ?>) reclaim).get("backend"))) {
+            return null;
+        }
+        Object generation = ((Map<?, ?>) reclaim).get("generation");
+        return generation instanceof String && !((String) generation).trim().isEmpty() ? (String) generation : null;
+    }
+
+    /** The backend generation a fresh state reply names: the swap disk's, else the ZRAM pool's. */
+    private static String backendGeneration(MemoryAgentResponse response) {
+        if (!inventoryComplete(response)) {
+            return null;
+        }
+        String swap = swapGeneration(response.state);
+        return swap != null ? swap : stateString(response, "poolGeneration", "pool_generation");
     }
 
     private void record(MemoryMigrationVO hold) {
@@ -206,7 +234,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             }
         };
         safely(vm.getUuid(), String.format("source Host[%s] memory state read before migration", vm.getHostUuid()), () -> {
-            if (!managedZram(vm.getHostUuid())) {
+            if (!managedBackend(vm.getHostUuid())) {
                 allowMigration.run();
                 return;
             }
@@ -237,11 +265,11 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             };
             safely(vm.getUuid(), what + " source state request", () -> manager.call(hold.sourceHostUuid, "state",
                     command(hold), response -> safely(vm.getUuid(), what + " source state preflight", () -> {
-                String pool = inventoryComplete(response)
-                        ? stateString(response, "poolGeneration", "pool_generation") : null;
+                String pool = backendGeneration(response);
                 String instance = instanceGeneration(response, hold.vmUuid);
-                if (targetHasNoZram(response) || (inventoryComplete(response) && targetHasNoPool(response))
-                        || "none".equals(pool)) {
+                boolean swap = inventoryComplete(response) && swapGeneration(response.state) != null;
+                if (!swap && (targetHasNoZram(response) || (inventoryComplete(response) && targetHasNoPool(response))
+                        || "none".equals(pool))) {
                     record(hold, "Released", "Fresh source state has no service-owned ZRAM pool");
                     allowMigration.run();
                     return;
@@ -403,9 +431,13 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             Map<?, ?> direct = caps != null && caps.get("swapDirect") instanceof Map ? (Map<?, ?>) caps.get("swapDirect") : null;
             Map<?, ?> zram = raw != null && raw.get("zram") instanceof Map ? (Map<?, ?>) raw.get("zram") : null;
             Object boot = raw == null ? null : raw.get("bootId");
-            Object pool = zram == null ? null : zram.get("poolGeneration");
+            // A disk-swap Host proves its swap disk; a ZRAM Host its pool.
+            String swap = swapGeneration(raw);
+            Object pool = swap != null ? swap : zram == null ? null : zram.get("poolGeneration");
+            Object proven = direct == null ? null : swap != null && "swap".equals(direct.get("backend"))
+                    ? direct.get("backendGeneration") : direct.get("poolGeneration");
             if (direct == null || !(boot instanceof String) || ((String) boot).isEmpty()
-                    || !Objects.equals(boot, direct.get("bootId")) || !Objects.equals(pool, direct.get("poolGeneration"))) {
+                    || !Objects.equals(boot, direct.get("bootId")) || !Objects.equals(pool, proven)) {
                 return new DirectCapability("HOST_CAPABILITY_IDENTITY_UNKNOWN");
             }
             boolean pooled = pool instanceof String && !((String) pool).isEmpty() && !"none".equals(pool);
@@ -696,7 +728,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 "Cold-page direct preparation could not be recorded"));
         safely(hold.vmUuid, "target state request for direct migration", () -> manager.call(hold.targetHostUuid, "state",
                 command(hold, hold.targetHostUuid), response -> safely(hold.vmUuid, "target state for direct migration", () -> {
-            String pool = inventoryComplete(response) ? stateString(response, "poolGeneration", "pool_generation") : null;
+            String pool = backendGeneration(response);
             VmIdentity target = vmIdentity(response, hold.vmUuid);
             if (pool == null || "none".equals(pool) || !target.authoritative || target.present) {
                 // Destination pool or VM absence cannot be confirmed.
@@ -1229,7 +1261,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 } else if (!identity.poolUnread && (identity.featureAbsent || identity.poolAbsent)) {
                     // Only fresh Agent state can prove that no target ZRAM binding is needed. The cold pages
                     // of a direct migration are in the target pool, so its target must be bound.
-                    finish.accept(requirement == BindingRequirement.ALLOW_NO_POOL && !hold.swapDirect);
+                    // A disk-swap target keeps them in kernel swap, where no service binding exists.
+                    finish.accept(requirement == BindingRequirement.ALLOW_NO_POOL
+                            && (!hold.swapDirect || swapGeneration(response.state) != null));
                 } else if (identity.generation == null || identity.poolUnread
                         || (requirement == BindingRequirement.REQUIRE_BINDING
                         && !identity.generation.equals(hold.targetInstanceGeneration))) {
@@ -1268,7 +1302,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 || !"Succeeded".equals(state.getStatus())
                 || response == null || !response.isSuccess() || response.state == null
                 || !Boolean.TRUE.equals(response.state.get("inventoryComplete"))
-                || !(response.state.get("vms") instanceof Map)) {
+                || !(response.state.get("vms") instanceof Map)
+                // A disk-swap Host runs no ZRAM service to bind its VMs to.
+                || swapGeneration(response.state) != null) {
             return;
         }
         Map<?, ?> vms = (Map<?, ?>) response.state.get("vms");
