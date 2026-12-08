@@ -7,6 +7,7 @@ import org.zstack.compute.vm.devices.VmTpmManager;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
+import org.zstack.core.cloudbus.CloudBusListCallBack;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
@@ -20,6 +21,9 @@ import org.zstack.header.core.workflow.NoRollbackFlow;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.host.CheckFileOnHostMsg;
+import org.zstack.header.host.CheckFileOnHostReply;
+import org.zstack.header.host.HostConstant;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.tpm.entity.TpmVO;
 import org.zstack.header.tpm.entity.TpmVO_;
@@ -724,6 +728,48 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
             return;
         }
 
+        if (!types.contains(VmHostFileType.TpmState) || Q.New(VmHostFileVO.class)
+                .eq(VmHostFileVO_.vmInstanceUuid, vmUuid).eq(VmHostFileVO_.type, VmHostFileType.TpmState).isExists()
+                || Q.New(VmHostBackupFileVO.class)
+                .eq(VmHostBackupFileVO_.resourceUuid, vmUuid).eq(VmHostBackupFileVO_.type, VmHostFileType.TpmState).isExists()) {
+            copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, completion);
+            return;
+        }
+
+        // A TPM attached while stopped has no state directory until its first start.
+        String path = buildTpmStateFilePath(vmUuid);
+        List<CheckFileOnHostMsg> checks = new ArrayList<>();
+        for (String hostUuid : list(srcHostUuid, destHostUuid)) {
+            CheckFileOnHostMsg check = new CheckFileOnHostMsg();
+            check.setHostUuid(hostUuid);
+            check.setPaths(Collections.singletonList(path));
+            bus.makeTargetServiceIdByResourceUuid(check, HostConstant.SERVICE_ID, hostUuid);
+            checks.add(check);
+        }
+        bus.send(checks, new CloudBusListCallBack(completion) {
+            @Override
+            public void run(List<MessageReply> replies) {
+                for (MessageReply reply : replies) {
+                    if (!reply.isSuccess()) {
+                        completion.fail(reply.getError());
+                        return;
+                    }
+                }
+                if (replies.stream().map(CheckFileOnHostReply.class::cast)
+                        .noneMatch(reply -> reply.getExistPaths().containsKey(path))) {
+                    types.remove(VmHostFileType.TpmState);
+                }
+                copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, completion);
+            }
+        });
+    }
+
+    private void copyStoppedVmHostFiles(String vmUuid, String srcHostUuid, String destHostUuid,
+                                        Set<VmHostFileType> types, Completion completion) {
+        if (types.isEmpty()) {
+            completion.success();
+            return;
+        }
         syncMigrationFiles(vmUuid, srcHostUuid, types, PreMigration.reason(), new Completion(completion) {
             @Override
             public void success() {
