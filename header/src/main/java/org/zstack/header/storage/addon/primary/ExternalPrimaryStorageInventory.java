@@ -70,7 +70,7 @@ public class ExternalPrimaryStorageInventory extends PrimaryStorageInventory {
         return new ExternalPrimaryStorageInventory(lvo);
     }
 
-    private static void desensitizeConfig(Map config) {
+    public static void desensitizeConfig(Map config) {
         if (config == null) return;
         desensitizeUrlList(config, "mdsUrls");
         desensitizeUrlList(config, "mdsInfos");
@@ -89,14 +89,11 @@ public class ExternalPrimaryStorageInventory extends PrimaryStorageInventory {
 
     private static String desensitizeUrl(String url) {
         int atIndex = url.lastIndexOf('@');
-        if (atIndex > 0) {
-            int schemeIndex = url.indexOf("://");
-            if (schemeIndex >= 0 && schemeIndex < atIndex) {
-                return url.substring(0, schemeIndex + 3) + "***" + url.substring(atIndex);
-            }
-            return "***" + url.substring(atIndex);
-        }
-        return url;
+        if (atIndex <= 0) return url;
+
+        int colon = url.indexOf(':');
+        boolean hasScheme = colon >= 0 && colon < atIndex && url.startsWith("://", colon);
+        return (hasScheme ? url.substring(0, colon + 3) : "") + "***" + url.substring(atIndex);
     }
 
     public String getIdentity() {
