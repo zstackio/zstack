@@ -28,7 +28,11 @@ mysql() {
 }
 
 apply_dataset_migration() {
-    sed -n '/^CREATE TABLE IF NOT EXISTS `zstack`\.`ZsDatasetSpaceRefVO`/,/^    MODIFY `responseDump`.*;$/p' "$migration" | mysql zstack
+    awk '
+        /^CREATE TABLE IF NOT EXISTS `zstack`\.`ZsDatasetSpaceRefVO`/ { in_dataset = 1 }
+        in_dataset && /^ALTER TABLE `ScsiLunVmInstanceRefVO`/ { exit }
+        in_dataset { print }
+    ' "$migration" | mysql zstack
 }
 
 uuid36='92b90ae6-af52-4325-b92d-c03b540ce7d8'
@@ -87,13 +91,14 @@ mysql <<SQL
 INSERT INTO zstack.ZsDatasetSpaceRefVO (uuid,spaceId,appInstanceUuid) VALUES ('fresh-space','space','$uuid36');
 INSERT INTO zstack.ZsDatasetServiceKeyVO (uuid,appInstanceUuid,keyId,secret) VALUES ('fresh-key','$uuid36','test-key','test-secret');
 INSERT INTO zstack.ZsDatasetPublicationVO (uuid,appInstanceUuid,spaceId,publishRequestId,state) VALUES ('fresh-publication','$uuid36','space','request','COMPLETED');
-SET NAMES utf8mb4;
-INSERT INTO zstack.AsyncRestVO (requestData,result) VALUES ('中文🚀','结果🚀');
-INSERT INTO zstack.AuditsVO (requestDump,responseDump) VALUES ('请求🚀','响应🚀');
 SQL
 fresh_count="$(mysql -Nse 'SELECT (SELECT COUNT(*) FROM zstack.ZsDatasetSpaceRefVO)+(SELECT COUNT(*) FROM zstack.ZsDatasetServiceKeyVO)+(SELECT COUNT(*) FROM zstack.ZsDatasetPublicationVO)')"
 [[ "$fresh_count" == 3 ]] || { echo 'fresh-install records were not retained' >&2; exit 1; }
-emoji="$(mysql --default-character-set=utf8mb4 -Nse 'SELECT result FROM zstack.AsyncRestVO')"
-[[ "$emoji" == '结果🚀' ]] || { echo 'emoji round trip failed' >&2; exit 1; }
+utf8_columns="$(mysql -Nse "SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = 'zstack'
+      AND CONCAT(TABLE_NAME, '.', COLUMN_NAME) IN
+          ('AsyncRestVO.requestData', 'AsyncRestVO.result', 'AuditsVO.requestDump', 'AuditsVO.responseDump')
+      AND CHARACTER_SET_NAME IN ('utf8', 'utf8mb3')")"
+[[ "$utf8_columns" == 4 ]] || { echo 'expected four API record columns to remain utf8' >&2; exit 1; }
 
 echo 'zsdataset appInstanceUuid migration: 32-to-36 and 36-to-36 passed for all three tables'
