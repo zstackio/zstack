@@ -781,6 +781,7 @@ class KVMSimulator implements Simulator {
             def rsp = new ReadVmHostFileContentResponse()
             for (final def param in cmd.hostFiles) {
                 def to = new VmHostFileTO()
+                to.vmUuid = param.vmUuid
                 to.path = param.path
                 to.type = param.type
                 to.fileFormat = VmHostFileContentFormat.Raw.toString()
