@@ -2985,6 +2985,25 @@ public class MemoryLifecycleHooksCallbackTest {
         };
     }
 
+    /** The method and its reason are task progress arguments, so the task detail can show them in any language. */
+    @Test public void theMigrationMethodAndItsReasonAreTaskProgressArguments() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hostObservations.put("host-a", sourceReadObservation(true, true, null, 2, "zram"));
+        repository.hostObservations.put("host-b", sourceReadObservation(true, true, null, 2, "swap"));
+        List<List<Object>> progress = new ArrayList<>();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks() {
+            @Override void taskProgress(String fmt, Object... args) {
+                List<Object> entry = new ArrayList<>(); entry.add(fmt); entry.addAll(Arrays.asList(args));
+                progress.add(entry);
+            }
+        };
+        inject(hooks, "repository", repository);
+        inject(hooks, "manager", preflightManager(new ArrayList<>(), true, "lzo-rle"));
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, migrationCommand(true)));
+        assertEquals(Collections.singletonList(Arrays.asList(MemoryLifecycleHooks.MIGRATION_METHOD_PROGRESS,
+                MemoryLifecycleHooks.METHOD_SOURCE_READ, "SWAP_DIRECT_BACKEND_MISMATCH")), progress);
+    }
+
     /** Source-direct read needs nothing from the destination: whatever it is, the source alone decides. */
     @Test public void aDestinationThatCannotTakeColdPagesGetsThemReadBackOnTheSource() throws Exception {
         String abi = "SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED";
@@ -3077,6 +3096,24 @@ public class MemoryLifecycleHooksCallbackTest {
         hooks.recordDirectMigrationResult("vm-1", request, result, true);
         assertTrue(repository.hold.swapDirectState, repository.hold.swapDirectState.contains("swapin-pages-sent"));
         assertFalse(repository.hold.swapDirect);
+    }
+
+    @Test public void aFallbackIsStillReportedWhenItsHoldCannotBeWritten() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hold.swapDirectState = "{\"operationUuid\":\"op-1\",\"mode\":\"source\",\"commandIssued\":true}";
+        repository.failedTransactions = 1;
+        List<List<Object>> progress = new ArrayList<>();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks() {
+            @Override void taskProgress(String fmt, Object... args) {
+                List<Object> entry = new ArrayList<>(); entry.add(fmt); entry.addAll(Arrays.asList(args));
+                progress.add(entry);
+            }
+        };
+        inject(hooks, "repository", repository);
+        Map<String, Object> result = new HashMap<>(); result.put("fallback", "SWAP_DIRECT_QEMU_REFUSED");
+        hooks.recordDirectMigrationResult("vm-1", Collections.singletonMap("operationUuid", "op-1"), result, true);
+        assertEquals(Collections.singletonList(Arrays.asList(MemoryLifecycleHooks.MIGRATION_METHOD_PROGRESS,
+                MemoryLifecycleHooks.METHOD_ORDINARY, "SWAP_DIRECT_QEMU_REFUSED")), progress);
     }
 
     @Test public void migrationRebindRetainsTheCurrentVmReclaimOptOut() throws Exception {

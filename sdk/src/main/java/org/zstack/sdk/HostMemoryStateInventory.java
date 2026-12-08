@@ -68,6 +68,14 @@ public class HostMemoryStateInventory  {
         return this.lastObservedAt;
     }
 
+    public java.util.LinkedHashMap swapDirectCapability;
+    public void setSwapDirectCapability(java.util.LinkedHashMap swapDirectCapability) {
+        this.swapDirectCapability = swapDirectCapability;
+    }
+    public java.util.LinkedHashMap getSwapDirectCapability() {
+        return this.swapDirectCapability;
+    }
+
     public java.sql.Timestamp createDate;
     public void setCreateDate(java.sql.Timestamp createDate) {
         this.createDate = createDate;

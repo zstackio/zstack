@@ -1,5 +1,6 @@
 package org.zstack.kvm.memory;
 
+import org.zstack.header.query.Unqueryable;
 import org.zstack.header.search.Inventory;
 import org.zstack.utils.gson.JSONObjectUtil;
 
@@ -17,6 +18,8 @@ public class HostMemoryStateInventory {
     private List<String> allowedActions;
     private String activeJobUuid;
     private Long lastObservedAt;
+    @Unqueryable
+    private LinkedHashMap swapDirectCapability;
     private Timestamp createDate;
     private Timestamp lastOpDate;
 
@@ -31,6 +34,8 @@ public class HostMemoryStateInventory {
                 : JSONObjectUtil.toObject(vo.getAllowedActions(), ArrayList.class);
         inventory.activeJobUuid = vo.getActiveJobUuid();
         inventory.lastObservedAt = vo.getLastObservedAt();
+        inventory.swapDirectCapability = vo.getSwapDirectCapability() == null ? null
+                : JSONObjectUtil.toObject(vo.getSwapDirectCapability(), LinkedHashMap.class);
         inventory.createDate = vo.getCreateDate();
         inventory.lastOpDate = vo.getLastOpDate();
         return inventory;
@@ -69,6 +74,8 @@ public class HostMemoryStateInventory {
     public void setActiveJobUuid(String value) { activeJobUuid = value; }
     public Long getLastObservedAt() { return lastObservedAt; }
     public void setLastObservedAt(Long value) { lastObservedAt = value; }
+    public LinkedHashMap getSwapDirectCapability() { return swapDirectCapability; }
+    public void setSwapDirectCapability(LinkedHashMap value) { swapDirectCapability = value; }
     public Timestamp getCreateDate() { return createDate; }
     public void setCreateDate(Timestamp value) { createDate = value; }
     public Timestamp getLastOpDate() { return lastOpDate; }
