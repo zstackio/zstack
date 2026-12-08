@@ -721,6 +721,11 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
         secureBootExtensions.copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, completion);
     }
 
+    public void cleanupColdMigrationSourceSecret(String vmUuid, String sourceHostUuid, NoErrorCompletion completion) {
+        deleteHostSecretBestEffort(sourceHostUuid, vmUuid, findTpmKeyVersionByVmUuid(vmUuid),
+                "local-root-volume-migrated", completion);
+    }
+
     private boolean needsTpmKey(String tpmUuid) {
         return !VmGlobalConfig.ALLOWED_TPM_VM_WITHOUT_KMS.value(Boolean.class)
                 || resourceKeyBackend.checkTpmKeyProviderAttached(tpmUuid);
