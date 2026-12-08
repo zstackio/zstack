@@ -242,12 +242,14 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
     public static class RewriteVmHostFilesContext {
         public String hostUuid;
         public List<KVMAgentCommands.VmHostFileTO> hostFiles;
+        public boolean cleanupNewFilesOnFailure;
     }
 
     public void rewriteVmHostFiles(RewriteVmHostFilesContext context, Completion completion) {
         KvmCommandSender sender = new KvmCommandSender(context.hostUuid);
         KVMAgentCommands.WriteVmHostFileContentCmd cmd = new KVMAgentCommands.WriteVmHostFileContentCmd();
         cmd.setHostFiles(context.hostFiles);
+        cmd.setCleanupNewFilesOnFailure(context.cleanupNewFilesOnFailure);
 
         sender.send(cmd, WRITE_VM_HOST_FILE_PATH, wrapper -> {
             KVMAgentCommands.WriteVmHostFileContentResponse writeRsp = wrapper.getResponse(KVMAgentCommands.WriteVmHostFileContentResponse.class);
@@ -748,6 +750,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                 RewriteVmHostFilesContext context = new RewriteVmHostFilesContext();
                 context.hostUuid = destHostUuid;
                 context.hostFiles = files;
+                context.cleanupNewFilesOnFailure = true;
                 rewriteVmHostFiles(context, new Completion(completion) {
                     @Override
                     public void success() {
