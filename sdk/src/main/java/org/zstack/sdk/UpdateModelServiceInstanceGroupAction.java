@@ -52,6 +52,12 @@ public class UpdateModelServiceInstanceGroupAction extends AbstractAction {
     @Param(required = false, maxLength = 255, nonempty = false, nullElements = false, emptyString = true, noTrim = false)
     public java.lang.String packageVersion;
 
+    @Param(required = false, nonempty = false, nullElements = false, emptyString = true, noTrim = false)
+    public org.zstack.sdk.ModelServiceParameterPatch environmentPatch;
+
+    @Param(required = false, nonempty = false, nullElements = false, emptyString = true, noTrim = false)
+    public org.zstack.sdk.ModelServiceParameterPatch startupPatch;
+
     @Param(required = false)
     public java.util.List systemTags;
 

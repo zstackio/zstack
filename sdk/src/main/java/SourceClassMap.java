@@ -37,6 +37,8 @@ public class SourceClassMap {
 			put("org.zstack.ai.entity.ModelEvalServiceInstanceGroupInventory", "org.zstack.sdk.ModelEvalServiceInstanceGroupInventory");
 			put("org.zstack.ai.entity.ModelEvaluationTaskInventory", "org.zstack.sdk.ModelEvaluationTaskInventory");
 			put("org.zstack.ai.entity.ModelInventory", "org.zstack.sdk.ModelInventory");
+			put("org.zstack.ai.entity.ModelServiceConfigView", "org.zstack.sdk.ModelServiceConfigView");
+			put("org.zstack.ai.entity.ModelServiceConfigView$Parameter", "org.zstack.sdk.Parameter");
 			put("org.zstack.ai.entity.ModelServiceGroupDatasetRefInventory", "org.zstack.sdk.ModelServiceGroupDatasetRefInventory");
 			put("org.zstack.ai.entity.ModelServiceInstanceGroupInventory", "org.zstack.sdk.ModelServiceInstanceGroupInventory");
 			put("org.zstack.ai.entity.ModelServiceInstanceInventory", "org.zstack.sdk.ModelServiceInstanceInventory");
@@ -101,6 +103,7 @@ public class SourceClassMap {
 			put("org.zstack.ai.message.ModelServiceMatchEntry", "org.zstack.sdk.ModelServiceMatchEntry");
 			put("org.zstack.ai.message.ModelServiceMatchEntryName", "org.zstack.sdk.ModelServiceMatchEntryName");
 			put("org.zstack.ai.message.ModelServiceMatchStatus", "org.zstack.sdk.ModelServiceMatchStatus");
+			put("org.zstack.ai.message.ModelServiceParameterPatch", "org.zstack.sdk.ModelServiceParameterPatch");
 			put("org.zstack.ai.service.training.DistributedTraining$GpuCapacity", "org.zstack.sdk.GpuCapacity");
 			put("org.zstack.ai.zsdataset.client.ConversationMessage", "org.zstack.sdk.ConversationMessage");
 			put("org.zstack.ai.zsdataset.client.ImageImportResult$Rejection", "org.zstack.sdk.Rejection");
@@ -1417,6 +1420,7 @@ public class SourceClassMap {
 			put("org.zstack.sdk.ModelEvaluationTaskInventory", "org.zstack.ai.entity.ModelEvaluationTaskInventory");
 			put("org.zstack.sdk.ModelInventory", "org.zstack.ai.entity.ModelInventory");
 			put("org.zstack.sdk.ModelService", "org.zstack.ai.message.ModelService");
+			put("org.zstack.sdk.ModelServiceConfigView", "org.zstack.ai.entity.ModelServiceConfigView");
 			put("org.zstack.sdk.ModelServiceGroupDatasetRefInventory", "org.zstack.ai.entity.ModelServiceGroupDatasetRefInventory");
 			put("org.zstack.sdk.ModelServiceInstanceGroupInventory", "org.zstack.ai.entity.ModelServiceInstanceGroupInventory");
 			put("org.zstack.sdk.ModelServiceInstanceInventory", "org.zstack.ai.entity.ModelServiceInstanceInventory");
@@ -1426,6 +1430,7 @@ public class SourceClassMap {
 			put("org.zstack.sdk.ModelServiceMatchEntry", "org.zstack.ai.message.ModelServiceMatchEntry");
 			put("org.zstack.sdk.ModelServiceMatchEntryName", "org.zstack.ai.message.ModelServiceMatchEntryName");
 			put("org.zstack.sdk.ModelServiceMatchStatus", "org.zstack.ai.message.ModelServiceMatchStatus");
+			put("org.zstack.sdk.ModelServiceParameterPatch", "org.zstack.ai.message.ModelServiceParameterPatch");
 			put("org.zstack.sdk.ModelServiceRefInventory", "org.zstack.ai.entity.ModelServiceRefInventory");
 			put("org.zstack.sdk.ModelServiceTemplateInventory", "org.zstack.ai.entity.ModelServiceTemplateInventory");
 			put("org.zstack.sdk.ModelServiceVmImageCandidateInventory", "org.zstack.ai.entity.ModelServiceVmImageCandidateInventory");
@@ -1497,6 +1502,7 @@ public class SourceClassMap {
 			put("org.zstack.sdk.OvnControllerVmOfferingInventory", "org.zstack.network.ovn.OvnControllerVmOfferingInventory");
 			put("org.zstack.sdk.PacketsForwardType", "org.zstack.vpcfirewall.entity.PacketsForwardType");
 			put("org.zstack.sdk.Pagination", "org.zstack.billing.Pagination");
+			put("org.zstack.sdk.Parameter", "org.zstack.ai.entity.ModelServiceConfigView$Parameter");
 			put("org.zstack.sdk.PciDeviceBillingInventory", "org.zstack.billing.generator.pcidevice.PciDeviceBillingInventory");
 			put("org.zstack.sdk.PciDeviceChooser", "org.zstack.pciDevice.PciDeviceChooser");
 			put("org.zstack.sdk.PciDeviceInventory", "org.zstack.pciDevice.PciDeviceInventory");
