@@ -299,9 +299,17 @@ public class NetProbeManager extends AbstractService implements PluginUsageCheck
         return Collections.singletonList(inUseReason(names, count));
     }
 
+    /**
+     * Names the first ten tasks, each in double quotes and cut to 64 characters ("..." marks a cut), and counts the
+     * others; count comes from another query than the names, so the others are what count has beyond those shown.
+     */
     static String inUseReason(List<String> taskNames, long count) {
-        return "the probe tasks " + String.join(", ", taskNames.subList(0, Math.min(10, taskNames.size())))
-                + (count > 10 ? " and " + (count - 10) + " more" : "") + " exist; delete them first";
+        List<String> shown = taskNames.subList(0, Math.min(10, taskNames.size())).stream()
+                .map(n -> "\"" + (n.length() > 64 ? n.substring(0, 64) + "..." : n) + "\"")
+                .collect(Collectors.toList());
+        long more = count - shown.size();
+        return "the probe tasks " + String.join(", ", shown) + (more > 0 ? " and " + more + " more" : "")
+                + " exist; delete them first";
     }
 
     @Override
