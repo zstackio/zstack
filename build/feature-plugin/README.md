@@ -86,6 +86,15 @@ class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`), and a `!
 a plugin carries its own copy. `org.springframework.*` is admitted whole, so a bean looked up through
 `ApplicationContext.getBean`, like a class reached by reflection, is a way around the list the check cannot see.
 
+Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
+(`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
+(`IAM2Constant.PROJECT_RETIRE_DATE_ATTRIBUTE`, a row of `IAM2ProjectAttributeVO`): when the platform retires it, as
+`yyyy-MM-dd HH:mm:ss` in the management node's time zone, to the second. The node holding the project's retire
+timer writes it each time it starts the count, which for a duration policy happens again whenever a management node
+starts, stops or joins, so the value can move. It is absent without a time based policy, once the project is
+retired, for a moment after a policy change, and on a platform older than contract 1.0. Read it through `Q`
+(JPA), not plain SQL: the value may be encrypted at rest.
+
 ### Plugins building on a module package
 
 A plugin may hook into what a module package adds to its module (an extension point, a page slot) before the
