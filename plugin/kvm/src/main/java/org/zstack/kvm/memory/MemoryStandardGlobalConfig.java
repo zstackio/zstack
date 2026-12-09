@@ -56,7 +56,7 @@ public class MemoryStandardGlobalConfig {
     public static GlobalConfig WRITEBACK_BACKEND_RESOURCE = new GlobalConfig(CATEGORY, "memory.writeback.backendResourceUuid");
 
     @GlobalConfigValidation(validValues = {"true", "false"})
-    @GlobalConfigDef(defaultValue = "true", description = "Migrate cold pages directly between ZRAM pools; false always migrates the ordinary way")
+    @GlobalConfigDef(defaultValue = "true", description = "Migrate cold pages directly between ZRAM or disk swap backends, or read them back on the source; false always migrates the ordinary way")
     @BindResourceConfig({HostVO.class, ClusterVO.class})
     public static GlobalConfig SWAP_DIRECT_ENABLED = new GlobalConfig(CATEGORY, "memory.swapDirect.enabled");
 }

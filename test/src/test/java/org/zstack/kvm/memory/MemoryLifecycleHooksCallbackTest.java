@@ -2755,6 +2755,186 @@ public class MemoryLifecycleHooksCallbackTest {
         }
     }
 
+    /** A disk-swap backend Host: the ZRAM service is stopped, the swap disk names the backend. */
+    private static Map<String, Object> swapReclaim(String generation) {
+        Map<String, Object> reclaim = new HashMap<>();
+        reclaim.put("backend", "swap"); reclaim.put("generation", generation);
+        return reclaim;
+    }
+
+    private static String swapObservation(String generation, boolean targetInstall) {
+        Map<String, Object> proof = new HashMap<>();
+        proof.put("bootId", "boot"); proof.put("poolGeneration", null);
+        proof.put("backend", "swap"); proof.put("backendGeneration", generation);
+        proof.put("supported", targetInstall); proof.put("sourceRead", true); proof.put("targetInstall", targetInstall);
+        if (!targetInstall) {
+            proof.put("targetReasonCode", "SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED");
+        }
+        proof.put("protocol", 2);
+        Map<String, Object> raw = new HashMap<>();
+        raw.put("bootId", "boot"); raw.put("zram", Collections.singletonMap("poolGeneration", "none"));
+        raw.put("reclaim", swapReclaim(generation));
+        raw.put("capabilities", Collections.singletonMap("swapDirect", proof));
+        return new com.google.gson.Gson().toJson(raw);
+    }
+
+    /** Disk-swap Hosts answering the preflights: the swap disk's generation stands for the pool. */
+    private static FakeManager swapManager(List<String> steps, List<Map<String, Object>> holds) {
+        return new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                MemoryAgentResponse answer = response(host, null);
+                answer.operationUuid = String.valueOf(command.get("operationUuid"));
+                if ("state".equals(action)) {
+                    answer.state.put("zram", Collections.singletonMap("poolGeneration", "none"));
+                    answer.state.put("reclaim", swapReclaim("swap-" + host));
+                    if (Boolean.TRUE.equals(command.get("swapDirectPreflight"))) {
+                        steps.add("preflight-" + host + "-" + command.get("swapDirectMode"));
+                        Map<String, Object> info = new HashMap<>();
+                        info.put("supported", true); info.put("protocol", 2); info.put("backend", "swap");
+                        info.put("hostUuid", host); info.put("poolGeneration", command.get("poolGeneration"));
+                        info.put("backendGeneration", command.get("poolGeneration")); info.put("swapType", 1);
+                        info.put("memoryBytes", "8589934592"); info.put("coldBytes", "8192");
+                        answer.state.put("swapDirect", info);
+                    }
+                } else if ("migration-hold".equals(action)) {
+                    holds.add(new HashMap<>(command));
+                    steps.add(command.containsKey("writebackPages") ? "budget" : (String) command.get("holdAction"));
+                } else {
+                    fail("unexpected action " + action);
+                }
+                callback.accept(answer);
+            }
+        };
+    }
+
+    @Test public void aDiskSwapSourceHoldsItsSwapDiskBeforeMigration() throws Exception {
+        FakeRepository repository = new FakeRepository();
+        repository.sourceState = swapObservation("swap-host-a", true);
+        List<String> steps = new ArrayList<>();
+        List<Map<String, Object>> holds = new ArrayList<>();
+        FakeManager swap = swapManager(steps, holds);
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                swap.call(host, action, command, answer -> {
+                    if ("state".equals(action)) {
+                        answer.state.put("vms", Collections.singletonMap("vm-1",
+                                Collections.singletonMap("instanceGeneration", "instance-source")));
+                    }
+                    callback.accept(answer);
+                });
+            }
+        };
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+        AtomicInteger successes = new AtomicInteger();
+        hooks.preMigrateVm(vm, "host-b", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+            @Override public void success() { successes.incrementAndGet(); }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+                org.junit.Assert.fail(errorCode.getDetails());
+            }
+        });
+        assertEquals(1, successes.get());
+        assertEquals(Collections.singletonList("acquire"), steps);
+        assertEquals("the swap disk is held, not a ZRAM pool", "swap-host-a", holds.get(0).get("poolGeneration"));
+        assertEquals("swap-host-a", repository.hold.poolGeneration);
+        assertEquals("Held", repository.hold.status);
+    }
+
+    @Test public void twoDiskSwapHostsMoveColdPagesDirectlyAndReserveTheDestinationSwap() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hold.poolGeneration = "swap-host-a";
+        repository.hostObservations.put("host-a", swapObservation("swap-host-a", true));
+        repository.hostObservations.put("host-b", swapObservation("swap-host-b", true));
+        List<String> steps = new ArrayList<>();
+        List<Map<String, Object>> holds = new ArrayList<>();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", swapManager(steps, holds));
+        MigrateVmCmd cmd = migrationCommand(true);
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+        assertEquals(Arrays.asList("acquire", "preflight-host-a-full", "preflight-host-b-full", "budget"), steps);
+        assertNotNull(cmd.getSwapDirect()); assertFalse(cmd.isXbzrle());
+        assertNull("the Agent takes the swap mode from both prepared ends", cmd.getSwapDirect().get("mode"));
+        assertEquals("swap", ((Map<?, ?>) cmd.getSwapDirect().get("destination")).get("backend"));
+        assertTrue(repository.hold.swapDirect); assertEquals("Held", repository.hold.targetHoldStatus);
+        assertEquals("swap-host-b", repository.hold.targetPoolGeneration);
+        // The destination reserves its swap disk for every swapped page of the source.
+        assertEquals("swap-host-b", holds.get(holds.size() - 1).get("poolGeneration"));
+        assertEquals("2", String.valueOf(holds.get(holds.size() - 1).get("writebackPages")));
+    }
+
+    @Test public void aDiskSwapSourceReadsItsColdPagesBackForAZramDestination() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        repository.hold.poolGeneration = "swap-host-a";
+        repository.hostObservations.put("host-a", swapObservation("swap-host-a", true));
+        repository.hostObservations.put("host-b", sourceReadObservation(true, true, null, 2, "zram"));
+        List<String> steps = new ArrayList<>();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository);
+        inject(hooks, "manager", swapManager(steps, new ArrayList<>()));
+        MigrateVmCmd cmd = migrationCommand(true);
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+        assertEquals(Collections.singletonList("preflight-host-a-source"), steps);
+        assertEquals("source", cmd.getSwapDirect().get("mode"));
+        assertEquals("SWAP_DIRECT_BACKEND_MISMATCH", repository.hold.reason);
+    }
+
+    /** A state reply as a disk-swap Host's Agent gives it: the ZRAM service is stopped and owns no pool. */
+    private static void asDiskSwapHost(MemoryAgentResponse answer, String host) {
+        answer.state.put("zram", Collections.singletonMap("poolGeneration", "none"));
+        answer.state.put("reclaim", swapReclaim("swap-" + host));
+        answer.state.put("capabilities", Collections.singletonMap("service", false));
+        answer.state.put("managed", false);
+    }
+
+    @Test public void aDirectMigrationBetweenDiskSwapHostsReleasesBothHoldsWithoutABind() throws Exception {
+        FakeRepository repository = heldMigration();
+        issuedDirect(repository.hold);
+        repository.hold.poolGeneration = "swap-host-a"; repository.hold.targetPoolGeneration = "swap-host-b";
+        repository.hold.sourceHoldStatus = "Held"; repository.hold.targetHoldStatus = "Held";
+        FakeManager manager = new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                super.call(host, action, command, answer -> {
+                    if ("state".equals(action)) {
+                        asDiskSwapHost(answer, host);
+                    }
+                    callback.accept(answer);
+                });
+            }
+        };
+        migrate(repository, manager);
+        assertFalse("a disk-swap destination has no ZRAM service to bind the VM to",
+                manager.calls.contains("host-b:vm-efficiency"));
+        assertEquals("Released", repository.hold.sourceHoldStatus);
+        assertEquals("Released", repository.hold.targetHoldStatus);
+        assertEquals("both swap disks are free again right after the migration", "Released", repository.hold.status);
+    }
+
+    @Test public void vmsOnADiskSwapHostAreNotBoundToTheStoppedService() throws Exception {
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        FakeManager manager = new FakeManager();
+        inject(hooks, "manager", manager);
+        inject(hooks, "repository", new FakeRepository() {
+            @Override public MemoryStateVO state(String host) {
+                MemoryStateVO state = new MemoryStateVO();
+                state.setStatus("Succeeded"); state.setDesiredRevision(1L); state.setAppliedRevision(1L);
+                return state;
+            }
+        });
+        MemoryAgentResponse response = response("host-a", "qemu:902:55");
+        asDiskSwapHost(response, "host-a");
+        hooks.reconcileObservedBindings("host-a", response);
+        assertNull("the instance of a VM on a disk-swap Host is not a service binding", manager.reconciledVm);
+
+        MemoryStateVO state = new MemoryStateVO();
+        state.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true}}");
+        Map<String, Object> observed = new HashMap<>(response.state);
+        assertFalse("a VM starting on a disk-swap Host is not bound either",
+                MemoryRepository.lifecycleOptimizationEnabled(state, observed));
+        observed.remove("reclaim");
+        assertTrue(MemoryRepository.lifecycleOptimizationEnabled(state, observed));
+    }
+
     /** An Agent that reports source-direct read: what this Host can do as a source and as a destination. */
     private static String sourceReadObservation(boolean sourceRead, boolean targetInstall, String targetReason,
                                                 int protocol, String backend) {
