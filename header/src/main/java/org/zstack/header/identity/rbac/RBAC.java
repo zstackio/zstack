@@ -663,4 +663,20 @@ public class RBAC {
     public static boolean isAdminOnlyAPI(String apiName) {
         return permissions.stream().anyMatch(permission -> permission.getAdminOnlyAPIs().stream().anyMatch(api -> matcher.match(api, apiName)));
     }
+
+    /**
+     * The API message classes of a feature plugin, those among its classes that its class loader defines, which are
+     * not admin only as the request checker evaluates it (isAdminOnlyAPI), sorted by name.
+     */
+    public static List<String> apisNotAdminOnly(Collection<Class<?>> classes, ClassLoader loader) {
+        List<String> ret = new ArrayList<>();
+        for (Class<?> clz : classes) {
+            if (clz.getClassLoader() == loader && APIMessage.class.isAssignableFrom(clz) && !clz.isInterface()
+                    && !java.lang.reflect.Modifier.isAbstract(clz.getModifiers()) && !isAdminOnlyAPI(clz.getName())) {
+                ret.add(clz.getName());
+            }
+        }
+        Collections.sort(ret);
+        return ret;
+    }
 }

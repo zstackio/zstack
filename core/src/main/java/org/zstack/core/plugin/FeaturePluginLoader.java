@@ -92,6 +92,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         String id;
         File dir;
         URLClassLoader classLoader;
+        // plugin.yaml requires a plugin contract version (requires.contract)
+        boolean contract;
         List<Class<?>> classes = new ArrayList<>();
         List<Class<?>> entities = new ArrayList<>();
         EntityManagerFactory emf;
@@ -259,6 +261,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             Map<String, Object> mn = desc.get("mn") == null ? new HashMap<>() : (Map<String, Object>) desc.get("mn");
             List<String> jars = mn.get("jars") == null ? new ArrayList<>() : (List<String>) mn.get("jars");
             List<String> entityNames = mn.get("entities") == null ? new ArrayList<>() : (List<String>) mn.get("entities");
+            p.contract = desc.get("requires") != null && ((Map<String, Object>) desc.get("requires")).get("contract") != null;
 
             List<URL> urls = new ArrayList<>();
             for (String jar : jars) {
@@ -355,6 +358,15 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         // undoes itself when it fails
         p.rbac = RBAC.addDescriptions(p.classes.stream().filter(c -> RBACDescription.class.isAssignableFrom(c)
                 && !c.isInterface() && !Modifier.isAbstract(c.getModifiers())).collect(Collectors.toList()));
+        // a contract plugin's APIs are admin only: by its own RBAC description, not only by the account manager
+        if (p.contract) {
+            List<String> open = RBAC.apisNotAdminOnly(p.classes, p.classLoader);
+            if (!open.isEmpty()) {
+                throw new CloudRuntimeException(String.format("feature plugin %s requires a plugin contract, whose APIs"
+                        + " must be admin only, but its RBAC description does not declare %s in adminOnlyAPIs",
+                        p.id, String.join(", ", open)));
+            }
+        }
 
         for (FeaturePluginRuntimeExtensionPoint ext : new ArrayList<>(pluginRgty.getExtensionList(FeaturePluginRuntimeExtensionPoint.class))) {
             p.runtimeExtensions.add(ext);

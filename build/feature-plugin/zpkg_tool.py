@@ -45,7 +45,7 @@ UI_PATHS = {'remote': 'ui/remote/', 'routes': 'ui/routes.json', 'menus': 'ui/men
             'i18n': 'ui/locale/'}
 UI_LOCALES = ('zh-CN', 'en-US')
 # the page slots of the platform itself; a module package adds those its module declares (provides.uiSlots)
-UI_SLOTS = (('detail.tab', 'Host'),)
+UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'))
 SLOT_KINDS = ('detail.tab',)
 # where a module package carries the jars it puts in place of the platform's
 MODULE_LIB = 'mn/WEB-INF/lib/'
@@ -506,13 +506,19 @@ def module_lib(platform_lib, module_packages, tmp):
     return lib
 
 
-def module_package_problems(desc, modules, builds):
-    """A module package a plugin is checked with must be one it requires, at a version it accepts, bound to every
-    platform build it is checked against."""
+def required_plugins(desc):
+    """id -> version constraint or None of each plugin or module package the plugin requires."""
     required = {}
     for dep in (desc.get('requires') or {}).get('plugins') or []:
         dep_id, spec = (dep.get('id'), dep.get('version')) if isinstance(dep, dict) else (dep, None)
         required[dep_id] = spec
+    return required
+
+
+def module_package_problems(desc, modules, builds):
+    """A module package a plugin is checked with must be one it requires, at a version it accepts, bound to every
+    platform build it is checked against."""
+    required = required_plugins(desc)
     problems = []
     for m in modules:
         if m['id'] not in required or (required[m['id']] and not version_satisfies(m['version'], required[m['id']])):
@@ -573,7 +579,8 @@ def non_admin_permissions(stage):
 
 def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     """platforms: platform build -> the root of its war, the plugin is checked against each and must declare
-    exactly these as platform.builds; with more than one, a problem of one build is prefixed with it.
+    exactly these as platform.builds (in contract mode none); with more than one, a problem of one build is prefixed
+    with it.
     jdeps_outputs: platform build -> a file of `jdeps -verbose:class` output to use instead of running jdeps.
     module_packages: paths of the module packages the plugin requires, installed on each build; their jars stand in
     for the platform's and their page slots add to the platform's.
@@ -582,7 +589,13 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         desc = yaml.safe_load(f)
     problems = []
     declared = sorted(set((desc.get('platform') or {}).get('builds') or []))
-    if declared != sorted(platforms):
+    if contract_mode(desc):
+        # a contract plugin is bound to the contract version, not to platform builds or module packages
+        if declared:
+            problems.append('contract-platform-builds: platform.builds')
+        problems += ['contract-module-requirement: %s' % i for i in required_plugins(desc)
+                     if str(i).endswith('-module')]
+    elif declared != sorted(platforms):
         problems.append('platform-builds-mismatch: declared %s checked %s' % (','.join(declared), ','.join(sorted(platforms))))
     modules = [read_module_package(p) for p in module_packages]
     problems += module_package_problems(desc, modules, platforms)

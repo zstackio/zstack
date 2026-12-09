@@ -31,6 +31,7 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.plugin.contract.ContractVersion;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
 import org.zstack.header.plugin.sdk.PluginLicenseChecker;
@@ -629,6 +630,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                     inventories.forEach(inv -> inv.setDeployingHosts(deploying.get(inv.getId())));
                     reply.setInventories(inventories);
                     reply.setLastApply(FeaturePlugins.lastApply());
+                    reply.setContractVersion(ContractVersion.CURRENT);
                 } catch (Exception e) {
                     reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
                 }

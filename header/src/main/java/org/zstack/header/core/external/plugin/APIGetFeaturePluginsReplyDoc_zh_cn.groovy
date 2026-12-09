@@ -25,6 +25,12 @@ doc {
 		clz FeaturePluginApplyResult.class
 	}
 	field {
+		name "contractVersion"
+		desc "本平台提供的插件契约版本"
+		type "String"
+		since "5.7.0"
+	}
+	field {
 		name "success"
 		desc "操作是否成功"
 		type "boolean"

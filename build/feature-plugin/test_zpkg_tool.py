@@ -707,6 +707,21 @@ class TestBuildsMatch(CheckCase):
         self.assertIn('platform-builds-mismatch: declared  checked %s' % BUILD, problems)
 
 
+class TestContractMode(CheckCase):
+    def test_contract_mode_refuses_platform_builds(self):
+        problems = self.run_check(desc={'requires': CONTRACT})
+        self.assertIn('contract-platform-builds: platform.builds', problems)
+        self.assertFalse([p for p in problems if p.startswith('platform-builds-mismatch')])
+
+    def test_contract_mode_refuses_module_requirement(self):
+        requires = dict(CONTRACT, plugins=[{'id': 'compute-module', 'version': '>=5.5.48.157.1'}, 'net-probe'])
+        self.assertEqual(['contract-module-requirement: compute-module'],
+                         self.run_check(desc={'requires': requires, 'platform': None}))
+
+    def test_contract_mode_needs_no_platform_builds(self):
+        self.assertEqual(([], 'H', []), self.run_full(desc={'requires': CONTRACT, 'platform': None}))
+
+
 class TestAgentCheck(CheckCase):
     def agent_stage(self, files):
         stage = os.path.join(self.tmp, 'agent-stage')
@@ -804,17 +819,22 @@ class TestUiCheck(CheckCase):
             'ui/menus.json': '[{"key": "tpm.x", "parent": "network.service", "title": "tpm.menu", "route": "/plugin/tpm/y", "order": 1}]'}))
 
     def test_unsupported_slot(self):
-        self.assertIn('ui-slot: detail.tab VmInstance', self.ui_stage(files={
-            'ui/slots.json': '[{"slot": "detail.tab", "resource": "VmInstance", "module": "./Tab", "title": "tpm.tab"}]'}))
+        self.assertIn('ui-slot: detail.tab L3Network', self.ui_stage(files={
+            'ui/slots.json': '[{"slot": "detail.tab", "resource": "L3Network", "module": "./Tab", "title": "tpm.tab"}]'}))
+
+    def test_platform_slots_include_the_vm_and_project_tabs(self):
+        self.assertEqual([], self.ui_stage(files={'ui/slots.json': (
+            '[{"slot": "detail.tab", "resource": "VmInstance", "module": "./Tab", "title": "tpm.tab"}, '
+            '{"slot": "detail.tab", "resource": "IAM2Project", "module": "./Tab", "title": "tpm.tab"}]')}))
 
     def test_plugin_may_use_a_slot_of_a_module_package_it_is_checked_with(self):
-        vm_tab = {'ui/slots.json': '[{"slot": "detail.tab", "resource": "VmInstance", "module": "./Tab", "title": "tpm.tab"}]'}
-        pkg = module_package(self.tmp, slots=[{'slot': 'detail.tab', 'resource': 'VmInstance'}])
-        self.assertEqual([], self.ui_stage(files=vm_tab, module_packages=[pkg], requires=REQUIRES_COMPUTE))
-        self.assertIn('ui-slot: detail.tab VmInstance', self.ui_stage(files=vm_tab, requires=REQUIRES_COMPUTE))
+        l3_tab = {'ui/slots.json': '[{"slot": "detail.tab", "resource": "L3Network", "module": "./Tab", "title": "tpm.tab"}]'}
+        pkg = module_package(self.tmp, slots=[{'slot': 'detail.tab', 'resource': 'L3Network'}])
+        self.assertEqual([], self.ui_stage(files=l3_tab, module_packages=[pkg], requires=REQUIRES_COMPUTE))
+        self.assertIn('ui-slot: detail.tab L3Network', self.ui_stage(files=l3_tab, requires=REQUIRES_COMPUTE))
         other = module_package(self.tmp, name='iam2', slots=[{'slot': 'detail.tab', 'resource': 'IAM2Project'}])
         requires = {'sdk': '>=1.0 <2', 'plugins': [{'id': 'iam2-module', 'version': '>=5.5.48.157.1'}]}
-        self.assertIn('ui-slot: detail.tab VmInstance', self.ui_stage(files=vm_tab, module_packages=[other], requires=requires))
+        self.assertIn('ui-slot: detail.tab L3Network', self.ui_stage(files=l3_tab, module_packages=[other], requires=requires))
 
     def test_locales_must_match(self):
         self.assertIn('ui-i18n: tpm.a', self.ui_stage(files={

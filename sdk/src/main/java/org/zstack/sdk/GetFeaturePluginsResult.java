@@ -19,4 +19,12 @@ public class GetFeaturePluginsResult {
         return this.lastApply;
     }
 
+    public java.lang.String contractVersion;
+    public void setContractVersion(java.lang.String contractVersion) {
+        this.contractVersion = contractVersion;
+    }
+    public java.lang.String getContractVersion() {
+        return this.contractVersion;
+    }
+
 }

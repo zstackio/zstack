@@ -51,6 +51,14 @@ A package is bound to the platform builds it was checked against. `plugin.yaml` 
 the methods and fields the plugin uses from each build's classes, so a package that would fail to link on a
 build is refused there (`missing-member`, `missing-class`); zstack-ctl installs it only on a listed build.
 
+### Contract mode
+
+A plugin may instead require the plugin contract of the platform: `requires.contract: ">=1.0"` in `plugin.yaml`,
+no `requires.sdk`, no `platform.builds`. It installs on any platform whose contract has the same major and at
+least that minor (`GET /feature-plugins` shows it as `contractVersion`). `zpkg_tool.py` refuses `platform.builds`
+(`contract-platform-builds`), a required id ending with `-module` (`contract-module-requirement`) and RBAC uses
+beyond admin-only APIs (`contract-non-admin-permission`); a node refuses to load an API not in `adminOnlyAPIs`.
+
 ### Plugins building on a module package
 
 A plugin may hook into what a module package adds to its module (an extension point, a page slot) before the
@@ -65,11 +73,11 @@ requires:
 Ids ending with `-module` are module packages'; their versions compare by every part (`5.5.48.157.1` is lower
 than `5.5.48.157.4`), a plugin's by the first three. Build and check the plugin with each such package:
 `--module-package <zpkg>` (once for each). Its jars stand in for the platform's in the check, and the page slots
-it declares (`provides.uiSlots`) add to the platform's own (`detail.tab` of `Host`). A package given must be one
-the plugin requires at a version it accepts (`module-package-not-required`) and bound to the checked builds
-(`module-package-build-mismatch`). zstack-ctl installs the plugin only while the module package is installed at
-that version, restores the module package only after the plugin is uninstalled, and does not lay the plugin into
-the war when the module package is not laid.
+it declares (`provides.uiSlots`) add to the platform's own (`detail.tab` of `Host`, `VmInstance` and
+`IAM2Project`). A package given must be one the plugin requires at a version it accepts
+(`module-package-not-required`) and bound to the checked builds (`module-package-build-mismatch`). zstack-ctl
+installs the plugin only while the module package is installed at that version, restores the module package only
+after the plugin is uninstalled, and does not lay the plugin into the war when the module package is not laid.
 
 A SUG that changes what a released module does is delivered this way: a hook version of the module (an
 extension point or a page slot, nothing else changes) and the SUG itself as a plugin requiring it, installed,
