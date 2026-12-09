@@ -733,12 +733,12 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
             return;
         }
         if (types.isEmpty()) {
-            copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, types, completion);
+            copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, completion);
             return;
         }
 
         boolean hasTpm = types.contains(VmHostFileType.TpmState);
-        List<String> recordedTypes = hasTpm ? recordedMigrationFileTypes(vmUuid, srcHostUuid) : Collections.emptyList();
+        List<String> recordedTypes = hasTpm ? recordedMigrationFileTypes(vmUuid) : Collections.emptyList();
         if (!hasTpm || recordedTypes.contains(VmHostFileType.TpmState.name())) {
             copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, completion);
             return;
@@ -751,7 +751,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         for (String hostUuid : list(srcHostUuid, destHostUuid)) {
             CheckFileOnHostMsg check = new CheckFileOnHostMsg();
             check.setHostUuid(hostUuid);
-            check.setPaths(hostUuid.equals(srcHostUuid) ? list(tpmPath, nvRamPath) : list(tpmPath));
+            check.setPaths(list(tpmPath, nvRamPath));
             bus.makeTargetServiceIdByResourceUuid(check, HostConstant.SERVICE_ID, hostUuid);
             checks.add(check);
         }
@@ -771,7 +771,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                     boolean unregisteredNvRam = types.contains(NvRam) && !recordedTypes.contains(NvRam.name())
                             && !existingPaths.contains(nvRamPath);
                     if (unregisteredNvRam && canCopyPlainNvRam(vmUuid, types)) {
-                        copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, types, completion);
+                        copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, completion);
                         return;
                     }
                 }
@@ -839,13 +839,11 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
     }
 
     @SuppressWarnings("unchecked")
-    private List<String> recordedMigrationFileTypes(String vmUuid, String srcHostUuid) {
-        // A previous migration attempt may already have registered NVRAM on the destination.
+    private List<String> recordedMigrationFileTypes(String vmUuid) {
         return databaseFacade.getEntityManager().createNativeQuery(
-                        "select type from VmHostFileVO where vmInstanceUuid = :vm and (hostUuid = :src or type = :tpm) " +
+                        "select type from VmHostFileVO where vmInstanceUuid = :vm " +
                         "union select type from VmHostBackupFileVO where resourceUuid = :vm")
-                .setParameter("vm", vmUuid).setParameter("src", srcHostUuid)
-                .setParameter("tpm", VmHostFileType.TpmState.name()).getResultList();
+                .setParameter("vm", vmUuid).getResultList();
     }
 
     private boolean canCopyPlainNvRam(String vmUuid, Set<VmHostFileType> managedTypes) {
@@ -862,8 +860,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                 && ImageArchitecture.x86_64.toString().equals(vm.getArchitecture());
     }
 
-    private void copyNvRamByVmUuid(String vmUuid, String srcHostUuid, String destHostUuid,
-                                   Set<VmHostFileType> managedTypes, Completion completion) {
+    private void copyNvRamByVmUuid(String vmUuid, String srcHostUuid, String destHostUuid, Completion completion) {
         VmHostFileTO file = new VmHostFileTO();
         file.setVmUuid(vmUuid);
         file.setType(NvRam.toString());
@@ -887,13 +884,9 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
             @Override
             public void success(KvmResponseWrapper wrapper) {
                 VmHostFileTO result = wrapper.getResponse(ReadVmHostFileContentResponse.class).getHostFiles().get(0);
-                if (managedTypes.contains(NvRam)) {
-                    result.setVmUuid(null);
-                    result.setPath(buildNvramFilePath(vmUuid));
-                }
                 result.setOperation(VmHostFileOperation.Write.toString());
                 KVMVmFirmwareFlashCleanup.recordFirmwareHosts(vmUuid, srcHostUuid, destHostUuid);
-                writeMigrationFiles(vmUuid, destHostUuid, managedTypes, list(result), completion);
+                writeMigrationFiles(vmUuid, destHostUuid, Collections.emptySet(), list(result), completion);
             }
 
             @Override
