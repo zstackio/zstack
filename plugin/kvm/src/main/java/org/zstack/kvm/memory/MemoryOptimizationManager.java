@@ -93,7 +93,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private final Set<String> preparing = ConcurrentHashMap.newKeySet();
     private final Set<String> observingHosts = ConcurrentHashMap.newKeySet();
     /** The supported capabilities last written as each Host's system tags by this node. */
-    private final Map<String, Set<String>> capabilityTags = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, Boolean>> capabilityTags = new ConcurrentHashMap<>();
     /** Host system tags of the memory capabilities, as KVM's capability::iothread-vq-mapping. */
     private static final Map<String, SystemTag> CAPABILITY_TAGS = new LinkedHashMap<>();
     static {
@@ -1289,14 +1289,34 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                 .collect(Collectors.toCollection(TreeSet::new));
     }
 
+    /**
+     * Whether a sample sets (true) or removes (false) each capability tag; a capability it leaves out keeps its tag
+     * as it is. Null when the Agent could not discover its capabilities.
+     */
+    static Map<String, Boolean> capabilityTagChanges(Map<String, Object> state) {
+        Set<String> supported = supportedCapabilities(state);
+        if (supported == null) {
+            return null;
+        }
+        Map<String, Boolean> changes = new LinkedHashMap<>();
+        CAPABILITY_TAGS.keySet().forEach(key -> changes.put(key, supported.contains(key)));
+        if (MemoryRepository.zramSupported(state) && !supported.contains("zram")) {
+            // A stopped service cannot qualify ZRAM, as after a drain: that is no verdict on ZRAM or writeback.
+            changes.remove("zram");
+            changes.remove("writeback");
+        }
+        return changes;
+    }
+
     /** A Host has the tag of each capability it supports; unknown capabilities keep the tags as they are. */
     private void syncCapabilityTags(String host, Map<String, Object> state) {
-        Set<String> supported = supportedCapabilities(state);
-        if (supported == null || supported.equals(capabilityTags.get(host))) {
+        Map<String, Boolean> changes = capabilityTagChanges(state);
+        if (changes == null || changes.equals(capabilityTags.get(host))) {
             return;
         }
-        CAPABILITY_TAGS.forEach((key, tag) -> {
-            if (supported.contains(key)) {
+        changes.forEach((key, supported) -> {
+            SystemTag tag = CAPABILITY_TAGS.get(key);
+            if (supported) {
                 SystemTagCreator creator = tag.newSystemTagCreator(host);
                 creator.inherent = false;
                 creator.ignoreIfExisting = true;
@@ -1305,7 +1325,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                 tag.delete(host);
             }
         });
-        capabilityTags.put(host, supported);
+        capabilityTags.put(host, changes);
     }
 
     private Map<String, Object> command(String host, String operation) {
