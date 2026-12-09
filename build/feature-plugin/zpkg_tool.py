@@ -103,7 +103,9 @@ CONTRACT_SERVICES = os.path.join(HERE, 'contract-services.txt')
 # in the order their rules are tried
 CONTRACT_CATEGORIES = ('agent command definitions', 'messages', 'constants and settings', 'data structures')
 MESSAGE = 'org.zstack.header.message.Message'
-ACC_INTERFACE, ACC_ANNOTATION, ACC_ENUM = 0x0200, 0x2000, 0x4000
+ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_ANNOTATION, ACC_ENUM = 0x0002, 0x0008, 0x0200, 0x2000, 0x4000
+# what AspectJ weaving generates for an around advice; it calls into the woven implementation
+AROUND_CLOSURE = 'org/aspectj/runtime/internal/AroundClosure'
 # what would make a plugin R is a problem in contract mode
 CONTRACT_REASONS = {'startup-reference': 'contract-reference', 'startup-registration': 'contract-startup-registration'}
 # implementation classes, and the classes nested in them, by the simple name of the top-level class
@@ -201,24 +203,38 @@ def member_references(class_bytes):
     return sorted(found)
 
 
-def class_members(data):
-    """The name of a class file, its super class and interfaces, and the (name, descriptor) of its fields and
-    methods."""
-    utf8, classes, pos = _constant_pool(data)
+def _members(data):
+    """The UTF-8 entries of a class file's constant pool, (access flags, name, descriptor) of its fields and of its
+    methods, and where its own attributes start."""
+    utf8, _, pos = _constant_pool(data)
 
     def u2(at):
         return struct.unpack('>H', data[at:at + 2])[0]
-    name, _, supers = class_info(data)
     pos += 8 + 2 * u2(pos + 6)
-    members = set()
+    found = []
     for _ in ('fields', 'methods'):
         count, pos = u2(pos), pos + 2
+        members = []
         for _ in range(count):
-            members.add((utf8[u2(pos + 2)], utf8[u2(pos + 4)]))
+            members.append((u2(pos), utf8[u2(pos + 2)], utf8[u2(pos + 4)]))
             at, pos = u2(pos + 6), pos + 8
             for _ in range(at):
                 pos += 6 + struct.unpack('>I', data[pos + 2:pos + 6])[0]
-    return name, supers, members
+        found.append(members)
+    return utf8, found[0], found[1], pos
+
+
+def class_members(data):
+    """The name of a class file, its super class and interfaces, and the (name, descriptor) of its fields and
+    methods."""
+    name, _, supers = class_info(data)
+    _, fields, methods, _ = _members(data)
+    return name, supers, set((n, d) for _, n, d in fields + methods)
+
+
+def static_methods(data):
+    """The names of the static methods of a class file that are not private."""
+    return [n for flags, n, _ in _members(data)[2] if flags & ACC_STATIC and not flags & ACC_PRIVATE]
 
 
 def groovy_member_names(class_bytes):
@@ -323,19 +339,13 @@ def platform_build_id(war_dir):
     return '%s@%s' % (version.split()[-1], commit[:12])
 
 
-def rest_requests(data):
-    """The (paths, method) of the @RestRequest on a class file, from its class-level RuntimeVisibleAnnotations."""
-    utf8, _, pos = _constant_pool(data)
+def class_annotations(data):
+    """(type descriptor, {element: value}) of the annotations on a class file, from its class-level
+    RuntimeVisibleAnnotations."""
+    utf8, _, _, pos = _members(data)
 
     def u2(at):
         return struct.unpack('>H', data[at:at + 2])[0]
-
-    def skip_attributes(at):
-        count = u2(at)
-        at += 2
-        for _ in range(count):
-            at += 6 + struct.unpack('>I', data[at + 2:at + 6])[0]
-        return at
 
     def element(at):
         tag = chr(data[at])
@@ -358,11 +368,6 @@ def rest_requests(data):
             values[name], at = element(at + 2)
         return (type_name, values), at
 
-    pos += 8 + 2 * u2(pos + 6)
-    for _ in ('fields', 'methods'):
-        count, pos = u2(pos), pos + 2
-        for _ in range(count):
-            pos = skip_attributes(pos + 6)
     found = []
     count, pos = u2(pos), pos + 2
     for _ in range(count):
@@ -370,11 +375,16 @@ def rest_requests(data):
         if utf8.get(u2(pos)) == 'RuntimeVisibleAnnotations':
             at = pos + 8
             for _ in range(u2(pos + 6)):
-                (type_name, values), at = annotation(at)
-                if type_name == REST_REQUEST:
-                    found.append(([values['path']] + (values.get('optionalPaths') or []), values.get('method')))
+                a, at = annotation(at)
+                found.append(a)
         pos = end
     return found
+
+
+def rest_requests(data):
+    """The (paths, method) of the @RestRequest on a class file."""
+    return [([values['path']] + (values.get('optionalPaths') or []), values.get('method'))
+            for type_name, values in class_annotations(data) if type_name == REST_REQUEST]
 
 
 def plugin_jars(stage):
@@ -459,13 +469,17 @@ def _agent_import_allowed(module):
     return any(module == m or module.startswith(m + '.') for m in AGENT_ALLOWED_MODULES)
 
 
-def activation_reasons(references, classes, hot, generated=frozenset()):
+def activation_reasons(references, classes, hot, generated=frozenset(), exact_only=frozenset()):
     """Why a plugin has to start with the platform (R); none means it can be hot loaded (H).
     hot: (allow, deny) of the hot load list; generated: classes listed besides its allow patterns (contract mode),
-    the deny patterns take them off as well."""
+    the deny patterns take them off as well; exact_only: classes only an allow line without '*' admits."""
     allow, deny = hot
-    reasons = ['startup-reference: %s' % c for c in sorted(references) if not allowed(c, allow, deny) and
-               not (c in generated and not any(fnmatch.fnmatchcase(c, p) for p in deny))]
+
+    def listed(c):
+        if any(fnmatch.fnmatchcase(c, p) for p in deny):
+            return False
+        return c in generated or any(fnmatch.fnmatchcase(c, p) for p in allow if c not in exact_only or '*' not in p)
+    reasons = ['startup-reference: %s' % c for c in sorted(references) if not listed(c)]
     hierarchy = dict((name, supers) for name, _, supers, _ in classes)
     for name, strings, _, _ in classes:
         kind = next((k for a, k in sorted(STARTUP_ONLY_ANNOTATIONS.items()) if a in strings), None) or \
@@ -475,9 +489,10 @@ def activation_reasons(references, classes, hot, generated=frozenset()):
     return reasons
 
 
-def contract_category(name, flags, strings, is_message):
+def contract_category(name, flags, strings, is_message, annotations=(), static=()):
     """The category of the contract a platform class is listed in, or None. strings: its constant pool's strings;
-    is_message: whether org.zstack.header.message.Message is among its super classes and interfaces."""
+    is_message: whether org.zstack.header.message.Message is among its super classes and interfaces; annotations:
+    the descriptors of the annotations on the class; static: its static methods that are not private."""
     top = name.split('$')[0].rsplit('.', 1)[-1]
     simple = name.rsplit('.', 1)[-1].rsplit('$', 1)[-1]
     if name.startswith('org.zstack.sdk.') or top.endswith(IMPLEMENTATION_SUFFIXES):
@@ -485,14 +500,20 @@ def contract_category(name, flags, strings, is_message):
     if flags & ACC_INTERFACE and simple.endswith('ExtensionPoint'):
         # only through contract-services.txt
         return None
+    if '$AjcClosure' in name or AROUND_CLOSURE in strings:
+        return None
     if top.endswith('Commands'):
+        # a holder with static methods of its own has behavior, its nested definitions are listed still
+        if name == name.split('$')[0] and [m for m in static if m != '<clinit>']:
+            return None
         return 'agent command definitions'
     if is_message:
         return 'messages'
-    if any(a in strings for a in CONSTANT_ANNOTATIONS) or simple.endswith(('Constant', 'Constants', 'CanonicalEvents')) \
-            or name.startswith('org.zstack.utils.clouderrorcode.') or (flags & ACC_ENUM and simple.endswith('Errors')):
+    if any(a in annotations for a in CONSTANT_ANNOTATIONS) or \
+            simple.endswith(('Constant', 'Constants', 'CanonicalEvents')) or \
+            name.startswith('org.zstack.utils.clouderrorcode.') or (flags & ACC_ENUM and simple.endswith('Errors')):
         return 'constants and settings'
-    if any(a in strings for a in DATA_ANNOTATIONS) or flags & ACC_ENUM or \
+    if any(a in annotations for a in DATA_ANNOTATIONS) or flags & ACC_ENUM or \
             (not flags & (ACC_INTERFACE | ACC_ANNOTATION) and simple.endswith(('Inventory', 'Struct', 'Spec', 'TO'))):
         return 'data structures'
     return None
@@ -514,9 +535,13 @@ def contract_classes(platform_lib):
                     data = z.read(n)
                     _, strings, supers[name] = class_info(data)
                     flags = access_flags(data)
+                    # the annotations on the class: a descriptor in the pool may only be a use of the type
+                    annotations = [a for a, _ in class_annotations(data)] \
+                        if any(a in strings for a in CONSTANT_ANNOTATIONS + DATA_ANNOTATIONS) else ()
+                    static = static_methods(data) if n.endswith('Commands.class') else ()
                     # whether a class is a message is known when all are read
-                    both[name] = (contract_category(name, flags, strings, False),
-                                  contract_category(name, flags, strings, True))
+                    both[name] = tuple(contract_category(name, flags, strings, m, annotations, static)
+                                       for m in (False, True))
         except zipfile.BadZipfile:
             continue
     messages = {}
@@ -532,6 +557,25 @@ def contract_classes(platform_lib):
         if category:
             classes[name] = category
     return classes
+
+
+def extension_interfaces(platform_lib, names):
+    """Those of the names that are platform interfaces named *ExtensionPoint, the first jar in sorted order for a name
+    in more than one."""
+    found = set()
+    for name in names:
+        if not name.rsplit('.', 1)[-1].rsplit('$', 1)[-1].endswith('ExtensionPoint'):
+            continue
+        for jar in sorted(glob.glob(os.path.join(platform_lib, '*.jar'))):
+            try:
+                with zipfile.ZipFile(jar) as z:
+                    data = z.read(name.replace('.', '/') + '.class')
+            except (zipfile.BadZipfile, KeyError):
+                continue
+            if access_flags(data) & ACC_INTERFACE:
+                found.add(name)
+            break
+    return found
 
 
 def contract_list_text(classes):
@@ -721,9 +765,13 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                     output = f.read()
             else:
                 output = run_jdeps(stage, platform_lib)
-            generated = set(contract_classes(platform_lib)) if contract_mode(desc) else frozenset()
-            reasons.update(activation_reasons(jdeps_references(output, set(os.listdir(platform_lib))), classes, hot,
-                                              generated))
+            references = jdeps_references(output, set(os.listdir(platform_lib)))
+            generated, exact_only = frozenset(), frozenset()
+            if contract_mode(desc):
+                # ruling 2: an extension interface is in the contract only by a line of its own
+                generated, exact_only = set(contract_classes(platform_lib)), extension_interfaces(platform_lib,
+                                                                                                    references)
+            reasons.update(activation_reasons(references, classes, hot, generated, exact_only))
             mark = '[%s] ' % build if len(platforms) > 1 else ''
             problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
     finally:

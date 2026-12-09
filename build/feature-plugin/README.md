@@ -67,15 +67,21 @@ category (`zpkg_tool.py gen-contract-list --platform-lib <war>/WEB-INF/lib [--ou
 
 | category | classes |
 | --- | --- |
-| agent command definitions | a top-level class named `*Commands` and the classes nested in it |
+| agent command definitions | the classes nested in a top-level class named `*Commands`, and that class unless it has a static method that is not private |
 | messages | subclasses of `org.zstack.header.message.Message` |
-| constants and settings | classes with global config, global property or system tag definitions; `*Constant`, `*Constants`, `*CanonicalEvents`; `org.zstack.utils.clouderrorcode`; enums named `*Errors` |
-| data structures | entities, their metamodels and mapped super classes, inventories; enums; `*Struct`, `*Spec`, `*TO` |
+| constants and settings | classes annotated as global config, global property or system tag definitions; `*Constant`, `*Constants`, `*CanonicalEvents`; `org.zstack.utils.clouderrorcode`; enums named `*Errors` |
+| data structures | classes annotated as entities, metamodels, mapped super classes or inventories; `*Inventory`; enums; `*Struct`, `*Spec`, `*TO` |
 
 Left out are the Java client SDK (`org.zstack.sdk`), implementation classes (a top-level class named `*Impl`,
-`*Base`, `*Factory`, `*Flow`, `*Manager` or `*Host` and the classes nested in it) and interfaces named
-`*ExtensionPoint`. The platform services and the extension interfaces whose hot loaded implementations the
-platform calls are listed by hand in `contract-services.txt`; its `!` lines take a class off, a generated one too.
+`*Base`, `*Factory`, `*Flow`, `*Manager` or `*Host` and the classes nested in it), the classes AspectJ weaving
+generates (`$AjcClosure<n>`) and interfaces named `*ExtensionPoint`. Any other nested class is judged on its own:
+an enum nested in an `*ExtensionPoint` interface is listed as a plain value. The platform services and the
+extension interfaces whose hot loaded implementations the platform calls are listed by hand in
+`contract-services.txt`. A pattern there with `*` never admits an interface named `*ExtensionPoint`, only a line
+naming it does; a `!` pattern takes classes off, generated ones too, and nested ones where it ends with `*` (as
+`VmInstanceSpec*`). Third-party libraries the platform bundles but the services file does not name are refused:
+a plugin carries its own copy. `org.springframework.*` is admitted whole, so a bean looked up through
+`ApplicationContext.getBean`, like a class reached by reflection, is a way around the list the check cannot see.
 
 ### Plugins building on a module package
 

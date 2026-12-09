@@ -20,9 +20,10 @@ HOT_LIST = os.path.join(HERE, 'hotload-v2.txt')
 BUILD = '5.5.0@000000000000'
 
 
-def make_class(name, strings=(), supers=(), flags=0x21):
+def make_class(name, strings=(), supers=(), flags=0x21, annotations=(), methods=()):
     """A class file with just enough of a constant pool for zpkg_tool to read; supers: the super class, then the
-    interfaces; flags: its access flags."""
+    interfaces; flags: its access flags; annotations: the descriptors of the annotations on the class; methods:
+    (access flags, name, descriptor) of its methods, without code."""
     pool = []
 
     def utf8(text):
@@ -39,10 +40,16 @@ def make_class(name, strings=(), supers=(), flags=0x21):
     for s in strings:
         data = s.encode('utf-8')
         pool.append(b'\x01' + struct.pack('>H', len(data)) + data)
+    members = b''.join(struct.pack('>HHHH', f, utf8(n), utf8(d), 0) for f, n, d in methods)
+    attributes = b''
+    if annotations:
+        body = struct.pack('>H', len(annotations)) + b''.join(struct.pack('>HH', utf8(a), 0) for a in annotations)
+        attributes = struct.pack('>HI', utf8('RuntimeVisibleAnnotations'), len(body)) + body
     head = b'\xca\xfe\xba\xbe' + struct.pack('>HHH', 0, 52, len(pool) + 1)
     interfaces = refs[1:]
     return head + b''.join(pool) + struct.pack('>HHH', flags, this, refs[0] if refs else 0) + \
-        struct.pack('>H', len(interfaces)) + b''.join(struct.pack('>H', i) for i in interfaces) + b'\x00' * 6
+        struct.pack('>H', len(interfaces)) + b''.join(struct.pack('>H', i) for i in interfaces) + \
+        struct.pack('>HH', 0, len(methods)) + members + struct.pack('>H', 1 if annotations else 0) + attributes
 
 
 def module_package(tmp, files=None, slots=None, builds=(BUILD,), version='5.5.48.157.1', name='compute'):
@@ -82,11 +89,11 @@ class CheckCase(unittest.TestCase):
                 z.writestr(n.replace('.', '/') + '.class', make_class(n))
 
     def platform_classes(self, classes):
-        """{name: (strings, supers, flags)} into the platform's header jar."""
+        """{name: (strings, supers, flags[, annotations[, methods]])} into the platform's header jar."""
         jar = os.path.join(self.platform, 'header-5.5.0.jar')
         with zipfile.ZipFile(jar, 'a' if zipfile.is_zipfile(jar) else 'w') as z:
-            for n, (strings, supers, flags) in classes.items():
-                z.writestr(n.replace('.', '/') + '.class', make_class(n, strings, supers, flags))
+            for n, spec in classes.items():
+                z.writestr(n.replace('.', '/') + '.class', make_class(n, *spec))
 
     def run_check(self, *args, **kwargs):
         return self.run_full(*args, **kwargs)[0]
@@ -757,7 +764,7 @@ class TestContractList(CheckCase):
         self.platform_classes(dict((n, ((), (), 0x21)) for n in names))
 
     def test_generated_list_has_messages_not_implementations(self):
-        self.platform_classes({'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21),
+        self.platform_classes({'org.zstack.header.vm.VmInstanceVO': ((), (), 0x21, ('Ljavax/persistence/Entity;',)),
                                'org.zstack.header.vm.APIStartVmInstanceMsg': ((), (API_MESSAGE,), 0x21),
                                'org.zstack.kvm.KVMAgentCommands': ((), (), 0x21),
                                'org.zstack.compute.vm.VmInstanceBase': ((), (), 0x21),
@@ -817,15 +824,15 @@ class TestContractList(CheckCase):
         config = ('Lorg/zstack/core/config/GlobalConfigDefinition;',)
         self.platform_classes({
             'org.zstack.header.host.HostConstant': ((), (), 0x21),
-            'org.zstack.compute.vm.VmGlobalConfig': (config, (), 0x21),
-            'org.zstack.core.CoreGlobalProperty': (('Lorg/zstack/core/GlobalPropertyDefinition;',), (), 0x21),
-            'org.zstack.compute.vm.VmSystemTags': (('Lorg/zstack/header/tag/TagDefinition;',), (), 0x21),
+            'org.zstack.compute.vm.VmGlobalConfig': ((), (), 0x21, config),
+            'org.zstack.core.CoreGlobalProperty': ((), (), 0x21, ('Lorg/zstack/core/GlobalPropertyDefinition;',)),
+            'org.zstack.compute.vm.VmSystemTags': ((), (), 0x21, ('Lorg/zstack/header/tag/TagDefinition;',)),
             'org.zstack.header.vm.VmCanonicalEvents': ((), (), 0x21),
             'org.zstack.utils.clouderrorcode.CloudOperationsErrorCode': ((), (), 0x21),
             'org.zstack.header.errorcode.SysErrors': ((), (), ENUM),
             # implementation classes reading the configs
-            'org.zstack.core.config.GlobalConfigFacadeImpl': (config, (), 0x21),
-            'org.zstack.core.db.DatabaseFacadeImpl': (config, (), 0x21),
+            'org.zstack.core.config.GlobalConfigFacadeImpl': ((), (), 0x21, config),
+            'org.zstack.core.db.DatabaseFacadeImpl': ((), (), 0x21, config),
             'org.zstack.iam2.attribute.project.Retire': ((), (), 0x21),
             'org.zstack.zwatch.datatype.EventFamily': ((), (), 0x21)})
         self.assert_category('constants and settings',
@@ -839,14 +846,14 @@ class TestContractList(CheckCase):
 
     def test_entities_metamodels_inventories_and_values_are_data_structures(self):
         self.platform_classes({
-            'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21),
-            'org.zstack.header.vm.VmInstanceVO_': (('Ljavax/persistence/metamodel/StaticMetamodel;',), (), 0x21),
+            'org.zstack.header.vm.VmInstanceVO': ((), (), 0x21, ('Ljavax/persistence/Entity;',)),
+            'org.zstack.header.vm.VmInstanceVO_': ((), (), 0x21, ('Ljavax/persistence/metamodel/StaticMetamodel;',)),
             'org.zstack.header.vm.VmInstanceInventory': ((), (), 0x21),
             'org.zstack.header.host.HostStatus': ((), (), ENUM),
             'org.zstack.header.allocator.HostAllocatorSpec': ((), (), 0x21),
-            'org.zstack.iam2.entity.IAM2ProjectAttributeVO': (('Ljavax/persistence/Entity;',), (), 0x21),
+            'org.zstack.iam2.entity.IAM2ProjectAttributeVO': ((), (), 0x21, ('Ljavax/persistence/Entity;',)),
             # an implementation class with an @Inventory string, an enum nested in one
-            'org.zstack.query.QueryFacadeImpl': (('Lorg/zstack/header/search/Inventory;',), (), 0x21),
+            'org.zstack.query.QueryFacadeImpl': ((), (), 0x21, ('Lorg/zstack/header/search/Inventory;',)),
             'org.zstack.compute.host.HostTrackImpl$ReconnectDecision': ((), (), ENUM),
             'org.zstack.iam2.attribute.project.RetirePolicy': ((), (), 0x21),
             'org.zstack.iam2.attribute.project.RetireWorker': ((), (), 0x21),
@@ -861,6 +868,33 @@ class TestContractList(CheckCase):
                               'org.zstack.iam2.attribute.project.RetirePolicy',
                               'org.zstack.iam2.attribute.project.RetireWorker', 'org.zstack.header.vm.VmInstanceSpecTO'])
 
+    def test_an_annotation_type_used_but_not_carried_lists_nothing(self):
+        # a class reading @Inventory or a config definition has its descriptor in the pool, not on the class
+        self.platform_classes({
+            'org.zstack.identity.IdentityZQLExtension': (('Lorg/zstack/header/search/Inventory;',), (), 0x21),
+            'org.zstack.zql.ast.ZQLMetadata': (('Ljavax/persistence/Entity;',
+                                                'Ljavax/persistence/metamodel/StaticMetamodel;'), (), 0x21),
+            'org.zstack.core.config.GlobalConfigReader': (('Lorg/zstack/core/config/GlobalConfigDefinition;',), (), 0x21)})
+        self.assert_category('data structures', [], ['org.zstack.identity.IdentityZQLExtension',
+                                                     'org.zstack.zql.ast.ZQLMetadata',
+                                                     'org.zstack.core.config.GlobalConfigReader'])
+
+    def test_commands_holder_with_behavior_and_woven_closures_stay_out(self):
+        holder = 'org.zstack.sdnController.huawei.HuaweiIMasterNceFabricCommands'
+        self.platform_classes({
+            holder: ((), (), 0x21, (), ((0x9, 'createLogicalSwitch', '()V'), (0x8, '<clinit>', '()V'))),
+            holder + '$LogicalSwitchCmd': ((), (), 0x21),
+            holder + '$AjcClosure1': (('org/aspectj/runtime/internal/AroundClosure',),
+                                      ('org.aspectj.runtime.internal.AroundClosure',), 0x21),
+            # private statics (lambdas) and a static initializer are no behavior a plugin can call
+            'org.zstack.kvm.KVMAgentCommands': ((), (), 0x21, (), ((0x100a, 'lambda$new$0', '()V'),
+                                                                   (0x8, '<clinit>', '()V'))),
+            'org.zstack.header.vm.VmInstanceSpec$AjcClosure3': ((), (), 0x21),
+            'org.zstack.header.host.HostConstant$1': (('org/aspectj/runtime/internal/AroundClosure',), (), 0x21)})
+        self.assert_category('agent command definitions', ['org.zstack.kvm.KVMAgentCommands', holder + '$LogicalSwitchCmd'],
+                             [holder, holder + '$AjcClosure1', 'org.zstack.header.vm.VmInstanceSpec$AjcClosure3',
+                              'org.zstack.header.host.HostConstant$1'])
+
     def test_client_sdk_classes_stay_out(self):
         self.platform_classes({'org.zstack.sdk.VmInstanceInventory': ((), (), 0x21),
                                'org.zstack.sdk.StartVmInstanceAction': ((), (API_MESSAGE,), 0x21)})
@@ -872,7 +906,7 @@ class TestContractList(CheckCase):
         self.assertNotIn('org.zstack.header.vm.VmInstanceStartExtensionPoint', zpkg_tool.contract_classes(self.platform))
 
     def test_generated_list_is_the_same_for_the_same_jars(self):
-        classes = {'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21),
+        classes = {'org.zstack.header.vm.VmInstanceVO': ((), (), 0x21, ('Ljavax/persistence/Entity;',)),
                    'org.zstack.header.vm.APIStartVmInstanceMsg': ((), (API_MESSAGE,), 0x21),
                    'org.zstack.header.host.HostConstant': ((), (), 0x21),
                    'org.zstack.kvm.KVMAgentCommands$AgentResponse': ((), (), 0x21),
@@ -898,7 +932,7 @@ class TestContractList(CheckCase):
                          'org.zstack.header.vm.VmInstanceVO\n', texts[0])
 
     def test_contract_mode_checks_against_the_generated_list_and_the_services(self):
-        self.platform_classes({'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21)})
+        self.platform_classes({'org.zstack.header.vm.VmInstanceVO': ((), (), 0x21, ('Ljavax/persistence/Entity;',))})
         self.plain('org.zstack.iam2.attribute.project.Retire')
         self.assertEqual(([], 'H', []), self.run_full(refs=['org.zstack.header.vm.VmInstanceVO',
                                                             'org.zstack.core.cloudbus.CloudBus'], desc=CONTRACT_DESC))
@@ -913,6 +947,21 @@ class TestContractList(CheckCase):
                          self.run_check(refs=['org.zstack.header.vm.VmInstanceStartExtensionPoint'], desc=CONTRACT_DESC))
         self.assertEqual([], self.run_check(refs=['org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint'],
                                             desc=CONTRACT_DESC))
+
+    def test_wildcard_does_not_admit_an_extension_point(self):
+        # ruling 2: org.zstack.header.message.* in contract-services.txt does not admit an extension interface
+        self.platform_classes({'org.zstack.header.message.MessageHandlerExtensionPoint': ((), (), INTERFACE)})
+        self.assertEqual(['contract-reference: org.zstack.header.message.MessageHandlerExtensionPoint'],
+                         self.run_check(refs=['org.zstack.header.message.MessageHandlerExtensionPoint'],
+                                        desc=CONTRACT_DESC))
+
+    def test_bus_interceptors_are_refused_in_contract_mode(self):
+        # the platform does not remove an installed bus interceptor when a plugin is unloaded
+        self.platform_classes({'org.zstack.header.message.BeforeSendMessageInterceptor': ((), (), INTERFACE),
+                               'org.zstack.header.message.AbstractBeforeDeliveryMessageInterceptor': ((), (), 0x421)})
+        refs = ['org.zstack.header.message.AbstractBeforeDeliveryMessageInterceptor',
+                'org.zstack.header.message.BeforeSendMessageInterceptor']
+        self.assertEqual(['contract-reference: %s' % r for r in refs], self.run_check(refs=refs, desc=CONTRACT_DESC))
 
     def test_identity_session_is_refused_in_contract_mode(self):
         # Session.login() acts as any account; implementation classes of the identity module stay out

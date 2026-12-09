@@ -2,12 +2,14 @@
 # these and the classes `zpkg_tool.py gen-contract-list` generates from the platform's jars by category; a
 # reference to any other platform class is refused. Same format as hotload-v2.txt: one fnmatch pattern of a class
 # name per line ('*' also matches dots); a line starting with '!' takes a class off, the generated ones included.
+# A pattern with '*' does not admit an interface named *ExtensionPoint: only a line naming it does.
 
 # plugin SDK and driver SDK
 org.zstack.header.plugin.sdk.*
 org.zstack.abstraction.*
 
-# API interceptors
+# API interceptors: ApiMessageProcessorImpl compares the registered interceptors with its chains on each call and
+# rebuilds them (contract-extension-audit.csv row 154)
 org.zstack.header.apimediator.GlobalApiMessageInterceptor*
 org.zstack.header.apimediator.ApiMessageInterceptor
 org.zstack.header.apimediator.ApiMessageInterceptionException
@@ -72,7 +74,6 @@ org.zstack.core.workflow.FlowChainBuilder
 org.zstack.core.config.GlobalConfig
 org.zstack.core.config.GlobalConfigDefinition
 org.zstack.core.config.GlobalConfigValidation
-org.zstack.core.config.GlobalConfigUpdateExtensionPoint
 org.zstack.resourceconfig.ResourceConfigFacade
 org.zstack.tag.SystemTag
 org.zstack.tag.PatternedSystemTag
@@ -126,8 +127,21 @@ org.zstack.zwatch.alarm.system.SystemAlarmDefinitionExtensionPoint
 # KVMHost reads the list for each nic's clean traffic IPs; PluginRegistryImpl.addExtensions changes it in place
 org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint
 
+# callbacks a plugin installs on its own objects: GlobalConfig.installUpdateExtension() puts one on a single
+# config, no registry reads it (contract-extension-audit.csv row 96); installed only on global configs the plugin
+# itself declares
+org.zstack.core.config.GlobalConfigUpdateExtensionPoint
+
 # internal classes, even where a pattern above matches
 !*Impl
 !*Base
 !org.zstack.header.vm.VmInstanceSpec*
 !org.zstack.kvm.KVMAgentCommands$StartVmCmd
+# bus interceptors see or change all bus traffic and stay installed when a plugin is unloaded: admitted in stage 2
+# when removal at unload exists
+!org.zstack.header.message.BeforeDeliveryMessageInterceptor
+!org.zstack.header.message.AbstractBeforeDeliveryMessageInterceptor
+!org.zstack.header.message.BeforeSendMessageInterceptor
+!org.zstack.header.message.AbstractBeforeSendMessageInterceptor
+!org.zstack.header.message.BeforePublishEventInterceptor
+!org.zstack.header.message.AbstractBeforePublishEventInterceptor
