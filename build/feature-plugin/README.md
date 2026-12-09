@@ -184,6 +184,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   or config files in the war, cannot be read.
 - Undoing an install (`zstack-ctl plugin uninstall <id> --rollback`, run by the management node when a node
   cannot load a new plugin, or by hand to recover a node) keeps tables and config values: only the cleanup runs.
+  Run by hand on an installed hot loaded plugin, it takes the plugin out of the plugin list at once, runs its
+  `lifecycle.cleanup` statements, which may delete rows of its tables, without a backup, and leaves its code
+  loaded in the management nodes, its APIs answering, until the next plugin operation or node restart: restart
+  the management nodes (`zstack-ctl restart_node`; `zsha2 start-node` on a zsha2 pair) to unload it.
 
 ## Plugins taking effect with a restart
 
