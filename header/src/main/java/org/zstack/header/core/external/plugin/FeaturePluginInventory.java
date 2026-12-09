@@ -48,6 +48,13 @@ public class FeaturePluginInventory {
     // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
     private List<Map<String, String>> requires;
 
+    /**
+     * Whether zstack-ctl could not lay the plugin's files out on this node (status Failed or Incompatible).
+     */
+    public boolean notLaidOut() {
+        return STATUS_FAILED.equals(status) || STATUS_INCOMPATIBLE.equals(status);
+    }
+
     public String getType() {
         return type;
     }

@@ -155,8 +155,12 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     synchronized Map<String, String> apply() {
         FeaturePlugins.refresh();
         Map<String, FeaturePluginInventory> wanted = new LinkedHashMap<>();
+        Map<String, String> failures = new LinkedHashMap<>();
         for (FeaturePluginInventory r : FeaturePlugins.records()) {
-            // a record with a status of zstack-ctl's has no files to load
+            // a record with a status of zstack-ctl's has no files to load; one this node could not lay out fails
+            if (r.notLaidOut()) {
+                failures.put(r.getId(), r.getStatus() + ": " + r.getError());
+            }
             if (r.getStatus() == null && r.getSha256() != null) {
                 if (FeaturePlugins.isRestart(r)) {
                     // laid into the war, it started with this node; another package of it waits for a restart
@@ -182,7 +186,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         }
 
-        Map<String, String> failures = new LinkedHashMap<>();
         for (FeaturePluginInventory r : wanted.values()) {
             String id = r.getId();
             if (r.getSha256().equals(loadedSha.get(id)) && loader.isLoaded(id)) {
