@@ -70,7 +70,7 @@ public class KvmHostConfigChecker implements AnsibleChecker {
                 return true;
             }
 
-            boolean ksmEnabledOnHost = "1".equals(ret.getStdout());
+            boolean ksmEnabledOnHost = "1".equals(ret.getStdout().trim());
             if (ksmEnabledOnHost && "true".equals(requireKsmCheck)) {
                 return false;
             }

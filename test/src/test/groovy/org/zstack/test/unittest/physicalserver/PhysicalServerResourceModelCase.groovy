@@ -4,6 +4,8 @@ import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.MockedConstruction
+import org.mockito.Mockito
 import org.zstack.core.Platform
 import org.zstack.core.componentloader.PluginRegistry
 import org.zstack.core.config.GlobalConfigDef
@@ -35,6 +37,8 @@ import org.zstack.portal.managementnode.ManagementNodeResourceAssignmentFactory
 import org.zstack.portal.managementnode.ManagementNodeResourceAssignmentController
 import org.zstack.storage.zbs.ZbsResourceAssignmentFactory
 import org.zstack.storage.zbs.ZbsResourceAssignmentObserver
+import org.zstack.utils.ssh.Ssh
+import org.zstack.utils.ssh.SshResult
 
 import java.net.URL
 import java.net.URLClassLoader
@@ -671,5 +675,27 @@ services:
                 "validation failure must expose the expected reason: " +
                         "expectedMessage=${expectedMessage} " +
                         "actualType=${failure.class.name} actualMessage=${failure.message}"
+    }
+
+    @Test
+    void testKvmAgentBootstrapKsmCheckIgnoresSshLineEnding() {
+        def needDeploy = KvmHostConfigChecker.class.getDeclaredMethod("needDeployKsmCheck")
+        needDeploy.accessible = true
+        def host = new SshResult(returnCode: 0, stdout: "1\r\n")
+        def ssh = Mockito.mockConstruction(Ssh, Mockito.withSettings().defaultAnswer(Mockito.RETURNS_SELF),
+                { mock, context -> Mockito.when(mock.runAndClose()).thenReturn(host) } as MockedConstruction.MockInitializer)
+        try {
+            assert !needDeploy.invoke(new KvmHostConfigChecker(requireKsmCheck: "true")) :
+                    "enabled KSM read over SSH with a line ending must not cause repeated deployment"
+            assert needDeploy.invoke(new KvmHostConfigChecker(requireKsmCheck: "false")) :
+                    "enabled KSM must still be deployed off when KSM is required off"
+            host.stdout = "0\r\n"
+            assert !needDeploy.invoke(new KvmHostConfigChecker(requireKsmCheck: "false")) :
+                    "disabled KSM read over SSH with a line ending must not cause repeated deployment"
+            assert needDeploy.invoke(new KvmHostConfigChecker(requireKsmCheck: "true")) :
+                    "disabled KSM must still be deployed on when KSM is required on"
+        } finally {
+            ssh.close()
+        }
     }
 }
