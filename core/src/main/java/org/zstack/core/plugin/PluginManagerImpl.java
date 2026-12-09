@@ -831,8 +831,13 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
      * checks, which may read its tables already gone; zstack-ctl still refuses what it refuses.
      */
     private boolean removalInterrupted(String pluginId) {
-        return Boolean.TRUE.equals(coordinator.runCtlJson(String.format("uninstall %s --check --json", pluginId))
-                .get("interrupted"));
+        try {
+            return Boolean.TRUE.equals(coordinator.runCtlJson(String.format("uninstall %s --check --json", pluginId))
+                    .get("interrupted"));
+        } catch (OperationFailureException e) {
+            // the checks run as before; the uninstall reports what zstack-ctl cannot do
+            return false;
+        }
     }
 
     private void handle(APIUninstallFeaturePluginMsg msg) {
@@ -847,6 +852,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             if (event.getBackupPath() != null) {
                 logger.info(String.format("feature plugin %s uninstalled, its data was backed up to %s on management node %s",
                         msg.getPluginId(), event.getBackupPath(), Platform.getManagementServerIp()));
+            }
+            if (ret.get("dataKept") != null) {
+                logger.info(String.format("feature plugin %s uninstalled: %s", msg.getPluginId(), ret.get("dataKept")));
             }
             coordinator.refreshDrivers();
             // unloading never fails a node; a node that could not apply the change unloads the plugin when it restarts
@@ -865,7 +873,21 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
         try {
             // what the uninstall would refuse here, then what zstack-ctl refuses and what the plugin's checks find
             List<String> refusals = new ArrayList<>();
-            Map<String, Object> ret = coordinator.runCtlJson(String.format("uninstall %s --check --json", msg.getPluginId()));
+            Map<String, Object> ret;
+            try {
+                ret = coordinator.runCtlJson(String.format("uninstall %s --check --json", msg.getPluginId()));
+            } catch (OperationFailureException e) {
+                // the refusals found here are still answered; without any, the caller gets zstack-ctl's error
+                try {
+                    checkUninstallable(msg.getPluginId());
+                } catch (OperationFailureException refusal) {
+                    reply.setRefusals(Collections.singletonList(refusal.getErrorCode().getDetails()));
+                    reply.setChecks(new ArrayList<>());
+                    bus.reply(msg, reply);
+                    return;
+                }
+                throw e;
+            }
             try {
                 if (!Boolean.TRUE.equals(ret.get("interrupted"))) {
                     checkUninstallable(msg.getPluginId());

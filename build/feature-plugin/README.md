@@ -129,35 +129,48 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 
 ## Uninstall, upgrade and the plugin's data
 
-- An uninstall deletes the plugin's data: the tables its schema files (`db/*.sql`) create, its schema history
-  table `plugin_<id>_schema_version`, and the values in `GlobalConfigVO` of the global configs its
-  `classes/globalConfig/*.xml` declare (category: the plugin id). Values of configs declared only in Java, and the
-  API timeouts generated for its messages, stay. The License page's confirmation and `zstack-ctl plugin uninstall
-  <id>` say so first (at a terminal zstack-ctl asks yes or no).
+- Uninstalling a hot loaded (`H`) plugin deletes its data: the tables its schema files (`db/*.sql`) create, its
+  schema history table `plugin_<id>_schema_version`, and the values in `GlobalConfigVO` of the global configs its
+  `classes/globalConfig/*.xml` declare in the category of its id. A table of the platform or of another installed
+  plugin, and a config the platform's own `globalConfig/*.xml` declares, are never dumped, dropped or deleted,
+  whatever a package names. Values of configs declared only in Java, and the API timeouts generated for its
+  messages, stay. The License page's confirmation and `zstack-ctl plugin uninstall <id>` say so first (at a
+  terminal zstack-ctl asks yes or no).
+- In this version an `R` plugin (taking effect with a restart) keeps its tables and config values when it is
+  uninstalled: only its `lifecycle.cleanup` runs, when its files leave the war; zstack-ctl and the management node
+  log say so. A module package's data is the platform's: its uninstall runs its cleanup only.
 - Order: the in-use checks (a refusal changes nothing) → a backup → `lifecycle.cleanup` → the schema history
-  table, then the tables, the last created first → the config values. The backup is one file on the management
-  node that carries out the uninstall: `/var/lib/zstack/mysql-backup/feature-plugins/<id>-<version>-<time>.sql.gz`
-  (mode 600) with the tables' structure and rows and the config values as `INSERT IGNORE`. The uninstall's API
-  reply (`backupPath`), the License page and zstack-ctl name it; the management node log has it too. A backup
-  that cannot be written, or lacks rows a table has, refuses the uninstall and removes nothing. Backups are never
-  deleted automatically: they accumulate in that folder (`dump_mysql` leaves the subfolder alone).
+  table, then the tables, the last created first → the config values → the plugin leaves the desired state and
+  the management nodes unload it. The tables are dropped while the plugin is still loaded: for the seconds until
+  the unload, a plugin's extension point called by a platform operation can fail on a missing table (before, it
+  saw empty rows). Unloading first needs a step the framework does not have yet.
+- The backup is one file on the management node that carries out the uninstall:
+  `/var/lib/zstack/mysql-backup/feature-plugins/<id>-<version>-<time>.sql.gz` (mode 600) with the tables'
+  structure and rows and the config values as `INSERT IGNORE`. The uninstall's API reply (`backupPath`), the
+  License page and zstack-ctl name it; the management node log has it too. A backup that cannot be written, or
+  lacks rows a table has, refuses the uninstall and removes nothing. Backups are never deleted automatically:
+  they accumulate in that folder (`dump_mysql` leaves the subfolder alone).
 - Restore by hand while the plugin is not installed, then install the same version again; its migrations find
   the schema history and keep the data:
   `zcat /var/lib/zstack/mysql-backup/feature-plugins/<file>.sql.gz | mysql -u root -p zstack`
-  (on a zsha2 pair on either node: the database is shared).
+  (on a zsha2 pair on either node: the database is shared). The dump drops and recreates the plugin's tables
+  (`DROP TABLE IF EXISTS`): restored after a reinstall, it replaces the reinstalled plugin's data. Rows the plugin
+  put into platform tables (what `lifecycle.cleanup` deletes) are not in the backup. A config value is skipped
+  by the import when its row exists again or its row id was reused.
 - A rerun of an uninstall stopped half way (the schema history table gone, the plugin still installed) finishes
   it without the in-use checks and writes a new backup of what is left; an earlier backup is kept.
 - An upgrade keeps tables, schema history and values. A reinstall after an uninstall is a first install: its
   migrations run from the first file.
-- A schema file may create only the plugin's own tables: an install whose schema files create a table that
-  exists and does not belong to the plugin (a platform table, another plugin's) is refused. A schema file that
-  alters a platform table is not refused; an uninstall does not undo it.
-- An install undone because a management node cannot load the plugin removes what that install created: the
-  tables and schema history that did not exist before it and the config values it added. An undone upgrade keeps
-  everything.
-- An `R` plugin's data goes, with the backup, when its files leave the war at the restart, on the first node
-  that restarts; a backup that fails then keeps all of its data. A module package's data is the platform's: its
-  uninstall runs its cleanup only.
+- A schema file may create only the plugin's own tables. Install and upgrade read the schema files exactly
+  (comments and string literals are not SQL) and refuse a package whose files cannot be read so (an unterminated
+  string or comment, an escaped backtick in a name, an executable comment `/*! */`, a table outside the `zstack`
+  database, a name that is not a table name, a statement renaming a table), or that create a table of the platform
+  (the `CREATE TABLE` and `CREATE VIEW` names of the platform's own schema files in the war, `FeaturePluginVO`,
+  `schema_version`) or of another installed plugin, or a table that exists and is not left by an earlier install
+  of the same plugin (its schema history marks those). A schema file that alters a platform table is not refused;
+  an uninstall does not undo it.
+- Undoing an install (`zstack-ctl plugin uninstall <id> --rollback`, run by the management node when a node
+  cannot load a new plugin, or by hand to recover a node) keeps tables and config values: only the cleanup runs.
 
 ## Plugins taking effect with a restart
 
