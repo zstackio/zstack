@@ -1,0 +1,891 @@
+#!/usr/bin/env python3
+"""Build, check, pack and sign ZStack feature plugin packages (.zpkg).
+
+  build --plugin-dir DIR [--ui-dir UI] --out DIR --platform-war WAR... [--key PRIVATE_KEY_PEM] [--mvn-args ARGS]
+  check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE]
+  pack  --plugin-dir DIR [--ui-dir UI] --out DIR
+  sign  --package PKG --key PRIVATE_KEY_PEM
+
+DIR is either a plugin project made from template/ (plugin.yaml, pom.xml, target/*.jar, src/main/zpkg/)
+or an unpacked package (plugin.yaml, lib/, classes/, db/, drivers/, agent/, ui/). UI is the plugin's UI
+package in zstack-ui-next (dist/ built by `pnpm run build`, routes.json, menus.json, slots.json, locale/).
+WAR is the unpacked war of a platform build the plugin is for (VERSION, git-commit, WEB-INF/lib), repeated for
+each build plugin.yaml lists as platform.builds. build runs `mvn clean package` in DIR and `pnpm run build` in
+UI, then check, writes activation (R or H) to plugin.yaml, packs and signs (with --key).
+"""
+import argparse
+import ast
+import fnmatch
+import glob
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MANIFEST = 'META-INF/MANIFEST.sha256'
+SIGNATURE = 'META-INF/zpkg.sig'
+DESCRIPTOR = 'plugin.yaml'
+PACKAGE_ROOTS = ('lib/', 'classes/', 'db/', 'drivers/', 'agent/', 'ui/')
+# the ui part has fixed paths so that zstack-ctl and the BFF read it without a path table (SDK spec 7.1, P4 design 5.1);
+# plugin code does not run in the BFF, which all users share and which cannot unload it
+UI_PATHS = {'remote': 'ui/remote/', 'routes': 'ui/routes.json', 'menus': 'ui/menus.json', 'slots': 'ui/slots.json',
+            'i18n': 'ui/locale/'}
+UI_LOCALES = ('zh-CN', 'en-US')
+# the page slots of the platform itself; a module package adds those its module declares (provides.uiSlots)
+UI_SLOTS = (('detail.tab', 'Host'),)
+SLOT_KINDS = ('detail.tab',)
+# where a module package carries the jars it puts in place of the platform's
+MODULE_LIB = 'mn/WEB-INF/lib/'
+_CONSTRAINT = re.compile(r'^(>=|<=|==|>|<)?(\d+(\.\d+)*)$')
+# what the kvmagent part of a plugin may import besides the standard library; its own modules are imported
+# relatively (SDK spec 5.3)
+AGENT_ALLOWED_MODULES = ('zstacklib.utils.jsonobject', 'zstacklib.utils.http', 'zstacklib.utils.log', 'zstacklib.utils.shell',
+                         'zstacklib.utils.bash', 'zstacklib.utils.linux', 'zstacklib.utils.lock', 'zstacklib.utils.thread',
+                         'kvmagent.kvmagent', 'kvmagent.sdk',
+                         # what a collector registered with sdk.register_metric_collector returns
+                         'prometheus_client.core')
+ERROR_CODE = re.compile(r'^ORG_ZSTACK_[A-Z0-9_]+_\d{5}$')
+JAR_VERSION = re.compile(r'^(.*?)-\d[\w.]*\.jar$')
+ENTITY = 'Ljavax/persistence/Entity;'
+REST_REQUEST = 'Lorg/zstack/header/rest/RestRequest;'
+# the upgrade gate holds and the UI channel lets through only writes under /<plugin id>/
+WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
+# what the platform registers only when it starts, a plugin using it is laid into the war before a start (R):
+# by super class or interface ...
+STARTUP_ONLY_SUPERS = {'org.zstack.header.query.APIQueryMessage': 'query API',
+                         'org.zstack.header.vo.ResourceVO': 'resource',
+                         'org.zstack.zwatch.namespace.AbstractNamespace': 'zwatch namespace',
+                         'org.zstack.zwatch.datatype.Namespace': 'zwatch namespace'}
+# ... and by annotation
+STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
+                              'Lorg/zstack/header/longjob/LongJobFor;': 'long job',
+                              'Lorg/zstack/header/tag/TagDefinition;': 'system tag'}
+# the platform classes hot loading is verified with, a plugin referencing others starts with the platform (R)
+HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
+# every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
+AGENT_ARCHIVE_LIMIT = 10 * 1024 * 1024
+
+
+def load_allowlist(path):
+    allow, deny = [], []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith('#'):
+                (deny if line.startswith('!') else allow).append(line.lstrip('!'))
+    return allow, deny
+
+
+def allowed(cls, allow, deny):
+    if any(fnmatch.fnmatchcase(cls, p) for p in deny):
+        return False
+    return any(fnmatch.fnmatchcase(cls, p) for p in allow)
+
+
+def jdeps_references(output, platform_jars):
+    """Platform classes referenced in `jdeps -verbose:class` output; JDK classes carry no archive name."""
+    refs = set()
+    for line in output.splitlines():
+        tokens = line.split()
+        if len(tokens) >= 3 and tokens[0] == '->' and tokens[2] in platform_jars:
+            refs.add(tokens[1])
+    return refs
+
+
+def _constant_pool(data, refs=None, strings=None):
+    """The UTF-8 and class entries of a class file's constant pool, and where the pool ends; refs, if given, gets
+    the field, method and name-and-type entries: index -> (tag, first index, second index); strings, if given, the
+    UTF-8 index of each string constant."""
+    count = struct.unpack('>H', data[8:10])[0]
+    pos, index = 10, 1
+    utf8, classes = {}, {}
+    sizes = {3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    while index < count:
+        tag = data[pos]
+        if tag == 1:
+            length = struct.unpack('>H', data[pos + 1:pos + 3])[0]
+            utf8[index] = data[pos + 3:pos + 3 + length].decode('utf-8', 'replace')
+            pos += 3 + length
+        else:
+            if tag == 7:
+                classes[index] = struct.unpack('>H', data[pos + 1:pos + 3])[0]
+            elif strings is not None and tag == 8:
+                strings.append(struct.unpack('>H', data[pos + 1:pos + 3])[0])
+            elif refs is not None and tag in (9, 10, 11, 12):
+                refs[index] = (tag,) + struct.unpack('>HH', data[pos + 1:pos + 5])
+            pos += 1 + sizes[tag]
+        # long and double take two slots
+        index += 2 if tag in (5, 6) else 1
+    return utf8, classes, pos
+
+
+def class_info(data):
+    """The name of a class file, the strings of its constant pool, and its super class and interfaces."""
+    utf8, classes, pos = _constant_pool(data)
+    this_class, super_class, count = struct.unpack('>HHH', data[pos + 2:pos + 8])
+    interfaces = struct.unpack('>%dH' % count, data[pos + 8:pos + 8 + 2 * count])
+
+    def name(index):
+        return utf8[classes[index]].replace('/', '.')
+    return name(this_class), list(utf8.values()), [name(i) for i in (super_class,) + interfaces if i]
+
+
+MEMBER_KINDS = {9: 'Fieldref', 10: 'Methodref', 11: 'InterfaceMethodref'}
+OBJECT_METHODS = ('<init>', 'clone', 'equals', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString',
+                  'wait')
+
+
+def member_references(class_bytes):
+    """(kind, owner, name, descriptor) of each field and method a class file refers to."""
+    refs = {}
+    utf8, classes, _ = _constant_pool(class_bytes, refs)
+    found = []
+    for tag, owner, nat in refs.values():
+        if tag in MEMBER_KINDS:
+            _, name, descriptor = refs[nat]
+            found.append((MEMBER_KINDS[tag], utf8[classes[owner]].replace('/', '.'), utf8[name], utf8[descriptor]))
+    return sorted(found)
+
+
+def class_members(data):
+    """The name of a class file, its super class and interfaces, and the (name, descriptor) of its fields and
+    methods."""
+    utf8, classes, pos = _constant_pool(data)
+
+    def u2(at):
+        return struct.unpack('>H', data[at:at + 2])[0]
+    name, _, supers = class_info(data)
+    pos += 8 + 2 * u2(pos + 6)
+    members = set()
+    for _ in ('fields', 'methods'):
+        count, pos = u2(pos), pos + 2
+        for _ in range(count):
+            members.add((utf8[u2(pos + 2)], utf8[u2(pos + 4)]))
+            at, pos = u2(pos + 6), pos + 8
+            for _ in range(at):
+                pos += 6 + struct.unpack('>I', data[pos + 2:pos + 6])[0]
+    return name, supers, members
+
+
+def groovy_member_names(class_bytes):
+    """The names a Groovy class calls or reads by name at run time, which no member reference records: the string
+    constants of a class with call sites ($getCallSiteArray), its call site names among them; empty for other
+    classes."""
+    strings = []
+    utf8, _, _ = _constant_pool(class_bytes, strings=strings)
+    if not any(name == '$getCallSiteArray' for name, _ in class_members(class_bytes)[2]):
+        return set()
+    return set(utf8[i] for i in strings)
+
+
+def _class_names(data):
+    utf8, classes, _ = _constant_pool(data)
+    # array classes name their element type
+    return [utf8[i].lstrip('[').replace('/', '.') for i in classes.values()]
+
+
+def missing_members(stage, platform_lib):
+    """The zstack classes and the members of platform classes the plugin refers to that the platform lacks. A member
+    is looked up through the super classes and interfaces, those outside the platform (the JDK) are not checked."""
+    index = {}
+    for jar in sorted(glob.glob(os.path.join(platform_lib, '*.jar'))):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        index.setdefault(n[:-len('.class')].replace('/', '.'), jar)
+        except zipfile.BadZipfile:
+            continue
+    parsed = {}
+
+    def platform_class(name):
+        if name not in parsed:
+            with zipfile.ZipFile(index[name]) as z:
+                parsed[name] = class_members(z.read(name.replace('.', '/') + '.class'))
+        return parsed[name]
+
+    own = {}
+
+    def has(owner, member, seen):
+        # every class ends at Object; other classes outside the platform and the plugin cannot be looked into
+        if owner == 'java.lang.Object':
+            return member[0] in OBJECT_METHODS
+        if owner not in index and owner not in own:
+            return True
+        if owner in seen:
+            return False
+        seen.add(owner)
+        _, supers, members = own[owner] if owner in own else platform_class(owner)
+        return member in members or any(has(s, member, seen) for s in supers)
+
+    used, refs = set(), set()
+    for jar in plugin_jars(stage):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        data = z.read(n)
+                        info = class_members(data)
+                        own[info[0]] = info
+                        used.update(c[1:-1] if c.startswith('L') and c.endswith(';') else c for c in _class_names(data))
+                        refs.update(member_references(data))
+        except zipfile.BadZipfile:
+            continue
+    problems = set('missing-class: %s' % c for c in used
+                   if c.startswith('org.zstack.') and c not in own and c not in index)
+    # javac names the class a member is used through: a platform class, or a plugin class inheriting it
+    for _, owner, name, descriptor in refs:
+        if (owner in index or owner in own) and not has(owner, (name, descriptor), set()):
+            problems.add('missing-member: %s.%s%s' % (owner, name, descriptor))
+    return sorted(problems)
+
+
+PLATFORM_COMMITS = 'platform-commits'
+PLATFORM_REPOS = ('premium', 'zstack', 'zstack-ui-next', 'zstack-utility')
+
+
+def platform_commits_build(version_file, commits_file):
+    """<version>@<the first 12 hex of the sha1 of the commits of the four repos a platform build is made of>: the
+    last word of VERSION; platform-commits has one '<repo> <commit>' line per repo, hashed sorted by repo."""
+    commits = dict(l.split(None, 1) for l in commits_file.split('\n') if l.strip())
+    missing = [r for r in PLATFORM_REPOS if not re.match(r'^[0-9a-f]{40}$', commits.get(r, '').strip())]
+    if missing:
+        raise SystemExit('%s names no commit of %s' % (PLATFORM_COMMITS, ', '.join(missing)))
+    canonical = ''.join('%s %s\n' % (r, commits[r].strip()) for r in PLATFORM_REPOS)
+    return '%s@%s' % (version_file.split()[-1], hashlib.sha1(canonical.encode('utf-8')).hexdigest()[:12])
+
+
+def platform_build_id(war_dir):
+    """The build of the war: from platform-commits, or for a war from before it, <version>@<the first 12 hex of the
+    zstack commit git-commit names>."""
+    with open(os.path.join(war_dir, 'VERSION')) as f:
+        version = f.read()
+    commits = os.path.join(war_dir, PLATFORM_COMMITS)
+    if os.path.exists(commits):
+        with open(commits) as f:
+            return platform_commits_build(version, f.read())
+    with open(os.path.join(war_dir, 'git-commit')) as f:
+        commit = f.readline().split()[1]
+    return '%s@%s' % (version.split()[-1], commit[:12])
+
+
+def rest_requests(data):
+    """The (paths, method) of the @RestRequest on a class file, from its class-level RuntimeVisibleAnnotations."""
+    utf8, _, pos = _constant_pool(data)
+
+    def u2(at):
+        return struct.unpack('>H', data[at:at + 2])[0]
+
+    def skip_attributes(at):
+        count = u2(at)
+        at += 2
+        for _ in range(count):
+            at += 6 + struct.unpack('>I', data[at + 2:at + 6])[0]
+        return at
+
+    def element(at):
+        tag = chr(data[at])
+        if tag == 'e':
+            return utf8[u2(at + 3)], at + 5
+        if tag == '[':
+            values, count, at = [], u2(at + 1), at + 3
+            for _ in range(count):
+                value, at = element(at)
+                values.append(value)
+            return values, at
+        if tag == '@':
+            return annotation(at + 1)
+        return (utf8[u2(at + 1)] if tag == 's' else None), at + 3
+
+    def annotation(at):
+        type_name, count, values, at = utf8[u2(at)], u2(at + 2), {}, at + 4
+        for _ in range(count):
+            name = utf8[u2(at)]
+            values[name], at = element(at + 2)
+        return (type_name, values), at
+
+    pos += 8 + 2 * u2(pos + 6)
+    for _ in ('fields', 'methods'):
+        count, pos = u2(pos), pos + 2
+        for _ in range(count):
+            pos = skip_attributes(pos + 6)
+    found = []
+    count, pos = u2(pos), pos + 2
+    for _ in range(count):
+        end = pos + 6 + struct.unpack('>I', data[pos + 2:pos + 6])[0]
+        if utf8.get(u2(pos)) == 'RuntimeVisibleAnnotations':
+            at = pos + 8
+            for _ in range(u2(pos + 6)):
+                (type_name, values), at = annotation(at)
+                if type_name == REST_REQUEST:
+                    found.append(([values['path']] + (values.get('optionalPaths') or []), values.get('method')))
+        pos = end
+    return found
+
+
+def plugin_jars(stage):
+    return sorted(glob.glob(os.path.join(stage, 'lib', '*.jar')) + glob.glob(os.path.join(stage, 'drivers', '*.jar')))
+
+
+def plugin_classes(stage):
+    for jar in plugin_jars(stage):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for name in z.namelist():
+                    if name.endswith('.class'):
+                        data = z.read(name)
+                        name, strings, supers = class_info(data)
+                        yield name, strings, supers, rest_requests(data) if REST_REQUEST in strings else []
+        except zipfile.BadZipfile:
+            continue
+
+
+def platform_entity_names(platform_lib):
+    """Simple names of the platform's entity classes; a byte search spares parsing every platform class."""
+    names = set()
+    key = ENTITY.encode('utf-8')
+    for jar in sorted(glob.glob(os.path.join(platform_lib, '*.jar'))):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.startswith('org/zstack/') and n.endswith('.class'):
+                        data = z.read(n)
+                        if key in data and ENTITY in class_info(data)[1]:
+                            names.add(n[:-len('.class')].rsplit('/', 1)[-1])
+        except zipfile.BadZipfile:
+            continue
+    return names
+
+
+def _unsupported_kind(name, hierarchy, seen=()):
+    # through the plugin's own classes; extending a platform class off the hot list is a startup reference already
+    for s in hierarchy.get(name, ()):
+        if s in STARTUP_ONLY_SUPERS:
+            return STARTUP_ONLY_SUPERS[s]
+        if s in hierarchy and s not in seen:
+            kind = _unsupported_kind(s, hierarchy, seen + (name,))
+            if kind:
+                return kind
+    return None
+
+
+def run_jdeps(stage, platform_lib):
+    jdeps = os.path.join(os.environ['JAVA_HOME'], 'bin', 'jdeps') if os.environ.get('JAVA_HOME') else 'jdeps'
+    out = []
+    for jar in plugin_jars(stage):
+        out.append(subprocess.check_output([jdeps, '-verbose:class', '-cp', os.path.join(platform_lib, '*'), jar],
+                                           stderr=subprocess.DEVNULL).decode('utf-8', 'replace'))
+    return '\n'.join(out)
+
+
+def agent_imports(stage):
+    """(file, module) of each absolute import in the kvmagent part; 'from a import b' gives a.b, relative imports
+    of the plugin's own modules are left out."""
+    found = []
+    for dirpath, _, names in sorted(os.walk(os.path.join(stage, 'agent', 'kvmagent'))):
+        for n in sorted(names):
+            if not n.endswith('.py'):
+                continue
+            path = os.path.join(dirpath, n)
+            with open(path) as f:
+                tree = ast.parse(f.read(), path)
+            rel = os.path.relpath(path, stage).replace(os.sep, '/')
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    found += [(rel, a.name) for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and not node.level:
+                    found += [(rel, '%s.%s' % (node.module, a.name)) for a in node.names]
+    return found
+
+
+def _agent_import_allowed(module):
+    # sys.stdlib_module_names needs python 3.10
+    if module.split('.')[0] in sys.stdlib_module_names:
+        return True
+    return any(module == m or module.startswith(m + '.') for m in AGENT_ALLOWED_MODULES)
+
+
+def activation_reasons(references, classes, hot):
+    """Why a plugin has to start with the platform (R); none means it can be hot loaded (H).
+    hot: (allow, deny) of the hot load list."""
+    allow, deny = hot
+    reasons = ['startup-reference: %s' % c for c in sorted(references) if not allowed(c, allow, deny)]
+    hierarchy = dict((name, supers) for name, _, supers, _ in classes)
+    for name, strings, _, _ in classes:
+        kind = next((k for a, k in sorted(STARTUP_ONLY_ANNOTATIONS.items()) if a in strings), None) or \
+            _unsupported_kind(name, hierarchy)
+        if kind:
+            reasons.append('startup-registration: %s (%s)' % (name, kind))
+    return reasons
+
+
+def _jar_base(jar):
+    m = JAR_VERSION.match(jar)
+    return m.group(1) if m else jar[:-len('.jar')]
+
+
+def platform_problems(stage, classes, platform_lib):
+    """What a plugin cannot do on one platform build: members it lacks, entity names it takes, jars it has."""
+    problems = missing_members(stage, platform_lib)
+    # JPQL names entities by their simple names
+    plugin_entities = [name for name, strings, _, _ in classes if ENTITY in strings]
+    if plugin_entities:
+        taken = platform_entity_names(platform_lib)
+        problems += ['entity-name-taken: %s' % n for n in plugin_entities if n.rsplit('.', 1)[-1] in taken]
+    platform_bases = set(_jar_base(j) for j in os.listdir(platform_lib) if j.endswith('.jar'))
+    for jar in sorted(os.path.basename(j) for j in plugin_jars(stage)):
+        if _jar_base(jar) in platform_bases:
+            problems.append('jar-conflict: %s' % jar)
+    return problems
+
+
+def version_satisfies(version, spec):
+    """Every part of a module package version counts (<platform version>.<n>), as zstack-ctl compares it."""
+    for constraint in str(spec).split():
+        m = _CONSTRAINT.match(constraint)
+        if not m:
+            return False
+        a, b = [int(x) for x in str(version).split('.')], [int(x) for x in m.group(2).split('.')]
+        width = max(len(a), len(b))
+        a, b = a + [0] * (width - len(a)), b + [0] * (width - len(b))
+        if not {'>=': a >= b, '<=': a <= b, '==': a == b, '>': a > b, '<': a < b}[m.group(1) or '==']:
+            return False
+    return True
+
+
+def read_module_package(path):
+    with tarfile.open(path, 'r:gz') as tar:
+        return yaml.safe_load(tar.extractfile(DESCRIPTOR).read())
+
+
+def module_lib(platform_lib, module_packages, tmp):
+    """The platform's WEB-INF/lib as it is with the module packages installed: links to the platform's jars, those
+    a module package carries in their place."""
+    lib = tempfile.mkdtemp(dir=tmp)
+    for jar in os.listdir(platform_lib):
+        os.symlink(os.path.join(platform_lib, jar), os.path.join(lib, jar))
+    for path in module_packages:
+        with tarfile.open(path, 'r:gz') as tar:
+            for m in tar.getmembers():
+                rest = m.name[len(MODULE_LIB):]
+                if m.isfile() and m.name.startswith(MODULE_LIB) and rest.endswith('.jar') and '/' not in rest:
+                    target = os.path.join(lib, rest)
+                    if os.path.lexists(target):
+                        os.remove(target)
+                    with open(target, 'wb') as f:
+                        f.write(tar.extractfile(m).read())
+    return lib
+
+
+def module_package_problems(desc, modules, builds):
+    """A module package a plugin is checked with must be one it requires, at a version it accepts, bound to every
+    platform build it is checked against."""
+    required = {}
+    for dep in (desc.get('requires') or {}).get('plugins') or []:
+        dep_id, spec = (dep.get('id'), dep.get('version')) if isinstance(dep, dict) else (dep, None)
+        required[dep_id] = spec
+    problems = []
+    for m in modules:
+        if m['id'] not in required or (required[m['id']] and not version_satisfies(m['version'], required[m['id']])):
+            problems.append('module-package-not-required: %s' % m['id'])
+        if [b for b in builds if b not in ((m.get('platform') or {}).get('builds') or [])]:
+            problems.append('module-package-build-mismatch: %s' % m['id'])
+    return problems
+
+
+def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
+    """platforms: platform build -> the root of its war, the plugin is checked against each and must declare
+    exactly these as platform.builds; with more than one, a problem of one build is prefixed with it.
+    jdeps_outputs: platform build -> a file of `jdeps -verbose:class` output to use instead of running jdeps.
+    module_packages: paths of the module packages the plugin requires, installed on each build; their jars stand in
+    for the platform's and their page slots add to the platform's.
+    Returns (problems, activation, reasons); a plugin is R if it is on any of the builds."""
+    with open(os.path.join(stage, DESCRIPTOR)) as f:
+        desc = yaml.safe_load(f)
+    problems = []
+    declared = sorted(set((desc.get('platform') or {}).get('builds') or []))
+    if declared != sorted(platforms):
+        problems.append('platform-builds-mismatch: declared %s checked %s' % (','.join(declared), ','.join(sorted(platforms))))
+    modules = [read_module_package(p) for p in module_packages]
+    problems += module_package_problems(desc, modules, platforms)
+
+    classes = sorted(plugin_classes(stage))
+    hot = load_allowlist(hot_list)
+    reasons = set()
+    tmp = tempfile.mkdtemp()
+    try:
+        for build, war in sorted(platforms.items()):
+            platform_lib = os.path.join(war, 'WEB-INF', 'lib')
+            if module_packages:
+                platform_lib = module_lib(platform_lib, module_packages, tmp)
+            if jdeps_outputs:
+                with open(jdeps_outputs[build]) as f:
+                    output = f.read()
+            else:
+                output = run_jdeps(stage, platform_lib)
+            reasons.update(activation_reasons(jdeps_references(output, set(os.listdir(platform_lib))), classes, hot))
+            mark = '[%s] ' % build if len(platforms) > 1 else ''
+            problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
+    finally:
+        shutil.rmtree(tmp)
+    reasons = sorted(reasons)
+    activation = 'R' if reasons else 'H'
+    # drivers are loaded by the running management node only
+    if activation == 'R' and glob.glob(os.path.join(stage, 'drivers', '*')):
+        problems.append('restart-with-drivers: drivers/')
+    if activation == 'R':
+        problems += restart_migration_problems(stage)
+
+    prefix = 'ORG_ZSTACK_PLUGIN_%s_' % desc['id'].upper().replace('-', '_')
+    entities = set((desc.get('mn') or {}).get('entities') or [])
+    for name, strings, _, requests in classes:
+        for paths, method in requests:
+            if method in WRITE_METHODS:
+                problems += ['write-path-prefix: %s %s %s' % (name, method, p) for p in paths
+                             if p != '/' + desc['id'] and not p.startswith('/%s/' % desc['id'])]
+        for s in strings:
+            if ERROR_CODE.match(s) and not s.startswith(prefix):
+                problems.append('error-code-prefix: %s' % s)
+        if ENTITY in strings and name not in entities:
+            problems.append('undeclared-entity: %s' % name)
+
+    for path in sorted(glob.glob(os.path.join(stage, 'classes', 'globalConfig', '*.xml'))):
+        for e in ET.parse(path).iter():
+            if e.tag.split('}')[-1] == 'category' and (e.text or '').strip() != desc['id']:
+                problems.append('config-category: %s: %s' % (os.path.basename(path), (e.text or '').strip()))
+
+    for f, module in agent_imports(stage):
+        if not _agent_import_allowed(module):
+            problems.append('disallowed-agent-import: %s in %s' % (module, f))
+    size = agent_archive_size(stage)
+    if size > AGENT_ARCHIVE_LIMIT:
+        problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
+    slots = set(UI_SLOTS)
+    for m in modules:
+        slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
+    return problems + ui_problems(stage, desc, slots), activation, reasons
+
+
+def sql_statements(sql):
+    """The statements of a migration, comments taken out and whitespace collapsed: (as written, with string literals
+    emptied for matching)."""
+    statements, text, plain, quote, i = [], [], [], None, 0
+    while i < len(sql):
+        c = sql[i]
+        if quote:
+            text.append(c)
+            if c == '\\' and quote != '`':
+                text.append(sql[i + 1:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+                plain.append(c)
+            elif quote == '`':
+                plain.append(c)
+        elif c in '\'"`':
+            quote = c
+            text.append(c)
+            plain.append(c)
+        elif sql.startswith('/*', i):
+            i = sql.find('*/', i + 2)
+            i = len(sql) if i < 0 else i + 2
+            text.append(' ')
+            plain.append(' ')
+            continue
+        elif c == '#' or sql.startswith('--', i) and sql[i + 2:i + 3] in ('', ' ', '\t', '\n', '\r'):
+            i = sql.find('\n', i)
+            i = len(sql) if i < 0 else i
+            continue
+        elif c == ';':
+            statements.append((''.join(text), ''.join(plain)))
+            text, plain = [], []
+        else:
+            text.append(c)
+            plain.append(c)
+        i += 1
+    statements.append((''.join(text), ''.join(plain)))
+    return [(' '.join(t.split()), ' '.join(p.upper().replace('`', '').split())) for t, p in statements if t.strip()]
+
+
+def _top_level_clauses(text):
+    clauses, depth, start = [], 0, 0
+    for i, c in enumerate(text):
+        depth += {'(': 1, ')': -1}.get(c, 0)
+        if c == ',' and depth == 0:
+            clauses.append(text[start:i].strip())
+            start = i + 1
+    return clauses + [text[start:].strip()]
+
+
+def changes_existing_schema(statement):
+    """Whether a statement (upper case, literals emptied) drops, renames or changes a table or column, or adds a column
+    a row written without it cannot fill: what the version still running until the restart cannot work with."""
+    if re.match(r'(DROP\s+(TABLE|VIEW|DATABASE|SCHEMA)|RENAME\s+TABLE)\b', statement):
+        return True
+    alter = re.match(r'ALTER\s+(?:ONLINE\s+|IGNORE\s+)?TABLE\s+\S+\s+(.*)$', statement)
+    for clause in _top_level_clauses(alter.group(1)) if alter else []:
+        if re.match(r'(DROP\s+(?!(INDEX|KEY|FOREIGN|PRIMARY|CONSTRAINT|CHECK)\b)|RENAME\s+(?!(INDEX|KEY)\b)|CHANGE\b|MODIFY\b)',
+                    clause):
+            return True
+        if re.match(r'ADD\s+(?!(INDEX|KEY|UNIQUE|PRIMARY|FOREIGN|CONSTRAINT|FULLTEXT|SPATIAL|CHECK|PARTITION)\b)', clause) \
+                and re.search(r'\bNOT\s+NULL\b', clause) and not re.search(r'\b(DEFAULT|AUTO_INCREMENT)\b', clause):
+            return True
+    return False
+
+
+def restart_migration_problems(stage):
+    """A plugin taking effect with a restart migrates the database at install, while the management nodes keep running
+    the installed version until they restart: its migrations may only add tables, nullable or defaulted columns and
+    indexes."""
+    problems = []
+    for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
+        with open(path) as f:
+            statements = sql_statements(f.read())
+        problems += ['restart-migration: %s: %s' % (os.path.basename(path), text) for text, plain in statements
+                     if changes_existing_schema(plain)]
+    return problems
+
+
+def stamp_activation(stage, activation):
+    """Sets the top level activation key of plugin.yaml, keeping the rest of the file as it is."""
+    path = os.path.join(stage, DESCRIPTOR)
+    with open(path) as f:
+        lines = f.read().splitlines(True)
+    line = 'activation: %s\n' % activation
+    found = [i for i, l in enumerate(lines) if re.match(r'^activation\s*:', l)]
+    if found:
+        lines[found[0]] = line
+    else:
+        if lines and not lines[-1].endswith('\n'):
+            lines[-1] += '\n'
+        lines.append(line)
+    with open(path, 'w') as f:
+        f.write(''.join(lines))
+
+
+def agent_archive_size(stage):
+    agent = os.path.join(stage, 'agent')
+    if not os.path.isdir(agent):
+        return 0
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+        tar.add(os.path.join(stage, DESCRIPTOR), DESCRIPTOR)
+        for dirpath, _, names in sorted(os.walk(agent)):
+            for n in sorted(names):
+                path = os.path.join(dirpath, n)
+                tar.add(path, os.path.relpath(path, agent))
+    return len(buf.getvalue())
+
+
+def ui_problems(stage, desc, slots=UI_SLOTS):
+    """Format problems of the ui part, the same rules zstack-ctl applies before installing. slots: the page slots
+    the plugin may use, the platform's and those of the module packages it is checked with."""
+    ui = desc.get('ui') or {}
+    if not ui:
+        # zstack-ctl deploys ui/ files by their path, undeclared they would skip every check below
+        return ['ui-field: ui'] if os.path.isdir(os.path.join(stage, 'ui')) else []
+    pid = desc['id']
+    problems = ['ui-field: %s' % k for k in sorted(ui) if UI_PATHS.get(k) != ui[k]]
+    if os.path.isdir(os.path.join(stage, 'ui', 'bff')):
+        problems.append('ui-bff: ui/bff/')
+
+    def load(name, default):
+        path = os.path.join(stage, *name.split('/'))
+        if not os.path.exists(path):
+            return default
+        with open(path) as f:
+            return json.load(f)
+
+    required = ['ui/remote/mf-manifest.json'] + ['ui/locale/%s.json' % l for l in UI_LOCALES]
+    problems += ['ui-missing: %s' % n for n in required if not os.path.exists(os.path.join(stage, *n.split('/')))]
+
+    routes = load('ui/routes.json', [])
+    problems += ['ui-route: %s' % r['path'] for r in routes if not r['path'].startswith('/plugin/%s/' % pid)]
+    paths = set(r['path'] for r in routes)
+    problems += ['ui-menu: %s' % m['key'] for m in load('ui/menus.json', [])
+                 if not m['key'].startswith(pid + '.') or m['route'] not in paths]
+    problems += ['ui-slot: %s %s' % (s['slot'], s['resource']) for s in load('ui/slots.json', [])
+                 if (s['slot'], s['resource']) not in slots]
+
+    messages = [load('ui/locale/%s.json' % l, {}) for l in UI_LOCALES]
+    keys = set().union(*messages)
+    problems += ['ui-i18n: %s' % k for k in sorted(keys)
+                 if not k.startswith(pid + '.') or any(k not in m for m in messages)]
+    return problems
+
+
+def staging(plugin_dir, tmp, ui_dir=None):
+    """Lays a plugin project out as a package; an unpacked package is used as it is. ui_dir: the plugin's UI package
+    in zstack-ui-next, already built."""
+    if not os.path.exists(os.path.join(plugin_dir, 'pom.xml')):
+        return plugin_dir
+    stage = os.path.join(tmp, 'stage')
+    zpkg = os.path.join(plugin_dir, 'src', 'main', 'zpkg')
+    if os.path.isdir(zpkg):
+        shutil.copytree(zpkg, stage)
+    else:
+        os.makedirs(stage)
+    shutil.copy(os.path.join(plugin_dir, DESCRIPTOR), stage)
+    jars = [j for j in glob.glob(os.path.join(plugin_dir, 'target', '*.jar'))
+            if not j.endswith('-sources.jar') and not j.endswith('-tests.jar')]
+    if not jars:
+        raise SystemExit('no jar in %s/target, build the project first' % plugin_dir)
+    with open(os.path.join(plugin_dir, DESCRIPTOR)) as f:
+        drivers = (yaml.safe_load(f) or {}).get('drivers') or []
+    for jar in jars:
+        # a jar declared in drivers is hot loaded as a plugin driver, the others go to WEB-INF/lib
+        folder = 'drivers' if 'drivers/%s' % os.path.basename(jar) in drivers else 'lib'
+        os.makedirs(os.path.join(stage, folder), exist_ok=True)
+        shutil.copy(jar, os.path.join(stage, folder))
+    if ui_dir:
+        # the paths plugin.yaml's ui part names (SDK spec 7.1)
+        shutil.copytree(os.path.join(ui_dir, 'dist'), os.path.join(stage, 'ui', 'remote'))
+        for name in ('routes.json', 'menus.json', 'slots.json'):
+            if os.path.exists(os.path.join(ui_dir, name)):
+                shutil.copy(os.path.join(ui_dir, name), os.path.join(stage, 'ui'))
+        shutil.copytree(os.path.join(ui_dir, 'locale'), os.path.join(stage, 'ui', 'locale'))
+    return stage
+
+
+def package_files(stage):
+    files = [DESCRIPTOR]
+    for root in PACKAGE_ROOTS:
+        for dirpath, _, names in os.walk(os.path.join(stage, root)):
+            for n in names:
+                files.append(os.path.relpath(os.path.join(dirpath, n), stage).replace(os.sep, '/'))
+    return sorted(files)
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def pack(stage, out):
+    with open(os.path.join(stage, DESCRIPTOR)) as f:
+        desc = yaml.safe_load(f)
+    files = package_files(stage)
+    # the same rule as zstack-ctl uses to verify: every file except the manifest and its signature, sorted
+    manifest = ''.join('%s  %s\n' % (sha256_of(os.path.join(stage, n)), n) for n in files).encode('utf-8')
+    path = os.path.join(out, '%s-%s.zpkg' % (desc['id'], desc['version']))
+    with tarfile.open(path, 'w:gz') as tar:
+        for n in files:
+            tar.add(os.path.join(stage, n), arcname=n)
+        _add_bytes(tar, MANIFEST, manifest)
+    return path
+
+
+def _add_bytes(tar, name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    tar.addfile(info, io.BytesIO(data))
+
+
+def sign(package, key):
+    tmp = tempfile.mkdtemp()
+    try:
+        with tarfile.open(package, 'r:gz') as tar:
+            entries = [(m, tar.extractfile(m).read()) for m in tar.getmembers() if m.isfile() and m.name != SIGNATURE]
+        manifest = os.path.join(tmp, 'manifest')
+        with open(manifest, 'wb') as f:
+            f.write(dict((m.name, d) for m, d in entries)[MANIFEST])
+        signature = os.path.join(tmp, 'signature')
+        subprocess.check_call(['openssl', 'dgst', '-sha256', '-sign', key, '-out', signature, manifest])
+        with open(signature, 'rb') as f:
+            sig = f.read()
+        with tarfile.open(package, 'w:gz') as tar:
+            for m, d in entries:
+                _add_bytes(tar, m.name, d)
+            _add_bytes(tar, SIGNATURE, sig)
+    finally:
+        shutil.rmtree(tmp)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command')
+    b = sub.add_parser('build')
+    b.add_argument('--plugin-dir', required=True)
+    b.add_argument('--ui-dir')
+    b.add_argument('--out', required=True)
+    b.add_argument('--platform-war', action='append', required=True,
+                   help='the unpacked war of a platform build the plugin is for, once for each build')
+    b.add_argument('--key', help='private key to sign the package with; unsigned without it')
+    b.add_argument('--mvn-args', default='', help='more arguments of mvn, e.g. "-o -Dmaven.repo.local=DIR"')
+    b.add_argument('--module-package', action='append', default=[],
+                   help='a module package the plugin requires, installed on the platform builds; once for each')
+    c = sub.add_parser('check')
+    c.add_argument('--plugin-dir', required=True)
+    c.add_argument('--ui-dir')
+    c.add_argument('--platform-war', action='append', required=True,
+                   help='the unpacked war of a platform build the plugin is for, once for each build')
+    c.add_argument('--jdeps-output', help='use this jdeps -verbose:class output instead of running jdeps, one war only')
+    c.add_argument('--hot-list', default=HOTLOAD_LIST, help='platform classes hot loading is verified with')
+    c.add_argument('--module-package', action='append', default=[],
+                   help='a module package the plugin requires, installed on the platform builds; once for each')
+    p = sub.add_parser('pack')
+    p.add_argument('--plugin-dir', required=True)
+    p.add_argument('--ui-dir')
+    p.add_argument('--out', required=True)
+    s = sub.add_parser('sign')
+    s.add_argument('--package', required=True)
+    s.add_argument('--key', required=True)
+    args = parser.parse_args()
+
+    if args.command == 'sign':
+        sign(args.package, args.key)
+        return
+    if args.command not in ('build', 'check', 'pack'):
+        parser.print_help()
+        return
+    if args.command == 'build':
+        subprocess.check_call(['mvn', '-B', '-q'] + shlex.split(args.mvn_args) + ['clean', 'package'], cwd=args.plugin_dir)
+        if args.ui_dir:
+            subprocess.check_call(['pnpm', 'run', 'build'], cwd=args.ui_dir)
+    tmp = tempfile.mkdtemp()
+    try:
+        stage = staging(args.plugin_dir, tmp, args.ui_dir)
+        if args.command in ('build', 'check'):
+            platforms = dict((platform_build_id(w), w) for w in args.platform_war)
+            jdeps = getattr(args, 'jdeps_output', None)
+            if jdeps and len(platforms) > 1:
+                parser.error('--jdeps-output goes with one --platform-war')
+            problems, activation, reasons = check(stage, platforms, getattr(args, 'hot_list', None) or HOTLOAD_LIST,
+                                                  dict((b, jdeps) for b in platforms) if jdeps else None,
+                                                  args.module_package)
+            print('activation: %s' % activation)
+            for reason in reasons:
+                print('  %s' % reason)
+            for problem in problems:
+                print(problem)
+            if problems or args.command == 'check':
+                sys.exit(1 if problems else 0)
+            stamp_activation(stage, activation)
+        package = pack(stage, args.out)
+        if args.command == 'build' and args.key:
+            sign(package, args.key)
+        print(package)
+    finally:
+        shutil.rmtree(tmp)
+
+
+if __name__ == '__main__':
+    main()

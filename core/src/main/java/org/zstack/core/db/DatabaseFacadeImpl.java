@@ -58,7 +58,8 @@ public class DatabaseFacadeImpl implements DatabaseFacade, Component {
     private List<SoftDeleteEntityExtensionPoint> softDeleteForAllExtensions = new ArrayList<SoftDeleteEntityExtensionPoint>();
     private Map<Class, List<HardDeleteEntityExtensionPoint>> hardDeleteExtensions = new HashMap<Class, List<HardDeleteEntityExtensionPoint>>();
     private List<HardDeleteEntityExtensionPoint> hardDeleteForAllExtensions = new ArrayList<HardDeleteEntityExtensionPoint>();
-    private Map<Class, EntityInfo> entityInfoMap = new HashMap<Class, EntityInfo>();
+    // feature plugins add and drop their entities at runtime
+    private Map<Class, EntityInfo> entityInfoMap = new java.util.concurrent.ConcurrentHashMap<Class, EntityInfo>();
     private String dbVersion;
 
     class EntityInfo {
@@ -523,14 +524,45 @@ public class DatabaseFacadeImpl implements DatabaseFacade, Component {
     }
 
     @Override
+    public CriteriaBuilder getCriteriaBuilder(Class entityClass) {
+        FeaturePluginPersistenceUnits.Unit u = FeaturePluginPersistenceUnits.unitOf(entityClass);
+        return u == null ? entityManagerFactory.getCriteriaBuilder() : u.emf.getCriteriaBuilder();
+    }
+
+    @Override
     public <T> SimpleQuery<T> createQuery(Class<T> entityClass) {
         assert entityClass.isAnnotationPresent(Entity.class)
                 : entityClass.getName() + " is not annotated by JPA @Entity";
         return new SimpleQueryImpl<T>(entityClass, this);
     }
 
+    /**
+     * Entities of a feature plugin loaded at runtime; they are in the plugin's own persistence unit.
+     */
+    public void addPluginEntities(Collection<Class<?>> entities) {
+        EntityMetadata.addEntities(entities);
+        entities.forEach(clz -> entityInfoMap.put(clz, new EntityInfo(clz)));
+    }
+
+    public void removePluginEntities(Collection<Class<?>> entities) {
+        entities.forEach(entityInfoMap::remove);
+        EntityMetadata.removeEntities(entities);
+    }
+
+    private volatile EntityManager routingEntityManager;
+
+    /**
+     * The platform's EntityManager; once a feature plugin is loaded, one that sends calls on plugin entities to the
+     * plugin's persistence unit.
+     */
     public EntityManager getEntityManager() {
-        return entityManager;
+        if (FeaturePluginPersistenceUnits.isEmpty()) {
+            return entityManager;
+        }
+        if (routingEntityManager == null) {
+            routingEntityManager = FeaturePluginPersistenceUnits.routing(entityManager);
+        }
+        return routingEntityManager;
     }
 
     @Override

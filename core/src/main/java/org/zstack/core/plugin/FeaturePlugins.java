@@ -1,0 +1,410 @@
+package org.zstack.core.plugin;
+
+import org.apache.commons.io.FileUtils;
+import org.zstack.core.CoreGlobalProperty;
+import org.zstack.header.core.external.plugin.FeaturePluginApplyResult;
+import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.utils.Utils;
+import org.zstack.utils.YamlUtils;
+import org.zstack.utils.gson.JSONObjectUtil;
+import org.zstack.utils.logging.CLogger;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.CodeSource;
+import java.nio.file.Paths;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The feature plugins installed on this management node, from the records zstack-ctl keeps outside the war in
+ * &lt;dataDir&gt;/feature-plugins/records, and how loading them went.
+ */
+public class FeaturePlugins {
+    private static final CLogger logger = Utils.getLogger(FeaturePlugins.class);
+    private static final String ROOT = "feature-plugins";
+
+    private static List<FeaturePluginInventory> records;
+    // when the records folder last changed as the records were read; zstack-ctl also changes them on its own
+    private static long recordsStamp;
+    // ids of the recorded plugins with a management node part; drivers and agent parts have nothing to load here
+    private static volatile Set<String> mnParts = Collections.emptySet();
+    // plugin id -> {status, error} of loading it; a record's own status (left by zstack-ctl) comes first
+    private static final Map<String, String[]> states = new ConcurrentHashMap<>();
+    // class loader -> id of the plugin loaded by it
+    private static final Map<ClassLoader, String> classLoaders = new ConcurrentHashMap<>();
+    // what the plugins taking effect with a restart had laid into the war when this node started
+    private static Map<String, BootRecord> bootRecords;
+    // file laid into the war -> id of the plugin taking effect with a restart
+    private static Map<String, String> bootFiles;
+    // id of the plugin taking effect with a restart a class of the war came with
+    private static final ClassValue<Optional<String>> bootPlugins = new ClassValue<Optional<String>>() {
+        @Override
+        protected Optional<String> computeValue(Class<?> clz) {
+            return Optional.ofNullable(bootPluginOf(clz));
+        }
+    };
+
+    /**
+     * What zstack-ctl laid into the war for a plugin taking effect with a restart, &lt;id&gt;.boot in the record folder.
+     */
+    public static class BootRecord {
+        // null if the node stopped while the files were laid in
+        private String sha256;
+        // absolute paths of the files laid in
+        private List<String> files;
+        private List<String> entities;
+        private String name;
+        private String category;
+        private String version;
+        // set for a module package: the platform module whose files it replaced
+        private String module;
+
+        public String getSha256() {
+            return sha256;
+        }
+
+        public List<String> getEntities() {
+            return entities == null ? Collections.emptyList() : entities;
+        }
+    }
+
+    public static File recordDir() {
+        return Paths.get(CoreGlobalProperty.DATA_DIR, ROOT, "records").toFile();
+    }
+
+    /**
+     * The folder zstack-ctl lays the management node part of a plugin package out in.
+     */
+    public static File pluginDir(String id, String sha256) {
+        return Paths.get(CoreGlobalProperty.DATA_DIR, ROOT, "mn", id, sha256.substring(0, 12)).toFile();
+    }
+
+    public static synchronized List<FeaturePluginInventory> installed() {
+        // a rolling apply that undoes its changes reconciles a node it did not restart
+        if (records == null || recordDir().lastModified() != recordsStamp) {
+            records = load();
+        }
+        List<FeaturePluginInventory> ret = new ArrayList<>();
+        Map<String, BootRecord> boots = new TreeMap<>(bootRecords());
+        for (FeaturePluginInventory r : records) {
+            FeaturePluginInventory inv = new FeaturePluginInventory();
+            inv.setId(r.getId());
+            inv.setName(r.getName());
+            inv.setCategory(r.getCategory());
+            inv.setVersion(r.getVersion());
+            inv.setSha256(r.getSha256());
+            inv.setLicenseAddon(r.getLicenseAddon());
+            inv.setActivation(r.getActivation());
+            inv.setType(r.getType());
+            inv.setModule(r.getModule());
+            inv.setRequires(r.getRequires());
+            inv.setStatus(r.getStatus());
+            inv.setError(r.getError());
+            BootRecord boot = boots.remove(r.getId());
+            if (inv.getStatus() == null && isRestart(r) && !booted(r.getId(), r.getSha256())) {
+                inv.setStatus(FeaturePluginInventory.STATUS_PENDING_RESTART);
+                inv.setPendingAction(boot == null ? FeaturePluginInventory.PENDING_INSTALL : FeaturePluginInventory.PENDING_UPGRADE);
+            }
+            String[] state = states.get(r.getId());
+            if (inv.getStatus() == null && state != null) {
+                inv.setStatus(state[0]);
+                inv.setError(state[1]);
+            }
+            // a change undone on a node it did not restart: the state of the package it booted with was cleared when
+            // the change came, the node still runs that package
+            if (inv.getStatus() == null && isRestart(r) && booted(r.getId(), r.getSha256())) {
+                inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
+            }
+            ret.add(inv);
+        }
+        // uninstalled since the node started, it runs until the next restart
+        boots.forEach((id, boot) -> {
+            FeaturePluginInventory inv = new FeaturePluginInventory();
+            inv.setId(id);
+            inv.setName(boot.name);
+            inv.setCategory(boot.category);
+            inv.setVersion(boot.version);
+            inv.setSha256(boot.sha256);
+            inv.setActivation(FeaturePluginInventory.ACTIVATION_RESTART);
+            inv.setType(boot.module == null ? FeaturePluginInventory.TYPE_PLUGIN : FeaturePluginInventory.TYPE_MODULE);
+            inv.setModule(boot.module);
+            inv.setStatus(FeaturePluginInventory.STATUS_PENDING_RESTART);
+            inv.setPendingAction(FeaturePluginInventory.PENDING_UNINSTALL);
+            ret.add(inv);
+        });
+        return ret;
+    }
+
+    /**
+     * The plugins as the running management nodes report them: a plugin some node still waits a restart for is
+     * PendingRestart as that node reports it, with appliedNodes naming the nodes that already run the change (a node
+     * restarted on its own took it alone); any other plugin as the first node reporting it does.
+     *
+     * @param nodes host name of a node -&gt; the plugins it reports, this node first
+     */
+    static List<FeaturePluginInventory> acrossNodes(Map<String, List<FeaturePluginInventory>> nodes) {
+        Map<String, Map<String, FeaturePluginInventory>> byNode = new LinkedHashMap<>();
+        Set<String> ids = new LinkedHashSet<>();
+        nodes.forEach((node, inventories) -> {
+            Map<String, FeaturePluginInventory> byId = new HashMap<>();
+            for (FeaturePluginInventory inv : inventories) {
+                byId.put(inv.getId(), inv);
+                ids.add(inv.getId());
+            }
+            byNode.put(node, byId);
+        });
+
+        List<FeaturePluginInventory> ret = new ArrayList<>();
+        for (String id : ids) {
+            FeaturePluginInventory pending = byNode.values().stream().map(m -> m.get(id))
+                    .filter(inv -> inv != null && FeaturePluginInventory.STATUS_PENDING_RESTART.equals(inv.getStatus()))
+                    .findFirst().orElse(null);
+            if (pending == null) {
+                ret.add(byNode.values().stream().map(m -> m.get(id)).filter(Objects::nonNull).findFirst().get());
+                continue;
+            }
+
+            List<String> applied = new ArrayList<>();
+            byNode.forEach((node, byId) -> {
+                FeaturePluginInventory inv = byId.get(id);
+                boolean done = FeaturePluginInventory.PENDING_UNINSTALL.equals(pending.getPendingAction()) ? inv == null
+                        : inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
+                        && Objects.equals(inv.getSha256(), pending.getSha256());
+                if (done) {
+                    applied.add(node);
+                }
+            });
+            pending.setAppliedNodes(applied.isEmpty() ? null : applied);
+            ret.add(pending);
+        }
+        return ret;
+    }
+
+    static boolean isRestart(FeaturePluginInventory record) {
+        return FeaturePluginInventory.ACTIVATION_RESTART.equals(record.getActivation());
+    }
+
+    /**
+     * Whether this node started with the package of a plugin taking effect with a restart.
+     */
+    static boolean booted(String id, String sha256) {
+        BootRecord boot = bootRecords().get(id);
+        return boot != null && boot.sha256 != null && boot.sha256.equals(sha256);
+    }
+
+    /**
+     * What the plugins taking effect with a restart had laid into the war, read once: it is what this node started with.
+     */
+    public static synchronized Map<String, BootRecord> bootRecords() {
+        if (bootRecords == null) {
+            Map<String, BootRecord> ret = new HashMap<>();
+            File[] files = recordDir().listFiles((d, n) -> n.endsWith(".boot"));
+            for (File f : files == null ? new File[0] : files) {
+                try {
+                    BootRecord boot = JSONObjectUtil.toObject(FileUtils.readFileToString(f, StandardCharsets.UTF_8), BootRecord.class);
+                    if (boot.sha256 != null) {
+                        ret.put(f.getName().replaceAll("\\.boot$", ""), boot);
+                    }
+                } catch (Throwable t) {
+                    logger.warn(String.format("failed to read the boot record of feature plugin %s", f.getAbsolutePath()), t);
+                }
+            }
+            bootRecords = ret;
+        }
+        return bootRecords;
+    }
+
+    /**
+     * The last restart of the management nodes to apply plugins, as zstack-ctl recorded it on this node; null if none.
+     */
+    public static FeaturePluginApplyResult lastApply() {
+        File file = Paths.get(CoreGlobalProperty.DATA_DIR, ROOT, "apply-result.json").toFile();
+        if (!file.exists()) {
+            return null;
+        }
+        try {
+            return JSONObjectUtil.toObject(FileUtils.readFileToString(file, StandardCharsets.UTF_8), FeaturePluginApplyResult.class);
+        } catch (Throwable t) {
+            logger.warn(String.format("failed to read %s", file.getAbsolutePath()), t);
+            return null;
+        }
+    }
+
+    /**
+     * Reads the records again after zstack-ctl changed them.
+     */
+    public static synchronized void refresh() {
+        records = load();
+    }
+
+    /**
+     * The records as zstack-ctl wrote them; a status here is zstack-ctl's (the plugin has no files to load).
+     */
+    static synchronized List<FeaturePluginInventory> records() {
+        if (records == null) {
+            records = load();
+        }
+        return new ArrayList<>(records);
+    }
+
+    static boolean hasMnPart(String id) {
+        return mnParts.contains(id);
+    }
+
+    static void setState(String id, String status, String error) {
+        states.put(id, new String[]{status, error});
+    }
+
+    static void clearState(String id) {
+        states.remove(id);
+    }
+
+    /**
+     * @param loaded plugin id -> the class loader the plugin is loaded by now
+     */
+    static void setClassLoaders(Map<String, ClassLoader> loaded) {
+        classLoaders.clear();
+        loaded.forEach((id, cl) -> classLoaders.put(cl, id));
+    }
+
+    /**
+     * @return the id of the feature plugin the class came with, null for a platform class: the plugin whose class loader
+     * defined it, or for a class of the war, the plugin taking effect with a restart that laid it in
+     */
+    public static String pluginIdOf(Class<?> clz) {
+        ClassLoader cl = clz.getClassLoader();
+        if (cl == null) {
+            return null;
+        }
+        String id = classLoaders.get(cl);
+        if (id != null || cl != FeaturePlugins.class.getClassLoader()) {
+            return id;
+        }
+        return bootPlugins.get(clz).orElse(null);
+    }
+
+    private static String bootPluginOf(Class<?> clz) {
+        Map<String, String> files = bootFiles();
+        if (files.isEmpty()) {
+            return null;
+        }
+        // a Spring proxy of a plugin bean is a subclass of the plugin's class
+        for (Class<?> c = clz; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                CodeSource source = c.getProtectionDomain().getCodeSource();
+                if (source == null || source.getLocation() == null) {
+                    continue;
+                }
+                // a jar in WEB-INF/lib, or a class file in WEB-INF/classes
+                File f = new File(source.getLocation().toURI());
+                if (f.isDirectory()) {
+                    f = new File(f, c.getName().replace('.', '/') + ".class");
+                }
+                String id = files.get(f.getCanonicalPath());
+                if (id != null) {
+                    return id;
+                }
+            } catch (Exception e) {
+                logger.debug(String.format("cannot tell where class %s comes from: %s", c.getName(), e.getMessage()));
+            }
+        }
+        return null;
+    }
+
+    private static synchronized Map<String, String> bootFiles() {
+        if (bootFiles == null) {
+            Map<String, String> ret = new HashMap<>();
+            bootRecords().forEach((id, boot) -> {
+                for (String path : boot.files == null ? Collections.<String>emptyList() : boot.files) {
+                    try {
+                        ret.put(new File(path).getCanonicalPath(), id);
+                    } catch (IOException e) {
+                        ret.put(path, id);
+                    }
+                }
+            });
+            bootFiles = ret;
+        }
+        return bootFiles;
+    }
+
+    private static List<FeaturePluginInventory> load() {
+        recordsStamp = recordDir().lastModified();
+        List<FeaturePluginInventory> ret = new ArrayList<>();
+        Set<String> withMn = new HashSet<>();
+        File[] files = recordDir().listFiles((d, n) -> n.endsWith(".yaml"));
+        if (files != null) {
+            for (File f : files) {
+                ret.add(loadRecord(f, withMn));
+            }
+        }
+        ret.sort(Comparator.comparing(FeaturePluginInventory::getId));
+        mnParts = withMn;
+        return ret;
+    }
+
+    /**
+     * requires.plugins of a descriptor, each written as an id or {id, version}, as [{id, version}].
+     */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, String>> requiredPlugins(Map<String, Object> desc) {
+        List<Map<String, String>> ret = new ArrayList<>();
+        Map<String, Object> requires = (Map<String, Object>) desc.get("requires");
+        Object plugins = requires == null ? null : requires.get("plugins");
+        if (!(plugins instanceof List)) {
+            return ret;
+        }
+        for (Object dep : (List<Object>) plugins) {
+            Map<String, String> req = new HashMap<>();
+            if (dep instanceof Map) {
+                Map<String, Object> m = (Map<String, Object>) dep;
+                req.put("id", String.valueOf(m.get("id")));
+                req.put("version", m.get("version") == null ? null : String.valueOf(m.get("version")));
+            } else {
+                req.put("id", String.valueOf(dep));
+                req.put("version", null);
+            }
+            ret.add(req);
+        }
+        return ret;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static FeaturePluginInventory loadRecord(File file, Set<String> withMn) {
+        FeaturePluginInventory inv = new FeaturePluginInventory();
+        inv.setId(file.getName().replaceAll("\\.yaml$", ""));
+        try {
+            Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(FileUtils.readFileToString(file, StandardCharsets.UTF_8));
+            inv.setId(String.valueOf(desc.get("id")));
+            inv.setName(String.valueOf(desc.get("name")));
+            // a module package has no category
+            inv.setCategory(desc.get("category") == null ? null : String.valueOf(desc.get("category")));
+            inv.setVersion(String.valueOf(desc.get("version")));
+            inv.setSha256((String) desc.get("sha256"));
+            inv.setActivation(desc.get("activation") == null ? FeaturePluginInventory.ACTIVATION_HOT : String.valueOf(desc.get("activation")));
+            boolean module = FeaturePluginInventory.TYPE_MODULE.equals(desc.get("type"));
+            inv.setType(module ? FeaturePluginInventory.TYPE_MODULE : FeaturePluginInventory.TYPE_PLUGIN);
+            inv.setModule(module ? String.valueOf(desc.get("module")) : null);
+            inv.setRequires(requiredPlugins(desc));
+            if (desc.get("mn") != null) {
+                withMn.add(inv.getId());
+            }
+            Map<String, Object> license = (Map<String, Object>) desc.get("license");
+            inv.setLicenseAddon(license == null ? null : (String) license.get("addon"));
+
+            // zstack-ctl leaves a record without files when a plugin cannot be brought to its desired state
+            Map<String, Object> skip = (Map<String, Object>) desc.get("skip");
+            if (skip != null) {
+                inv.setStatus(String.valueOf(skip.get("status")));
+                inv.setError(String.valueOf(skip.get("reason")));
+            }
+        } catch (Throwable t) {
+            inv.setStatus(FeaturePluginInventory.STATUS_FAILED);
+            inv.setError(t.toString());
+            logger.warn(String.format("failed to read the record of feature plugin %s", file.getAbsolutePath()), t);
+        }
+        return inv;
+    }
+}

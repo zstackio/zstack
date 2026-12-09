@@ -731,6 +731,30 @@ public class KVMAgentCommands {
         }
     }
 
+    // the platform's own commands for deploying feature plugins, not part of the plugin SDK
+    public static class ApplyFeaturePluginCmd extends AgentCommand {
+        public String pluginId;
+        // the package's sha256, null removes the plugin from the host
+        public String sha256;
+        // base64 of the plugin's agent archive zstack-ctl wrote
+        public String archive;
+    }
+
+    public static class ApplyFeaturePluginRsp extends AgentResponse {
+        public String status;
+    }
+
+    public static class FeaturePluginPackagesCmd extends AgentCommand {
+        public String pluginId;
+        public String sha256;
+        // "<os>-<arch>/<file name>" -> base64 of an rpm under agent/rpms/ built for the host's architecture
+        public Map<String, String> rpms;
+    }
+
+    public static class FeaturePluginPackagesRsp extends AgentResponse {
+        public List<String> installed;
+    }
+
     public static class HostFactCmd extends AgentCommand {
     }
 
@@ -806,6 +830,13 @@ public class KVMAgentCommands {
         private String iscsiInitiatorName;
         @GrayVersion("5.5.6")
         private String cpuFeatureMd5;
+        // reported by feature plugins on the host, by plugin id
+        @GrayVersion("5.5.48")
+        private Map<String, Object> pluginFacts;
+        @GrayVersion("5.5.48")
+        private Map<String, Map<String, String>> featurePlugins;
+        @GrayVersion("5.5.48")
+        private String featurePluginSdkVersion;
 
         public String getOsDistribution() {
             return osDistribution;
@@ -1094,6 +1125,30 @@ public class KVMAgentCommands {
 
         public void setCpuFeatureMd5(String cpuFeatureMd5) {
             this.cpuFeatureMd5 = cpuFeatureMd5;
+        }
+
+        public Map<String, Object> getPluginFacts() {
+            return pluginFacts;
+        }
+
+        public void setPluginFacts(Map<String, Object> pluginFacts) {
+            this.pluginFacts = pluginFacts;
+        }
+
+        public Map<String, Map<String, String>> getFeaturePlugins() {
+            return featurePlugins;
+        }
+
+        public void setFeaturePlugins(Map<String, Map<String, String>> featurePlugins) {
+            this.featurePlugins = featurePlugins;
+        }
+
+        public String getFeaturePluginSdkVersion() {
+            return featurePluginSdkVersion;
+        }
+
+        public void setFeaturePluginSdkVersion(String featurePluginSdkVersion) {
+            this.featurePluginSdkVersion = featurePluginSdkVersion;
         }
     }
 

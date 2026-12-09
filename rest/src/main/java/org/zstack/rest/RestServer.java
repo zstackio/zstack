@@ -1,5 +1,9 @@
 package org.zstack.rest;
 
+import org.zstack.core.plugin.FeaturePluginGate;
+import org.zstack.core.plugin.FeaturePlugins;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
@@ -121,6 +125,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -130,7 +135,7 @@ import static java.util.Arrays.asList;
 /**
  * Created by xing5 on 2016/12/7.
  */
-public class RestServer implements Component, CloudBusEventListener {
+public class RestServer implements Component, CloudBusEventListener, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(RestServer.class);
     private static final CLogger requestLogger = Utils.getSafeLogger("api.request");
     private static ThreadLocal<RequestInfo> requestInfo = new ThreadLocal<>();
@@ -369,6 +374,11 @@ public class RestServer implements Component, CloudBusEventListener {
     @Override
     public boolean handleEvent(Event e) {
         if (e instanceof APIEvent) {
+            String pluginId = pluginJobs.remove(((APIEvent) e).getApiId());
+            if (pluginId != null) {
+                endPluginRequest(pluginId);
+            }
+
             RequestData d = asyncStore.complete((APIEvent) e);
 
             if (d != null && d.webHook != null) {
@@ -505,6 +515,8 @@ public class RestServer implements Component, CloudBusEventListener {
         Class apiResponseClass;
         RestRequest requestAnnotation;
         RestResponse responseAnnotation;
+        // taken with the route, so that a request routed before a feature plugin unloads is still answered
+        RestResponseWrapper responseWrapper;
         Map<String, String> requestMappingFields;
         String path;
         List<String> optionalPaths = new ArrayList<>();
@@ -661,9 +673,16 @@ public class RestServer implements Component, CloudBusEventListener {
 
     private AntPathMatcher matcher = new AntPathMatcher();
 
-    private Map<String, Object> apis = new HashMap<>();
-    private Set<String> sensitiveRestPaths = new HashSet<>();
-    private Map<Class, RestResponseWrapper> responseAnnotationByClass = new HashMap<>();
+    // feature plugins loaded at runtime add and drop their APIs while requests are served
+    private Map<String, Object> apis = new java.util.concurrent.ConcurrentHashMap<>();
+    private Set<String> sensitiveRestPaths = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private Map<Class, RestResponseWrapper> responseAnnotationByClass = new java.util.concurrent.ConcurrentHashMap<>();
+    // requests to the APIs of feature plugins being handled, by plugin id: a request until it is answered, an async
+    // API until its event; an unloading plugin waits for them before its API dispatch and services go
+    private final Map<String, AtomicInteger> pluginRequests = new java.util.concurrent.ConcurrentHashMap<>();
+    // apiId -> plugin id of the async APIs of feature plugins whose event has not come
+    private final Map<String, String> pluginJobs = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long PLUGIN_REQUEST_DRAIN_MILLIS = TimeUnit.SECONDS.toMillis(5);
 
     private HttpEntity<String> toHttpEntity(HttpServletRequest req) {
         try {
@@ -713,7 +732,7 @@ public class RestServer implements Component, CloudBusEventListener {
 
     private String getFormatBody(String path, String body) {
         path = getMatchPath(path);
-        if (sensitiveRestPaths.contains(path)) {
+        if (path != null && sensitiveRestPaths.contains(path)) {
             return "*****";
         } else {
             return body;
@@ -820,7 +839,30 @@ public class RestServer implements Component, CloudBusEventListener {
                 return;
             }
 
-            Object api = apis.get(getMatchPath(path));
+            // the gate knows the paths of plugin APIs without the API version
+            String switching = FeaturePluginGate.awaitPath(StringUtils.removeStart(path, RestConstants.API_VERSION));
+            if (switching != null) {
+                if (finalApiSpan != null) {
+                    finalApiSpan.setStatus(StatusCode.ERROR, "feature plugin upgrading");
+                    finalApiSpan.setAttribute("http.status_code", HttpStatus.SERVICE_UNAVAILABLE.value());
+                }
+                sendRestErrorResponse(HttpStatus.SERVICE_UNAVAILABLE.value(),
+                        String.format("feature plugin %s is being upgraded, try again later", switching), rsp);
+                return;
+            }
+
+            String matchPath = getMatchPath(path);
+            Object api = matchPath == null ? null : apis.get(matchPath);
+            String pluginId = api == null ? null : FeaturePlugins.pluginIdOf(api instanceof Api ? ((Api) api).apiClass
+                    : ((Collection<Api>) api).iterator().next().apiClass);
+            if (pluginId != null) {
+                beginPluginRequest(pluginId);
+                // the plugin was unloaded since the route was found
+                if (apis.get(matchPath) != api) {
+                    endPluginRequest(pluginId);
+                    api = null;
+                }
+            }
             if (api == null) {
                 if (finalApiSpan != null) {
                     finalApiSpan.setStatus(StatusCode.ERROR, "API not found");
@@ -856,6 +898,10 @@ public class RestServer implements Component, CloudBusEventListener {
                 response.setError(Platform.inerr(org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_CORE_REST_10014,
                         "failed to handle REST API: %s", e.getMessage()));
                 sendResponse(HttpStatus.INTERNAL_SERVER_ERROR.value(), response, rsp);
+            } finally {
+                if (pluginId != null) {
+                    endPluginRequest(pluginId);
+                }
             }
         } finally {
             endSpanAndScope(finalApiSpan, finalScope);
@@ -962,7 +1008,9 @@ public class RestServer implements Component, CloudBusEventListener {
         if (evt.isSuccess()) {
             RestResponseWrapper w = responseAnnotationByClass.get(evt.getClass());
             if (w == null) {
-                throw new CloudRuntimeException(String.format("cannot find RestResponseWrapper for the class[%s]", evt.getClass()));
+                // the API of a feature plugin that was unloaded while the job ran
+                sendRestErrorResponse(HttpStatus.NOT_FOUND.value(), String.format("the API of the job is gone: %s", evt.getClass().getName()), rsp);
+                return;
             }
             writeResponse(response, w, ret.getResult());
             sendResponse(HttpStatus.OK.value(), response, rsp);
@@ -1573,7 +1621,7 @@ public class RestServer implements Component, CloudBusEventListener {
 
         // the api succeeded
 
-        writeResponse(response, responseAnnotationByClass.get(api.apiResponseClass), reply);
+        writeResponse(response, api.responseWrapper, reply);
         boolean maskLogBody = !LogSafeGson.getSensitiveFields(
                 reply.getClass()).isEmpty();
         sendResponse(HttpStatus.OK.value(), response, rsp, null, maskLogBody);
@@ -1598,6 +1646,11 @@ public class RestServer implements Component, CloudBusEventListener {
             response.setLocation(buildAsyncJobLocation(msg.getId(), d.requestInfo.requestDestinationAddress, restf));
             response.setApiTimeout(timeoutMgr.getMessageTimeout(msg));
 
+            String pluginId = FeaturePlugins.pluginIdOf(msg.getClass());
+            if (pluginId != null) {
+                beginPluginRequest(pluginId);
+                pluginJobs.put(msg.getId(), pluginId);
+            }
             bus.send(msg);
 
             sendResponse(HttpStatus.ACCEPTED.value(), response, rsp);
@@ -1697,6 +1750,121 @@ public class RestServer implements Component, CloudBusEventListener {
         }
     }
 
+    private synchronized void registerApiClass(Class clz) {
+        RestRequest at = (RestRequest) clz.getAnnotation(RestRequest.class);
+        Api api = new Api(clz, at);
+        RestResponseWrapper wrapper = new RestResponseWrapper(api.responseAnnotation, api.apiResponseClass);
+
+        List<String> paths = new ArrayList<>();
+        if (!"null".equals(api.path)) {
+            paths.add(api.path);
+        }
+        paths.addAll(api.optionalPaths);
+
+        for (String path : paths) {
+            String normalizedPath = normalizePath(path);
+
+            api = new Api(clz, at);
+            api.path = path;
+            api.responseWrapper = wrapper;
+
+            if (LogSafeGson.needMaskLog(api.apiClass)) {
+                sensitiveRestPaths.add(normalizedPath);
+            }
+
+            Object c = apis.get(normalizedPath);
+            if (c == null) {
+                apis.put(normalizedPath, api);
+            } else {
+                // a new list rather than a changed one, requests may be reading it
+                List lst = new ArrayList();
+                if (c instanceof Api) {
+                    lst.add(c);
+                } else {
+                    lst.addAll((List) c);
+                }
+                lst.add(api);
+                apis.put(normalizedPath, lst);
+            }
+        }
+
+        responseAnnotationByClass.put(api.apiResponseClass, wrapper);
+    }
+
+    private synchronized void unregisterApiClass(Class clz) {
+        for (Map.Entry<String, Object> e : new ArrayList<>(apis.entrySet())) {
+            Object c = e.getValue();
+            if (c instanceof Api) {
+                if (((Api) c).apiClass == clz) {
+                    apis.remove(e.getKey());
+                    sensitiveRestPaths.remove(e.getKey());
+                }
+                continue;
+            }
+
+            List lst = new ArrayList((List) c);
+            if (lst.removeIf(a -> ((Api) a).apiClass == clz)) {
+                if (lst.isEmpty()) {
+                    apis.remove(e.getKey());
+                    sensitiveRestPaths.remove(e.getKey());
+                } else {
+                    apis.put(e.getKey(), lst.size() == 1 ? lst.get(0) : lst);
+                }
+            }
+        }
+        // a platform event the plugin's API reuses still answers the platform's APIs
+        Class responseClass = ((RestRequest) clz.getAnnotation(RestRequest.class)).responseClass();
+        if (responseClass.getClassLoader() == clz.getClassLoader()) {
+            responseAnnotationByClass.remove(responseClass);
+        }
+    }
+
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        plugin.getClasses().stream().filter(it -> it.isAnnotationPresent(RestRequest.class)).forEach(this::registerApiClass);
+    }
+
+    private void beginPluginRequest(String pluginId) {
+        pluginRequests.computeIfAbsent(pluginId, k -> new AtomicInteger()).incrementAndGet();
+    }
+
+    private void endPluginRequest(String pluginId) {
+        AtomicInteger n = pluginRequests.get(pluginId);
+        if (n != null) {
+            n.decrementAndGet();
+        }
+    }
+
+    // new requests find no route any more; the routed ones still reach the plugin's API dispatch and services
+    private void awaitPluginRequests(String pluginId) {
+        long deadline = System.currentTimeMillis() + PLUGIN_REQUEST_DRAIN_MILLIS;
+        AtomicInteger n = pluginRequests.get(pluginId);
+        while (n != null && n.get() > 0 && System.currentTimeMillis() < deadline) {
+            try {
+                TimeUnit.MILLISECONDS.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (n != null && n.get() > 0) {
+            logger.warn(String.format("%d requests to feature plugin %s are still in progress after %d ms, it is unloaded anyway",
+                    n.get(), pluginId, PLUGIN_REQUEST_DRAIN_MILLIS));
+        }
+        pluginRequests.remove(pluginId);
+        pluginJobs.values().removeIf(pluginId::equals);
+    }
+
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        plugin.getClasses().stream().filter(it -> it.isAnnotationPresent(RestRequest.class)).forEach(this::unregisterApiClass);
+        awaitPluginRequests(plugin.getId());
+        // the property descriptors of the plugin's replies and events, which refer to their classes
+        PropertyUtils.clearDescriptors();
+        asyncStore.forgetResultsOf(plugin.getClassLoader());
+        RequestDataJSONObjectUtil.forgetTypes(plugin.getClassLoader());
+    }
+
     private void build() {
         Reflections reflections = Platform.getReflections();
         Set<Class<?>> classes = reflections.getTypesAnnotatedWith(RestRequest.class).stream()
@@ -1705,48 +1873,8 @@ public class RestServer implements Component, CloudBusEventListener {
         List<String> errorApiList = new ArrayList();
         for (Class clz : classes) {
             RestRequest at = (RestRequest) clz.getAnnotation(RestRequest.class);
-            Api api = new Api(clz, at);
-
             collectRestRequestErrConfigApi(errorApiList, clz, at);
-
-            List<String> paths = new ArrayList<>();
-            if (!"null".equals(api.path)) {
-                paths.add(api.path);
-            }
-            paths.addAll(api.optionalPaths);
-
-
-            for (String path : paths) {
-                String normalizedPath = normalizePath(path);
-
-                api = new Api(clz, at);
-                api.path = path;
-
-                if (LogSafeGson.needMaskLog(api.apiClass)) {
-                    sensitiveRestPaths.add(normalizedPath);
-                }
-
-                if (!apis.containsKey(normalizedPath)) {
-                    apis.put(normalizedPath, api);
-                } else {
-                    Object c = apis.get(normalizedPath);
-
-                    List lst;
-                    if (c instanceof Api) {
-                        // merge to a list
-                        lst = new ArrayList();
-                        lst.add(c);
-
-                        apis.put(normalizedPath, lst);
-                    } else {
-                        lst = (List) c;
-                    }
-
-                    lst.add(api);
-                }
-            }
-
-            responseAnnotationByClass.put(api.apiResponseClass, new RestResponseWrapper(api.responseAnnotation, api.apiResponseClass));
+            registerApiClass(clz);
         }
 
         responseAnnotationByClass.put(APIEvent.class, new RestResponseWrapper(new RestResponse(){

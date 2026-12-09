@@ -162,6 +162,8 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
     @Autowired
     private AnsibleFacade asf;
     @Autowired
+    private KvmFeaturePluginAgentDeployer featurePluginAgentDeployer;
+    @Autowired
     private ResourceDestinationMaker destMaker;
     @Autowired
     private CloudBus bus;
@@ -423,6 +425,7 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
         KVMGlobalConfig.LIBVIRT_TLS_ENABLED.installUpdateExtension((oldConfig, newConfig) ->
                 KVMHostUtils.syncLibvirtListenerTemplate());
         KVMHostUtils.syncLibvirtListenerTemplate();
+        featurePluginAgentDeployer.copyAgentParts();
     }
 
     void physicalCpuStatusAlarmEvent(HostPhysicalDeviceStatusAlarmEventCmd cmd) {

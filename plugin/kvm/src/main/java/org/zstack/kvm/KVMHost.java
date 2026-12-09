@@ -273,6 +273,9 @@ public class KVMHost extends HostBase implements Host {
     private ResourceDestinationMaker destMaker;
 
     private KVMHostContext context;
+    // host facts of feature plugins collected while connecting
+    private Map<String, Object> pluginFacts;
+    private Map<String, Map<String, String>> featurePlugins;
 
     // ///////////////////// REST URL //////////////////////////
     private String baseUrl;
@@ -4871,7 +4874,20 @@ public class KVMHost extends HostBase implements Host {
 
         String tagValue = VmSystemTags.CLEAN_TRAFFIC.getTokenByResourceUuid(nic.getVmInstanceUuid(), VmSystemTags.CLEAN_TRAFFIC_TOKEN);
         if (Boolean.parseBoolean(tagValue) || (tagValue == null && VmGlobalConfig.VM_CLEAN_TRAFFIC.value(Boolean.class))) {
-            return VmNicHelper.getIpAddresses(nic);
+            List<String> ips = VmNicHelper.getIpAddresses(nic);
+            for (VmNicCleanTrafficIpExtensionPoint ext : pluginRgty.getExtensionList(VmNicCleanTrafficIpExtensionPoint.class)) {
+                // an extension that fails leaves the nic with the IPs it has, the vm still starts
+                try {
+                    List<String> extra = ext.getExtraCleanTrafficIps(nic);
+                    if (extra != null) {
+                        extra.stream().filter(ip -> !ips.contains(ip)).forEach(ips::add);
+                    }
+                } catch (Throwable t) {
+                    logger.warn(String.format("%s failed to give the clean traffic IPs of nic[uuid:%s], they are left out",
+                            ext.getClass().getName(), nic.getUuid()), t);
+                }
+            }
+            return ips;
         }
 
         return null;
@@ -6206,6 +6222,8 @@ public class KVMHost extends HostBase implements Host {
             ctx.setNewAddedHost(info.isNewAdded());
             ctx.setBaseUrl(baseUrl);
             ctx.setSkipPackages(info.getSkipPackages());
+            ctx.setPluginFacts(pluginFacts);
+            ctx.setFeaturePlugins(featurePlugins);
 
             chain.then(extp.createKvmHostConnectingFlow(ctx));
         }
@@ -7263,6 +7281,9 @@ public class KVMHost extends HostBase implements Host {
                                 }
                                 saveKvmHostRelatedFacts(ret);
                                 saveGeneralHostHardwareFacts(ret);
+                                // for the host connect hooks of feature plugins, called later in this connection
+                                pluginFacts = ret.getPluginFacts();
+                                featurePlugins = ret.getFeaturePlugins();
 
                                 ret.getVirtualizerInfo().setUuid(self.getUuid());
                                 hypervisorManager.saveHostInfo(ret.getVirtualizerInfo());

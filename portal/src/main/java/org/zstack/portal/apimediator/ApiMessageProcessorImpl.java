@@ -4,6 +4,7 @@ import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
+import org.springframework.context.ApplicationContext;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
@@ -39,9 +40,17 @@ import java.util.*;
 @Configurable(preConstruction = true, autowire = Autowire.BY_TYPE)
 public class ApiMessageProcessorImpl implements ApiMessageProcessor {
     private static CLogger logger = Utils.getLogger(ApiMessageProcessorImpl.class);
-    private Map<Class, ApiMessageDescriptor> descriptors = new HashMap<Class, ApiMessageDescriptor>();
+    // feature plugins loaded at runtime add and drop theirs
+    private Map<Class, ApiMessageDescriptor> descriptors = new java.util.concurrent.ConcurrentHashMap<Class, ApiMessageDescriptor>();
     private Map<Class, Set<GlobalApiMessageInterceptor>> globalInterceptors = new HashMap<Class, Set<GlobalApiMessageInterceptor>>();
     private Set<GlobalApiMessageInterceptor> globalInterceptorsForAllMsg = new HashSet<GlobalApiMessageInterceptor>();
+    // the registry's list, which feature plugins loaded at runtime change in place
+    private List<GlobalApiMessageInterceptor> registeredGlobalInterceptors;
+    // the global interceptors the descriptors were built with
+    private volatile List<GlobalApiMessageInterceptor> installedGlobalInterceptors = Collections.emptyList();
+    // the interceptors a message names in its service config
+    private Map<Class, List<ApiMessageInterceptor>> namedInterceptors =
+            new java.util.concurrent.ConcurrentHashMap<Class, List<ApiMessageInterceptor>>();
     private Comparator<ApiMessageInterceptor> msgInterceptorComparator = Comparator
             .comparingInt(ApiMessageProcessorImpl::interceptorPositionToOrder)
             .thenComparing(ApiMessageInterceptor::getPriority);
@@ -92,8 +101,9 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
         this.unitTestOn = CoreGlobalProperty.UNIT_TEST_ON;
         this.minimalOn = Platform.isMinimalOn();
         this.configFolders = (List<String>) config.get("serviceConfigFolders");
-        this.supportApis = new ArrayList<>();
+        this.supportApis = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+        registeredGlobalInterceptors = pluginRgty.getExtensionList(GlobalApiMessageInterceptor.class);
         populateGlobalInterceptors();
 
         try {
@@ -112,7 +122,7 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
                 File cfg = new File(p);
                 Unmarshaller unmarshaller = context.createUnmarshaller();
                 Service schema = (Service) unmarshaller.unmarshal(cfg);
-                createDescriptor(schema, cfg.getAbsolutePath());
+                createDescriptor(schema, cfg.getAbsolutePath(), null, null);
             }
 
             if (!this.unitTestOn) {
@@ -123,7 +133,8 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
         }
     }
 
-    private void prepareInterceptors(ApiMessageDescriptor desc, Service.Message mschema, Service schema) {
+    // beans: the Spring context of a feature plugin loaded at runtime, null for the platform's own messages
+    private void prepareInterceptors(ApiMessageDescriptor desc, Service.Message mschema, Service schema, ApplicationContext beans) {
         ComponentLoader loader = Platform.getComponentLoader();
         List<ApiMessageInterceptor> interceptors = new ArrayList<ApiMessageInterceptor>();
         List<String> icNames = new ArrayList<String>();
@@ -131,7 +142,8 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
         icNames.addAll(schema.getInterceptor());
         for (String name : icNames) {
             try {
-                ApiMessageInterceptor ic = loader.getComponentByBeanName(name);
+                ApiMessageInterceptor ic = beans == null ? loader.getComponentByBeanName(name)
+                        : beans.getBean(name, ApiMessageInterceptor.class);
                 interceptors.add(ic);
             } catch (NoSuchBeanDefinitionException ne) {
                 if (this.minimalOn) {
@@ -143,6 +155,11 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
             }
         }
 
+        namedInterceptors.put(desc.getClazz(), interceptors);
+        installInterceptors(desc);
+    }
+
+    private void installInterceptors(ApiMessageDescriptor desc) {
         Set<GlobalApiMessageInterceptor> gis = new HashSet<GlobalApiMessageInterceptor>();
         for (Map.Entry<Class, Set<GlobalApiMessageInterceptor>> e : globalInterceptors.entrySet()) {
             Class baseMsgClz = e.getKey();
@@ -167,18 +184,42 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
             globalInterceptors.add(gi);
         }
 
-        globalInterceptors.addAll(interceptors);
+        globalInterceptors.addAll(namedInterceptors.get(desc.getClazz()));
         globalInterceptors.sort(this.msgInterceptorComparator);
 
         desc.setInterceptors(globalInterceptors);
     }
 
 
-    private void createDescriptor(Service schema, String cfgPath) {
+    /**
+     * API messages a feature plugin loaded at runtime declares in its service config files.
+     */
+    public synchronized void addServiceConfigs(List<File> files, ClassLoader cl, ApplicationContext beans) {
+        try {
+            JAXBContext context = JAXBContext.newInstance("org.zstack.portal.apimediator.schema");
+            for (File cfg : files) {
+                Service schema = (Service) context.createUnmarshaller().unmarshal(cfg);
+                createDescriptor(schema, cfg.getAbsolutePath(), cl, beans);
+            }
+        } catch (JAXBException e) {
+            throw new CloudRuntimeException(e);
+        }
+    }
+
+    public synchronized void removeMessages(Collection<Class<?>> classes) {
+        for (Class<?> clz : classes) {
+            namedInterceptors.remove(clz);
+            if (descriptors.remove(clz) != null) {
+                supportApis.remove(clz.getSimpleName());
+            }
+        }
+    }
+
+    private void createDescriptor(Service schema, String cfgPath, ClassLoader cl, ApplicationContext beans) {
         for (Service.Message mschema : schema.getMessage()) {
             Class msgClz = null;
             try {
-                msgClz = Class.forName(mschema.getName());
+                msgClz = cl == null ? Class.forName(mschema.getName()) : Class.forName(mschema.getName(), true, cl);
             } catch (ClassNotFoundException e) {
                 String err = String.format("unable to create ApiMessageDescriptor for message[name:%s, path:%s]", mschema.getName(), cfgPath);
                 throw new CloudRuntimeException(err, e);
@@ -196,8 +237,12 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
             desc.setConfigPath(cfgPath);
             desc.setClazz(msgClz);
 
-            prepareInterceptors(desc, mschema, schema);
-            List<org.zstack.header.Service> services = pluginRgty.getExtensionList(org.zstack.header.Service.class);
+            prepareInterceptors(desc, mschema, schema, beans);
+            List<org.zstack.header.Service> services = new ArrayList<>(pluginRgty.getExtensionList(org.zstack.header.Service.class));
+            // a feature plugin's services are registered after its APIs, from its own context
+            if (beans != null) {
+                services.addAll(beans.getBeansOfType(org.zstack.header.Service.class).values());
+            }
             if (services.stream().anyMatch(it -> bus.makeLocalServiceId(desc.getServiceId()).equals(it.getId()))) {
                 supportApis.add(desc.getClazz().getSimpleName());
             }
@@ -252,6 +297,10 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
 
     @Override
     public APIMessage process(APIMessage msg) throws ApiMessageInterceptionException {
+        if (!registeredGlobalInterceptors.equals(installedGlobalInterceptors)) {
+            reinstallGlobalInterceptors();
+        }
+
         ApiMessageDescriptor desc = descriptors.get(msg.getClass());
         if (desc == null) {
             throw new CloudRuntimeException(String.format("Message[%s] has no ApiMessageDescriptor", msg.getClass().getName()));
@@ -274,20 +323,43 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
         return supportApis;
     }
 
+    // a feature plugin loaded or unloaded at runtime changed the global interceptors
+    private synchronized void reinstallGlobalInterceptors() {
+        if (registeredGlobalInterceptors.equals(installedGlobalInterceptors)) {
+            return;
+        }
+
+        populateGlobalInterceptors();
+        for (ApiMessageDescriptor desc : descriptors.values()) {
+            installInterceptors(desc);
+        }
+        logger.info(String.format("global API interceptors changed, reinstalled the interceptors of %s APIs",
+                descriptors.size()));
+    }
+
     private void populateGlobalInterceptors() {
-        for (GlobalApiMessageInterceptor gi : pluginRgty.getExtensionList(GlobalApiMessageInterceptor.class)) {
+        List<GlobalApiMessageInterceptor> registered =
+                new ArrayList<GlobalApiMessageInterceptor>(registeredGlobalInterceptors);
+        Map<Class, Set<GlobalApiMessageInterceptor>> byMsg = new HashMap<Class, Set<GlobalApiMessageInterceptor>>();
+        Set<GlobalApiMessageInterceptor> forAllMsg = new HashSet<GlobalApiMessageInterceptor>();
+        for (GlobalApiMessageInterceptor gi : registered) {
             if (gi.getMessageClassToIntercept() == null) {
-                globalInterceptorsForAllMsg.add(gi);
+                forAllMsg.add(gi);
             } else {
                 for (Class msgClz : gi.getMessageClassToIntercept()) {
-                    Set<GlobalApiMessageInterceptor> gis = globalInterceptors.get(msgClz);
+                    Set<GlobalApiMessageInterceptor> gis = byMsg.get(msgClz);
                     if (gis == null) {
                         gis = new HashSet<GlobalApiMessageInterceptor>();
-                        globalInterceptors.put(msgClz, gis);
+                        byMsg.put(msgClz, gis);
                     }
                     gis.add(gi);
                 }
             }
         }
+
+        globalInterceptors = byMsg;
+        globalInterceptorsForAllMsg = forAllMsg;
+        // last: the descriptors are rebuilt before an API thread sees no change
+        installedGlobalInterceptors = registered;
     }
 }

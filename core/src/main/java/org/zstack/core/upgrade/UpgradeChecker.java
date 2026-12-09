@@ -31,6 +31,9 @@ import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 import org.zstack.utils.path.PathUtil;
 
+import org.zstack.core.plugin.FeaturePlugins;
+import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
@@ -158,6 +161,29 @@ public class UpgradeChecker implements Component, GlobalApiMessageInterceptor {
         } catch (IOException e) {
             throw new RuntimeException(String.format("unable to parse grayUpgrade json file[%s], exception: %s", grayUpgradeFile.getAbsolutePath(), e.getMessage()));
         }
+
+        // feature plugins have classes/grayUpgrade/<plugin id>.json in their own folder
+        for (FeaturePluginInventory plugin : FeaturePlugins.installed()) {
+            if (plugin.getSha256() == null) {
+                continue;
+            }
+            File file = new File(FeaturePlugins.pluginDir(plugin.getId(), plugin.getSha256()),
+                    String.format("classes/grayUpgrade/%s.json", plugin.getId()));
+            if (!file.exists()) {
+                continue;
+            }
+            try {
+                Map<String, Map<String, String>> configs = objectMapper.readValue(file, new TypeReference<Map<String, Map<String, String>>>() {
+                });
+                configs.forEach((command, fields) -> {
+                    if (grayUpgradeConfigMap.putIfAbsent(command, fields) != null) {
+                        logger.warn(String.format("grayUpgrade config of %s in %s is ignored, the platform defines it", command, file.getAbsolutePath()));
+                    }
+                });
+            } catch (IOException e) {
+                throw new RuntimeException(String.format("unable to parse grayUpgrade json file[%s], exception: %s", file.getAbsolutePath(), e.getMessage()));
+            }
+        }
     }
 
     private List<Map<String, String>> findCommandAndResponseFields(String commandName) {
@@ -242,7 +268,7 @@ public class UpgradeChecker implements Component, GlobalApiMessageInterceptor {
         final Object commandObj;
         if (cmd instanceof String) {
             try {
-                commandObj = JSONObjectUtil.toObject((String) cmd, Class.forName(commandName));
+                commandObj = JSONObjectUtil.toObject((String) cmd, org.zstack.utils.FeaturePluginClasses.forName(commandName));
             } catch (Exception e) {
                 throw new CloudRuntimeException(String.format("Failed to transform string: %s\n to \n object class: %s", cmd, commandName));
             }

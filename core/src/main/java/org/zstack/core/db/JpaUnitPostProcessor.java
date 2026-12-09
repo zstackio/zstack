@@ -1,8 +1,19 @@
 package org.zstack.core.db;
 
 import org.apache.commons.dbcp2.BasicDataSource;
+import org.apache.commons.io.IOUtils;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.orm.jpa.persistenceunit.MutablePersistenceUnitInfo;
 import org.springframework.orm.jpa.persistenceunit.PersistenceUnitPostProcessor;
+import org.zstack.core.plugin.FeaturePlugins;
+import org.zstack.header.exception.CloudRuntimeException;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 public class JpaUnitPostProcessor implements PersistenceUnitPostProcessor {
     private String dbUser;
@@ -13,6 +24,10 @@ public class JpaUnitPostProcessor implements PersistenceUnitPostProcessor {
     
     @Override
     public void postProcessPersistenceUnitInfo(MutablePersistenceUnitInfo unit) {
+        // conf/persistence.xml lists the platform's entities, the feature plugins laid into the war bring their own
+        FeaturePlugins.bootRecords().values().forEach(boot -> boot.getEntities().forEach(unit::addManagedClassName));
+        // a platform module lists the entities it adds beside its migrations, a module package replaces the list
+        moduleEntities().forEach(unit::addManagedClassName);
         /*
         unit.addProperty("hibernate.connection.username", getDbUser());
         unit.addProperty("hibernate.connection.password", getDbPassword());
@@ -67,5 +82,23 @@ public class JpaUnitPostProcessor implements PersistenceUnitPostProcessor {
     
     public BasicDataSource getDataSource() {
     	return dataSource;
+    }
+
+    static List<String> moduleEntities() {
+        List<String> ret = new ArrayList<>();
+        try {
+            for (Resource r : new PathMatchingResourcePatternResolver().getResources("classpath*:db/modules/*/entities")) {
+                try (InputStream in = r.getInputStream()) {
+                    for (String line : IOUtils.readLines(in, StandardCharsets.UTF_8)) {
+                        if (!line.trim().isEmpty()) {
+                            ret.add(line.trim());
+                        }
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new CloudRuntimeException("cannot read the entities of the platform modules", e);
+        }
+        return ret;
     }
 }

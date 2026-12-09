@@ -1,0 +1,186 @@
+# Feature plugins
+
+A feature plugin is a signed `.zpkg` that installs, upgrades and uninstalls on a running cloud from the
+License page. It carries up to three parts, each optional: a management node part (Java), a kvmagent part
+(Python) and a UI part (Module Federation). It takes effect in one of two ways, which `zpkg_tool.py` decides
+when it builds the package and writes to `plugin.yaml` as `activation`:
+
+- `H`, hot loaded: within seconds, without restarting the management nodes. Only for plugins that use nothing
+  but the platform classes in `hotload-v2.txt`.
+- `R`, with a restart: the management node part is laid into the war while the management nodes are stopped and
+  starts with the platform like a built-in module, so it may use any platform class, including what the platform
+  registers only when it starts (query APIs, zwatch namespaces, scheduler job types, hooks it reads at start).
+  Its kvmagent and UI parts take effect at the same restart. It cannot carry `drivers/`.
+
+| Path | What |
+| --- | --- |
+| `zpkg_tool.py` | builds, checks, packs and signs a plugin (`zpkg_tool.py --help`) |
+| `hotload-v2.txt` | the platform classes hot loading is verified with |
+| `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
+| `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
+
+## Start a plugin
+
+1. Copy `template/` and rename the artifact and the `id` in `plugin.yaml`.
+2. A kvmagent part goes to `src/main/zpkg/agent/kvmagent/` and is declared as `kvmagent.plugins`; copy
+   `examples/net-probe/src/main/zpkg/agent/` to start.
+3. A UI part is a package in zstack-ui-next `packages/products/cloud/feature-plugins/<id>`; copy the net-probe
+   one, then run `pnpm install` there so that `pnpm-lock.yaml` lists the new package.
+
+## Build
+
+Prerequisites: JDK 8 and Maven with the platform's artifacts installed (`mvn install` in this repository);
+`pnpm install` done in zstack-ui-next.
+
+```
+python3 build/feature-plugin/zpkg_tool.py build \
+    --plugin-dir build/feature-plugin/examples/net-probe \
+    --ui-dir ../zstack-ui-next/packages/products/cloud/feature-plugins/net-probe \
+    --platform-war <the unpacked war of each platform build the plugin is for> \
+    --key <private key> --out <dir>
+```
+
+It runs `mvn clean package` and `pnpm run build`, checks the result against the SDK rules, decides `R` or `H`
+and prints why, then packs and signs it. A plugin is `R` when it references a platform class off
+`hotload-v2.txt` (`startup-reference`) or has a class the platform registers only at start
+(`startup-registration`). Without `--key` the package is unsigned.
+
+A package is bound to the platform builds it was checked against. `plugin.yaml` lists them as
+`platform.builds`, each `<version>@<the first 12 hex of the zstack commit>` as the war's `VERSION` and
+`git-commit` give it (e.g. `5.5.48@f51ec9fa3171`), and `--platform-war` names the war of each. The check reads
+the methods and fields the plugin uses from each build's classes, so a package that would fail to link on a
+build is refused there (`missing-member`, `missing-class`); zstack-ctl installs it only on a listed build.
+
+### Plugins building on a module package
+
+A plugin may hook into what a module package adds to its module (an extension point, a page slot) before the
+platform ships it. It requires the module package like a plugin, with the lowest version that has the hook:
+
+```
+requires:
+  plugins:
+    - {id: compute-module, version: ">=5.5.48.157.1"}
+```
+
+Ids ending with `-module` are module packages'; their versions compare by every part (`5.5.48.157.1` is lower
+than `5.5.48.157.4`), a plugin's by the first three. Build and check the plugin with each such package:
+`--module-package <zpkg>` (once for each). Its jars stand in for the platform's in the check, and the page slots
+it declares (`provides.uiSlots`) add to the platform's own (`detail.tab` of `Host`). A package given must be one
+the plugin requires at a version it accepts (`module-package-not-required`) and bound to the checked builds
+(`module-package-build-mismatch`). zstack-ctl installs the plugin only while the module package is installed at
+that version, restores the module package only after the plugin is uninstalled, and does not lay the plugin into
+the war when the module package is not laid.
+
+A SUG that changes what a released module does is delivered this way: a hook version of the module (an
+extension point or a page slot, nothing else changes) and the SUG itself as a plugin requiring it, installed,
+upgraded and uninstalled on its own. A plugin's `lifecycle.inUseQueries` and `lifecycle.cleanup` work as a module
+package's (see Module packages); the cleanup runs when the plugin is uninstalled, not when it is upgraded or
+skipped. The hook versions so far (`5.5.48.157.1`):
+
+| module package | hooks | changes with no plugin |
+| --- | --- | --- |
+| compute-module | `VmNicCleanTrafficIpExtensionPoint` (plugin/kvm); page slot `detail.tab` of `VmInstance` | kvmagent puts every IPv4 of a NIC into clean traffic, not only the first |
+| iam2-module | page slot `detail.tab` of `IAM2Project` | none |
+| zwatch-module | `EventFamily.Event` owner account; `NamespaceEventExtensionPoint` adds plugin events to existing namespaces | none |
+
+## Plugins taking effect with a restart
+
+- Installing, upgrading or uninstalling an `R` plugin marks it `PendingRestart`; the management nodes take it
+  when they restart: "立即重启生效" on the License page or `zstack-ctl plugin apply` on a node restarts them and
+  records the result in `<dataDir>/feature-plugins/apply-result.json` (`mode`, `step`, nodes, changes undone,
+  uninstalls kept), on both nodes of a pair. On a zsha2 pair whose two nodes run, the nodes restart one at a time
+  (`mode: rolling`): the node without the VIP first while the VIP node serves; then the VIP node's nginx sends UI
+  requests to the other node while the VIP node restarts, and back when its UI is ready. Otherwise all nodes stop
+  and start again (`mode: full`). The License page shows the progress at the top and asks to reload when done.
+  The REST API on the VIP (port 8080) is not moved: it does not answer while the VIP node restarts.
+- A plugin's `lifecycle` takes the same `inUseQueries` and `cleanup` as a module package's `uninstall.yaml`
+  (below): the checks keep it installed while its data is in use, the cleanup deletes the data it made for itself
+  when it is uninstalled (not upgraded): an `R` plugin's when its files leave the war at the restart, an `H`
+  plugin's when it is removed.
+- Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
+  by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
+  page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
+  `zstack-ctl plugin apply`) brings all nodes to the same plugins.
+- An `R` plugin's database migrations (`mn.migrations`) run at install, while the nodes keep running the
+  installed version until the restart: they may only add tables, indexes and columns that are nullable or have a
+  default. `zpkg_tool.py` refuses a statement that drops, renames or changes a table or column
+  (`restart-migration`).
+- If the first node `plugin apply` starts cannot start with the changes (a bean or a `@StaticInit` fails), apply
+  stops it, puts those plugins back to what the nodes ran (the package each booted with, or no plugin; tables and
+  data stay) and starts all nodes without them; `apply-result.json` and the License page name the changes undone.
+  A node started otherwise that cannot start with a plugin is recovered from the command line:
+  `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared), then `zstack-ctl start_node`
+  (`zsha2 start-node` on a zsha2 pair) on each node.
+
+## Module packages
+
+A module package (`type: module` in `plugin.yaml`) delivers a change to a released platform module, e.g. a
+customer requirement, to a cloud running a given platform build, before the next release. It replaces every
+file the module owns with the files of a newer build of the same branch: the module's jars and configuration in
+the war, its files in the war's kvmagent package, its UI apps and BFF files, and its own database migrations.
+It always takes effect with a restart (`R`).
+
+- `build/modules/modules.yaml` defines the modules and the sources each owns (Maven modules, conf files,
+  kvmagent files, UI apps, BFF files); a module's migrations live in `conf/db/modules/<module>/` and may only
+  create tables (`CREATE TABLE IF NOT EXISTS`) or add columns and indexes with `CALL ADD_COLUMN` /
+  `CALL CREATE_INDEX`. A source no module owns is the core and changes only with a platform release, as do the
+  `releaseOnly` paths. The build writes the table generated from it into the war:
+  `module_tool.py ownership` (`WEB-INF/classes/modules/ownership.json`).
+- A module lists the page slots its pages offer plugins as `uiSlots` (e.g. `{slot: detail.tab, resource:
+  VmInstance}`); its packages carry them as `provides.uiSlots`, and plugins may use them while such a package is
+  installed (see "Plugins building on a module package").
+- Pack: build the war and the UI package from the branch with the change, then
+  ```
+  python3 build/feature-plugin/module_tool.py pack --modules build/modules/modules.yaml \
+      --workspace <dir holding zstack/, zstack-utility/, zstack-ui-next/> \
+      --platform <unpacked war of the customer's build> --war <unpacked war of the new build> \
+      --ui <zstack_ui.tgz of the new build> --module <name> [--module <name> ...] --seq <n> \
+      --key <private key> --out <dir>
+  ```
+  It refuses a change to the core or to a module not packed, and adds to `requires.modules` the packed modules
+  whose new classes another module uses, also a field or getter a Groovy class reads by name (packing one of them
+  alone is refused). A requirement no scan finds (a Groovy `def`, a property of a super class) is declared with
+  `--require <module>:<module>`; both modules are packed in the same run. The package id is
+  `<module>-module`, its version `<platform version>.<seq>`; it installs only on the build of `--platform`.
+- Install, uninstall and "立即重启生效" on the License page, as for `R` plugins. At the restart each node backs up
+  the files it replaces (`<dataDir>/feature-plugins/modules/<module>/backup/`) and lays in the package's files;
+  hosts take the new kvmagent files when they reconnect. Uninstalling restores the backup. A package another
+  installed package requires is uninstalled after it.
+- Data the module writes must stay readable by the platform's own version of the module, or the nodes cannot start
+  after the package is uninstalled (plugin apply then undoes the uninstall): put new data in new tables or attributes
+  rather than new values of fields the platform already reads. Where that cannot be done, declare a check for it in
+  `uninstall.yaml` (below); reviews look for one.
+- `conf/db/modules/<module>/uninstall.yaml` goes into the package's `lifecycle`:
+  ```
+  inUseQueries:      # data that keeps the package installed; {rows} lists up to ten rows found
+    - sql: "SELECT p.name FROM IAM2ProjectVO p, IAM2ProjectAttributeVO a WHERE ..."
+      message: "以下项目使用了…，请先…：{rows}"
+  cleanup:           # data of the module deleted when the package is uninstalled
+    - "DELETE FROM EventSubscriptionVO WHERE uuid IN ('…')"
+  ```
+  Each entry is one statement (`SELECT` or `DELETE`) without `; " ` $ \`, the mysql command line gets it inside a
+  double-quoted shell argument; packing and installing refuse others. The checks run when the uninstall is asked
+  for (the License page's confirmation, `GET /feature-plugins/{id}/uninstall-check`,
+  `zstack-ctl plugin uninstall <id> --check`) and again before a restart takes it: data found then keeps the package
+  installed this time (`keptPlugins`), the other changes go ahead. The cleanup runs when a node restores the
+  platform's files of a package uninstalled, not upgraded; a statement that fails is only reported.
+- Register each package delivered to a customer:
+  `module_tool.py register --registry <delivered.yaml> --package <zpkg> --customer <name>`.
+- A release must keep what was delivered: `module_tool.py release-check --registry <delivered.yaml>
+  --workspace <dir> --refs zstack=HEAD,premium=HEAD,zstack-utility=HEAD,zstack-ui-next=HEAD
+  --out <unpacked war>/WEB-INF/classes/modules/included.json` fails when a change of a registered package
+  (its Change-Id, or the patch id of a commit without one) is not in the release, or when a statement of a module
+  migration is not in `conf/db/upgrade/`; a package's migration is merged into the upgrade script of the release.
+  `included.json` lists the packages the release replaces: after upgrading to it, zstack-ctl drops them and their
+  backups (`plugin upgrade-check` names them).
+
+## Test
+
+- zpkg_tool and module_tool: `python3 -m unittest test_zpkg_tool test_module_tool` in this directory.
+- kvmagent part of the example:
+  `PYTHONPATH=src/main/zpkg/agent/kvmagent python3 -m unittest discover -s src/test/python` in `examples/net-probe`.
+- On a test environment: a package signed with a key whose public key is not in the war's
+  `WEB-INF/classes/featurePluginKeys/` installs only with `featurePlugin.allowUnsigned = true` in
+  `zstack.properties`. Upload and install it on the License page; a higher version upgrades it in place.
+- Install and uninstall through the License page or the API: `zstack-ctl plugin install` on a running node
+  does not load the plugin until the next plugin operation or restart.

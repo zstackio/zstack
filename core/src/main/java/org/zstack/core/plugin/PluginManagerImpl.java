@@ -1,5 +1,6 @@
 package org.zstack.core.plugin;
 
+import org.apache.commons.io.FileUtils;
 import org.reflections.Reflections;
 import org.reflections.scanners.Scanners;
 import org.reflections.util.ClasspathHelper;
@@ -14,25 +15,36 @@ import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.db.DatabaseFacade;
+import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.GLock;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
+import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.AbstractService;
 import org.zstack.header.core.WhileDoneCompletion;
 import org.zstack.header.core.external.plugin.*;
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.plugin.sdk.LicenseCheckPoint;
+import org.zstack.header.plugin.sdk.PluginDescriptor;
+import org.zstack.header.plugin.sdk.PluginLicenseChecker;
+import org.zstack.header.plugin.sdk.PluginUsageChecker;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.managementnode.ManagementNodeVO_;
 import org.zstack.header.message.APIDeleteMessage;
+import org.zstack.header.message.APIEvent;
+import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
 import org.zstack.utils.Bash;
+import org.zstack.utils.ShellResult;
+import org.zstack.utils.ShellUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
@@ -45,6 +57,7 @@ import java.lang.reflect.Modifier;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -60,6 +73,13 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 public class PluginManagerImpl extends AbstractService implements PluginManager {
     private static final CLogger logger = Utils.getLogger(PluginManagerImpl.class);
     private static final long PLUGIN_DRIVER_REGISTRATION_LOCK_TIMEOUT = TimeUnit.MINUTES.toSeconds(2);
+    private static final String FEATURE_PLUGIN_OPERATION_SIGNATURE = "feature-plugin-operation";
+    // the transient systemd unit zstack-ctl plugin apply runs in, it outlives the management node it stops
+    private static final String APPLY_UNIT = "zstack-feature-plugin-apply";
+    // what restarting one management node is expected to take
+    private static final int APPLY_SECONDS_PER_NODE = 180;
+    // an apply record older than this without an end is from a restart that never finished
+    private static final int APPLY_RUNNING_MAX_SECONDS = 1800;
 
     @Autowired
     private DatabaseFacade dbf;
@@ -69,6 +89,10 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private ThreadFacade thdf;
     @Autowired
     private ErrorFacade errf;
+    @Autowired
+    private FeaturePluginCoordinator coordinator;
+    @Autowired
+    private PluginRegistry pluginRgty;
 
     private final Set<Class<? extends PluginDriver>> pluginMetadata = new HashSet<>();
     private final Map<String, PluginDriver> pluginInstances = new ConcurrentHashMap<>();
@@ -350,6 +374,20 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             handle((APIRefreshPluginDriversMsg) msg);
         } else if (msg instanceof APIDeletePluginDriversMsg) {
             handle((APIDeletePluginDriversMsg) msg);
+        } else if (msg instanceof APIGetFeaturePluginsMsg) {
+            handle((APIGetFeaturePluginsMsg) msg);
+        } else if (msg instanceof APIGetFeaturePluginPackagesMsg) {
+            handle((APIGetFeaturePluginPackagesMsg) msg);
+        } else if (msg instanceof APIAddFeaturePluginPackageMsg) {
+            handle((APIAddFeaturePluginPackageMsg) msg);
+        } else if (msg instanceof APIInstallFeaturePluginMsg) {
+            handle((APIInstallFeaturePluginMsg) msg);
+        } else if (msg instanceof APIUninstallFeaturePluginMsg) {
+            handle((APIUninstallFeaturePluginMsg) msg);
+        } else if (msg instanceof APICheckFeaturePluginUninstallMsg) {
+            handle((APICheckFeaturePluginUninstallMsg) msg);
+        } else if (msg instanceof APIApplyFeaturePluginsMsg) {
+            handle((APIApplyFeaturePluginsMsg) msg);
         } else {
             handleLocalMessage(msg);
         }
@@ -358,6 +396,12 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private void handleLocalMessage(Message msg) {
         if (msg instanceof RefreshPluginDriversMsg) {
             handle((RefreshPluginDriversMsg) msg);
+        } else if (msg instanceof SyncFeaturePluginPackageMsg) {
+            coordinator.handle((SyncFeaturePluginPackageMsg) msg);
+        } else if (msg instanceof FetchFeaturePluginPackageMsg) {
+            coordinator.handle((FetchFeaturePluginPackageMsg) msg);
+        } else if (msg instanceof GetFeaturePluginsOnNodeMsg) {
+            coordinator.handle((GetFeaturePluginsOnNodeMsg) msg);
         } else if (msg instanceof DeletePluginDriversMsg) {
             handle((DeletePluginDriversMsg) msg);
         } else {
@@ -570,6 +614,277 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
 
                 bus.publish(event);
             }
+        });
+    }
+
+    private void handle(APIGetFeaturePluginsMsg msg) {
+        // the other management nodes are asked as well, off the message thread
+        thdf.submit(new Task<Void>() {
+            @Override
+            public Void call() {
+                APIGetFeaturePluginsReply reply = new APIGetFeaturePluginsReply();
+                try {
+                    List<FeaturePluginInventory> inventories = coordinator.installedOnAllNodes();
+                    Map<String, Integer> deploying = coordinator.deployingHosts();
+                    inventories.forEach(inv -> inv.setDeployingHosts(deploying.get(inv.getId())));
+                    reply.setInventories(inventories);
+                    reply.setLastApply(FeaturePlugins.lastApply());
+                } catch (Exception e) {
+                    reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
+                }
+                bus.reply(msg, reply);
+                return null;
+            }
+
+            @Override
+            public String getName() {
+                return "get-feature-plugins";
+            }
+        });
+    }
+
+    private interface FeaturePluginOperation {
+        // returns what to run after the API result is published, null if nothing
+        Runnable run() throws Exception;
+    }
+
+    private List<FeaturePluginPackageInventory> listFeaturePluginPackages() {
+        return JSONObjectUtil.toCollection(coordinator.runCtl("list --json").trim(), ArrayList.class, FeaturePluginPackageInventory.class);
+    }
+
+    private void submitFeaturePluginOperation(APIMessage msg, APIEvent event, String name, FeaturePluginOperation operation) {
+        thdf.chainSubmit(new ChainTask(msg) {
+            @Override
+            public String getSyncSignature() {
+                return FEATURE_PLUGIN_OPERATION_SIGNATURE;
+            }
+
+            @Override
+            public void run(SyncTaskChain chain) {
+                Runnable after = null;
+                // all management nodes share the desired plugins, one plugin operation at a time in the cluster
+                GLock lock = new GLock(FEATURE_PLUGIN_OPERATION_SIGNATURE, 0);
+                boolean locked = false;
+                try {
+                    lock.lock();
+                    locked = true;
+                    after = operation.run();
+                } catch (CloudRuntimeException e) {
+                    if (locked) {
+                        event.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
+                    } else {
+                        event.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10004, "another feature plugin operation is in progress, try again later"));
+                    }
+                } catch (OperationFailureException e) {
+                    event.setError(e.getErrorCode());
+                } catch (Exception e) {
+                    event.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
+                }
+
+                try {
+                    bus.publish(event);
+                    if (after != null) {
+                        after.run();
+                    }
+                } finally {
+                    if (locked) {
+                        lock.unlock();
+                    }
+                    chain.next();
+                }
+            }
+
+            @Override
+            public String getName() {
+                return name;
+            }
+        });
+    }
+
+    private void handle(APIGetFeaturePluginPackagesMsg msg) {
+        APIGetFeaturePluginPackagesReply reply = new APIGetFeaturePluginPackagesReply();
+        try {
+            reply.setInventories(listFeaturePluginPackages());
+        } catch (OperationFailureException e) {
+            reply.setError(e.getErrorCode());
+        }
+        bus.reply(msg, reply);
+    }
+
+    private void handle(APIAddFeaturePluginPackageMsg msg) {
+        APIAddFeaturePluginPackageEvent event = new APIAddFeaturePluginPackageEvent(msg.getId());
+        submitFeaturePluginOperation(msg, event, String.format("add-feature-plugin-package-%s", msg.getName()), () -> {
+            File dir = Files.createTempDirectory("feature-plugin").toFile();
+            try {
+                File pkg = new File(dir, msg.getName());
+                FileUtils.writeByteArrayToFile(pkg, Base64.getDecoder().decode(msg.getContent()));
+                coordinator.runCtl(String.format("add %s", pkg.getAbsolutePath()));
+            } finally {
+                FileUtils.deleteQuietly(dir);
+            }
+
+            event.setInventory(listFeaturePluginPackages().stream()
+                    .filter(p -> FeaturePluginPackageInventory.SOURCE_UPLOAD.equals(p.getSource())
+                            && msg.getName().equals(new File(p.getPath()).getName()))
+                    .findFirst().orElse(null));
+            if (event.getInventory() != null && event.getInventory().getError() == null) {
+                coordinator.packageAdded(event.getInventory());
+            }
+            return null;
+        });
+    }
+
+    private void handle(APIInstallFeaturePluginMsg msg) {
+        APIInstallFeaturePluginEvent event = new APIInstallFeaturePluginEvent(msg.getId());
+        submitFeaturePluginOperation(msg, event, String.format("install-feature-plugin-%s", msg.getPackagePath()), () -> {
+            // only packages in the plugin repositories can be installed
+            FeaturePluginPackageInventory pkg = listFeaturePluginPackages().stream()
+                    .filter(p -> p.getPath().equals(msg.getPackagePath()))
+                    .findFirst()
+                    .orElseThrow(() -> new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10003,
+                            "feature plugin package[%s] is not found in the plugin repositories", msg.getPackagePath())));
+            // installing with zstack-ctl on the command line skips this check, the check when loading covers it
+            ErrorCode licenseError = coordinator.licenseError(new PluginDescriptor(pkg.getId(), pkg.getVersion(), pkg.getLicenseAddon()), LicenseCheckPoint.INSTALL);
+            if (licenseError != null) {
+                throw new OperationFailureException(licenseError);
+            }
+
+            FeaturePluginVO previous = Q.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, pkg.getId()).find();
+            Map<String, Object> ret = coordinator.runCtlJson(String.format("install %s --json", pkg.getPath()));
+            coordinator.refreshDrivers();
+            // every management node loads the plugin now, the install holds only when all of them could
+            Map<String, String> failures = coordinator.applyOnAllNodes((String) ret.get("package"),
+                    FeaturePluginCoordinator.agentChanged(ret), pkg.getId());
+            if (!failures.isEmpty()) {
+                undoInstall(pkg.getId(), previous);
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002,
+                        "feature plugin %s cannot be loaded, the install is undone: %s", pkg.getId(), failures));
+            }
+
+            pkg.setInstalled(true);
+            event.setInventory(pkg);
+            return null;
+        });
+    }
+
+    // back to the package installed before, or to no plugin
+    private void undoInstall(String pluginId, FeaturePluginVO previous) {
+        try {
+            String packagePath = null;
+            if (previous == null) {
+                coordinator.runCtlJson(String.format("uninstall %s --json --rollback", pluginId));
+            } else {
+                packagePath = listFeaturePluginPackages().stream().filter(p -> previous.getSha256().equals(p.getSha256()))
+                        .map(FeaturePluginPackageInventory::getPath).findFirst()
+                        .orElseThrow(() -> new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10003,
+                                "the package of feature plugin %s %s is gone", pluginId, previous.getVersion())));
+                // the previous version is lower than the recorded one, --rollback skips that check
+                coordinator.runCtlJson(String.format("install %s --json --rollback", packagePath));
+            }
+            coordinator.refreshDrivers();
+            coordinator.applyOnAllNodes(packagePath, true, null);
+        } catch (Throwable t) {
+            logger.warn(String.format("failed to undo the install of feature plugin %s", pluginId), t);
+        }
+    }
+
+    /**
+     * the checks that need the management node; zstack-ctl then checks the in-use tables of plugin.yaml
+     */
+    @SuppressWarnings("unchecked")
+    private void checkUninstallable(String pluginId) {
+        FeaturePluginVO vo = Q.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, pluginId).find();
+        if (vo == null) {
+            return;
+        }
+
+        Map<String, Object> lifecycle = (Map<String, Object>) JSONObjectUtil.toObject(vo.getDescriptor(), LinkedHashMap.class).get("lifecycle");
+        if (lifecycle != null && "forbidden".equals(lifecycle.get("uninstall"))) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10005,
+                    "feature plugin[%s] declares that it cannot be uninstalled once loaded", pluginId));
+        }
+
+        List<String> reasons = new ArrayList<>();
+        for (PluginUsageChecker checker : pluginRgty.getExtensionList(PluginUsageChecker.class)) {
+            if (!pluginId.equals(FeaturePlugins.pluginIdOf(checker.getClass()))) {
+                continue;
+            }
+            try {
+                List<String> r = checker.inUseReasons();
+                if (r != null) {
+                    reasons.addAll(r);
+                }
+            } catch (Throwable t) {
+                reasons.add(String.format("cannot tell whether the plugin is in use: %s", t.getMessage()));
+            }
+        }
+        if (!reasons.isEmpty()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10006,
+                    "feature plugin[%s] is in use: %s", pluginId, String.join("; ", reasons)));
+        }
+    }
+
+    private void handle(APIUninstallFeaturePluginMsg msg) {
+        APIUninstallFeaturePluginEvent event = new APIUninstallFeaturePluginEvent(msg.getId());
+        submitFeaturePluginOperation(msg, event, String.format("uninstall-feature-plugin-%s", msg.getPluginId()), () -> {
+            checkUninstallable(msg.getPluginId());
+            Map<String, Object> ret = coordinator.runCtlJson(String.format("uninstall %s --json", msg.getPluginId()));
+            coordinator.refreshDrivers();
+            // unloading never fails a node; a node that could not apply the change unloads the plugin when it restarts
+            Map<String, String> failures = coordinator.applyOnAllNodes(null, FeaturePluginCoordinator.agentChanged(ret), null);
+            if (!failures.isEmpty()) {
+                logger.warn(String.format("management nodes %s could not unload feature plugin %s: %s",
+                        failures.keySet(), msg.getPluginId(), failures));
+            }
+            return null;
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handle(APICheckFeaturePluginUninstallMsg msg) {
+        APICheckFeaturePluginUninstallReply reply = new APICheckFeaturePluginUninstallReply();
+        try {
+            // what the uninstall would refuse here, then what zstack-ctl refuses and what the plugin's checks find
+            List<String> refusals = new ArrayList<>();
+            try {
+                checkUninstallable(msg.getPluginId());
+            } catch (OperationFailureException e) {
+                refusals.add(e.getErrorCode().getDetails());
+            }
+            Map<String, Object> ret = coordinator.runCtlJson(String.format("uninstall %s --check --json", msg.getPluginId()));
+            refusals.addAll((List<String>) ret.get("refusals"));
+            reply.setRefusals(refusals);
+            reply.setChecks(JSONObjectUtil.toCollection(JSONObjectUtil.toJsonString(ret.get("checks")), ArrayList.class,
+                    FeaturePluginUninstallCheck.class));
+        } catch (OperationFailureException e) {
+            reply.setError(e.getErrorCode());
+        }
+        bus.reply(msg, reply);
+    }
+
+    private void handle(APIApplyFeaturePluginsMsg msg) {
+        APIApplyFeaturePluginsEvent event = new APIApplyFeaturePluginsEvent(msg.getId());
+        submitFeaturePluginOperation(msg, event, "apply-feature-plugins", () -> {
+            // the restart goes on in a unit after the API returned, possibly started from another node
+            FeaturePluginApplyResult last = FeaturePlugins.lastApply();
+            if (last != null && last.isRunning(System.currentTimeMillis(), APPLY_RUNNING_MAX_SECONDS)) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10004,
+                        "another feature plugin operation is in progress, try again later"));
+            }
+            // a node restarted on its own may run what the others wait for
+            if (coordinator.installedOnAllNodes().stream().noneMatch(p -> FeaturePluginInventory.STATUS_PENDING_RESTART.equals(p.getStatus()))) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10007,
+                        "no feature plugin waits for a restart of the management nodes"));
+            }
+            // zstack-ctl stops this node as well, it runs in a unit of its own; one restart at a time
+            ShellResult ret = ShellUtils.runAndReturn(String.format("systemd-run --unit=%s --collect zstack-ctl plugin apply",
+                    APPLY_UNIT), true);
+            if (ret.getRetCode() != 0) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10008,
+                        "cannot restart the management nodes to apply feature plugins: %s", ret.getStderr()));
+            }
+            event.setEstimatedSeconds((int) (APPLY_SECONDS_PER_NODE * Q.New(ManagementNodeVO.class).count()));
+            return null;
         });
     }
 
