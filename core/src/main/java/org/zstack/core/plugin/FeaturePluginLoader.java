@@ -37,6 +37,7 @@ import org.zstack.header.identity.rbac.RBACDescription;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
+import org.zstack.header.plugin.contract.ContractVersion;
 import org.zstack.utils.FeaturePluginClasses;
 import org.zstack.utils.Utils;
 import org.zstack.utils.YamlUtils;
@@ -261,7 +262,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             Map<String, Object> mn = desc.get("mn") == null ? new HashMap<>() : (Map<String, Object>) desc.get("mn");
             List<String> jars = mn.get("jars") == null ? new ArrayList<>() : (List<String>) mn.get("jars");
             List<String> entityNames = mn.get("entities") == null ? new ArrayList<>() : (List<String>) mn.get("entities");
-            p.contract = desc.get("requires") != null && ((Map<String, Object>) desc.get("requires")).get("contract") != null;
+            p.contract = ContractVersion.requiredBy((Map<String, Object>) desc.get("requires"));
 
             List<URL> urls = new ArrayList<>();
             for (String jar : jars) {

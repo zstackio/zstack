@@ -707,7 +707,18 @@ class TestBuildsMatch(CheckCase):
         self.assertIn('platform-builds-mismatch: declared  checked %s' % BUILD, problems)
 
 
+# requires.contract values and whether they are a contract spec; zstack-ctl's test_feature_plugin has the same table
+CONTRACT_SPECS = [('>=1.0', True), ('>=2.13', True), ('1.0', False), ('>1.0', False), ('>=1', False),
+                  ('>=1.0 <2', False), ('>= 1.0', False), ('>=1.0.0', False), ('>=1.0\n', False), (1.0, False),
+                  (1, False), ('', False), (0, False), (False, False), (None, False)]
+
+
 class TestContractMode(CheckCase):
+    def test_contract_spec_verdicts(self):
+        for spec, valid in CONTRACT_SPECS:
+            problems = self.run_check(desc={'requires': {'sdk': '>=1.0 <2', 'contract': spec}, 'platform': None})
+            self.assertEqual(valid, 'contract-spec: %s' % spec not in problems, repr(spec))
+
     def test_contract_mode_refuses_platform_builds(self):
         problems = self.run_check(desc={'requires': CONTRACT})
         self.assertIn('contract-platform-builds: platform.builds', problems)

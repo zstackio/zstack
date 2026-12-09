@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Properties;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class TestContractVersion {
@@ -36,6 +37,19 @@ public class TestContractVersion {
         assertTrue(Arrays.asList(APIGetFeaturePluginsReply.class.getAnnotation(RestResponse.class).fieldsTo())
                 .contains("contractVersion"));
         assertEquals(ContractVersion.CURRENT, APIGetFeaturePluginsReply.__example__().getContractVersion());
+    }
+
+    @Test
+    public void contractModeIsARequiresContractPresentAndNotEmpty() {
+        // as zpkg_tool and zstack-ctl decide it; they refuse an empty, zero or false value as malformed
+        for (Object spec : Arrays.asList(">=1.0", "x", 1.0, 1, true)) {
+            assertTrue(String.valueOf(spec), ContractVersion.requiredBy(Collections.singletonMap("contract", spec)));
+        }
+        for (Object spec : Arrays.asList(null, "", 0, 0.0, false, Collections.emptyList(), Collections.emptyMap())) {
+            assertFalse(String.valueOf(spec), ContractVersion.requiredBy(Collections.singletonMap("contract", spec)));
+        }
+        assertFalse(ContractVersion.requiredBy(Collections.singletonMap("sdk", ">=1.0 <2")));
+        assertFalse(ContractVersion.requiredBy(null));
     }
 
     public static class APIAdminRunMsg extends APIMessage {
