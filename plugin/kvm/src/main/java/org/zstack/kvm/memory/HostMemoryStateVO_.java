@@ -15,6 +15,7 @@ public class HostMemoryStateVO_ {
     public static volatile SingularAttribute<HostMemoryStateVO, String> allowedActions;
     public static volatile SingularAttribute<HostMemoryStateVO, String> activeJobUuid;
     public static volatile SingularAttribute<HostMemoryStateVO, Long> lastObservedAt;
+    public static volatile SingularAttribute<HostMemoryStateVO, String> swapDirectCapability;
     public static volatile SingularAttribute<HostMemoryStateVO, Timestamp> createDate;
     public static volatile SingularAttribute<HostMemoryStateVO, Timestamp> lastOpDate;
 }
