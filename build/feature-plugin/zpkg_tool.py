@@ -77,18 +77,22 @@ STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
 HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
 # every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
 AGENT_ARCHIVE_LIMIT = 10 * 1024 * 1024
-RBAC = 'org.zstack.header.identity.rbac.RBAC'
-# what in RBAC grants a plugin's APIs or resources to accounts other than admin; a contract plugin's APIs are admin
-# only. Any use of these classes:
-NON_ADMIN_CLASSES = tuple(RBAC + '$' + c for c in ('RoleBuilder', 'RoleContributorBuilder', 'GlobalReadableResourceBuilder',
-                                                    'Role', 'RoleContributor', 'GlobalReadableResource'))
-# these members:
-NON_ADMIN_MEMBERS = tuple([(RBAC + '$PermissionBuilder', 'normalAPIs')] +
-                          [(RBAC + '$Permission', m) for m in ('getNormalAPIs', 'setNormalAPIs', 'get_normalAPIs',
-                                                               'set_normalAPIs')] +
-                          [(RBAC, f) for f in ('roles', 'readableResources', 'permissionCheckers')])
-# and subclasses of these, whose inherited members javac names the subclass as owner of:
-NON_ADMIN_SUPERS = (RBAC + '$PermissionBuilder', RBAC + '$Permission')
+# A contract plugin's APIs are admin only: from the RBAC package it may use only what an admin-only declaration
+# needs, as RBACDescription.permissionBuilder().name(..).adminOnlyAPIs(..).build() does. Everything else of the
+# package grants to other accounts or can, today or with a later platform change.
+RBAC_PACKAGE = 'org.zstack.header.identity.rbac.'
+_RBAC_TYPE = re.compile(r'org/zstack/header/identity/rbac/[\w$/]+')
+# types a plugin class may name; RBAC itself only as the outer class of PermissionBuilder (javac's InnerClasses)
+RBAC_ALLOWED_TYPES = tuple(RBAC_PACKAGE + t for t in ('RBACDescription', 'RBAC', 'RBAC$PermissionBuilder',
+                                                      'RBAC$Permission'))
+RBAC_ALLOWED_MEMBERS = tuple([(RBAC_PACKAGE + 'RBAC$PermissionBuilder', m) for m in ('name', 'adminOnlyAPIs', 'build')] +
+                             [(RBAC_PACKAGE + 'RBACDescription', m) for m in ('permissionBuilder', 'permissions',
+                                                                              'contributeToRoles', 'roles',
+                                                                              'globalReadableResources')] +
+                             # a constructor of these grants nothing by itself; a subclass is refused as such
+                             [(t, '<init>') for t in RBAC_ALLOWED_TYPES])
+# the only type of the package a plugin class may extend or implement
+RBAC_ALLOWED_SUPER = RBAC_PACKAGE + 'RBACDescription'
 
 
 def load_allowlist(path):
@@ -523,19 +527,23 @@ def contract_mode(desc):
     return bool((desc.get('requires') or {}).get('contract'))
 
 
-def _non_admin_super(name, hierarchy, seen=()):
+def _rbac_super(name, hierarchy, seen=()):
+    """The type of the RBAC package other than RBACDescription that a plugin class extends or implements, directly or
+    through the plugin's own classes."""
     for s in hierarchy.get(name, ()):
-        if s in NON_ADMIN_SUPERS:
+        if s.startswith(RBAC_PACKAGE) and s != RBAC_ALLOWED_SUPER:
             return s
         if s in hierarchy and s not in seen:
-            found = _non_admin_super(s, hierarchy, seen + (name,))
+            found = _rbac_super(s, hierarchy, seen + (name,))
             if found:
                 return found
     return None
 
 
 def non_admin_permissions(stage):
-    """The plugin's uses of RBAC that open its APIs or resources to accounts other than admin."""
+    """What a plugin uses of the RBAC package beyond an admin-only declaration. Types are read from every name and
+    descriptor of the constant pool: class constants, casts and instanceof, member and generic signatures, and the
+    annotations on the class, its fields and methods (as STARTUP_ONLY_ANNOTATIONS are)."""
     found, hierarchy = set(), {}
     for jar in plugin_jars(stage):
         try:
@@ -543,22 +551,21 @@ def non_admin_permissions(stage):
                 for n in z.namelist():
                     if n.endswith('.class'):
                         data = z.read(n)
-                        name, _, supers = class_info(data)
+                        name, strings, supers = class_info(data)
                         hierarchy[name] = supers
-                        # array classes name their element type
-                        for c in _class_names(data):
-                            c = c[1:-1] if c.startswith('L') and c.endswith(';') else c
-                            if c in NON_ADMIN_CLASSES:
-                                found.add('contract-non-admin-permission: %s uses %s' % (name, c))
+                        for text in strings:
+                            for t in _RBAC_TYPE.findall(text):
+                                t = t.replace('/', '.')
+                                if t not in RBAC_ALLOWED_TYPES:
+                                    found.add('contract-non-admin-permission: %s uses %s' % (name, t))
                         for _, owner, member, _ in member_references(data):
-                            if owner in NON_ADMIN_CLASSES:
-                                found.add('contract-non-admin-permission: %s uses %s' % (name, owner))
-                            elif (owner, member) in NON_ADMIN_MEMBERS:
+                            # a member of a type that is refused already is not listed again
+                            if owner in RBAC_ALLOWED_TYPES and (owner, member) not in RBAC_ALLOWED_MEMBERS:
                                 found.add('contract-non-admin-permission: %s uses %s.%s' % (name, owner, member))
         except zipfile.BadZipfile:
             continue
     for name in hierarchy:
-        sup = _non_admin_super(name, hierarchy)
+        sup = _rbac_super(name, hierarchy)
         if sup:
             found.add('contract-non-admin-permission: %s uses %s' % (name, sup))
     return sorted(found)

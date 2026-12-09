@@ -505,24 +505,54 @@ public class RBAC {
     public static class RoleContributorBuilder {
         public RoleContributorBuilder roleName(String v) { return this; } public void build() {} }
     public static class GlobalReadableResourceBuilder { public void build() {} }
-    public static class Permission { public java.util.Set<String> getAdminOnlyAPIs() { return null; }
-        public java.util.Set<String> getNormalAPIs() { return null; } public void setNormalAPIs(java.util.Set<String> v) {}
-        public java.util.Set<String> get_normalAPIs() { return null; } public void set_normalAPIs(java.util.Set<String> v) {} }
-    public static class Role { public void setAllowedActions(java.util.Set<String> v) {} }
-    public static class RoleContributor { public void setActions(java.util.List<String> v) {} }
-    public static class GlobalReadableResource { public void setResources(java.util.List<Class> v) {} }
+    public static class Permission { public void setAdminOnlyAPIs(java.util.Set<String> v) {} }
+    public static class Role { }
+    public static class RoleContributor { }
+    public static class GlobalReadableResource { }
     public static java.util.List<Permission> permissions;
     public static java.util.List<Role> roles;
-    public static java.util.List<GlobalReadableResource> readableResources;
-    public static java.util.Map<Class, java.util.List<Object>> permissionCheckers;
 }
 '''
-RBAC_CLASS = 'org.zstack.header.identity.rbac.RBAC'
+FAKE_RBAC_DESCRIPTION = '''package org.zstack.header.identity.rbac;
+public interface RBACDescription {
+    default RBAC.PermissionBuilder permissionBuilder() { return new RBAC.PermissionBuilder(); }
+    default void registerAPIPermissionChecker(Class c, boolean takeOver, APIPermissionChecker checker) {}
+    void permissions(); void contributeToRoles(); void roles(); void globalReadableResources();
+}
+'''
+FAKE_RBAC_PACKAGE = {
+    'org/zstack/header/identity/rbac/RBAC.java': FAKE_RBAC,
+    'org/zstack/header/identity/rbac/RBACDescription.java': FAKE_RBAC_DESCRIPTION,
+    'org/zstack/header/identity/rbac/APIPermissionChecker.java':
+        'package org.zstack.header.identity.rbac; public interface APIPermissionChecker { Boolean check(Object m); }',
+    'org/zstack/header/identity/rbac/SuppressRBACCheck.java':
+        'package org.zstack.header.identity.rbac; @java.lang.annotation.Retention('
+        'java.lang.annotation.RetentionPolicy.RUNTIME) public @interface SuppressRBACCheck { }',
+    'org/zstack/header/identity/rbac/RBACEntityFormatter.java':
+        'package org.zstack.header.identity.rbac; public interface RBACEntityFormatter { }',
+    'org/zstack/header/identity/rbac/PolicyMatcher.java':
+        'package org.zstack.header.identity.rbac; public class PolicyMatcher { }',
+}
+RBAC_PACKAGE = 'org.zstack.header.identity.rbac.'
+RBAC_CLASS = RBAC_PACKAGE + 'RBAC'
 CONTRACT = {'contract': '>=1.0'}
 NORMAL = 'new RBAC.PermissionBuilder().name("tpm").normalAPIs("org.zstack.plugin.tpm.**").build();'
 ADMIN = 'new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs("org.zstack.plugin.tpm.**").build();'
 NORMAL_LINE = ('contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses '
                'org.zstack.header.identity.rbac.RBAC$PermissionBuilder.normalAPIs')
+
+
+def rbac_info(permissions_body):
+    # as the RBACInfo of net-probe, trusted-ip and project-retire-notice
+    return {'org/zstack/plugin/tpm/RBACInfo.java':
+            'package org.zstack.plugin.tpm; import org.zstack.header.identity.rbac.RBACDescription; '
+            'public class RBACInfo implements RBACDescription { public void permissions() { %s } '
+            'public void contributeToRoles() {} public void roles() {} public void globalReadableResources() {} }'
+            % permissions_body}
+
+
+def line(cls, what):
+    return 'contract-non-admin-permission: org.zstack.plugin.tpm.%s uses %s' % (cls, what)
 
 
 class TestContractPermissions(unittest.TestCase):
@@ -531,8 +561,7 @@ class TestContractPermissions(unittest.TestCase):
         if not shutil.which('javac'):
             self.skipTest('javac is not on PATH')
         self.war = os.path.join(self.tmp, 'war')
-        compile_jar(self.tmp, {'org/zstack/header/identity/rbac/RBAC.java': FAKE_RBAC},
-                    os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+        compile_jar(self.tmp, FAKE_RBAC_PACKAGE, os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -541,7 +570,7 @@ class TestContractPermissions(unittest.TestCase):
         stage = tempfile.mkdtemp(dir=self.tmp)
         sources = dict(sources or {})
         sources['org/zstack/plugin/tpm/Rbac.java'] = ('package org.zstack.plugin.tpm; '
-                                                      'import org.zstack.header.identity.rbac.RBAC; '
+                                                      'import org.zstack.header.identity.rbac.*; '
                                                       'public class Rbac { void run() { %s } }' % body)
         compile_jar(self.tmp, sources,
                     os.path.join(stage, 'lib', 'tpm-1.0.0.jar'),
@@ -568,34 +597,64 @@ class TestContractPermissions(unittest.TestCase):
                    'public class Builder extends RBAC.PermissionBuilder { void run() { normalAPIs("a"); } }',
                    'org/zstack/plugin/tpm/MyBuilder.java':
                    'package org.zstack.plugin.tpm; public class MyBuilder extends Builder { }'}
-        self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.%s uses %s$PermissionBuilder'
-                          % (c, RBAC_CLASS) for c in ('Builder', 'MyBuilder')],
+        self.assertEqual([line(c, RBAC_CLASS + '$PermissionBuilder') for c in ('Builder', 'MyBuilder')],
                          zpkg_tool.non_admin_permissions(self.stage('', CONTRACT, sources)))
 
-    def test_contract_mode_refuses_normal_apis_of_a_permission(self):
-        body = ('RBAC.Permission p = new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs("a").build();'
-                ' p.getNormalAPIs().add("a"); p.get_normalAPIs().add("a"); p.setNormalAPIs(null);'
-                ' p.set_normalAPIs(null); p.getAdminOnlyAPIs();')
-        self.assertEqual(sorted('contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses %s$Permission.%s'
-                                % (RBAC_CLASS, m)
-                                for m in ('getNormalAPIs', 'get_normalAPIs', 'setNormalAPIs', 'set_normalAPIs')),
+    def test_contract_mode_refuses_other_rbac_classes_without_a_call(self):
+        # class constants, an instanceof, a cast, and a type only in a generic signature
+        body = ('Object o = RBAC.Role.class; Object e = RBACEntityFormatter.class;'
+                ' boolean b = o instanceof APIPermissionChecker; Object g = (RBAC.GlobalReadableResource) o;')
+        sources = {'org/zstack/plugin/tpm/Holder.java':
+                   'package org.zstack.plugin.tpm; '
+                   'public class Holder { java.util.List<org.zstack.header.identity.rbac.PolicyMatcher> l; }'}
+        self.assertEqual(sorted([line('Holder', RBAC_PACKAGE + 'PolicyMatcher')] +
+                                [line('Rbac', RBAC_PACKAGE + c) for c in ('RBAC$Role', 'RBACEntityFormatter',
+                                                                         'APIPermissionChecker',
+                                                                         'RBAC$GlobalReadableResource')]),
+                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT, sources)))
+
+    def test_contract_mode_refuses_a_subclass_of_rbac(self):
+        # javac names the subclass as the owner of the static list it reaches
+        sources = {'org/zstack/plugin/tpm/Sneaky.java':
+                   'package org.zstack.plugin.tpm; import org.zstack.header.identity.rbac.RBAC; '
+                   'public class Sneaky extends RBAC { void run() { roles.clear(); } }'}
+        self.assertEqual([line('Sneaky', RBAC_CLASS)],
+                         zpkg_tool.non_admin_permissions(self.stage('', CONTRACT, sources)))
+
+    def test_contract_mode_refuses_a_permission_subclass(self):
+        sources = {'org/zstack/plugin/tpm/MyPermission.java':
+                   'package org.zstack.plugin.tpm; import org.zstack.header.identity.rbac.RBAC; '
+                   'public class MyPermission extends RBAC.Permission { }'}
+        self.assertEqual([line('MyPermission', RBAC_CLASS + '$Permission')],
+                         zpkg_tool.non_admin_permissions(self.stage('', CONTRACT, sources)))
+
+    def test_contract_mode_refuses_reading_rbac_permissions(self):
+        self.assertEqual([line('Rbac', RBAC_CLASS + '.permissions')],
+                         zpkg_tool.non_admin_permissions(self.stage('RBAC.permissions.size();', CONTRACT)))
+
+    def test_contract_mode_refuses_other_members_of_a_permission(self):
+        body = 'new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs("a").build().setAdminOnlyAPIs(null);'
+        self.assertEqual([line('Rbac', RBAC_CLASS + '$Permission.setAdminOnlyAPIs')],
                          zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
 
-    def test_contract_mode_refuses_roles_role_contributors_and_readable_resources_themselves(self):
-        body = ('new RBAC.Role().setAllowedActions(null); new RBAC.RoleContributor().setActions(null);'
-                ' new RBAC.GlobalReadableResource().setResources(null);')
-        self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses %s$%s' % (RBAC_CLASS, c)
-                          for c in ('GlobalReadableResource', 'Role', 'RoleContributor')],
-                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
+    def test_contract_mode_refuses_register_api_permission_checker(self):
+        sources = rbac_info('registerAPIPermissionChecker(Object.class, true, null);')
+        self.assertEqual([line('RBACInfo', RBAC_PACKAGE + 'APIPermissionChecker')],
+                         zpkg_tool.non_admin_permissions(self.stage('', CONTRACT, sources)))
 
-    def test_contract_mode_refuses_the_static_lists(self):
-        body = 'RBAC.roles.clear(); RBAC.readableResources.clear(); RBAC.permissionCheckers.clear(); RBAC.permissions.size();'
-        self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses %s.%s' % (RBAC_CLASS, f)
-                          for f in ('permissionCheckers', 'readableResources', 'roles')],
-                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
+    def test_contract_mode_refuses_suppress_rbac_check(self):
+        sources = {'org/zstack/plugin/tpm/APIRunMsg.java':
+                   'package org.zstack.plugin.tpm; @org.zstack.header.identity.rbac.SuppressRBACCheck '
+                   'public class APIRunMsg { }'}
+        self.assertEqual([line('APIRunMsg', RBAC_PACKAGE + 'SuppressRBACCheck')],
+                         zpkg_tool.non_admin_permissions(self.stage('', CONTRACT, sources)))
 
     def test_admin_only_apis_pass(self):
         self.assertEqual([], zpkg_tool.non_admin_permissions(self.stage(ADMIN, CONTRACT)))
+
+    def test_an_rbac_info_like_the_existing_plugins_passes(self):
+        sources = rbac_info('permissionBuilder().name("tpm").adminOnlyAPIs("org.zstack.plugin.tpm.**").build();')
+        self.assertEqual([], zpkg_tool.non_admin_permissions(self.stage('', CONTRACT, sources)))
 
     def test_check_refuses_them_in_contract_mode_only(self):
         # jdeps output: an empty file, as test_plugin_using_a_class_only_in_a_module_package_needs_it does
@@ -605,6 +664,22 @@ class TestContractPermissions(unittest.TestCase):
                                                    {BUILD: jdeps})[0])
         self.assertNotIn(NORMAL_LINE, zpkg_tool.check(self.stage(NORMAL, {'sdk': '>=1.0 <2'}), {BUILD: self.war},
                                                       HOT_LIST, {BUILD: jdeps})[0])
+
+    def test_earlier_design_is_unaffected(self):
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+        sources = dict(rbac_info('registerAPIPermissionChecker(null, true, null);'))
+        sources['org/zstack/plugin/tpm/APIRunMsg.java'] = ('package org.zstack.plugin.tpm; '
+                                                           '@org.zstack.header.identity.rbac.SuppressRBACCheck '
+                                                           'public class APIRunMsg { }')
+        body = 'RBAC.roles.clear(); Object o = RBAC.Role.class;'
+
+        def refused(requires):
+            problems = zpkg_tool.check(self.stage(body, requires, sources), {BUILD: self.war}, HOT_LIST,
+                                       {BUILD: jdeps})[0]
+            return [p for p in problems if p.startswith('contract-non-admin-permission:')]
+        self.assertEqual(4, len(refused(CONTRACT)))
+        self.assertEqual([], refused({'sdk': '>=1.0 <2'}))
 
 
 class TestModulePackages(CheckCase):

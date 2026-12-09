@@ -1309,6 +1309,12 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
         }
 
         private void policyCheck() {
+            // a feature plugin's API class can be removed between the caller's lookup and this one
+            if (action == null) {
+                throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_IDENTITY_10026, "%s is not an API",
+                        msg.getClass().getName()));
+            }
+
             if (new QuotaUtil().isAdminAccount(session.getAccountUuid())) {
                 return;
             }
