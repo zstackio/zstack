@@ -91,7 +91,10 @@ Besides its classes, the platform keeps data for plugins to read. An IAM2 projec
 (`IAM2Constant.PROJECT_RETIRE_DATE_ATTRIBUTE`, a row of `IAM2ProjectAttributeVO`): when the platform retires it, as
 `yyyy-MM-dd HH:mm:ss` in the management node's time zone, to the second. The node holding the project's retire
 timer writes it each time it starts the count, which for a duration policy happens again whenever a management node
-starts, stops or joins, so the value can move. It is absent without a time based policy, once the project is
+starts, stops or joins, so the value can move. With two management nodes the platform itself can hold two timers
+for one project for a while (after a node starts, stops or joins, or after a policy change, the other node's timer
+keeps running); the attribute then holds the date of the timer armed last, and the project retires at the earlier
+of the two. It is absent without a time based policy, once the project is
 retired, for a moment after a policy is first set, and on a platform built before this attribute (contract 1.0
 platforms of that time do not write it: a plugin then has no retire time to show). The constant is a compile-time
 constant, so a plugin's package carries the name itself and the packer's reference check does not see this
