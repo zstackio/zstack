@@ -11,6 +11,8 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.*;
 import org.zstack.core.db.*;
 import org.zstack.core.db.SimpleQuery.Op;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTask;
 import org.zstack.core.thread.SyncTaskChain;
@@ -53,6 +55,7 @@ import javax.persistence.TypedQuery;
 import java.lang.reflect.Field;
 import java.sql.Timestamp;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Future;
 import java.util.regex.Matcher;
@@ -64,7 +67,8 @@ import static org.zstack.header.identity.AccountConstant.ACCOUNT_REST_AUTHENTICA
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 public class AccountManagerImpl extends AbstractService implements AccountManager, SoftDeleteEntityExtensionPoint,
-        HardDeleteEntityExtensionPoint, ApiMessageInterceptor, RestAuthenticationBackend, PrepareDbInitialValueExtensionPoint {
+        HardDeleteEntityExtensionPoint, ApiMessageInterceptor, RestAuthenticationBackend, PrepareDbInitialValueExtensionPoint,
+        FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(AccountManagerImpl.class);
 
     @Autowired
@@ -119,7 +123,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
         APIParam param;
     }
 
-    class MessageAction {
+    static class MessageAction {
         boolean adminOnly;
         List<String> actions;
         String category;
@@ -128,7 +132,8 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
         boolean accountControl;
     }
 
-    private Map<Class, MessageAction> actions = new HashMap<>();
+    // feature plugins add and remove their API classes at runtime while API threads read it
+    private Map<Class, MessageAction> actions = new ConcurrentHashMap<>();
     private Future<Void> expiredSessionCollector;
 
     @Override
@@ -990,11 +995,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
             Action a = clz.getAnnotation(Action.class);
             if (a == null) {
                 logger.debug(String.format("API message[%s] doesn't have annotation @Action, assume it's an admin only API", clz));
-                MessageAction ma = new MessageAction();
-                ma.adminOnly = true;
-                ma.accountOnly = true;
-                ma.accountControl = false;
-                actions.put(clz, ma);
+                actions.put(clz, adminOnlyAction());
                 return;
             }
 
@@ -1034,6 +1035,27 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
             ma.actions.add(String.format("%s:%s", ma.category, clz.getSimpleName()));
             actions.put(clz, ma);
         });
+    }
+
+    private static MessageAction adminOnlyAction() {
+        MessageAction ma = new MessageAction();
+        ma.adminOnly = true;
+        ma.accountOnly = true;
+        ma.accountControl = false;
+        return ma;
+    }
+
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        // a plugin's APIs are admin only, whatever @Action it declares
+        plugin.subTypesOf(APIMessage.class).stream()
+                .filter(clz -> !clz.isInterface() && !java.lang.reflect.Modifier.isAbstract(clz.getModifiers()))
+                .forEach(clz -> actions.put(clz, adminOnlyAction()));
+    }
+
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        actions.keySet().removeIf(clz -> clz.getClassLoader() == plugin.getClassLoader());
     }
 
     @Override

@@ -495,6 +495,72 @@ class TestPlatformBuild(unittest.TestCase):
         self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(war, 'WEB-INF', 'lib')))
 
 
+FAKE_RBAC = '''package org.zstack.header.identity.rbac;
+public class RBAC {
+    public static class PermissionBuilder { public PermissionBuilder name(String v) { return this; }
+        public PermissionBuilder normalAPIs(String... v) { return this; }
+        public PermissionBuilder adminOnlyAPIs(String... v) { return this; }
+        public void build() {} }
+    public static class RoleBuilder { public RoleBuilder name(String v) { return this; } public void build() {} }
+    public static class RoleContributorBuilder {
+        public RoleContributorBuilder roleName(String v) { return this; } public void build() {} }
+    public static class GlobalReadableResourceBuilder { public void build() {} }
+}
+'''
+CONTRACT = {'contract': '>=1.0'}
+NORMAL = 'new RBAC.PermissionBuilder().name("tpm").normalAPIs("org.zstack.plugin.tpm.**").build();'
+ADMIN = 'new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs("org.zstack.plugin.tpm.**").build();'
+NORMAL_LINE = ('contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses '
+               'org.zstack.header.identity.rbac.RBAC$PermissionBuilder.normalAPIs')
+
+
+class TestContractPermissions(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        if not shutil.which('javac'):
+            self.skipTest('javac is not on PATH')
+        self.war = os.path.join(self.tmp, 'war')
+        compile_jar(self.tmp, {'org/zstack/header/identity/rbac/RBAC.java': FAKE_RBAC},
+                    os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def stage(self, body, requires):
+        stage = tempfile.mkdtemp(dir=self.tmp)
+        compile_jar(self.tmp, {'org/zstack/plugin/tpm/Rbac.java':
+                               'package org.zstack.plugin.tpm; import org.zstack.header.identity.rbac.RBAC; '
+                               'public class Rbac { void run() { %s } }' % body},
+                    os.path.join(stage, 'lib', 'tpm-1.0.0.jar'),
+                    os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+        with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': requires, 'mn': {'entities': []}}, f)
+        return stage
+
+    def test_contract_mode_refuses_normal_apis(self):
+        self.assertEqual([NORMAL_LINE], zpkg_tool.non_admin_permissions(self.stage(NORMAL, CONTRACT)))
+
+    def test_contract_mode_refuses_roles_role_contributions_and_readable_resources(self):
+        body = ('new RBAC.RoleBuilder().name("r").build(); new RBAC.RoleContributorBuilder().roleName("r").build();'
+                ' new RBAC.GlobalReadableResourceBuilder().build();')
+        self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses '
+                          'org.zstack.header.identity.rbac.RBAC$%s' % b
+                          for b in ('GlobalReadableResourceBuilder', 'RoleBuilder', 'RoleContributorBuilder')],
+                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
+
+    def test_admin_only_apis_pass(self):
+        self.assertEqual([], zpkg_tool.non_admin_permissions(self.stage(ADMIN, CONTRACT)))
+
+    def test_check_refuses_them_in_contract_mode_only(self):
+        # jdeps output: an empty file, as test_plugin_using_a_class_only_in_a_module_package_needs_it does
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+        self.assertIn(NORMAL_LINE, zpkg_tool.check(self.stage(NORMAL, CONTRACT), {BUILD: self.war}, HOT_LIST,
+                                                   {BUILD: jdeps})[0])
+        self.assertNotIn(NORMAL_LINE, zpkg_tool.check(self.stage(NORMAL, {'sdk': '>=1.0 <2'}), {BUILD: self.war},
+                                                      HOT_LIST, {BUILD: jdeps})[0])
+
+
 class TestModulePackages(CheckCase):
     def test_module_package_must_be_required_by_the_plugin(self):
         pkg = module_package(self.tmp)

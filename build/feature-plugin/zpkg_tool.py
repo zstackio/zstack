@@ -77,6 +77,10 @@ STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
 HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
 # every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
 AGENT_ARCHIVE_LIMIT = 10 * 1024 * 1024
+RBAC = 'org.zstack.header.identity.rbac.RBAC$'
+# what grants a plugin's APIs or resources to accounts other than admin; a contract plugin's APIs are admin only
+NON_ADMIN_BUILDERS = tuple(RBAC + b for b in ('RoleBuilder', 'RoleContributorBuilder', 'GlobalReadableResourceBuilder'))
+NON_ADMIN_MEMBERS = ((RBAC + 'PermissionBuilder', 'normalAPIs'),)
 
 
 def load_allowlist(path):
@@ -506,6 +510,31 @@ def module_package_problems(desc, modules, builds):
     return problems
 
 
+def contract_mode(desc):
+    """A plugin.yaml with requires.contract is checked by the contract; one without it by the earlier design."""
+    return bool((desc.get('requires') or {}).get('contract'))
+
+
+def non_admin_permissions(stage):
+    """The plugin's uses of the RBAC builders that open its APIs or resources to accounts other than admin."""
+    found = set()
+    for jar in plugin_jars(stage):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        data = z.read(n)
+                        name = class_info(data)[0]
+                        for _, owner, member, _ in member_references(data):
+                            if owner in NON_ADMIN_BUILDERS:
+                                found.add('contract-non-admin-permission: %s uses %s' % (name, owner))
+                            elif (owner, member) in NON_ADMIN_MEMBERS:
+                                found.add('contract-non-admin-permission: %s uses %s.%s' % (name, owner, member))
+        except zipfile.BadZipfile:
+            continue
+    return sorted(found)
+
+
 def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     """platforms: platform build -> the root of its war, the plugin is checked against each and must declare
     exactly these as platform.builds; with more than one, a problem of one build is prefixed with it.
@@ -561,6 +590,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 problems.append('error-code-prefix: %s' % s)
         if ENTITY in strings and name not in entities:
             problems.append('undeclared-entity: %s' % name)
+    if contract_mode(desc):
+        problems += non_admin_permissions(stage)
 
     for path in sorted(glob.glob(os.path.join(stage, 'classes', 'globalConfig', '*.xml'))):
         for e in ET.parse(path).iter():
