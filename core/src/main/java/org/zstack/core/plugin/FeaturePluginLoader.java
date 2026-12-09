@@ -262,7 +262,13 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             Map<String, Object> mn = desc.get("mn") == null ? new HashMap<>() : (Map<String, Object>) desc.get("mn");
             List<String> jars = mn.get("jars") == null ? new ArrayList<>() : (List<String>) mn.get("jars");
             List<String> entityNames = mn.get("entities") == null ? new ArrayList<>() : (List<String>) mn.get("entities");
-            p.contract = ContractVersion.requiredBy((Map<String, Object>) desc.get("requires"));
+            Map<String, Object> requires = (Map<String, Object>) desc.get("requires");
+            ContractVersion.Requirement contract = ContractVersion.requiredBy(requires);
+            if (contract == ContractVersion.Requirement.MALFORMED) {
+                throw new CloudRuntimeException(String.format("feature plugin %s has a malformed requires.contract %s,"
+                        + " which must be >=MAJOR.MINOR", id, JSONObjectUtil.toJsonString(requires.get("contract"))));
+            }
+            p.contract = contract == ContractVersion.Requirement.SPEC;
 
             List<URL> urls = new ArrayList<>();
             for (String jar : jars) {

@@ -81,8 +81,9 @@ AGENT_ARCHIVE_LIMIT = 10 * 1024 * 1024
 # needs, as RBACDescription.permissionBuilder().name(..).adminOnlyAPIs(..).build() does. Everything else of the
 # package grants to other accounts or can, today or with a later platform change.
 RBAC_PACKAGE = 'org.zstack.header.identity.rbac.'
-# requires.contract of a plugin in contract mode, matched as a whole; zstack-ctl's feature_plugin checks the same form
-CONTRACT_SPEC = re.compile(r'^>=(\d+)\.(\d+)$')
+# requires.contract of a plugin in contract mode, matched as a whole and with ASCII digits only; zstack-ctl's
+# feature_plugin checks the same form
+CONTRACT_SPEC = re.compile(r'^>=([0-9]+)\.([0-9]+)$')
 _RBAC_TYPE = re.compile(r'org/zstack/header/identity/rbac/[\w$/]+')
 # types a plugin class may name; RBAC itself only as the outer class of PermissionBuilder (javac's InnerClasses)
 RBAC_ALLOWED_TYPES = tuple(RBAC_PACKAGE + t for t in ('RBACDescription', 'RBAC', 'RBAC$PermissionBuilder',
@@ -600,7 +601,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     requires = desc.get('requires') or {}
     # an empty, zero or false value is neither a contract spec nor absent
     if 'contract' in requires and not contract_spec(requires['contract']):
-        problems.append('contract-spec: %s' % requires['contract'])
+        problems.append('contract-spec: %r' % (requires['contract'],))
     if contract_mode(desc):
         # a contract plugin is bound to the contract version, not to platform builds or module packages
         if declared:
