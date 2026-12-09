@@ -29,6 +29,7 @@ public class TestFeaturePluginCoordinator {
     private static final String SHA_OLD = repeat('a');
     private static final String SHA_NEW = repeat('b');
     private static File dataDir;
+    private static String platformDataDir;
 
     private StubLoader loader;
     private FeaturePluginCoordinator coordinator;
@@ -83,11 +84,13 @@ public class TestFeaturePluginCoordinator {
     @BeforeClass
     public static void setUpClass() throws Exception {
         dataDir = Files.createTempDirectory("feature-plugin-test").toFile();
+        platformDataDir = CoreGlobalProperty.DATA_DIR;
         CoreGlobalProperty.DATA_DIR = dataDir.getAbsolutePath();
     }
 
     @AfterClass
     public static void tearDownClass() {
+        CoreGlobalProperty.DATA_DIR = platformDataDir;
         FileUtils.deleteQuietly(dataDir);
     }
 

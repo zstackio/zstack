@@ -155,7 +155,8 @@ public class FeaturePlugins {
      * PendingRestart as that node reports it, with appliedNodes naming the nodes that already run the change (a node
      * restarted on its own took it alone); a plugin all nodes report in the same state and package as the first node
      * does; any other plugin as the node reporting the worst state does (the first of them), its error naming that
-     * node and appliedNodes naming the nodes that run the package it reports.
+     * node and appliedNodes naming the nodes that run the package it reports; a node still loading it, with no
+     * status yet, is not taken for its state.
      *
      * @param nodes host name of a node -&gt; the plugins it reports, this node first
      */
@@ -198,25 +199,33 @@ public class FeaturePlugins {
     }
 
     private static FeaturePluginInventory worstAcrossNodes(Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
+        FeaturePluginInventory first = null;
         String worstNode = null;
         FeaturePluginInventory worst = null;
         boolean agree = true;
         for (Map.Entry<String, Map<String, FeaturePluginInventory>> e : byNode.entrySet()) {
             FeaturePluginInventory inv = e.getValue().get(id);
+            // a node without the plugin makes the nodes disagree, the state stays as the others report it; only
+            // appliedNodes shows that node is missing
             if (inv == null) {
                 agree = false;
                 continue;
             }
-            if (worst == null) {
+            if (first == null) {
+                first = inv;
+            } else {
+                agree = agree && Objects.equals(inv.getStatus(), first.getStatus()) && Objects.equals(inv.getSha256(), first.getSha256());
+            }
+            // a node reports no status from writing the record until its load returns: not applied there yet, like
+            // a node without the plugin
+            if (inv.getStatus() != null && (worst == null || severity(inv) < severity(worst))) {
                 worst = inv;
                 worstNode = e.getKey();
-                continue;
             }
-            agree = agree && Objects.equals(inv.getStatus(), worst.getStatus()) && Objects.equals(inv.getSha256(), worst.getSha256());
-            if (severity(inv) < severity(worst)) {
-                worst = inv;
-                worstNode = e.getKey();
-            }
+        }
+        if (worst == null) {
+            // no node has applied it yet
+            return first;
         }
         if (agree) {
             return worst;

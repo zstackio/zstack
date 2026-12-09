@@ -92,6 +92,15 @@ public class TestFeaturePlugins {
     }
 
     @Test
+    public void aNodeStillLoadingThePluginIsNotReportedAsItsState() {
+        // a node reports no status from writing the record until its load returns
+        FeaturePluginInventory inv = across("10.0.0.2", plugin("1.0.0", SHA_A, null, null),
+                "10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
+        assertEquals(FeaturePluginInventory.STATUS_LOADED, inv.getStatus());
+        assertEquals(Collections.singletonList("10.0.0.1"), inv.getAppliedNodes());
+    }
+
+    @Test
     public void aPendingRestartIsReportedAsBefore() {
         FeaturePluginInventory pending = plugin("1.0.1", SHA_B, FeaturePluginInventory.STATUS_PENDING_RESTART, null);
         pending.setPendingAction(FeaturePluginInventory.PENDING_UPGRADE);
