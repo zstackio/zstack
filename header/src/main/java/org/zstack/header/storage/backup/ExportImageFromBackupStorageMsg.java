@@ -12,7 +12,16 @@ public class ExportImageFromBackupStorageMsg extends NeedReplyMessage implements
     private String exportFormat;
     private Long requiredSize;
     private String imageName;
+    private String hostname;
     private RemoteTargetProtocol targetProtocol = RemoteTargetProtocol.HTTP;
+
+    public String getHostname() {
+        return hostname;
+    }
+
+    public void setHostname(String hostname) {
+        this.hostname = hostname;
+    }
 
     public RemoteTargetProtocol getTargetProtocol() {
         return targetProtocol;
