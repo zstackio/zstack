@@ -63,11 +63,11 @@ class CheckSchemaUpgradeCase extends SubCase {
             db.execute("""CREATE TABLE zstack.${tables.GlobalConfigVO}
                 (category varchar(64), name varchar(255), description varchar(1024), defaultValue text, value text)""".toString())
             created.add(tables.GlobalConfigVO)
-            File schema = Paths.get("../conf/db/upgrade/V5.7.0__schema.sql").toFile()
+            File schema = Paths.get("../conf/db/upgrade/V5.6.0__schema.sql").toFile()
             String migration = schema.text.split(';').find {
                 it.contains('INSERT INTO `zstack`.`GlobalConfigVO`') && it.contains("'license.strategy'")
             }
-            assert migration != null: "The 5.7.0 upgrade must migrate the shared license strategy"
+            assert migration != null: "The shared V5.6.0 migration must initialize the license strategy"
             tables.each { name, table -> migration = migration.replace("`${name}`".toString(), "`${table}`".toString()) }
 
             db.execute("INSERT INTO zstack.LicenseStrategyUpgradeTestNodeVO VALUES ('self', 'Self'), ('target', 'Target')")
