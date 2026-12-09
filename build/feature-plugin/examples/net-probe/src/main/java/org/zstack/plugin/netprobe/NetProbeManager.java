@@ -7,6 +7,7 @@ import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
+import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.thread.PeriodicTask;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.AbstractService;
@@ -290,7 +291,17 @@ public class NetProbeManager extends AbstractService implements PluginUsageCheck
     @Override
     public List<String> inUseReasons() {
         long count = Q.New(NetProbeTaskVO.class).count();
-        return count == 0 ? Collections.emptyList() : Collections.singletonList(String.format("%d probe tasks exist", count));
+        if (count == 0) {
+            return Collections.emptyList();
+        }
+        List<String> names = Q.New(NetProbeTaskVO.class).select(NetProbeTaskVO_.name)
+                .orderBy(NetProbeTaskVO_.name, SimpleQuery.Od.ASC).limit(10).listValues();
+        return Collections.singletonList(inUseReason(names, count));
+    }
+
+    static String inUseReason(List<String> taskNames, long count) {
+        return "the probe tasks " + String.join(", ", taskNames.subList(0, Math.min(10, taskNames.size())))
+                + (count > 10 ? " and " + (count - 10) + " more" : "") + " exist; delete them first";
     }
 
     @Override
