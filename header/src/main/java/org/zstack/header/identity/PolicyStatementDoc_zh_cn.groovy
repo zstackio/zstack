@@ -38,4 +38,10 @@ doc {
 		type "List"
 		since "0.6"
 	}
+	field {
+		name "targetResourceTypes"
+		desc "目标资源类型范围。适用于支持资源类型授权的单个 Allow 操作；不填写表示原有不限定类型的授权，显式列表不能为空。"
+		type "List"
+		since "4.4.52"
+	}
 }

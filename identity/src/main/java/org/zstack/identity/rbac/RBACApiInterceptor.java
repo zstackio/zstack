@@ -45,6 +45,7 @@ public class RBACApiInterceptor implements ApiMessageInterceptor {
     }
 
     private void validate(APICreateRoleMsg msg) {
+        PolicyUtils.validateResourceTypeScopes(msg.getStatements());
         if (msg.getIdentity() == null){
             return;
         }
@@ -59,6 +60,7 @@ public class RBACApiInterceptor implements ApiMessageInterceptor {
     }
 
     private void validate(APIAddPolicyStatementsToRoleMsg msg) {
+        PolicyUtils.validateResourceTypeScopes(msg.getStatements());
         boolean sessionAccessToAdminActions = new CheckIfSessionCanOperationAdminPermission().check(msg.getSession());
 
         for (PolicyStatement s : msg.getStatements()) {
@@ -88,6 +90,7 @@ public class RBACApiInterceptor implements ApiMessageInterceptor {
     }
 
     private void validate(APIUpdateRoleMsg msg) {
+        PolicyUtils.validateResourceTypeScopes(msg.getStatements());
         if (Q.New(RoleVO.class).in(RoleVO_.type, list(RoleType.Predefined, RoleType.System)).eq(RoleVO_.uuid, msg.getUuid()).isExists()) {
             throw new ApiMessageInterceptionException(argerr("cannot update a system or predefined role"));
         }

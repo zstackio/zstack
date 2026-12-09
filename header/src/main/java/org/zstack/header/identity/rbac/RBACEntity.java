@@ -16,6 +16,7 @@ public class RBACEntity {
 
     private String apiName;
     private APIMessage apiMessage;
+    private String targetResourceType;
 
     private List<String> additionalApisToCheck = new ArrayList<>();
 
@@ -72,6 +73,14 @@ public class RBACEntity {
 
     public void setApiMessage(APIMessage apiMessage) {
         this.apiMessage = apiMessage;
+    }
+
+    public String getTargetResourceType() {
+        return targetResourceType;
+    }
+
+    public void setTargetResourceType(String targetResourceType) {
+        this.targetResourceType = targetResourceType;
     }
 
     public List<String> getAdditionalApisToCheck() {

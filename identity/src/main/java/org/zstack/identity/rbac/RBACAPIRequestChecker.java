@@ -90,7 +90,7 @@ public class RBACAPIRequestChecker implements APIRequestChecker {
         for (Map.Entry<PolicyInventory, List<PolicyStatement>> e : policies.entrySet()) {
             PolicyInventory policy = e.getKey();
             for (PolicyStatement statement : e.getValue()) {
-                if (!isPrincipalMatched(statement.getPrincipals())) {
+                if (!isPrincipalMatched(statement.getPrincipals()) || !matchesTargetResourceType(statement)) {
                     continue;
                 }
 
@@ -109,6 +109,12 @@ public class RBACAPIRequestChecker implements APIRequestChecker {
         }
 
         return false;
+    }
+
+    private boolean matchesTargetResourceType(PolicyStatement statement) {
+        List<String> types = statement.getTargetResourceTypes();
+        return types == null || (rbacEntity.getTargetResourceType() != null
+                && types.contains(rbacEntity.getTargetResourceType()));
     }
 
     protected boolean evalAllowStatement(String as, String targetApiName) {
