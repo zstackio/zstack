@@ -171,6 +171,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   `schema_version`) or of another installed plugin, or a table that exists and is not left by an earlier install
   of the same plugin (its schema history marks those). A schema file that alters a platform table is not refused;
   an uninstall does not undo it.
+- The tables of every installed plugin and module package are read from their packages in the plugin repository.
+  While one of those packages is missing or cannot be read, an install or upgrade whose schema files create a
+  table that exists already, and the uninstall of a plugin with tables, are refused naming that package: bring the
+  package back (`zstack-ctl plugin add`) first. So is an uninstall whose own schema files, or the platform's schema
+  or config files in the war, cannot be read.
 - Undoing an install (`zstack-ctl plugin uninstall <id> --rollback`, run by the management node when a node
   cannot load a new plugin, or by hand to recover a node) keeps tables and config values: only the cleanup runs.
 
