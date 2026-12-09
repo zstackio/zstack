@@ -92,8 +92,10 @@ Besides its classes, the platform keeps data for plugins to read. An IAM2 projec
 `yyyy-MM-dd HH:mm:ss` in the management node's time zone, to the second. The node holding the project's retire
 timer writes it each time it starts the count, which for a duration policy happens again whenever a management node
 starts, stops or joins, so the value can move. It is absent without a time based policy, once the project is
-retired, for a moment after a policy change, and on a platform older than contract 1.0. Read it through `Q`
-(JPA), not plain SQL: the value may be encrypted at rest.
+retired, for a moment after a policy is first set, and on a platform built before this attribute (contract 1.0
+platforms of that time do not write it: a plugin then has no retire time to show). The constant is a compile-time
+constant, so a plugin's package carries the name itself and the packer's reference check does not see this
+dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted at rest.
 
 ### Plugins building on a module package
 
