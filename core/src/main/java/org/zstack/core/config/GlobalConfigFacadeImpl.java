@@ -895,7 +895,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
     public synchronized void removePluginConfigs(String pluginId) {
         Set<String> identities = pluginConfigs.remove(pluginId);
         if (identities != null) {
-            identities.forEach(allConfig::remove);
+            identities.stream().map(allConfig::remove).filter(Objects::nonNull).forEach(GlobalConfig::dispose);
         }
     }
 

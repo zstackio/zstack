@@ -346,15 +346,17 @@ public class ThreadFacadeImpl implements ThreadFacade, ThreadFactory, RejectedEx
      * Cancels the periodic tasks whose classes the class loader defined, e.g. those an unloaded feature plugin left
      * behind; the task map keeps a cancelled task, and with it the plugin's classes, otherwise.
      *
-     * @return how many tasks were cancelled
+     * @return how many tasks were still running; one its owner cancelled stays in the task map, it is only dropped
      */
     public int cancelTasksOf(ClassLoader cl) {
         int n = 0;
         for (Map.Entry<PeriodicTask, ScheduledFuture<?>> e : _periodicTasks.entrySet()) {
             if (e.getKey().getClass().getClassLoader() == cl) {
-                e.getValue().cancel(true);
                 _periodicTasks.remove(e.getKey());
-                n++;
+                if (!e.getValue().isDone()) {
+                    e.getValue().cancel(true);
+                    n++;
+                }
             }
         }
         return n;

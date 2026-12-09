@@ -81,6 +81,8 @@ public class GlobalConfig {
     private DatabaseFacade dbf;
     @Autowired
     private EventFacade evtf;
+    // what init() subscribed to the updates made on other management nodes
+    private transient EventCallback updateListener;
 
     public EventFacade getEvtf() {
         return evtf;
@@ -329,10 +331,7 @@ public class GlobalConfig {
     }
 
     void init() {
-        evtf.on(s(GlobalConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
-                e("category", category),
-                e("name", name)
-        )), new EventCallback() {
+        updateListener = new EventCallback() {
             @Override
             public void run(Map tokens, Object data) {
                 String nodeUuid = (String) tokens.get("nodeUuid");
@@ -350,7 +349,22 @@ public class GlobalConfig {
                 logger.info(String.format("GlobalConfig[category: %s, name: %s] was updated in other management node[uuid:%s]," +
                         "in line with that change, updated ours. %s --> %s", category, name, nodeUuid, evt.getOldValue(), value));
             }
-        });
+        };
+        evtf.on(s(GlobalConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
+                e("category", category),
+                e("name", name)
+        )), updateListener);
+    }
+
+    /**
+     * Undoes init(): the config of a feature plugin goes when the plugin is unloaded, the listener would keep it, and
+     * through its validators the plugin's classes.
+     */
+    void dispose() {
+        if (updateListener != null) {
+            evtf.off(updateListener);
+            updateListener = null;
+        }
     }
 
     private void update(String newValue, boolean localUpdate) {
