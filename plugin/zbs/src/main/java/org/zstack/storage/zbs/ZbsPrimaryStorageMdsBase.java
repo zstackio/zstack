@@ -96,6 +96,13 @@ public class ZbsPrimaryStorageMdsBase extends ZbsMdsBase {
                             checker.addSrcDestPair(PathUtil.findFileOnClassPath(String.format("ansible/zbsp/%s", ZbsGlobalProperty.PRIMARY_STORAGE_PACKAGE_NAME), true).getAbsolutePath(),
                                     String.format("/var/lib/zstack/zbsp/package/%s", ZbsGlobalProperty.PRIMARY_STORAGE_PACKAGE_NAME));
 
+                            SshFileExistChecker clientConfigChecker = new SshFileExistChecker();
+                            clientConfigChecker.setTargetIp(getSelf().getAddr());
+                            clientConfigChecker.setUsername(getSelf().getUsername());
+                            clientConfigChecker.setPassword(getSelf().getPassword());
+                            clientConfigChecker.setSshPort(getSelf().getPort());
+                            clientConfigChecker.setFilePath("/etc/zbs/client.conf");
+
                             SshChronyConfigChecker chronyChecker = new SshChronyConfigChecker();
                             chronyChecker.setTargetIp(getSelf().getAddr());
                             chronyChecker.setUsername(getSelf().getUsername());
@@ -117,6 +124,7 @@ public class ZbsPrimaryStorageMdsBase extends ZbsMdsBase {
 
                             AnsibleRunner runner = new AnsibleRunner();
                             runner.installChecker(checker);
+                            runner.installChecker(clientConfigChecker);
                             runner.installChecker(chronyChecker);
                             runner.installChecker(repoChecker);
                             runner.installChecker(callBackChecker);
