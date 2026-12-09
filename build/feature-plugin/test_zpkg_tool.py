@@ -20,9 +20,9 @@ HOT_LIST = os.path.join(HERE, 'hotload-v2.txt')
 BUILD = '5.5.0@000000000000'
 
 
-def make_class(name, strings=(), supers=()):
+def make_class(name, strings=(), supers=(), flags=0x21):
     """A class file with just enough of a constant pool for zpkg_tool to read; supers: the super class, then the
-    interfaces."""
+    interfaces; flags: its access flags."""
     pool = []
 
     def utf8(text):
@@ -41,7 +41,7 @@ def make_class(name, strings=(), supers=()):
         pool.append(b'\x01' + struct.pack('>H', len(data)) + data)
     head = b'\xca\xfe\xba\xbe' + struct.pack('>HHH', 0, 52, len(pool) + 1)
     interfaces = refs[1:]
-    return head + b''.join(pool) + struct.pack('>HHH', 0x21, this, refs[0] if refs else 0) + \
+    return head + b''.join(pool) + struct.pack('>HHH', flags, this, refs[0] if refs else 0) + \
         struct.pack('>H', len(interfaces)) + b''.join(struct.pack('>H', i) for i in interfaces) + b'\x00' * 6
 
 
@@ -80,6 +80,13 @@ class CheckCase(unittest.TestCase):
         with zipfile.ZipFile(jar, 'a' if zipfile.is_zipfile(jar) else 'w') as z:
             for n in names:
                 z.writestr(n.replace('.', '/') + '.class', make_class(n))
+
+    def platform_classes(self, classes):
+        """{name: (strings, supers, flags)} into the platform's header jar."""
+        jar = os.path.join(self.platform, 'header-5.5.0.jar')
+        with zipfile.ZipFile(jar, 'a' if zipfile.is_zipfile(jar) else 'w') as z:
+            for n, (strings, supers, flags) in classes.items():
+                z.writestr(n.replace('.', '/') + '.class', make_class(n, strings, supers, flags))
 
     def run_check(self, *args, **kwargs):
         return self.run_full(*args, **kwargs)[0]
@@ -733,6 +740,206 @@ class TestContractMode(CheckCase):
         self.assertEqual(([], 'H', []), self.run_full(desc={'requires': CONTRACT, 'platform': None}))
 
 
+MESSAGE = 'org.zstack.header.message.Message'
+API_MESSAGE = 'org.zstack.header.message.APIMessage'
+# a plugin.yaml in contract mode
+CONTRACT_DESC = {'requires': {'contract': '>=1.0'}, 'platform': None}
+INTERFACE = 0x601
+ENUM = 0x4031
+
+
+class TestContractList(CheckCase):
+    def setUp(self):
+        super(TestContractList, self).setUp()
+        self.platform_classes({MESSAGE: ((), (), INTERFACE), API_MESSAGE: ((), ('java.lang.Object', MESSAGE), 0x21)})
+
+    def plain(self, *names):
+        self.platform_classes(dict((n, ((), (), 0x21)) for n in names))
+
+    def test_generated_list_has_messages_not_implementations(self):
+        self.platform_classes({'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21),
+                               'org.zstack.header.vm.APIStartVmInstanceMsg': ((), (API_MESSAGE,), 0x21),
+                               'org.zstack.kvm.KVMAgentCommands': ((), (), 0x21),
+                               'org.zstack.compute.vm.VmInstanceBase': ((), (), 0x21),
+                               'org.zstack.kvm.KVMHost': ((), (), 0x21)})
+        got = zpkg_tool.contract_classes(self.platform)
+        for c in ('org.zstack.header.vm.VmInstanceVO', 'org.zstack.header.vm.APIStartVmInstanceMsg',
+                  'org.zstack.kvm.KVMAgentCommands'):
+            self.assertIn(c, got)
+        for c in ('org.zstack.compute.vm.VmInstanceBase', 'org.zstack.kvm.KVMHost'):
+            self.assertNotIn(c, got)
+
+    def assert_category(self, category, listed, unlisted):
+        got = zpkg_tool.contract_classes(self.platform)
+        for c in listed:
+            self.assertEqual(category, got.get(c), c)
+        for c in unlisted:
+            self.assertNotIn(c, got)
+
+    def test_nested_classes_of_commands_holders_are_agent_command_definitions(self):
+        listed = ['org.zstack.kvm.KVMAgentCommands', 'org.zstack.kvm.KVMAgentCommands$AttachNicCommand',
+                  'org.zstack.kvm.KVMAgentCommands$AgentResponse',
+                  'org.zstack.storage.primary.nfs.NfsPrimaryStorageKVMBackendCommands$CreateEmptyVolumeCmd',
+                  'org.zstack.network.service.virtualrouter.VirtualRouterCommands$AgentCommand']
+        # agent commands nested in an implementation class
+        unlisted = ['org.zstack.storage.ceph.primary.CephPrimaryStorageBase$CreateEmptyVolumeCmd',
+                    'org.zstack.storage.ceph.primary.CephPrimaryStorageMonBase$PingCmd',
+                    'org.zstack.v2v.kvm.KVMV2VBase$InitCmd']
+        self.plain(*(listed + unlisted))
+        self.assert_category('agent command definitions', listed, unlisted)
+
+    def test_api_and_internal_messages_and_replies_are_messages(self):
+        need_reply = 'org.zstack.header.message.NeedReplyMessage'
+        reply = 'org.zstack.header.message.MessageReply'
+        event = 'org.zstack.header.message.Event'
+        api_event = 'org.zstack.header.message.APIEvent'
+        self.platform_classes({
+            need_reply: ((), ('java.lang.Object', MESSAGE), 0x421), reply: ((), ('java.lang.Object', MESSAGE), 0x421),
+            event: ((), ('java.lang.Object', MESSAGE), 0x421), api_event: ((), (event,), 0x21),
+            'org.zstack.header.vm.APIStartVmInstanceMsg': ((), (API_MESSAGE,), 0x21),
+            'org.zstack.header.vm.APIStartVmInstanceEvent': ((), (api_event,), 0x21),
+            'org.zstack.header.vm.StartVmInstanceReply': ((), (reply,), 0x21),
+            'org.zstack.kvm.KVMHostAsyncHttpCallMsg': ((), (need_reply,), 0x21),
+            'org.zstack.header.vm.VmUpdateNicOnHypervisorMsg': ((), (need_reply,), 0x21),
+            # messages of implementation classes
+            'org.zstack.image.ImageManagerImpl$1InnerEvent': ((), (api_event,), 0x20),
+            'org.zstack.compute.vm.VmAllocateHostFlow': ((), (need_reply,), 0x21),
+            'org.zstack.core.cloudbus.CloudBusImpl3': ((), (), 0x21)})
+        self.assert_category('messages', ['org.zstack.header.vm.APIStartVmInstanceMsg',
+                                          'org.zstack.header.vm.APIStartVmInstanceEvent',
+                                          'org.zstack.header.vm.StartVmInstanceReply',
+                                          'org.zstack.kvm.KVMHostAsyncHttpCallMsg',
+                                          'org.zstack.header.vm.VmUpdateNicOnHypervisorMsg'],
+                             ['org.zstack.image.ImageManagerImpl$1InnerEvent', 'org.zstack.compute.vm.VmAllocateHostFlow',
+                              'org.zstack.core.cloudbus.CloudBusImpl3', MESSAGE])
+
+    def test_configs_properties_tags_constants_errors_and_events_are_constants_and_settings(self):
+        config = ('Lorg/zstack/core/config/GlobalConfigDefinition;',)
+        self.platform_classes({
+            'org.zstack.header.host.HostConstant': ((), (), 0x21),
+            'org.zstack.compute.vm.VmGlobalConfig': (config, (), 0x21),
+            'org.zstack.core.CoreGlobalProperty': (('Lorg/zstack/core/GlobalPropertyDefinition;',), (), 0x21),
+            'org.zstack.compute.vm.VmSystemTags': (('Lorg/zstack/header/tag/TagDefinition;',), (), 0x21),
+            'org.zstack.header.vm.VmCanonicalEvents': ((), (), 0x21),
+            'org.zstack.utils.clouderrorcode.CloudOperationsErrorCode': ((), (), 0x21),
+            'org.zstack.header.errorcode.SysErrors': ((), (), ENUM),
+            # implementation classes reading the configs
+            'org.zstack.core.config.GlobalConfigFacadeImpl': (config, (), 0x21),
+            'org.zstack.core.db.DatabaseFacadeImpl': (config, (), 0x21),
+            'org.zstack.iam2.attribute.project.Retire': ((), (), 0x21),
+            'org.zstack.zwatch.datatype.EventFamily': ((), (), 0x21)})
+        self.assert_category('constants and settings',
+                             ['org.zstack.header.host.HostConstant', 'org.zstack.compute.vm.VmGlobalConfig',
+                              'org.zstack.core.CoreGlobalProperty', 'org.zstack.compute.vm.VmSystemTags',
+                              'org.zstack.header.vm.VmCanonicalEvents',
+                              'org.zstack.utils.clouderrorcode.CloudOperationsErrorCode',
+                              'org.zstack.header.errorcode.SysErrors'],
+                             ['org.zstack.core.config.GlobalConfigFacadeImpl', 'org.zstack.core.db.DatabaseFacadeImpl',
+                              'org.zstack.iam2.attribute.project.Retire', 'org.zstack.zwatch.datatype.EventFamily'])
+
+    def test_entities_metamodels_inventories_and_values_are_data_structures(self):
+        self.platform_classes({
+            'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21),
+            'org.zstack.header.vm.VmInstanceVO_': (('Ljavax/persistence/metamodel/StaticMetamodel;',), (), 0x21),
+            'org.zstack.header.vm.VmInstanceInventory': ((), (), 0x21),
+            'org.zstack.header.host.HostStatus': ((), (), ENUM),
+            'org.zstack.header.allocator.HostAllocatorSpec': ((), (), 0x21),
+            'org.zstack.iam2.entity.IAM2ProjectAttributeVO': (('Ljavax/persistence/Entity;',), (), 0x21),
+            # an implementation class with an @Inventory string, an enum nested in one
+            'org.zstack.query.QueryFacadeImpl': (('Lorg/zstack/header/search/Inventory;',), (), 0x21),
+            'org.zstack.compute.host.HostTrackImpl$ReconnectDecision': ((), (), ENUM),
+            'org.zstack.iam2.attribute.project.RetirePolicy': ((), (), 0x21),
+            'org.zstack.iam2.attribute.project.RetireWorker': ((), (), 0x21),
+            # an interface named like a value
+            'org.zstack.header.vm.VmInstanceSpecTO': ((), (), INTERFACE)})
+        self.assert_category('data structures',
+                             ['org.zstack.header.vm.VmInstanceVO', 'org.zstack.header.vm.VmInstanceVO_',
+                              'org.zstack.header.vm.VmInstanceInventory', 'org.zstack.header.host.HostStatus',
+                              'org.zstack.header.allocator.HostAllocatorSpec',
+                              'org.zstack.iam2.entity.IAM2ProjectAttributeVO'],
+                             ['org.zstack.query.QueryFacadeImpl', 'org.zstack.compute.host.HostTrackImpl$ReconnectDecision',
+                              'org.zstack.iam2.attribute.project.RetirePolicy',
+                              'org.zstack.iam2.attribute.project.RetireWorker', 'org.zstack.header.vm.VmInstanceSpecTO'])
+
+    def test_client_sdk_classes_stay_out(self):
+        self.platform_classes({'org.zstack.sdk.VmInstanceInventory': ((), (), 0x21),
+                               'org.zstack.sdk.StartVmInstanceAction': ((), (API_MESSAGE,), 0x21)})
+        self.assert_category('data structures', [], ['org.zstack.sdk.VmInstanceInventory',
+                                                     'org.zstack.sdk.StartVmInstanceAction'])
+
+    def test_extension_point_interfaces_are_not_generated(self):
+        self.platform_classes({'org.zstack.header.vm.VmInstanceStartExtensionPoint': ((), (), INTERFACE)})
+        self.assertNotIn('org.zstack.header.vm.VmInstanceStartExtensionPoint', zpkg_tool.contract_classes(self.platform))
+
+    def test_generated_list_is_the_same_for_the_same_jars(self):
+        classes = {'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21),
+                   'org.zstack.header.vm.APIStartVmInstanceMsg': ((), (API_MESSAGE,), 0x21),
+                   'org.zstack.header.host.HostConstant': ((), (), 0x21),
+                   'org.zstack.kvm.KVMAgentCommands$AgentResponse': ((), (), 0x21),
+                   'org.zstack.kvm.KVMAgentCommands': ((), (), 0x21)}
+        classes[MESSAGE] = ((), (), INTERFACE)
+        classes[API_MESSAGE] = ((), ('java.lang.Object', MESSAGE), 0x21)
+        names = sorted(classes)
+        libs = []
+        for lib, jars, order in (('a', ('header-5.5.0.jar', 'kvm-5.5.0.jar'), names),
+                                 ('b', ('zz-5.5.1.jar', 'aa-5.5.1.jar'), list(reversed(names)))):
+            path = os.path.join(self.tmp, lib)
+            os.makedirs(path)
+            for i, n in enumerate(order):
+                with zipfile.ZipFile(os.path.join(path, jars[i % 2]), 'a' if i > 1 else 'w') as z:
+                    z.writestr(n.replace('.', '/') + '.class', make_class(n, *classes[n]))
+            libs.append(path)
+        texts = [zpkg_tool.contract_list_text(zpkg_tool.contract_classes(l)) for l in libs + libs]
+        self.assertEqual(1, len(set(texts)))
+        self.assertEqual('# agent command definitions\norg.zstack.kvm.KVMAgentCommands\n'
+                         'org.zstack.kvm.KVMAgentCommands$AgentResponse\n# messages\n'
+                         'org.zstack.header.message.APIMessage\norg.zstack.header.vm.APIStartVmInstanceMsg\n'
+                         '# constants and settings\norg.zstack.header.host.HostConstant\n# data structures\n'
+                         'org.zstack.header.vm.VmInstanceVO\n', texts[0])
+
+    def test_contract_mode_checks_against_the_generated_list_and_the_services(self):
+        self.platform_classes({'org.zstack.header.vm.VmInstanceVO': (('Ljavax/persistence/Entity;',), (), 0x21)})
+        self.plain('org.zstack.iam2.attribute.project.Retire')
+        self.assertEqual(([], 'H', []), self.run_full(refs=['org.zstack.header.vm.VmInstanceVO',
+                                                            'org.zstack.core.cloudbus.CloudBus'], desc=CONTRACT_DESC))
+        self.assertEqual(['contract-reference: org.zstack.iam2.attribute.project.Retire'],
+                         self.run_check(refs=['org.zstack.iam2.attribute.project.Retire'], desc=CONTRACT_DESC))
+
+    def test_unlisted_extension_point_is_refused_in_contract_mode(self):
+        # ruling 2: an extension interface is in the contract only by a line of contract-services.txt
+        self.platform_classes({'org.zstack.header.vm.VmInstanceStartExtensionPoint': ((), (), INTERFACE),
+                               'org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint': ((), (), INTERFACE)})
+        self.assertEqual(['contract-reference: org.zstack.header.vm.VmInstanceStartExtensionPoint'],
+                         self.run_check(refs=['org.zstack.header.vm.VmInstanceStartExtensionPoint'], desc=CONTRACT_DESC))
+        self.assertEqual([], self.run_check(refs=['org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint'],
+                                            desc=CONTRACT_DESC))
+
+    def test_identity_session_is_refused_in_contract_mode(self):
+        # Session.login() acts as any account; implementation classes of the identity module stay out
+        self.plain('org.zstack.identity.Session')
+        self.assertEqual(['contract-reference: org.zstack.identity.Session'],
+                         self.run_check(refs=['org.zstack.identity.Session'], desc=CONTRACT_DESC))
+
+    def test_contract_mode_refuses_startup_registrations(self):
+        # ruling 1: no contract plugin takes effect with a restart
+        self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmTags (system tag)'],
+                         self.run_check(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)},
+                                        desc=CONTRACT_DESC))
+
+    def test_contract_mode_keeps_the_deny_lines(self):
+        self.plain('org.zstack.header.vm.VmInstanceSpec')
+        self.assertEqual('data structures', zpkg_tool.contract_classes(self.platform)['org.zstack.header.vm.VmInstanceSpec'])
+        self.assertEqual(['contract-reference: org.zstack.header.vm.VmInstanceSpec'],
+                         self.run_check(refs=['org.zstack.header.vm.VmInstanceSpec'], desc=CONTRACT_DESC))
+
+    def test_earlier_design_keeps_the_hot_list(self):
+        # a generated class off hotload-v2.txt still makes an earlier-design plugin R
+        self.plain('org.zstack.iam2.attribute.project.Retire', 'org.zstack.kvm.KVMAgentCommands$AttachNicCommand')
+        self.assertEqual(([], 'H', []), self.run_full(refs=['org.zstack.iam2.attribute.project.Retire']))
+        self.assertEqual(([], 'R', ['startup-reference: org.zstack.kvm.KVMAgentCommands$AttachNicCommand']),
+                         self.run_full(refs=['org.zstack.kvm.KVMAgentCommands$AttachNicCommand']))
+
+
 class TestAgentCheck(CheckCase):
     def agent_stage(self, files):
         stage = os.path.join(self.tmp, 'agent-stage')
@@ -872,8 +1079,8 @@ class TestUiCheck(CheckCase):
 
 
 class TestAllowlist(unittest.TestCase):
-    def test_allowlist_entries_exist(self):
-        allow, deny = zpkg_tool.load_allowlist(HOT_LIST)
+    def missing_entries(self, path):
+        allow, deny = zpkg_tool.load_allowlist(path)
         sources = set()
         for root, _, files in os.walk(REPO):
             if '/src/main/java/' in root + '/':
@@ -881,8 +1088,13 @@ class TestAllowlist(unittest.TestCase):
                     if f.endswith('.java') or f.endswith('.groovy'):
                         rel = os.path.join(root, f).split('/src/main/java/', 1)[1]
                         sources.add(rel.rsplit('.', 1)[0].replace('/', '.'))
-        missing = [p for p in allow + deny if '*' not in p and p.split('$')[0] not in sources]
-        self.assertEqual([], missing)
+        return [p for p in allow + deny if '*' not in p and p.split('$')[0] not in sources]
+
+    def test_allowlist_entries_exist(self):
+        self.assertEqual([], self.missing_entries(HOT_LIST))
+
+    def test_contract_services_entries_exist(self):
+        self.assertEqual([], self.missing_entries(os.path.join(HERE, 'contract-services.txt')))
 
 
 class TestPack(CheckCase):

@@ -14,8 +14,9 @@ when it builds the package and writes to `plugin.yaml` as `activation`:
 
 | Path | What |
 | --- | --- |
-| `zpkg_tool.py` | builds, checks, packs and signs a plugin (`zpkg_tool.py --help`) |
+| `zpkg_tool.py` | builds, checks, packs and signs a plugin; `gen-contract-list` lists a platform's contract classes (`zpkg_tool.py --help`) |
 | `hotload-v2.txt` | the platform classes hot loading is verified with |
+| `contract-services.txt` | the platform services and extension interfaces of the plugin contract, kept by hand |
 | `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
 | `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
 
@@ -58,6 +59,23 @@ no `requires.sdk`, no `platform.builds`. It installs on any platform whose contr
 least that minor (`GET /feature-plugins` shows it as `contractVersion`). `zpkg_tool.py` refuses `platform.builds`
 (`contract-platform-builds`), a required id ending with `-module` (`contract-module-requirement`) and RBAC uses
 beyond admin-only APIs (`contract-non-admin-permission`); a node refuses to load an API not in `adminOnlyAPIs`.
+
+A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract;
+any other reference is refused (`contract-reference`), and so is a class the platform registers only at start
+(`contract-startup-registration`). The contract classes are generated from each checked war's `WEB-INF/lib` by
+category (`zpkg_tool.py gen-contract-list --platform-lib <war>/WEB-INF/lib [--out FILE]` prints them):
+
+| category | classes |
+| --- | --- |
+| agent command definitions | a top-level class named `*Commands` and the classes nested in it |
+| messages | subclasses of `org.zstack.header.message.Message` |
+| constants and settings | classes with global config, global property or system tag definitions; `*Constant`, `*Constants`, `*CanonicalEvents`; `org.zstack.utils.clouderrorcode`; enums named `*Errors` |
+| data structures | entities, their metamodels and mapped super classes, inventories; enums; `*Struct`, `*Spec`, `*TO` |
+
+Left out are the Java client SDK (`org.zstack.sdk`), implementation classes (a top-level class named `*Impl`,
+`*Base`, `*Factory`, `*Flow`, `*Manager` or `*Host` and the classes nested in it) and interfaces named
+`*ExtensionPoint`. The platform services and the extension interfaces whose hot loaded implementations the
+platform calls are listed by hand in `contract-services.txt`; its `!` lines take a class off, a generated one too.
 
 ### Plugins building on a module package
 

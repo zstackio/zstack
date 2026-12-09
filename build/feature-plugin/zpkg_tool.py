@@ -3,6 +3,7 @@
 
   build --plugin-dir DIR [--ui-dir UI] --out DIR --platform-war WAR... [--key PRIVATE_KEY_PEM] [--mvn-args ARGS]
   check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE]
+  gen-contract-list --platform-lib DIR [--out FILE]
   pack  --plugin-dir DIR [--ui-dir UI] --out DIR
   sign  --package PKG --key PRIVATE_KEY_PEM
 
@@ -96,6 +97,21 @@ RBAC_ALLOWED_MEMBERS = tuple([(RBAC_PACKAGE + 'RBAC$PermissionBuilder', m) for m
                              [(t, '<init>') for t in RBAC_ALLOWED_TYPES])
 # the only type of the package a plugin class may extend or implement
 RBAC_ALLOWED_SUPER = RBAC_PACKAGE + 'RBACDescription'
+# A plugin in contract mode may reference the platform classes of contract_classes() and the services and extension
+# interfaces this file lists by hand; a reference to any other platform class is refused.
+CONTRACT_SERVICES = os.path.join(HERE, 'contract-services.txt')
+# in the order their rules are tried
+CONTRACT_CATEGORIES = ('agent command definitions', 'messages', 'constants and settings', 'data structures')
+MESSAGE = 'org.zstack.header.message.Message'
+ACC_INTERFACE, ACC_ANNOTATION, ACC_ENUM = 0x0200, 0x2000, 0x4000
+# what would make a plugin R is a problem in contract mode
+CONTRACT_REASONS = {'startup-reference': 'contract-reference', 'startup-registration': 'contract-startup-registration'}
+# implementation classes, and the classes nested in them, by the simple name of the top-level class
+IMPLEMENTATION_SUFFIXES = ('Impl', 'Base', 'Factory', 'Flow', 'Manager', 'Host')
+CONSTANT_ANNOTATIONS = ('Lorg/zstack/core/config/GlobalConfigDefinition;', 'Lorg/zstack/core/GlobalPropertyDefinition;',
+                        'Lorg/zstack/header/tag/TagDefinition;')
+DATA_ANNOTATIONS = (ENTITY, 'Ljavax/persistence/metamodel/StaticMetamodel;', 'Ljavax/persistence/MappedSuperclass;',
+                    'Lorg/zstack/header/search/Inventory;')
 
 
 def load_allowlist(path):
@@ -160,6 +176,12 @@ def class_info(data):
     def name(index):
         return utf8[classes[index]].replace('/', '.')
     return name(this_class), list(utf8.values()), [name(i) for i in (super_class,) + interfaces if i]
+
+
+def access_flags(data):
+    """The access flags of a class file."""
+    _, _, pos = _constant_pool(data)
+    return struct.unpack('>H', data[pos:pos + 2])[0]
 
 
 MEMBER_KINDS = {9: 'Fieldref', 10: 'Methodref', 11: 'InterfaceMethodref'}
@@ -437,11 +459,13 @@ def _agent_import_allowed(module):
     return any(module == m or module.startswith(m + '.') for m in AGENT_ALLOWED_MODULES)
 
 
-def activation_reasons(references, classes, hot):
+def activation_reasons(references, classes, hot, generated=frozenset()):
     """Why a plugin has to start with the platform (R); none means it can be hot loaded (H).
-    hot: (allow, deny) of the hot load list."""
+    hot: (allow, deny) of the hot load list; generated: classes listed besides its allow patterns (contract mode),
+    the deny patterns take them off as well."""
     allow, deny = hot
-    reasons = ['startup-reference: %s' % c for c in sorted(references) if not allowed(c, allow, deny)]
+    reasons = ['startup-reference: %s' % c for c in sorted(references) if not allowed(c, allow, deny) and
+               not (c in generated and not any(fnmatch.fnmatchcase(c, p) for p in deny))]
     hierarchy = dict((name, supers) for name, _, supers, _ in classes)
     for name, strings, _, _ in classes:
         kind = next((k for a, k in sorted(STARTUP_ONLY_ANNOTATIONS.items()) if a in strings), None) or \
@@ -449,6 +473,74 @@ def activation_reasons(references, classes, hot):
         if kind:
             reasons.append('startup-registration: %s (%s)' % (name, kind))
     return reasons
+
+
+def contract_category(name, flags, strings, is_message):
+    """The category of the contract a platform class is listed in, or None. strings: its constant pool's strings;
+    is_message: whether org.zstack.header.message.Message is among its super classes and interfaces."""
+    top = name.split('$')[0].rsplit('.', 1)[-1]
+    simple = name.rsplit('.', 1)[-1].rsplit('$', 1)[-1]
+    if name.startswith('org.zstack.sdk.') or top.endswith(IMPLEMENTATION_SUFFIXES):
+        return None
+    if flags & ACC_INTERFACE and simple.endswith('ExtensionPoint'):
+        # only through contract-services.txt
+        return None
+    if top.endswith('Commands'):
+        return 'agent command definitions'
+    if is_message:
+        return 'messages'
+    if any(a in strings for a in CONSTANT_ANNOTATIONS) or simple.endswith(('Constant', 'Constants', 'CanonicalEvents')) \
+            or name.startswith('org.zstack.utils.clouderrorcode.') or (flags & ACC_ENUM and simple.endswith('Errors')):
+        return 'constants and settings'
+    if any(a in strings for a in DATA_ANNOTATIONS) or flags & ACC_ENUM or \
+            (not flags & (ACC_INTERFACE | ACC_ANNOTATION) and simple.endswith(('Inventory', 'Struct', 'Spec', 'TO'))):
+        return 'data structures'
+    return None
+
+
+def contract_classes(platform_lib):
+    """class -> category of the platform classes in the contract by their category: the org.zstack classes of the jars
+    of platform_lib, the first jar in sorted order for a name in more than one."""
+    supers, both = {}, {}
+    for jar in sorted(glob.glob(os.path.join(platform_lib, '*.jar'))):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if not n.startswith('org/zstack/') or not n.endswith('.class'):
+                        continue
+                    name = n[:-len('.class')].replace('/', '.')
+                    if name in supers:
+                        continue
+                    data = z.read(n)
+                    _, strings, supers[name] = class_info(data)
+                    flags = access_flags(data)
+                    # whether a class is a message is known when all are read
+                    both[name] = (contract_category(name, flags, strings, False),
+                                  contract_category(name, flags, strings, True))
+        except zipfile.BadZipfile:
+            continue
+    messages = {}
+
+    def is_message(name, seen=()):
+        if name not in messages:
+            messages[name] = any(s == MESSAGE or (s in supers and s not in seen and is_message(s, seen + (name,)))
+                                 for s in supers.get(name, ()))
+        return messages[name]
+    classes = {}
+    for name in supers:
+        category = both[name][1 if is_message(name) else 0]
+        if category:
+            classes[name] = category
+    return classes
+
+
+def contract_list_text(classes):
+    """The classes of contract_classes(), by category in rule order, each sorted."""
+    lines = []
+    for category in CONTRACT_CATEGORIES:
+        lines.append('# %s' % category)
+        lines += sorted(c for c, k in classes.items() if k == category)
+    return '\n'.join(lines) + '\n'
 
 
 def _jar_base(jar):
@@ -590,6 +682,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     """platforms: platform build -> the root of its war, the plugin is checked against each and must declare
     exactly these as platform.builds (in contract mode none); with more than one, a problem of one build is prefixed
     with it.
+    hot_list: the hot load list of the earlier design; in contract mode CONTRACT_SERVICES and each build's
+    contract_classes() take its place.
     jdeps_outputs: platform build -> a file of `jdeps -verbose:class` output to use instead of running jdeps.
     module_packages: paths of the module packages the plugin requires, installed on each build; their jars stand in
     for the platform's and their page slots add to the platform's.
@@ -614,7 +708,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     problems += module_package_problems(desc, modules, platforms)
 
     classes = sorted(plugin_classes(stage))
-    hot = load_allowlist(hot_list)
+    hot = load_allowlist(CONTRACT_SERVICES if contract_mode(desc) else hot_list)
     reasons = set()
     tmp = tempfile.mkdtemp()
     try:
@@ -627,12 +721,18 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                     output = f.read()
             else:
                 output = run_jdeps(stage, platform_lib)
-            reasons.update(activation_reasons(jdeps_references(output, set(os.listdir(platform_lib))), classes, hot))
+            generated = set(contract_classes(platform_lib)) if contract_mode(desc) else frozenset()
+            reasons.update(activation_reasons(jdeps_references(output, set(os.listdir(platform_lib))), classes, hot,
+                                              generated))
             mark = '[%s] ' % build if len(platforms) > 1 else ''
             problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
     finally:
         shutil.rmtree(tmp)
     reasons = sorted(reasons)
+    if contract_mode(desc):
+        # no contract plugin takes effect with a restart: what would make it R is refused
+        problems += ['%s: %s' % (CONTRACT_REASONS[k], rest) for k, rest in (r.split(': ', 1) for r in reasons)]
+        reasons = []
     activation = 'R' if reasons else 'H'
     # drivers are loaded by the running management node only
     if activation == 'R' and glob.glob(os.path.join(stage, 'drivers', '*')):
@@ -941,10 +1041,21 @@ def main():
     s = sub.add_parser('sign')
     s.add_argument('--package', required=True)
     s.add_argument('--key', required=True)
+    g = sub.add_parser('gen-contract-list', help='the platform classes in the contract by their category')
+    g.add_argument('--platform-lib', required=True, help="a platform war's WEB-INF/lib")
+    g.add_argument('--out', help='file to write the list to; stdout without it')
     args = parser.parse_args()
 
     if args.command == 'sign':
         sign(args.package, args.key)
+        return
+    if args.command == 'gen-contract-list':
+        text = contract_list_text(contract_classes(args.platform_lib))
+        if args.out:
+            with open(args.out, 'w') as f:
+                f.write(text)
+        else:
+            sys.stdout.write(text)
         return
     if args.command not in ('build', 'check', 'pack'):
         parser.print_help()
