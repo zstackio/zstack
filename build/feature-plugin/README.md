@@ -94,8 +94,11 @@ timer writes it each time it starts the count, which for a duration policy happe
 starts, stops or joins, so the value can move. With two management nodes the platform itself can hold two timers
 for one project for a while (after a node starts, stops or joins, or after a policy change, the other node's timer
 keeps running); the attribute then holds the date of the timer armed last, and the project retires at the earlier
-of the two. It is absent without a time based policy, once the project is
-retired, for a moment after a policy is first set, and on a platform built before this attribute (contract 1.0
+of the two. It can also be absent while such a leftover timer on the other node still retires the project (after a
+switch to a policy by spending on the project's node). On platforms with several management nodes, treat the date
+as the latest time: the platform may retire the project earlier in these windows. It is absent without a time based
+policy, once the project is retired, for a project a `DeleteProject` policy deleted (the policy stays, the attribute
+does not), for a moment after a policy is first set, and on a platform built before this attribute (contract 1.0
 platforms of that time do not write it: a plugin then has no retire time to show). The constant is a compile-time
 constant, so a plugin's package carries the name itself and the packer's reference check does not see this
 dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted at rest.
