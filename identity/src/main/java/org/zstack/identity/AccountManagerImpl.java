@@ -431,6 +431,10 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
         for (String apiName : msg.getApiNames()) {
             try {
                 Class apiClass = org.zstack.utils.FeaturePluginClasses.forName(apiName);
+                // a feature plugin's class resolves a moment before it is registered at load and after it is removed
+                if (!actions.containsKey(apiClass)) {
+                    throw new ClassNotFoundException(apiName);
+                }
                 APIMessage api = (APIMessage) apiClass.newInstance();
                 api.setSession(session);
 
@@ -1047,8 +1051,9 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
 
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
-        // a plugin's APIs are admin only, whatever @Action it declares
+        // a plugin's APIs are admin only, whatever @Action it declares; only its own classes, as unloading removes
         plugin.subTypesOf(APIMessage.class).stream()
+                .filter(clz -> clz.getClassLoader() == plugin.getClassLoader())
                 .filter(clz -> !clz.isInterface() && !java.lang.reflect.Modifier.isAbstract(clz.getModifiers()))
                 .forEach(clz -> actions.put(clz, adminOnlyAction()));
     }

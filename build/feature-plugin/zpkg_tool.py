@@ -77,10 +77,18 @@ STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
 HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
 # every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
 AGENT_ARCHIVE_LIMIT = 10 * 1024 * 1024
-RBAC = 'org.zstack.header.identity.rbac.RBAC$'
-# what grants a plugin's APIs or resources to accounts other than admin; a contract plugin's APIs are admin only
-NON_ADMIN_BUILDERS = tuple(RBAC + b for b in ('RoleBuilder', 'RoleContributorBuilder', 'GlobalReadableResourceBuilder'))
-NON_ADMIN_MEMBERS = ((RBAC + 'PermissionBuilder', 'normalAPIs'),)
+RBAC = 'org.zstack.header.identity.rbac.RBAC'
+# what in RBAC grants a plugin's APIs or resources to accounts other than admin; a contract plugin's APIs are admin
+# only. Any use of these classes:
+NON_ADMIN_CLASSES = tuple(RBAC + '$' + c for c in ('RoleBuilder', 'RoleContributorBuilder', 'GlobalReadableResourceBuilder',
+                                                    'Role', 'RoleContributor', 'GlobalReadableResource'))
+# these members:
+NON_ADMIN_MEMBERS = tuple([(RBAC + '$PermissionBuilder', 'normalAPIs')] +
+                          [(RBAC + '$Permission', m) for m in ('getNormalAPIs', 'setNormalAPIs', 'get_normalAPIs',
+                                                               'set_normalAPIs')] +
+                          [(RBAC, f) for f in ('roles', 'readableResources', 'permissionCheckers')])
+# and subclasses of these, whose inherited members javac names the subclass as owner of:
+NON_ADMIN_SUPERS = (RBAC + '$PermissionBuilder', RBAC + '$Permission')
 
 
 def load_allowlist(path):
@@ -515,23 +523,44 @@ def contract_mode(desc):
     return bool((desc.get('requires') or {}).get('contract'))
 
 
+def _non_admin_super(name, hierarchy, seen=()):
+    for s in hierarchy.get(name, ()):
+        if s in NON_ADMIN_SUPERS:
+            return s
+        if s in hierarchy and s not in seen:
+            found = _non_admin_super(s, hierarchy, seen + (name,))
+            if found:
+                return found
+    return None
+
+
 def non_admin_permissions(stage):
-    """The plugin's uses of the RBAC builders that open its APIs or resources to accounts other than admin."""
-    found = set()
+    """The plugin's uses of RBAC that open its APIs or resources to accounts other than admin."""
+    found, hierarchy = set(), {}
     for jar in plugin_jars(stage):
         try:
             with zipfile.ZipFile(jar) as z:
                 for n in z.namelist():
                     if n.endswith('.class'):
                         data = z.read(n)
-                        name = class_info(data)[0]
+                        name, _, supers = class_info(data)
+                        hierarchy[name] = supers
+                        # array classes name their element type
+                        for c in _class_names(data):
+                            c = c[1:-1] if c.startswith('L') and c.endswith(';') else c
+                            if c in NON_ADMIN_CLASSES:
+                                found.add('contract-non-admin-permission: %s uses %s' % (name, c))
                         for _, owner, member, _ in member_references(data):
-                            if owner in NON_ADMIN_BUILDERS:
+                            if owner in NON_ADMIN_CLASSES:
                                 found.add('contract-non-admin-permission: %s uses %s' % (name, owner))
                             elif (owner, member) in NON_ADMIN_MEMBERS:
                                 found.add('contract-non-admin-permission: %s uses %s.%s' % (name, owner, member))
         except zipfile.BadZipfile:
             continue
+    for name in hierarchy:
+        sup = _non_admin_super(name, hierarchy)
+        if sup:
+            found.add('contract-non-admin-permission: %s uses %s' % (name, sup))
     return sorted(found)
 
 

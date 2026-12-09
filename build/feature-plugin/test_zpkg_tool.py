@@ -500,13 +500,24 @@ public class RBAC {
     public static class PermissionBuilder { public PermissionBuilder name(String v) { return this; }
         public PermissionBuilder normalAPIs(String... v) { return this; }
         public PermissionBuilder adminOnlyAPIs(String... v) { return this; }
-        public void build() {} }
+        public Permission build() { return new Permission(); } }
     public static class RoleBuilder { public RoleBuilder name(String v) { return this; } public void build() {} }
     public static class RoleContributorBuilder {
         public RoleContributorBuilder roleName(String v) { return this; } public void build() {} }
     public static class GlobalReadableResourceBuilder { public void build() {} }
+    public static class Permission { public java.util.Set<String> getAdminOnlyAPIs() { return null; }
+        public java.util.Set<String> getNormalAPIs() { return null; } public void setNormalAPIs(java.util.Set<String> v) {}
+        public java.util.Set<String> get_normalAPIs() { return null; } public void set_normalAPIs(java.util.Set<String> v) {} }
+    public static class Role { public void setAllowedActions(java.util.Set<String> v) {} }
+    public static class RoleContributor { public void setActions(java.util.List<String> v) {} }
+    public static class GlobalReadableResource { public void setResources(java.util.List<Class> v) {} }
+    public static java.util.List<Permission> permissions;
+    public static java.util.List<Role> roles;
+    public static java.util.List<GlobalReadableResource> readableResources;
+    public static java.util.Map<Class, java.util.List<Object>> permissionCheckers;
 }
 '''
+RBAC_CLASS = 'org.zstack.header.identity.rbac.RBAC'
 CONTRACT = {'contract': '>=1.0'}
 NORMAL = 'new RBAC.PermissionBuilder().name("tpm").normalAPIs("org.zstack.plugin.tpm.**").build();'
 ADMIN = 'new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs("org.zstack.plugin.tpm.**").build();'
@@ -526,11 +537,13 @@ class TestContractPermissions(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def stage(self, body, requires):
+    def stage(self, body, requires, sources=None):
         stage = tempfile.mkdtemp(dir=self.tmp)
-        compile_jar(self.tmp, {'org/zstack/plugin/tpm/Rbac.java':
-                               'package org.zstack.plugin.tpm; import org.zstack.header.identity.rbac.RBAC; '
-                               'public class Rbac { void run() { %s } }' % body},
+        sources = dict(sources or {})
+        sources['org/zstack/plugin/tpm/Rbac.java'] = ('package org.zstack.plugin.tpm; '
+                                                      'import org.zstack.header.identity.rbac.RBAC; '
+                                                      'public class Rbac { void run() { %s } }' % body)
+        compile_jar(self.tmp, sources,
                     os.path.join(stage, 'lib', 'tpm-1.0.0.jar'),
                     os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
@@ -546,6 +559,39 @@ class TestContractPermissions(unittest.TestCase):
         self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses '
                           'org.zstack.header.identity.rbac.RBAC$%s' % b
                           for b in ('GlobalReadableResourceBuilder', 'RoleBuilder', 'RoleContributorBuilder')],
+                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
+
+    def test_contract_mode_refuses_a_permission_builder_subclass(self):
+        # javac names the subclass as the owner of normalAPIs; a subclass of the subclass is refused too
+        sources = {'org/zstack/plugin/tpm/Builder.java':
+                   'package org.zstack.plugin.tpm; import org.zstack.header.identity.rbac.RBAC; '
+                   'public class Builder extends RBAC.PermissionBuilder { void run() { normalAPIs("a"); } }',
+                   'org/zstack/plugin/tpm/MyBuilder.java':
+                   'package org.zstack.plugin.tpm; public class MyBuilder extends Builder { }'}
+        self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.%s uses %s$PermissionBuilder'
+                          % (c, RBAC_CLASS) for c in ('Builder', 'MyBuilder')],
+                         zpkg_tool.non_admin_permissions(self.stage('', CONTRACT, sources)))
+
+    def test_contract_mode_refuses_normal_apis_of_a_permission(self):
+        body = ('RBAC.Permission p = new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs("a").build();'
+                ' p.getNormalAPIs().add("a"); p.get_normalAPIs().add("a"); p.setNormalAPIs(null);'
+                ' p.set_normalAPIs(null); p.getAdminOnlyAPIs();')
+        self.assertEqual(sorted('contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses %s$Permission.%s'
+                                % (RBAC_CLASS, m)
+                                for m in ('getNormalAPIs', 'get_normalAPIs', 'setNormalAPIs', 'set_normalAPIs')),
+                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
+
+    def test_contract_mode_refuses_roles_role_contributors_and_readable_resources_themselves(self):
+        body = ('new RBAC.Role().setAllowedActions(null); new RBAC.RoleContributor().setActions(null);'
+                ' new RBAC.GlobalReadableResource().setResources(null);')
+        self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses %s$%s' % (RBAC_CLASS, c)
+                          for c in ('GlobalReadableResource', 'Role', 'RoleContributor')],
+                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
+
+    def test_contract_mode_refuses_the_static_lists(self):
+        body = 'RBAC.roles.clear(); RBAC.readableResources.clear(); RBAC.permissionCheckers.clear(); RBAC.permissions.size();'
+        self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses %s.%s' % (RBAC_CLASS, f)
+                          for f in ('permissionCheckers', 'readableResources', 'roles')],
                          zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
 
     def test_admin_only_apis_pass(self):
