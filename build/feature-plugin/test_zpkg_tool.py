@@ -786,7 +786,9 @@ class TestContractList(CheckCase):
     def test_nested_classes_of_commands_holders_are_agent_command_definitions(self):
         listed = ['org.zstack.kvm.KVMAgentCommands', 'org.zstack.kvm.KVMAgentCommands$AttachNicCommand',
                   'org.zstack.kvm.KVMAgentCommands$AgentResponse',
+                  'org.zstack.storage.primary.nfs.NfsPrimaryStorageKVMBackendCommands',
                   'org.zstack.storage.primary.nfs.NfsPrimaryStorageKVMBackendCommands$CreateEmptyVolumeCmd',
+                  'org.zstack.network.service.virtualrouter.VirtualRouterCommands',
                   'org.zstack.network.service.virtualrouter.VirtualRouterCommands$AgentCommand']
         # agent commands nested in an implementation class
         unlisted = ['org.zstack.storage.ceph.primary.CephPrimaryStorageBase$CreateEmptyVolumeCmd',
@@ -879,7 +881,7 @@ class TestContractList(CheckCase):
                                                      'org.zstack.zql.ast.ZQLMetadata',
                                                      'org.zstack.core.config.GlobalConfigReader'])
 
-    def test_commands_holder_with_behavior_and_woven_closures_stay_out(self):
+    def test_commands_holder_with_behavior_its_nested_classes_and_woven_closures_stay_out(self):
         holder = 'org.zstack.sdnController.huawei.HuaweiIMasterNceFabricCommands'
         self.platform_classes({
             holder: ((), (), 0x21, (), ((0x9, 'createLogicalSwitch', '()V'), (0x8, '<clinit>', '()V'))),
@@ -891,9 +893,44 @@ class TestContractList(CheckCase):
                                                                    (0x8, '<clinit>', '()V'))),
             'org.zstack.header.vm.VmInstanceSpec$AjcClosure3': ((), (), 0x21),
             'org.zstack.header.host.HostConstant$1': (('org/aspectj/runtime/internal/AroundClosure',), (), 0x21)})
-        self.assert_category('agent command definitions', ['org.zstack.kvm.KVMAgentCommands', holder + '$LogicalSwitchCmd'],
-                             [holder, holder + '$AjcClosure1', 'org.zstack.header.vm.VmInstanceSpec$AjcClosure3',
+        # its nested definitions too: a plugin using one references the holder as well
+        self.assert_category('agent command definitions', ['org.zstack.kvm.KVMAgentCommands'],
+                             [holder, holder + '$LogicalSwitchCmd', holder + '$AjcClosure1', 'org.zstack.header.vm.VmInstanceSpec$AjcClosure3',
                               'org.zstack.header.host.HostConstant$1'])
+
+    def test_each_aspectj_condition_keeps_a_class_out(self):
+        # by name alone, and by the AroundClosure class in the pool alone, under a listed holder
+        self.platform_classes({'org.zstack.kvm.KVMAgentCommands': ((), (), 0x21),
+                               'org.zstack.kvm.KVMAgentCommands$AjcClosure5': ((), (), 0x21),
+                               'org.zstack.kvm.KVMAgentCommands$ReconnectCmd': (
+                                   ('org/aspectj/runtime/internal/AroundClosure',), (), 0x21)})
+        self.assert_category('agent command definitions', ['org.zstack.kvm.KVMAgentCommands'],
+                             ['org.zstack.kvm.KVMAgentCommands$AjcClosure5', 'org.zstack.kvm.KVMAgentCommands$ReconnectCmd'])
+
+    def test_nested_class_is_listed_only_under_an_outer_class_in_the_contract(self):
+        # javac names the outer class of a nested class a plugin uses, and that reference is checked too
+        self.platform_classes({
+            'org.zstack.compute.vm.VmQuotaUtil': ((), (), 0x21),
+            'org.zstack.compute.vm.VmQuotaUtil$VmQuotaStruct': ((), (), 0x21),
+            'org.zstack.compute.vm.VmQuotaUtil$Inner$Usage': ((), (), ENUM),
+            'org.zstack.header.host.HostMaintenancePolicyExtensionPoint': ((), (), INTERFACE),
+            'org.zstack.header.host.HostMaintenancePolicyExtensionPoint$HostMaintenancePolicy': ((), (), ENUM),
+            # outer classes admitted by contract-services.txt: an exact line, a pattern
+            'org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint': ((), (), INTERFACE),
+            'org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint$Source': ((), (), ENUM),
+            'org.zstack.core.thread.ChainTask': ((), (), 0x421),
+            'org.zstack.core.thread.ChainTask$Status': ((), (), ENUM),
+            # a wildcard does not admit an extension interface, nor its nested classes
+            'org.zstack.header.message.MessageHandlerExtensionPoint': ((), (), INTERFACE),
+            'org.zstack.header.message.MessageHandlerExtensionPoint$Kind': ((), (), ENUM),
+            'org.zstack.header.host.HostStatus': ((), (), ENUM),
+            'org.zstack.header.host.HostStatus$1': ((), (), ENUM)})
+        self.assert_category('data structures', ['org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint$Source',
+                                                 'org.zstack.core.thread.ChainTask$Status',
+                                                 'org.zstack.header.host.HostStatus$1'],
+                             ['org.zstack.compute.vm.VmQuotaUtil$VmQuotaStruct', 'org.zstack.compute.vm.VmQuotaUtil$Inner$Usage',
+                              'org.zstack.header.host.HostMaintenancePolicyExtensionPoint$HostMaintenancePolicy',
+                              'org.zstack.header.message.MessageHandlerExtensionPoint$Kind'])
 
     def test_client_sdk_classes_stay_out(self):
         self.platform_classes({'org.zstack.sdk.VmInstanceInventory': ((), (), 0x21),
@@ -987,6 +1024,42 @@ class TestContractList(CheckCase):
         self.assertEqual(([], 'H', []), self.run_full(refs=['org.zstack.iam2.attribute.project.Retire']))
         self.assertEqual(([], 'R', ['startup-reference: org.zstack.kvm.KVMAgentCommands$AttachNicCommand']),
                          self.run_full(refs=['org.zstack.kvm.KVMAgentCommands$AttachNicCommand']))
+
+
+class TestContractReferences(unittest.TestCase):
+    """Contract mode end to end: javac compiles the plugin, jdeps reads it as for a real package."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        if not shutil.which('javac'):
+            self.skipTest('javac is not on PATH')
+        self.war = os.path.join(self.tmp, 'war')
+        compile_jar(self.tmp, {
+            'org/zstack/kvm/KVMAgentCommands.java':
+                'package org.zstack.kvm; public class KVMAgentCommands { public static class PingCmd { } }',
+            'org/zstack/compute/vm/VmQuotaUtil.java':
+                'package org.zstack.compute.vm; public class VmQuotaUtil { public static class VmQuotaStruct { } }'},
+            os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def check(self, body):
+        stage = tempfile.mkdtemp(dir=self.tmp)
+        lib = os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar')
+        compile_jar(self.tmp, {'org/zstack/plugin/tpm/Caller.java':
+                               'package org.zstack.plugin.tpm; public class Caller { Object run() { return %s; } }' % body},
+                    os.path.join(stage, 'lib', 'tpm-1.0.0.jar'), lib)
+        with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.0'}, 'mn': {'entities': []}}, f)
+        return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST)
+
+    def test_nested_class_of_a_listed_holder_passes(self):
+        self.assertEqual(([], 'H', []), self.check('new org.zstack.kvm.KVMAgentCommands.PingCmd()'))
+
+    def test_nested_class_of_an_unlisted_outer_class_is_refused_with_the_outer_class(self):
+        self.assertEqual(['contract-reference: org.zstack.compute.vm.VmQuotaUtil',
+                          'contract-reference: org.zstack.compute.vm.VmQuotaUtil$VmQuotaStruct'],
+                         self.check('new org.zstack.compute.vm.VmQuotaUtil.VmQuotaStruct()')[0])
 
 
 class TestAgentCheck(CheckCase):

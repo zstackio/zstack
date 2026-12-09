@@ -478,7 +478,7 @@ def activation_reasons(references, classes, hot, generated=frozenset(), exact_on
     def listed(c):
         if any(fnmatch.fnmatchcase(c, p) for p in deny):
             return False
-        return c in generated or any(fnmatch.fnmatchcase(c, p) for p in allow if c not in exact_only or '*' not in p)
+        return c in generated or services_admit(c, allow, exact_only)
     reasons = ['startup-reference: %s' % c for c in sorted(references) if not listed(c)]
     hierarchy = dict((name, supers) for name, _, supers, _ in classes)
     for name, strings, _, _ in classes:
@@ -519,10 +519,12 @@ def contract_category(name, flags, strings, is_message, annotations=(), static=(
     return None
 
 
-def contract_classes(platform_lib):
+def contract_classes(platform_lib, services=CONTRACT_SERVICES):
     """class -> category of the platform classes in the contract by their category: the org.zstack classes of the jars
-    of platform_lib, the first jar in sorted order for a name in more than one."""
-    supers, both = {}, {}
+    of platform_lib, the first jar in sorted order for a name in more than one. A nested class is listed only when
+    its outermost class is in the contract, by a category or by an allow line of services: a plugin using a nested
+    class references its outer class as well."""
+    supers, both, extension = {}, {}, set()
     for jar in sorted(glob.glob(os.path.join(platform_lib, '*.jar'))):
         try:
             with zipfile.ZipFile(jar) as z:
@@ -535,6 +537,8 @@ def contract_classes(platform_lib):
                     data = z.read(n)
                     _, strings, supers[name] = class_info(data)
                     flags = access_flags(data)
+                    if flags & ACC_INTERFACE and name.rsplit('.', 1)[-1].endswith('ExtensionPoint'):
+                        extension.add(name)
                     # the annotations on the class: a descriptor in the pool may only be a use of the type
                     annotations = [a for a, _ in class_annotations(data)] \
                         if any(a in strings for a in CONSTANT_ANNOTATIONS + DATA_ANNOTATIONS) else ()
@@ -556,7 +560,14 @@ def contract_classes(platform_lib):
         category = both[name][1 if is_message(name) else 0]
         if category:
             classes[name] = category
-    return classes
+    allow, _ = load_allowlist(services)
+    return dict((c, k) for c, k in classes.items()
+                if '$' not in c or c.split('$')[0] in classes or services_admit(c.split('$')[0], allow, extension))
+
+
+def services_admit(cls, allow, exact_only):
+    """Whether an allow pattern of the services admits a class; one in exact_only only a line without '*'."""
+    return any(fnmatch.fnmatchcase(cls, p) for p in allow if cls not in exact_only or '*' not in p)
 
 
 def extension_interfaces(platform_lib, names):
