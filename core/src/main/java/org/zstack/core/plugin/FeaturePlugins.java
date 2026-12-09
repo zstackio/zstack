@@ -137,10 +137,25 @@ public class FeaturePlugins {
         return ret;
     }
 
+    // the states a node reports, the worst first; any other state is better, Loaded the best
+    private static final List<String> WORST_FIRST = Arrays.asList(FeaturePluginInventory.STATUS_FAILED,
+            FeaturePluginInventory.STATUS_INCOMPATIBLE, FeaturePluginInventory.STATUS_PACKAGE_MISSING,
+            FeaturePluginInventory.STATUS_UNLICENSED);
+
+    private static int severity(FeaturePluginInventory inv) {
+        int i = WORST_FIRST.indexOf(inv.getStatus());
+        if (i >= 0) {
+            return i;
+        }
+        return FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus()) ? WORST_FIRST.size() + 1 : WORST_FIRST.size();
+    }
+
     /**
      * The plugins as the running management nodes report them: a plugin some node still waits a restart for is
      * PendingRestart as that node reports it, with appliedNodes naming the nodes that already run the change (a node
-     * restarted on its own took it alone); any other plugin as the first node reporting it does.
+     * restarted on its own took it alone); a plugin all nodes report in the same state and package as the first node
+     * does; any other plugin as the node reporting the worst state does (the first of them), its error naming that
+     * node and appliedNodes naming the nodes that run the package it reports.
      *
      * @param nodes host name of a node -&gt; the plugins it reports, this node first
      */
@@ -162,7 +177,7 @@ public class FeaturePlugins {
                     .filter(inv -> inv != null && FeaturePluginInventory.STATUS_PENDING_RESTART.equals(inv.getStatus()))
                     .findFirst().orElse(null);
             if (pending == null) {
-                ret.add(byNode.values().stream().map(m -> m.get(id)).filter(Objects::nonNull).findFirst().get());
+                ret.add(worstAcrossNodes(byNode, id));
                 continue;
             }
 
@@ -180,6 +195,46 @@ public class FeaturePlugins {
             ret.add(pending);
         }
         return ret;
+    }
+
+    private static FeaturePluginInventory worstAcrossNodes(Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
+        String worstNode = null;
+        FeaturePluginInventory worst = null;
+        boolean agree = true;
+        for (Map.Entry<String, Map<String, FeaturePluginInventory>> e : byNode.entrySet()) {
+            FeaturePluginInventory inv = e.getValue().get(id);
+            if (inv == null) {
+                agree = false;
+                continue;
+            }
+            if (worst == null) {
+                worst = inv;
+                worstNode = e.getKey();
+                continue;
+            }
+            agree = agree && Objects.equals(inv.getStatus(), worst.getStatus()) && Objects.equals(inv.getSha256(), worst.getSha256());
+            if (severity(inv) < severity(worst)) {
+                worst = inv;
+                worstNode = e.getKey();
+            }
+        }
+        if (agree) {
+            return worst;
+        }
+
+        List<String> applied = new ArrayList<>();
+        for (Map.Entry<String, Map<String, FeaturePluginInventory>> e : byNode.entrySet()) {
+            FeaturePluginInventory inv = e.getValue().get(id);
+            if (inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
+                    && Objects.equals(inv.getSha256(), worst.getSha256())) {
+                applied.add(e.getKey());
+            }
+        }
+        worst.setAppliedNodes(applied.isEmpty() ? null : applied);
+        if (worst.getError() != null) {
+            worst.setError(String.format("%s: %s", worstNode, worst.getError()));
+        }
+        return worst;
     }
 
     static boolean isRestart(FeaturePluginInventory record) {
@@ -255,6 +310,11 @@ public class FeaturePlugins {
 
     static void setState(String id, String status, String error) {
         states.put(id, new String[]{status, error});
+    }
+
+    static boolean failed(String id) {
+        String[] state = states.get(id);
+        return state != null && FeaturePluginInventory.STATUS_FAILED.equals(state[0]);
     }
 
     static void clearState(String id) {

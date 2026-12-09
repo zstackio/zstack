@@ -43,7 +43,8 @@ public class FeaturePluginInventory {
     private String type;
     // the platform module a module package replaces the files of
     private String module;
-    // PendingRestart on some management nodes only: the nodes that already run the change, restarted on their own
+    // PendingRestart on some management nodes only: the nodes that already run the change, restarted on their own;
+    // reported in another state or package by some management nodes: the nodes running the package reported, Loaded
     private List<String> appliedNodes;
     // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
     private List<Map<String, String>> requires;

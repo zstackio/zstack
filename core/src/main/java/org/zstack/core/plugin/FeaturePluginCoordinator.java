@@ -189,6 +189,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         for (FeaturePluginInventory r : wanted.values()) {
             String id = r.getId();
             if (r.getSha256().equals(loadedSha.get(id)) && loader.isLoaded(id)) {
+                // the switch to another package failed and the loader loaded this one again, which the record
+                // names again now that the change is undone
+                if (FeaturePlugins.failed(id)) {
+                    markLoaded(r);
+                }
                 continue;
             }
             File dir = FeaturePlugins.pluginDir(id, r.getSha256());
@@ -411,7 +416,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             // a plugin that fails here for another reason does not fail the change of another plugin
             String failure = msg.getPluginId() == null ? null : failures.get(msg.getPluginId());
             if (failure != null) {
-                reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", Collections.singletonMap(msg.getPluginId(), failure)));
+                reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", failure));
             }
         } catch (OperationFailureException e) {
             reply.setError(e.getErrorCode());
