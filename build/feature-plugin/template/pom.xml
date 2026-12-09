@@ -12,7 +12,7 @@
 
     <properties>
         <!-- the platform version providing the plugin SDK this plugin is built against -->
-        <zstack.version>5.5.0</zstack.version>
+        <zstack.version>5.7.0</zstack.version>
         <!-- the versions in the platform's WEB-INF/lib -->
         <spring.version>5.2.25.RELEASE</spring.version>
         <aspectj.version>1.8.9</aspectj.version>

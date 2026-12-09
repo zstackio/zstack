@@ -33,7 +33,7 @@ public class MysqlAsyncRestStore implements AsyncRestApiStore, Component {
     @Override
     public void forgetResultsOf(ClassLoader cl) {
         synchronized (results) {
-            results.values().removeIf(evt -> evt.getClass().getClassLoader() == cl);
+            results.values().removeIf(r -> r.getResult() != null && r.getResult().getClass().getClassLoader() == cl);
         }
     }
 
