@@ -69,6 +69,7 @@ import org.zstack.kvm.KVMHostInventory;
 import org.zstack.kvm.KVMStartVmExtensionPoint;
 import org.zstack.kvm.efi.KvmSecureBootExtensions;
 import org.zstack.kvm.efi.KvmSecureBootExtensions.*;
+import org.zstack.utils.StringDSL;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -404,6 +405,7 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
                 }
 
                 SecretHostDefineMsg innerMsg = new SecretHostDefineMsg();
+                innerMsg.setSecretUuid(StringDSL.transToTfUuid(context.tpmUuid));
                 innerMsg.setHostUuid(spec.getDestHost().getUuid());
                 innerMsg.setVmUuid(spec.getVmInventory().getUuid());
                 innerMsg.setDekBase64(context.dekBase64);
@@ -662,6 +664,12 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
         resolveSourceHostVtpmSecretUuid(ctx, new ReturnValueCompletion<String>(completion) {
             @Override
             public void success(String sourceSecretUuid) {
+                if (!StringDSL.transToTfUuid(tpmUuid).equalsIgnoreCase(sourceSecretUuid)) {
+                    completion.fail(operr(ORG_ZSTACK_KVM_10165,
+                            "source host[uuid:%s] uses a different TPM secret for VM[uuid:%s], expected TPM[uuid:%s]",
+                            srcHostUuid, inv.getUuid(), tpmUuid));
+                    return;
+                }
                 ctx.setSourceSecretUuid(sourceSecretUuid);
                 SecretHostGetMsg get = new SecretHostGetMsg();
                 get.setHostUuid(destHostUuid);
