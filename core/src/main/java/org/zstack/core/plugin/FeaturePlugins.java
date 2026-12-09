@@ -156,7 +156,7 @@ public class FeaturePlugins {
      * restarted on its own took it alone); a plugin all nodes report in the same state and package as the first node
      * does; any other plugin as the node reporting the worst state does (the first of them), its error naming that
      * node and appliedNodes naming the nodes that run the package it reports; a node still loading it, with no
-     * status yet, is not taken for its state.
+     * status yet, is not taken for its state, and a plugin no node has a status for yet is not listed.
      *
      * @param nodes host name of a node -&gt; the plugins it reports, this node first
      */
@@ -178,7 +178,10 @@ public class FeaturePlugins {
                     .filter(inv -> inv != null && FeaturePluginInventory.STATUS_PENDING_RESTART.equals(inv.getStatus()))
                     .findFirst().orElse(null);
             if (pending == null) {
-                ret.add(worstAcrossNodes(byNode, id));
+                FeaturePluginInventory worst = worstAcrossNodes(byNode, id);
+                if (worst != null) {
+                    ret.add(worst);
+                }
                 continue;
             }
 
@@ -224,8 +227,8 @@ public class FeaturePlugins {
             }
         }
         if (worst == null) {
-            // no node has applied it yet
-            return first;
+            // no node has applied it yet: not listed, as before its record was written
+            return null;
         }
         if (agree) {
             return worst;

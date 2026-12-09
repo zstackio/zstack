@@ -11,6 +11,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class TestFeaturePlugins {
     private static final String SHA_A = "aa";
@@ -26,15 +27,28 @@ public class TestFeaturePlugins {
         return inv;
     }
 
-    private static FeaturePluginInventory across(Object... nodeAndPlugin) {
+    private static List<FeaturePluginInventory> listed(Object... nodeAndPlugin) {
         Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
         for (int i = 0; i < nodeAndPlugin.length; i += 2) {
             FeaturePluginInventory inv = (FeaturePluginInventory) nodeAndPlugin[i + 1];
             nodes.put((String) nodeAndPlugin[i], inv == null ? Collections.emptyList() : Collections.singletonList(inv));
         }
-        List<FeaturePluginInventory> ret = FeaturePlugins.acrossNodes(nodes);
+        return FeaturePlugins.acrossNodes(nodes);
+    }
+
+    private static FeaturePluginInventory across(Object... nodeAndPlugin) {
+        List<FeaturePluginInventory> ret = listed(nodeAndPlugin);
         assertEquals(1, ret.size());
         return ret.get(0);
+    }
+
+    @Test
+    public void aPluginNoNodeHasAppliedYetIsNotListed() {
+        // every node has written the record and is still loading the plugin
+        assertTrue(listed("10.0.0.1", plugin("1.0.0", SHA_A, null, null),
+                "10.0.0.2", plugin("1.0.0", SHA_A, null, null)).isEmpty());
+        // a single management node
+        assertTrue(listed("10.0.0.1", plugin("1.0.0", SHA_A, null, null)).isEmpty());
     }
 
     @Test
