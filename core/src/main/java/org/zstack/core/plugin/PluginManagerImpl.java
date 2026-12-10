@@ -626,8 +626,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 APIGetFeaturePluginsReply reply = new APIGetFeaturePluginsReply();
                 try {
                     List<FeaturePluginInventory> inventories = coordinator.installedOnAllNodes();
-                    FeaturePlugins.setHosts(inventories, coordinator.deployingHosts(),
-                            FeaturePlugins.hostsVisibleTo(msg.getSession()));
+                    FeaturePlugins.setHosts(inventories, coordinator.deployingHosts());
                     reply.setInventories(inventories);
                     reply.setLastApply(FeaturePlugins.lastApply());
                     reply.setContractVersion(ContractVersion.CURRENT);

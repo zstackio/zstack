@@ -12,6 +12,7 @@ doc {
     rest {
         request {
 			url "GET /v1/feature-plugins"
+			header (Authorization: 'OAuth the-session-uuid')
 
 
 

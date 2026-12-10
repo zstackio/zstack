@@ -252,9 +252,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 - A host the push did not reach (no answer, or it could not take the archive, e.g. dependency packages not
   installed at upload) is reconnected once and gets the plugin from the kvm playbook (`Waiting` until then).
 - The plugin list (`GET /feature-plugins`, the License page) gives each plugin `deployingHosts`, the number of
-  such hosts, and, to the admin account only, `hostStates`: at most 20 of them, refused and failed first (and one
-  waiting host kept when any waits), with host uuid and name, state, the version the host still runs and the
-  reason. They are kept as the host's system tag
+  such hosts, and `hostStates`: at most 20 of them, refused and failed first (and one waiting host kept when any
+  waits), with host uuid and name, state, the version the host still runs and the reason. Like every plugin API,
+  the list is admin only: it answers a session of the admin account and refuses other accounts and calls without a
+  session; the License page shows other accounts no plugin. They are kept as the host's system tag
   `featurePlugin::deploying::<id>[::<state>::<version>::<reason>]`, so every management node and a restarted one
   list the same. The reason is stored as the tag column takes it: a character outside the Basic Multilingual
   Plane becomes U+FFFD, a line break or other control character a space, and it is cut to 512 characters; a

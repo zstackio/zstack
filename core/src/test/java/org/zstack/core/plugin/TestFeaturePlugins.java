@@ -2,8 +2,6 @@ package org.zstack.core.plugin;
 
 import org.junit.Test;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
-import org.zstack.header.identity.AccountConstant;
-import org.zstack.header.identity.SessionInventory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -157,7 +155,7 @@ public class TestFeaturePlugins {
         for (List<String> order : Arrays.asList(Arrays.asList("10.0.0.1", "10.0.0.2"), Arrays.asList("10.0.0.2", "10.0.0.1"))) {
             List<FeaturePluginInventory> invs = listed(order.get(0), plugin("1.1.0", SHA_B, FeaturePluginInventory.STATUS_LOADED, null),
                     order.get(1), plugin("1.1.0", SHA_B, FeaturePluginInventory.STATUS_LOADED, null));
-            FeaturePlugins.setHosts(invs, hosts, true);
+            FeaturePlugins.setHosts(invs, hosts);
             assertEquals(1, invs.size());
             FeaturePluginInventory inv = invs.get(0);
             assertEquals(Integer.valueOf(2), inv.getDeployingHosts());
@@ -172,7 +170,7 @@ public class TestFeaturePlugins {
     @Test
     public void aPluginEveryHostRunsHasNoHosts() {
         List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
-        FeaturePlugins.setHosts(invs, Collections.emptyMap(), true);
+        FeaturePlugins.setHosts(invs, Collections.emptyMap());
         assertNull(invs.get(0).getDeployingHosts());
         assertNull(invs.get(0).getHostStates());
     }
@@ -184,7 +182,7 @@ public class TestFeaturePlugins {
             marks.add(host(String.format("h%03d", i), String.format("kvm-%03d", i), i % 2 == 0 ? "Waiting" : "Failed", null, i % 2 == 0 ? null : "boom"));
         }
         List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
-        FeaturePlugins.setHosts(invs, Collections.singletonMap("p", marks), true);
+        FeaturePlugins.setHosts(invs, Collections.singletonMap("p", marks));
         assertEquals(Integer.valueOf(100), invs.get(0).getDeployingHosts());
         List<Map<String, String>> listed = invs.get(0).getHostStates();
         assertEquals(FeaturePlugins.MAX_LISTED_HOSTS, listed.size());
@@ -212,36 +210,13 @@ public class TestFeaturePlugins {
                     marks.add(host("w", "kvm-w", "Waiting", null, null));
                 }
                 List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
-                FeaturePlugins.setHosts(invs, marks.isEmpty() ? Collections.emptyMap() : Collections.singletonMap("p", marks), true);
+                FeaturePlugins.setHosts(invs, marks.isEmpty() ? Collections.emptyMap() : Collections.singletonMap("p", marks));
                 List<Map<String, String>> listed = invs.get(0).getHostStates();
                 boolean listedWaiting = listed != null && listed.stream().anyMatch(h -> "Waiting".equals(h.get("state")));
                 assertEquals(n + " refused, waiting " + waiting, waiting, listedWaiting);
                 if (listed != null) {
                     assertTrue(listed.size() <= FeaturePlugins.MAX_LISTED_HOSTS);
                 }
-            }
-        }
-    }
-
-    private static SessionInventory session(String accountUuid) {
-        SessionInventory s = new SessionInventory();
-        s.setAccountUuid(accountUuid);
-        s.setUserUuid(accountUuid);
-        return s;
-    }
-
-    @Test
-    public void onlyTheAdminAccountGetsTheHosts() {
-        Map<String, List<Map<String, String>>> hosts = Collections.singletonMap("p", refused(2));
-        for (SessionInventory s : Arrays.asList(session(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID), session("0123456789abcdef0123456789abcdef"), null)) {
-            List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
-            FeaturePlugins.setHosts(invs, hosts, FeaturePlugins.hostsVisibleTo(s));
-            // the count stays as it was for everyone
-            assertEquals(Integer.valueOf(2), invs.get(0).getDeployingHosts());
-            if (s != null && AccountConstant.INITIAL_SYSTEM_ADMIN_UUID.equals(s.getAccountUuid())) {
-                assertEquals(2, invs.get(0).getHostStates().size());
-            } else {
-                assertNull(invs.get(0).getHostStates());
             }
         }
     }

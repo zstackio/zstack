@@ -1,7 +1,9 @@
 package org.zstack.test.core.plugin;
 
 import org.junit.Test;
+import org.zstack.header.core.external.plugin.APIGetFeaturePluginsMsg;
 import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
+import org.zstack.header.identity.SuppressCredentialCheck;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.rbac.RBACDescription;
 import org.zstack.header.message.APIMessage;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.Properties;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class TestContractVersion {
@@ -89,6 +92,25 @@ public class TestContractVersion {
                     RBAC.apisNotAdminOnly(classes, getClass().getClassLoader()));
             // only the classes the plugin's class loader defines are the plugin's APIs
             assertEquals(Collections.emptyList(), RBAC.apisNotAdminOnly(classes, new URLClassLoader(new URL[0])));
+        } finally {
+            RBAC.remove(rbac);
+        }
+    }
+
+    // the plugin package's permissions; its role contribution needs the platform's roles
+    public static class FeaturePluginPermissions extends org.zstack.header.core.external.plugin.RBACInfo {
+        @Override
+        public void contributeToRoles() {
+        }
+    }
+
+    @Test
+    public void thePluginListIsAdminOnly() {
+        // as every other feature plugin API: the request checker refuses it to any session but the admin account's
+        assertFalse(APIGetFeaturePluginsMsg.class.isAnnotationPresent(SuppressCredentialCheck.class));
+        RBAC.PluginRbac rbac = RBAC.addDescriptions(Collections.singletonList(FeaturePluginPermissions.class));
+        try {
+            assertTrue(RBAC.isAdminOnlyAPI(APIGetFeaturePluginsMsg.class.getName()));
         } finally {
             RBAC.remove(rbac);
         }

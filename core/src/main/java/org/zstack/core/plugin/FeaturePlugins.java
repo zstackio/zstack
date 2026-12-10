@@ -4,8 +4,6 @@ import org.apache.commons.io.FileUtils;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.header.core.external.plugin.FeaturePluginApplyResult;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
-import org.zstack.header.identity.AccountConstant;
-import org.zstack.header.identity.SessionInventory;
 import org.zstack.utils.Utils;
 import org.zstack.utils.YamlUtils;
 import org.zstack.utils.gson.JSONObjectUtil;
@@ -256,24 +254,20 @@ public class FeaturePlugins {
     static final int MAX_LISTED_HOSTS = 20;
 
     /**
-     * Gives each listed plugin the hosts that do not run its agent part: their number, and for the admin account at
-     * most MAX_LISTED_HOSTS of them, those that refused or failed it first; a cut list keeps one host waiting for its
+     * Gives each listed plugin the hosts that do not run its agent part: their number, and at most MAX_LISTED_HOSTS of
+     * them, those that refused or failed it first; a cut list keeps one host waiting for its
      * connection when any waits, which is what the page polls for. The hosts come from the database, the same through
      * every node; a plugin not listed (uninstalled) gets none.
      *
      * @param hosts plugin id -&gt; {hostUuid, hostName, state, version, reason} of each such host
-     * @param withHosts whether the hosts themselves are given, see hostsVisibleTo
      */
-    static void setHosts(List<FeaturePluginInventory> inventories, Map<String, List<Map<String, String>>> hosts, boolean withHosts) {
+    static void setHosts(List<FeaturePluginInventory> inventories, Map<String, List<Map<String, String>>> hosts) {
         for (FeaturePluginInventory inv : inventories) {
             List<Map<String, String>> list = hosts.get(inv.getId());
             if (list == null || list.isEmpty()) {
                 continue;
             }
             inv.setDeployingHosts(list.size());
-            if (!withHosts) {
-                continue;
-            }
             List<Map<String, String>> sorted = list.stream()
                     .sorted(Comparator.comparing((Map<String, String> h) -> "Waiting".equals(h.get("state")))
                             .thenComparing(h -> String.valueOf(h.get("hostName")))
@@ -286,13 +280,6 @@ public class FeaturePlugins {
             }
             inv.setHostStates(listed);
         }
-    }
-
-    /**
-     * The hosts are shown to the admin account only, by the rule the API request checker applies to admin-only APIs.
-     */
-    static boolean hostsVisibleTo(SessionInventory session) {
-        return session != null && AccountConstant.isAdminPermission(session);
     }
 
     static boolean isRestart(FeaturePluginInventory record) {

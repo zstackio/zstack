@@ -31,8 +31,14 @@ public class GetFeaturePluginsAction extends AbstractAction {
     @Param(required = false)
     public java.util.List userTags;
 
-    @NonAPIParam
-    public boolean isSuppressCredentialCheck = true;
+    @Param(required = false)
+    public String sessionId;
+
+    @Param(required = false)
+    public String accessKeyId;
+
+    @Param(required = false)
+    public String accessKeySecret;
 
     @Param(required = false)
     public String requestIp;
@@ -77,7 +83,7 @@ public class GetFeaturePluginsAction extends AbstractAction {
         RestInfo info = new RestInfo();
         info.httpMethod = "GET";
         info.path = "/feature-plugins";
-        info.needSession = false;
+        info.needSession = true;
         info.needPoll = false;
         info.parameterName = "";
         return info;

@@ -16,8 +16,8 @@ public class RBACInfo implements RBACDescription {
 
         permissionBuilder()
                 .name("feature-plugin")
-                .normalAPIs(APIGetFeaturePluginsMsg.class.getName())
                 .adminOnlyAPIs(
+                        APIGetFeaturePluginsMsg.class,
                         APIGetFeaturePluginPackagesMsg.class,
                         APIAddFeaturePluginPackageMsg.class,
                         APIInstallFeaturePluginMsg.class,
