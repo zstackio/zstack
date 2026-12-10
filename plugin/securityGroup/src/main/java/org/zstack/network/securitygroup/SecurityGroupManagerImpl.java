@@ -1248,7 +1248,7 @@ public class SecurityGroupManagerImpl extends AbstractService implements Securit
                     .listValues().forEach(sgUuid -> {
                         HostSecurityGroupMembersTO groupMemberTO = cal.returnHostSecurityGroupMember((String) sgUuid);
                         if (!groupMemberTO.getHostUuids().isEmpty()) {
-                            updateGroupMembers(groupMemberTO);
+                            updateGroupMembers(groupMemberTO, true);
                         }
                     });
         }
@@ -3654,6 +3654,10 @@ public class SecurityGroupManagerImpl extends AbstractService implements Securit
     }
 
     private void updateGroupMembers(HostSecurityGroupMembersTO gto){
+        updateGroupMembers(gto, false);
+    }
+
+    private void updateGroupMembers(HostSecurityGroupMembersTO gto, boolean retryOnFailure) {
         for(String hostUuid : gto.getHostUuids()){
             SecurityGroupHypervisorBackend bkend = hypervisorBackends.get(gto.getHypervisorType());
             bkend.updateGroupMembers(gto.getGroupMembersTO(), hostUuid, new Completion(null) {
@@ -3667,6 +3671,9 @@ public class SecurityGroupManagerImpl extends AbstractService implements Securit
                 public void fail(ErrorCode errorCode) {
                     logger.warn(String.format("fail to update security group[uuid:%s] member on host[uuid:%s]",
                             gto.getGroupMembersTO().getSecurityGroupUuid(),  hostUuid));
+                    if (retryOnFailure) {
+                        createFailureHostTask(hostUuid);
+                    }
                 }
             });
         }
