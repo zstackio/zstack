@@ -107,7 +107,12 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     Map<String, List<Map<String, String>>> deployingHosts() {
         Map<String, List<Map<String, String>>> ret = new HashMap<>();
         for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
-            ext.deployingHosts().forEach((id, hosts) -> ret.computeIfAbsent(id, k -> new ArrayList<>()).addAll(hosts));
+            try {
+                ext.deployingHosts().forEach((id, hosts) -> ret.computeIfAbsent(id, k -> new ArrayList<>()).addAll(hosts));
+            } catch (Throwable t) {
+                // the list goes on without them
+                logger.warn(String.format("%s could not read the hosts of feature plugins", ext.getClass().getSimpleName()), t);
+            }
         }
         return ret;
     }

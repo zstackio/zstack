@@ -1,0 +1,212 @@
+package org.zstack.kvm;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.zstack.header.core.workflow.FlowTrigger;
+import org.zstack.header.errorcode.ErrorCode;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * What the marks of hosts become, with the system tag table replaced by a map that answers LIKE as the database does
+ * and refuses what a utf8 column under STRICT_TRANS_TABLES refuses.
+ */
+public class TestKvmFeaturePluginMarks {
+    static class Deployer extends KvmFeaturePluginAgentDeployer {
+        // host uuid -> its tags
+        final Map<String, Set<String>> tags = new TreeMap<>();
+        // hosts whose every tag write fails, as a database that is gone
+        final Set<String> unwritable = new HashSet<>();
+        final List<String> reconnected = new ArrayList<>();
+        String index;
+
+        @Override
+        void writeTag(String hostUuid, boolean waiting, String tag) {
+            if (unwritable.contains(hostUuid) || tag.codePoints().anyMatch(Character::isSupplementaryCodePoint)) {
+                throw new RuntimeException("Incorrect string value for column 'tag'");
+            }
+            tags.computeIfAbsent(hostUuid, k -> new TreeSet<>()).add(tag);
+        }
+
+        @Override
+        void deleteTags(String hostUuid, String like) {
+            Pattern p = Pattern.compile(Arrays.stream(like.split("%", -1)).map(part -> Arrays.stream(part.split("_", -1))
+                    .map(Pattern::quote).collect(Collectors.joining("."))).collect(Collectors.joining(".*")), Pattern.DOTALL);
+            tags.forEach((host, set) -> {
+                if (hostUuid == null || hostUuid.equals(host)) {
+                    set.removeIf(t -> p.matcher(t).matches());
+                }
+            });
+        }
+
+        @Override
+        void reconnect(Collection<String> hostUuids) {
+            reconnected.addAll(hostUuids);
+        }
+
+        @Override
+        String index() {
+            return index;
+        }
+
+        Set<String> of(String host) {
+            return tags.getOrDefault(host, Collections.emptySet());
+        }
+    }
+
+    private Deployer deployer;
+
+    @Before
+    public void setUp() throws IOException {
+        deployer = new Deployer();
+        File index = Files.createTempFile("feature-plugin-index", "").toFile();
+        index.deleteOnExit();
+        Files.write(index.toPath(), "p aa\n".getBytes(StandardCharsets.UTF_8));
+        deployer.index = index.getAbsolutePath();
+    }
+
+    private static String[] answer(String host, String state, String version, String reason) {
+        return new String[]{host, "p", state, version, reason};
+    }
+
+    @Test
+    public void onlyTheHostsThePushDidNotReachAreReconnected() {
+        deployer.markAnswered(Arrays.asList(answer("h1", "Waiting", null, "timeout"), answer("h2", "Refused", "1.0.0", "contract"),
+                answer("h3", "Failed", null, "boom"), answer("h4", "Waiting", null, "no archive")));
+        assertEquals(Arrays.asList("h1", "h4"), deployer.reconnected);
+        assertEquals(Collections.singleton("featurePlugin::deploying::p::Refused::1.0.0::contract"), deployer.of("h2"));
+        assertEquals(Collections.singleton("featurePlugin::deploying::p"), deployer.of("h1"));
+    }
+
+    @Test
+    public void aMarkThatCannotBeWrittenDoesNotStopThePush() {
+        deployer.unwritable.add("h1");
+        deployer.markAnswered(Arrays.asList(answer("h1", "Waiting", null, "timeout"), answer("h2", "Refused", null, "contract"),
+                answer("h3", "Waiting", null, "timeout")));
+        // every host is still handled: marked, and reconnected if the push did not reach it
+        assertEquals(Arrays.asList("h1", "h3"), deployer.reconnected);
+        assertEquals(1, deployer.of("h2").size());
+        assertEquals(1, deployer.of("h3").size());
+    }
+
+    @Test
+    public void aReasonTheColumnWouldRefuseIsStored() {
+        deployer.markAnswered(Collections.singletonList(answer("h1", "Failed", "1.0.0", "boom 🙂")));
+        assertEquals(Collections.singleton("featurePlugin::deploying::p::Failed::1.0.0::boom �"), deployer.of("h1"));
+    }
+
+    private static class Trigger implements FlowTrigger {
+        int next;
+        ErrorCode failed;
+
+        @Override
+        public void fail(ErrorCode errorCode) {
+            failed = errorCode;
+        }
+
+        @Override
+        public void next() {
+            next++;
+        }
+
+        @Override
+        public void setError(ErrorCode error) {
+        }
+    }
+
+    private Trigger connect(String host, String status, String error) {
+        KVMHostInventory inv = new KVMHostInventory();
+        inv.setUuid(host);
+        KVMHostConnectedContext context = new KVMHostConnectedContext();
+        context.setInventory(inv);
+        Map<String, String> s = new HashMap<>();
+        s.put("status", status);
+        s.put("error", error);
+        context.setFeaturePlugins(Collections.singletonMap("p", s));
+        Trigger trigger = new Trigger();
+        deployer.createKvmHostConnectingFlow(context).run(trigger, new HashMap());
+        return trigger;
+    }
+
+    @Test
+    public void aHostThatRefusedAtItsStartIsMarkedRefusedWithTheReason() {
+        deployer.writeTag("h1", true, "featurePlugin::deploying::p");
+        Trigger trigger = connect("h1", "Incompatible", "the plugin contract 1.0 of the platform does not satisfy >=1.1");
+        assertEquals(1, trigger.next);
+        assertEquals(Collections.singleton("featurePlugin::deploying::p::Refused::::the plugin contract 1.0 of the platform"
+                + " does not satisfy >=1.1"), deployer.of("h1"));
+    }
+
+    @Test
+    public void aMarkThatCannotBeWrittenDoesNotFailTheConnection() {
+        deployer.unwritable.add("h1");
+        Trigger trigger = connect("h1", "Failed", "RuntimeError('cannot start')");
+        assertEquals(1, trigger.next);
+        assertEquals(null, trigger.failed);
+        assertTrue(deployer.of("h1").isEmpty());
+
+        // a reason with a four-byte character is stored, the connection goes on
+        Trigger again = connect("h2", "Failed", "RuntimeError('🙂')");
+        assertEquals(1, again.next);
+        assertEquals(Collections.singleton("featurePlugin::deploying::p::Failed::::RuntimeError('�')"), deployer.of("h2"));
+    }
+
+    @Test
+    public void aLoadedPushClearsBothFormsOfTheMark() {
+        deployer.markAnswered(Collections.singletonList(answer("h1", "Refused", "1.0.0", "contract")));
+        deployer.markAnswered(Collections.singletonList(answer("h1", null, null, null)));
+        assertTrue(deployer.of("h1").isEmpty());
+    }
+
+    @Test
+    public void anUninstallClearsThePluginsMarksOnEveryHostAndAChangeTheStaleReasons() {
+        deployer.writeTag("h1", false, "featurePlugin::deploying::p::Refused::1.0.0::contract");
+        deployer.writeTag("h1", false, "featurePlugin::deploying::q::Failed::::boom");
+        deployer.writeTag("h2", true, "featurePlugin::deploying::p");
+        deployer.writeTag("h3", false, "featurePlugin::deploying::q::Refused::::contract");
+        deployer.writeTag("h4", false, "featurePlugin::deploying::q::Failed::::boom");
+
+        // p uninstalled, q changed; h3 is disconnected, h4 is connected (its push replaces the mark)
+        deployer.clearOnChange(new TreeSet<>(Arrays.asList("p", "q")), Collections.singletonMap("q", "bb"),
+                Arrays.asList("h1", "h2", "h3"));
+        assertEquals(Collections.emptySet(), deployer.of("h1"));
+        assertEquals(Collections.emptySet(), deployer.of("h2"));
+        // a host that is not connected is not turned into a waiting one
+        assertEquals(Collections.emptySet(), deployer.of("h3"));
+        assertEquals(Collections.singleton("featurePlugin::deploying::q::Failed::::boom"), deployer.of("h4"));
+    }
+
+    @Test
+    public void theListedHostsCarryTheirNamesAndMarks() {
+        Map<String, List<Map<String, String>>> hosts = KvmFeaturePluginAgentDeployer.hostsOf(Arrays.asList(
+                new String[]{"h1", "featurePlugin::deploying::p::Refused::1.0.0::contract"},
+                new String[]{"h2", "featurePlugin::deploying::p"},
+                new String[]{"h3", "featurePlugin::other::p"}),
+                Collections.singletonMap("h1", "kvm-1"));
+        assertEquals(Collections.singleton("p"), hosts.keySet());
+        List<Map<String, String>> p = hosts.get("p");
+        assertEquals(2, p.size());
+        Map<String, String> h1 = new HashMap<>();
+        h1.put("hostUuid", "h1");
+        h1.put("hostName", "kvm-1");
+        h1.put("state", "Refused");
+        h1.put("version", "1.0.0");
+        h1.put("reason", "contract");
+        assertEquals(h1, p.get(0));
+        Map<String, String> h2 = new HashMap<>();
+        h2.put("hostUuid", "h2");
+        h2.put("state", "Waiting");
+        assertEquals(h2, p.get(1));
+        assertFalse(p.get(1).containsKey("hostName"));
+    }
+}

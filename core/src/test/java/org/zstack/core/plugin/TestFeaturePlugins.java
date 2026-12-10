@@ -2,6 +2,8 @@ package org.zstack.core.plugin;
 
 import org.junit.Test;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.identity.AccountConstant;
+import org.zstack.header.identity.SessionInventory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -155,7 +157,7 @@ public class TestFeaturePlugins {
         for (List<String> order : Arrays.asList(Arrays.asList("10.0.0.1", "10.0.0.2"), Arrays.asList("10.0.0.2", "10.0.0.1"))) {
             List<FeaturePluginInventory> invs = listed(order.get(0), plugin("1.1.0", SHA_B, FeaturePluginInventory.STATUS_LOADED, null),
                     order.get(1), plugin("1.1.0", SHA_B, FeaturePluginInventory.STATUS_LOADED, null));
-            FeaturePlugins.setHosts(invs, hosts);
+            FeaturePlugins.setHosts(invs, hosts, true);
             assertEquals(1, invs.size());
             FeaturePluginInventory inv = invs.get(0);
             assertEquals(Integer.valueOf(2), inv.getDeployingHosts());
@@ -170,7 +172,7 @@ public class TestFeaturePlugins {
     @Test
     public void aPluginEveryHostRunsHasNoHosts() {
         List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
-        FeaturePlugins.setHosts(invs, Collections.emptyMap());
+        FeaturePlugins.setHosts(invs, Collections.emptyMap(), true);
         assertNull(invs.get(0).getDeployingHosts());
         assertNull(invs.get(0).getHostStates());
     }
@@ -182,10 +184,65 @@ public class TestFeaturePlugins {
             marks.add(host(String.format("h%03d", i), String.format("kvm-%03d", i), i % 2 == 0 ? "Waiting" : "Failed", null, i % 2 == 0 ? null : "boom"));
         }
         List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
-        FeaturePlugins.setHosts(invs, Collections.singletonMap("p", marks));
+        FeaturePlugins.setHosts(invs, Collections.singletonMap("p", marks), true);
         assertEquals(Integer.valueOf(100), invs.get(0).getDeployingHosts());
-        assertEquals(FeaturePlugins.MAX_LISTED_HOSTS, invs.get(0).getHostStates().size());
-        assertTrue(invs.get(0).getHostStates().stream().allMatch(h -> "Failed".equals(h.get("state"))));
-        assertEquals("kvm-001", invs.get(0).getHostStates().get(0).get("hostName"));
+        List<Map<String, String>> listed = invs.get(0).getHostStates();
+        assertEquals(FeaturePlugins.MAX_LISTED_HOSTS, listed.size());
+        // failed first, and a waiting host is kept: the page polls while one waits
+        assertTrue(listed.subList(0, FeaturePlugins.MAX_LISTED_HOSTS - 1).stream().allMatch(h -> "Failed".equals(h.get("state"))));
+        assertEquals("kvm-001", listed.get(0).get("hostName"));
+        assertEquals("Waiting", listed.get(FeaturePlugins.MAX_LISTED_HOSTS - 1).get("state"));
+        assertEquals("kvm-000", listed.get(FeaturePlugins.MAX_LISTED_HOSTS - 1).get("hostName"));
+    }
+
+    private static List<Map<String, String>> refused(int n) {
+        List<Map<String, String>> ret = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            ret.add(host(String.format("r%03d", i), String.format("kvm-r%03d", i), "Refused", null, "contract"));
+        }
+        return ret;
+    }
+
+    @Test
+    public void aCutListShowsWhetherAHostWaits() {
+        for (int n : new int[]{0, 1, 25}) {
+            for (boolean waiting : new boolean[]{false, true}) {
+                List<Map<String, String>> marks = refused(n);
+                if (waiting) {
+                    marks.add(host("w", "kvm-w", "Waiting", null, null));
+                }
+                List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
+                FeaturePlugins.setHosts(invs, marks.isEmpty() ? Collections.emptyMap() : Collections.singletonMap("p", marks), true);
+                List<Map<String, String>> listed = invs.get(0).getHostStates();
+                boolean listedWaiting = listed != null && listed.stream().anyMatch(h -> "Waiting".equals(h.get("state")));
+                assertEquals(n + " refused, waiting " + waiting, waiting, listedWaiting);
+                if (listed != null) {
+                    assertTrue(listed.size() <= FeaturePlugins.MAX_LISTED_HOSTS);
+                }
+            }
+        }
+    }
+
+    private static SessionInventory session(String accountUuid) {
+        SessionInventory s = new SessionInventory();
+        s.setAccountUuid(accountUuid);
+        s.setUserUuid(accountUuid);
+        return s;
+    }
+
+    @Test
+    public void onlyTheAdminAccountGetsTheHosts() {
+        Map<String, List<Map<String, String>>> hosts = Collections.singletonMap("p", refused(2));
+        for (SessionInventory s : Arrays.asList(session(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID), session("0123456789abcdef0123456789abcdef"), null)) {
+            List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
+            FeaturePlugins.setHosts(invs, hosts, FeaturePlugins.hostsVisibleTo(s));
+            // the count stays as it was for everyone
+            assertEquals(Integer.valueOf(2), invs.get(0).getDeployingHosts());
+            if (s != null && AccountConstant.INITIAL_SYSTEM_ADMIN_UUID.equals(s.getAccountUuid())) {
+                assertEquals(2, invs.get(0).getHostStates().size());
+            } else {
+                assertNull(invs.get(0).getHostStates());
+            }
+        }
     }
 }

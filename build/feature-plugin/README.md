@@ -252,16 +252,26 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 - A host the push did not reach (no answer, or it could not take the archive, e.g. dependency packages not
   installed at upload) is reconnected once and gets the plugin from the kvm playbook (`Waiting` until then).
 - The plugin list (`GET /feature-plugins`, the License page) gives each plugin `deployingHosts`, the number of
-  such hosts, and `hostStates`, at most 20 of them, refused and failed first: host uuid and name, state, the
-  version the host still runs and the reason. They are kept as the host's system tag
-  `featurePlugin::deploying::<id>[::<state>::<version>::<reason>]` (the reason cut to 512 characters), so every
-  management node and a restarted one list the same. The page shows "部分物理机未运行" (some hosts do not run it)
-  with each host and its reason, or "部分物理机部署中" while hosts only wait for their connection.
+  such hosts, and, to the admin account only, `hostStates`: at most 20 of them, refused and failed first (and one
+  waiting host kept when any waits), with host uuid and name, state, the version the host still runs and the
+  reason. They are kept as the host's system tag
+  `featurePlugin::deploying::<id>[::<state>::<version>::<reason>]`, so every management node and a restarted one
+  list the same. The reason is stored as the tag column takes it: a character outside the Basic Multilingual
+  Plane becomes U+FFFD, a line break or other control character a space, and it is cut to 512 characters; a
+  reason that still cannot be written is replaced by "the reason could not be recorded, see the management node
+  log". Writing a mark never fails a host's connection or the push to other hosts. The page shows
+  "部分物理机未运行" (some hosts do not run it) with each host and its reason, or "部分物理机部署中" while hosts
+  only wait for their connection.
+- A refusal's reason names the plugin contract (or SDK version) of the host's kvmagent ("the plugin contract 1.0 of
+  the platform ..."). A host whose kvmagent is older than the platform's (it was not reconnected after a platform
+  upgrade) refuses for that reason, and reconnecting it, which deploys the platform's kvmagent, cures the refusal.
 - The state clears when a later push is loaded, when the host connects and loads the plugin, when the plugin is
-  uninstalled, or when the host is deleted. A refused host takes a version it accepts, or the plugin after a
-  platform upgrade; a failed host is retried by reconnecting it once the cause is fixed. Reconnecting a host that kept an older version (a management node restart reconnects its hosts) lets
-  the kvm playbook lay the platform's version down again: the host then runs nothing of the plugin and is listed
-  as refused or failed with the reason its kvmagent gave at start.
+  uninstalled, or when the host is deleted. A further change of the plugin clears the refused and failed marks of
+  hosts that are not connected (they get the plugin when they connect). A refused host takes a version it
+  accepts, or the plugin after a platform upgrade; a failed host is retried by reconnecting it once the cause is
+  fixed. Reconnecting a host that kept an older version (a management node restart reconnects its hosts) lets the
+  kvm playbook lay the platform's version down again: the host then runs nothing of the plugin and is listed as
+  refused or failed with the reason its kvmagent gave at start.
 
 ## Plugins taking effect with a restart
 

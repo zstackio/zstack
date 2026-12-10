@@ -73,4 +73,49 @@ public class TestKvmFeaturePluginAgentDeployer {
         assertEquals("", KvmFeaturePluginAgentDeployer.readMark(
                 KvmFeaturePluginAgentDeployer.markTag("p", "Refused", null, null)).get("reason"));
     }
+
+    private static String repeat(char c, int n) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            b.append(c);
+        }
+        return b.toString();
+    }
+
+    private static boolean storable(String text) {
+        // what a utf8 (three-byte) column under STRICT_TRANS_TABLES takes, and no control character
+        return text.codePoints().noneMatch(c -> Character.isSupplementaryCodePoint(c) || Character.isISOControl(c)
+                || Character.isSurrogate((char) c));
+    }
+
+    @Test
+    public void aReasonIsStoredAsTheColumnAndTheTagTakeIt() {
+        // a plugin's exception text: an emoji and a supplementary CJK character, line breaks, a tab, the separator
+        String reason = "RuntimeError('\ud83d\ude42 boom \ud840\udc0b')\nline 2\r\n\tat :: x {version}";
+        String tag = KvmFeaturePluginAgentDeployer.markTag("p", "Failed", "1.0.0", reason);
+        assertTrue(tag, storable(tag));
+        Map<String, String> mark = KvmFeaturePluginAgentDeployer.readMark(tag);
+        assertEquals("Failed", mark.get("state"));
+        assertEquals("1.0.0", mark.get("version"));
+        assertEquals("RuntimeError('\ufffd boom \ufffd') line 2   at :: x {version}", mark.get("reason"));
+    }
+
+    @Test
+    public void aLongReasonIsCutAfterItIsMadeStorable() {
+        String reason = repeat('x', 300) + new String(Character.toChars(0x1F642)) + repeat('y', 4700);
+        String tag = KvmFeaturePluginAgentDeployer.markTag("p", "Refused", null, reason);
+        assertTrue(storable(tag));
+        String read = KvmFeaturePluginAgentDeployer.readMark(tag).get("reason");
+        assertEquals(KvmFeaturePluginAgentDeployer.MAX_REASON, read.length());
+        assertEquals(repeat('x', 300) + "\ufffd", read.substring(0, 301));
+    }
+
+    @Test
+    public void aVersionKeepsOnlyTheCharactersOfAVersion() {
+        // the version is not the last token: a separator in it would move the reason
+        Map<String, String> mark = KvmFeaturePluginAgentDeployer.readMark(
+                KvmFeaturePluginAgentDeployer.markTag("p", "Refused", "1.0.0::x\n" + new String(Character.toChars(0x1F642)), "why"));
+        assertEquals("1.0.0x", mark.get("version"));
+        assertEquals("why", mark.get("reason"));
+    }
 }
