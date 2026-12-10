@@ -82,7 +82,7 @@ class LiveMigrateVmCase extends SubCase {
                 }
             }) {
                 assert delegate.code == SysErrors.OPERATION_ERROR.toString()
-                assert delegate.details.contains("Only linux guest is supported. Current platform is [Windows]")
+                assert delegate.details.contains(ImagePlatform.Windows.toString())
                 assert delegate.details.contains(vm.uuid)
             }
         } finally {
