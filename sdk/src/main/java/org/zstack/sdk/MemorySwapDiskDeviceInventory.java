@@ -28,6 +28,14 @@ public class MemorySwapDiskDeviceInventory  {
         return this.byIdPath;
     }
 
+    public java.lang.String model;
+    public void setModel(java.lang.String model) {
+        this.model = model;
+    }
+    public java.lang.String getModel() {
+        return this.model;
+    }
+
     public java.lang.String serial;
     public void setSerial(java.lang.String serial) {
         this.serial = serial;
@@ -82,6 +90,22 @@ public class MemorySwapDiskDeviceInventory  {
     }
     public java.lang.Long getUsedSize() {
         return this.usedSize;
+    }
+
+    public java.lang.String tuningState;
+    public void setTuningState(java.lang.String tuningState) {
+        this.tuningState = tuningState;
+    }
+    public java.lang.String getTuningState() {
+        return this.tuningState;
+    }
+
+    public java.util.List tuningReasons;
+    public void setTuningReasons(java.util.List tuningReasons) {
+        this.tuningReasons = tuningReasons;
+    }
+    public java.util.List getTuningReasons() {
+        return this.tuningReasons;
     }
 
 }

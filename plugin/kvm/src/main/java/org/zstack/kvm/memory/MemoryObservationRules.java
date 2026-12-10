@@ -4,6 +4,8 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 import org.zstack.kvm.memory.MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData;
 import org.zstack.utils.ExceptionDSL;
 import org.zstack.utils.gson.JSONObjectUtil;
@@ -67,6 +69,10 @@ public final class MemoryObservationRules {
             nativeServiceEvent(result, host, "hot-memory", hotMemory.get("serviceState"),
                     field(previous == null ? null : previous.get("hotMemory"), "serviceState"));
         }
+        if ("swap".equals(field(desired.get("reclaim"), "backend"))) {
+            swapDiskEvent(result, host, map(state.get("reclaim")), map(previous == null ? null : previous.get("reclaim")));
+        }
+        oomKillEvents(result, host, state, previous);
         Map<?, ?> status = map(field(state.get("zram"), "status"));
         if (Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
                 && Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"))
@@ -95,6 +101,45 @@ public final class MemoryObservationRules {
             events.add(serviceEvent(host, service, "Failed", "SYSTEMD_FAILED"));
         } else if ("active".equals(state) && "failed".equals(before)) {
             events.add(serviceEvent(host, service, "Recovered", "SYSTEMD_ACTIVE"));
+        }
+    }
+
+    /** A disk change in progress or an unreadable disk is neither a failure nor a recovery. */
+    private static void swapDiskEvent(List<HostMemoryOptimizationServiceStateChangedData> events, String host,
+                                      Map<?, ?> reclaim, Map<?, ?> before) {
+        String fault = swapDiskFault(reclaim);
+        if (fault != null && swapDiskFault(before) == null) {
+            events.add(serviceEvent(host, "swap-disk", "Failed", fault));
+        } else if ("swap".equals(field(reclaim, "backend")) && !"swap".equals(field(before, "backend"))) {
+            events.add(serviceEvent(host, "swap-disk", "Recovered", "SWAP_DISK_ACTIVE"));
+        }
+    }
+
+    private static String swapDiskFault(Map<?, ?> reclaim) {
+        List<String> reasons = MemoryWritebackBackendInventory.strings(field(reclaim, "reasons"));
+        if (reasons == null) {
+            return null;
+        }
+        // Another swap or the ZRAM service still running is a switch under way, not a fault of the disk.
+        String fault = reasons.stream().filter(reason -> !"OTHER_SWAP_ACTIVE".equals(reason)
+                && !"MEMORY_SERVICE_NOT_STOPPED".equals(reason)).collect(Collectors.joining(","));
+        return fault.isEmpty() ? null : fault;
+    }
+
+    /** Each VM the kernel killed since the previous sample; without one to compare with, none is reported. */
+    private static void oomKillEvents(List<HostMemoryOptimizationServiceStateChangedData> events, String host,
+                                      Map<String, Object> state, Map<?, ?> previous) {
+        Object kills = state.get("oomKilledVms");
+        Object before = previous == null ? null : previous.get("oomKilledVms");
+        if (!(kills instanceof List) || !(before instanceof List)) {
+            return;
+        }
+        // The kernel log starts again with each boot.
+        boolean sameBoot = Objects.equals(previous.get("bootId"), state.get("bootId"));
+        for (Object kill : (List<?>) kills) {
+            if (field(kill, "vmUuid") != null && !(sameBoot && ((List<?>) before).contains(kill))) {
+                events.add(serviceEvent(host, "vm-oom", "Failed", "VM_KILLED_OUT_OF_MEMORY:" + field(kill, "vmUuid")));
+            }
         }
     }
 

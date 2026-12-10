@@ -81,6 +81,33 @@ public class MemorySwapDiskInventoryTest {
     }
 
     @Test
+    public void aDiskBeingPreparedIsNeitherActiveNorAFault() {
+        Map<String, Object> disk = candidate(null);
+        MemorySwapDiskInventory inventory = MemorySwapDiskInventory.fromAgentState(HOST, HOST,
+                agentState("PREPARING", disk, candidate("PREPARING")));
+        assertEquals("Preparing", inventory.getStatus());
+        assertEquals("Preparing", inventory.getSwapDisk().getState());
+        assertEquals("Preparing", inventory.getCandidates().get(0).getState());
+    }
+
+    @Test
+    public void theModelAndTheTuningAreShownAndAnOlderAgentLeavesThemUnknown() {
+        Map<String, Object> disk = candidate(null);
+        MemorySwapDiskDeviceInventory unknown = MemorySwapDiskInventory.fromAgentState(HOST, HOST, agentState("ACTIVE", disk)).getSwapDisk();
+        assertNull(unknown.getModel());
+        assertNull(unknown.getTuningState());
+        disk.put("model", "SAMSUNG MZVL2256HCHQ");
+        Map<String, Object> tuning = new LinkedHashMap<>();
+        tuning.put("applied", false);
+        tuning.put("reasons", Collections.singletonList("SWAP_TUNING_CHANGED:min_free_kbytes"));
+        disk.put("tuning", tuning);
+        MemorySwapDiskDeviceInventory known = MemorySwapDiskInventory.fromAgentState(HOST, HOST, agentState("ACTIVE", disk)).getSwapDisk();
+        assertEquals("SAMSUNG MZVL2256HCHQ", known.getModel());
+        assertEquals("NotApplied", known.getTuningState());
+        assertEquals(Collections.singletonList("SWAP_TUNING_CHANGED:min_free_kbytes"), known.getTuningReasons());
+    }
+
+    @Test
     public void missingCandidateListIsUnknownButAnExplicitEmptyListIsValid() {
         Map<String, Object> missing = agentState("NOT_CONFIGURED", null);
         missing.remove("candidates");

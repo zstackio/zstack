@@ -9,8 +9,9 @@ public class MemorySwapDiskInventory {
     private static final Map<String, String> STATUSES = new HashMap<>();
     static {
         STATUSES.put("NOT_CONFIGURED", "NotConfigured");
+        STATUSES.put("PREPARING", "Preparing");
         STATUSES.put("ACTIVE", "Active");
-        // Missing, replaced, not enabled, or left by an interrupted preparation; never formatted again by itself.
+        // Missing, replaced, not enabled, failing reads or writes, or left by an interrupted preparation; never formatted again by itself.
         STATUSES.put("FAULT", "Fault");
     }
 
@@ -27,6 +28,7 @@ public class MemorySwapDiskInventory {
         candidate.put("id", "candidate:48e5a935e1c0e0eb31aea15a379969ffe824d0a6dd0d453eb77ad81d913a5fec");
         candidate.put("device", "/dev/nvme0n1");
         candidate.put("byIdPath", "/dev/disk/by-id/nvme-SAMSUNG_MZVL2256HCHQ_S674NX0T133700");
+        candidate.put("model", "SAMSUNG MZVL2256HCHQ");
         candidate.put("serial", "S674NX0T133700");
         candidate.put("wwn", "eui.002538b131a0b1c2");
         candidate.put("capacityBytes", 256060514304L);
@@ -52,7 +54,7 @@ public class MemorySwapDiskInventory {
         result.hostUuid = expectedHostUuid;
         result.status = named(STATUSES, state.get("status"), "SWAP_DISK_STATUS_UNKNOWN");
         Map<?, ?> disk = map(state.get("swapDisk"));
-        result.swapDisk = disk == null ? null : MemorySwapDiskDeviceInventory.swapDisk(disk);
+        result.swapDisk = disk == null ? null : MemorySwapDiskDeviceInventory.swapDisk(disk, result.status);
         List<String> others = strings(state.get("otherSwaps"));
         result.otherSwaps = others == null ? Collections.emptyList() : others;
         // An Agent that did not decide whether a preparation can start must not read as "it can".
