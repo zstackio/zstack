@@ -237,6 +237,32 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   its code loaded in the management nodes, its APIs answering, until the next plugin operation or node restart:
   restart the management nodes (`zstack-ctl restart_node`; `zsha2 start-node` on a zsha2 pair) to unload it.
 
+## Hosts that refuse or fail a plugin's kvmagent part
+
+- The management nodes load a plugin first; then each node pushes its kvmagent part to the connected hosts it
+  manages, and a host that is connecting or disconnected gets it from the kvm playbook when it connects. What a
+  host answers never fails or undoes the install or upgrade: "installed on the platform, not yet on every host" is
+  a normal state, and the plugin list shows it.
+- A host refuses the plugin (`Refused`) when its plugin contract or SDK version does not satisfy the plugin
+  (`requires.contract` / `requires.sdk`), and fails it (`Failed`) when the plugin cannot start there. In both
+  cases the host keeps the version it ran before: loaded, on disk and in its package record, so a kvmagent restart
+  loads it again; after a refused or failed first install it runs nothing of the plugin. A later version the host
+  accepts upgrades it as usual. Such a host is not reconnected: a connected host runs the platform's kvmagent, so
+  a reconnect would not change its answer.
+- A host the push did not reach (no answer, or it could not take the archive, e.g. dependency packages not
+  installed at upload) is reconnected once and gets the plugin from the kvm playbook (`Waiting` until then).
+- The plugin list (`GET /feature-plugins`, the License page) gives each plugin `deployingHosts`, the number of
+  such hosts, and `hostStates`, at most 20 of them, refused and failed first: host uuid and name, state, the
+  version the host still runs and the reason. They are kept as the host's system tag
+  `featurePlugin::deploying::<id>[::<state>::<version>::<reason>]` (the reason cut to 512 characters), so every
+  management node and a restarted one list the same. The page shows "部分物理机未运行" (some hosts do not run it)
+  with each host and its reason, or "部分物理机部署中" while hosts only wait for their connection.
+- The state clears when a later push is loaded, when the host connects and loads the plugin, when the plugin is
+  uninstalled, or when the host is deleted. A refused host takes a version it accepts, or the plugin after a
+  platform upgrade; a failed host is retried by reconnecting it once the cause is fixed. Reconnecting a host that kept an older version (a management node restart reconnects its hosts) lets
+  the kvm playbook lay the platform's version down again: the host then runs nothing of the plugin and is listed
+  as refused or failed with the reason its kvmagent gave at start.
+
 ## Plugins taking effect with a restart
 
 - Installing, upgrading or uninstalling an `R` plugin marks it `PendingRestart`; the management nodes take it

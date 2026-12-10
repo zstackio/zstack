@@ -16,6 +16,7 @@ import java.security.CodeSource;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * The feature plugins installed on this management node, from the records zstack-ctl keeps outside the war in
@@ -247,6 +248,32 @@ public class FeaturePlugins {
             worst.setError(String.format("%s: %s", worstNode, worst.getError()));
         }
         return worst;
+    }
+
+    // how many of the hosts that do not run a plugin's agent part the list names
+    static final int MAX_LISTED_HOSTS = 20;
+
+    /**
+     * Gives each listed plugin the hosts that do not run its agent part: their number, and at most MAX_LISTED_HOSTS of
+     * them, those that refused or failed it first. The hosts come from the database, the same through every node; a
+     * plugin not listed (uninstalled) gets none.
+     *
+     * @param hosts plugin id -&gt; {hostUuid, hostName, state, version, reason} of each such host
+     */
+    static void setHosts(List<FeaturePluginInventory> inventories, Map<String, List<Map<String, String>>> hosts) {
+        for (FeaturePluginInventory inv : inventories) {
+            List<Map<String, String>> list = hosts.get(inv.getId());
+            if (list == null || list.isEmpty()) {
+                continue;
+            }
+            inv.setDeployingHosts(list.size());
+            inv.setHostStates(list.stream()
+                    .sorted(Comparator.comparing((Map<String, String> h) -> "Waiting".equals(h.get("state")))
+                            .thenComparing(h -> String.valueOf(h.get("hostName")))
+                            .thenComparing(h -> String.valueOf(h.get("hostUuid"))))
+                    .limit(MAX_LISTED_HOSTS)
+                    .collect(Collectors.toList()));
+        }
     }
 
     static boolean isRestart(FeaturePluginInventory record) {

@@ -36,8 +36,11 @@ public class FeaturePluginInventory {
     private String error;
     private String sha256;
     private String licenseAddon;
-    // connected hosts that get the plugin's agent part from the kvm playbook, since pushing it failed
+    // hosts that do not run the plugin's agent part: they get it when they connect, or they refused or failed it
     private Integer deployingHosts;
+    // at most 20 of those hosts, those that refused or failed it first: [{hostUuid, hostName, state, version, reason}];
+    // state is Waiting, Refused or Failed, version the one the host still runs (none if it runs nothing of the plugin)
+    private List<Map<String, String>> hostStates;
     private String activation;
     private String pendingAction;
     private String type;
@@ -94,6 +97,14 @@ public class FeaturePluginInventory {
 
     public void setDeployingHosts(Integer deployingHosts) {
         this.deployingHosts = deployingHosts;
+    }
+
+    public List<Map<String, String>> getHostStates() {
+        return hostStates;
+    }
+
+    public void setHostStates(List<Map<String, String>> hostStates) {
+        this.hostStates = hostStates;
     }
 
     public String getId() {

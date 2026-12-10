@@ -741,7 +741,10 @@ public class KVMAgentCommands {
     }
 
     public static class ApplyFeaturePluginRsp extends AgentResponse {
+        // the status the agent's loader gave the pushed version, null when it did not load it
         public String status;
+        // the version of the plugin the host still runs after a push it refused or failed to load, null if none
+        public String runningVersion;
     }
 
     public static class FeaturePluginPackagesCmd extends AgentCommand {

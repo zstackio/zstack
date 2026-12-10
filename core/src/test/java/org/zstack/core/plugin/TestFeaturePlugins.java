@@ -3,11 +3,14 @@ package org.zstack.core.plugin;
 import org.junit.Test;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
@@ -123,5 +126,66 @@ public class TestFeaturePlugins {
         assertEquals(FeaturePluginInventory.STATUS_PENDING_RESTART, inv.getStatus());
         assertNull(inv.getError());
         assertEquals(Arrays.asList("10.0.0.2"), inv.getAppliedNodes());
+    }
+
+    private static Map<String, String> host(String uuid, String name, String state, String version, String reason) {
+        Map<String, String> ret = new HashMap<>();
+        ret.put("hostUuid", uuid);
+        ret.put("hostName", name);
+        ret.put("state", state);
+        if (version != null) {
+            ret.put("version", version);
+        }
+        if (reason != null) {
+            ret.put("reason", reason);
+        }
+        return ret;
+    }
+
+    @Test
+    public void theHostsAreThoseOfTheDatabaseWhicheverNodeIsAsked() {
+        // the marks are read where the list is built, after the nodes' answers are merged
+        Map<String, List<Map<String, String>>> hosts = new HashMap<>();
+        hosts.put("p", new ArrayList<>(Arrays.asList(host("h2", "kvm-2", "Waiting", null, null),
+                host("h1", "kvm-1", "Refused", "1.0.0", "the plugin contract 1.0 of the platform does not satisfy >=1.1"))));
+        // an uninstalled plugin's marks
+        hosts.put("gone", new ArrayList<>(Collections.singletonList(host("h1", "kvm-1", "Failed", null, "boom"))));
+
+        List<List<Map<String, String>>> seen = new ArrayList<>();
+        for (List<String> order : Arrays.asList(Arrays.asList("10.0.0.1", "10.0.0.2"), Arrays.asList("10.0.0.2", "10.0.0.1"))) {
+            List<FeaturePluginInventory> invs = listed(order.get(0), plugin("1.1.0", SHA_B, FeaturePluginInventory.STATUS_LOADED, null),
+                    order.get(1), plugin("1.1.0", SHA_B, FeaturePluginInventory.STATUS_LOADED, null));
+            FeaturePlugins.setHosts(invs, hosts);
+            assertEquals(1, invs.size());
+            FeaturePluginInventory inv = invs.get(0);
+            assertEquals(Integer.valueOf(2), inv.getDeployingHosts());
+            // a host that refused or failed first
+            assertEquals(Arrays.asList("h1", "h2"), inv.getHostStates().stream().map(h -> h.get("hostUuid")).collect(Collectors.toList()));
+            assertEquals("1.0.0", inv.getHostStates().get(0).get("version"));
+            seen.add(inv.getHostStates());
+        }
+        assertEquals(seen.get(0), seen.get(1));
+    }
+
+    @Test
+    public void aPluginEveryHostRunsHasNoHosts() {
+        List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
+        FeaturePlugins.setHosts(invs, Collections.emptyMap());
+        assertNull(invs.get(0).getDeployingHosts());
+        assertNull(invs.get(0).getHostStates());
+    }
+
+    @Test
+    public void manyHostsAreCountedAndTheListIsCut() {
+        List<Map<String, String>> marks = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            marks.add(host(String.format("h%03d", i), String.format("kvm-%03d", i), i % 2 == 0 ? "Waiting" : "Failed", null, i % 2 == 0 ? null : "boom"));
+        }
+        List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
+        FeaturePlugins.setHosts(invs, Collections.singletonMap("p", marks));
+        assertEquals(Integer.valueOf(100), invs.get(0).getDeployingHosts());
+        assertEquals(FeaturePlugins.MAX_LISTED_HOSTS, invs.get(0).getHostStates().size());
+        assertTrue(invs.get(0).getHostStates().stream().allMatch(h -> "Failed".equals(h.get("state"))));
+        assertEquals("kvm-001", invs.get(0).getHostStates().get(0).get("hostName"));
     }
 }

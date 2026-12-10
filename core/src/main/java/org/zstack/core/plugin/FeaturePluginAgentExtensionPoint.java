@@ -2,6 +2,7 @@ package org.zstack.core.plugin;
 
 import java.io.File;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -23,9 +24,11 @@ public interface FeaturePluginAgentExtensionPoint {
     }
 
     /**
-     * @return plugin id -&gt; number of hosts the agent part of the plugin is still being deployed to
+     * @return plugin id -&gt; the hosts that do not run the plugin's current agent part, read from the database:
+     * {hostUuid, hostName, state, version, reason}; state is Waiting (it gets the agent part when it connects),
+     * Refused or Failed (with the reason, and the version the host still runs if any)
      */
-    default Map<String, Integer> deployingHosts() {
+    default Map<String, List<Map<String, String>>> deployingHosts() {
         return Collections.emptyMap();
     }
 }

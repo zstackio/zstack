@@ -56,8 +56,14 @@ doc {
 	}
 	field {
 		name "deployingHosts"
-		desc "插件的物理机部分推送失败、将在物理机重连时补装的已连接物理机数量"
+		desc "没有运行插件当前物理机部分的物理机数量：等待连接时补装的，以及拒绝或加载失败的"
 		type "Integer"
+		since "5.5.48"
+	}
+	field {
+		name "hostStates"
+		desc "其中最多 20 台物理机，拒绝或加载失败的在前：每项含 hostUuid、hostName、state（Waiting 等待连接时补装、Refused 拒绝、Failed 加载失败）、version（物理机仍在运行的版本，没有则无）、reason（原因）"
+		type "List"
 		since "5.5.48"
 	}
 	field {

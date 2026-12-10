@@ -21,7 +21,9 @@ import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.core.workflow.NoRollbackFlow;
 import org.zstack.header.tag.SystemTagVO;
 import org.zstack.header.tag.SystemTagVO_;
+import org.zstack.tag.PatternedSystemTag;
 import org.zstack.tag.SystemTagCreator;
+import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.exception.CloudRuntimeException;
@@ -63,9 +65,10 @@ import static org.zstack.utils.CollectionDSL.map;
 /**
  * Deploys the kvmagent parts of feature plugins. zstack-ctl keeps them with an index in &lt;dataDir&gt;/feature-plugins/agent;
  * they are copied into the kvm ansible module, whose playbook deploys them to a host with another copy of the index when
- * it connects, and pushed to the connected hosts when they change. A host the push fails on is reconnected. The system
- * packages an agent part depends on are installed when its plugin package is uploaded, a host that could not install
- * them gets them from the playbook.
+ * it connects, and pushed to the connected hosts when they change. A host the push could not reach is reconnected; a
+ * host that refused or failed to load the pushed version keeps the version it ran and is marked with the reason, which
+ * a reconnect would not cure. The system packages an agent part depends on are installed when its plugin package is
+ * uploaded, a host that could not install them gets them from the playbook.
  */
 public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensionPoint, KVMHostAddSshFileMd5CheckerExtensionPoint,
         KVMHostConnectExtensionPoint {
@@ -73,6 +76,12 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     // where the kvm playbook keeps the index of the feature plugins it deployed
     private static final String HOST_INDEX = "/var/lib/zstack/kvm/package/feature-plugins/index";
     private static final long APPLY_TIMEOUT = TimeUnit.SECONDS.toMillis(8);
+    private static final String MARK_PREFIX = "featurePlugin::deploying::";
+    // what a mark says of a host: it gets the agent part when it connects, it refused it, or it failed to load it
+    static final String STATE_WAITING = "Waiting";
+    static final String STATE_REFUSED = "Refused";
+    static final String STATE_FAILED = "Failed";
+    static final int MAX_REASON = 512;
 
     @Autowired
     private CloudBus bus;
@@ -185,10 +194,12 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 .eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
                 .eq(HostVO_.status, HostStatus.Connecting)
                 .listValues();
+        // an uninstalled plugin leaves no mark, on hosts in any state
+        changed.stream().filter(id -> !after.containsKey(id)).forEach(id -> clearDeploying(null, id));
         // their connections push them, until then they are not ready there
         connecting.stream().filter(destMaker::isManagedByUs).forEach(h -> {
             missedByConnectingHosts.computeIfAbsent(h, k -> ConcurrentHashMap.newKeySet()).addAll(changed);
-            changed.forEach(id -> markDeploying(h, id));
+            changed.stream().filter(id -> after.containsKey(id)).forEach(id -> mark(h, id, STATE_WAITING, null, null));
         });
 
         List<String> hostUuids = Q.New(HostVO.class).select(HostVO_.uuid)
@@ -203,7 +214,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
 
         Map<String, String> archives = archives(changed, after);
         logger.info(String.format("push the kvmagent parts of feature plugins %s to %s hosts", changed, pushes.size() / changed.size()));
-        Map<String, Set<String>> failed = new ConcurrentHashMap<>();
+        List<String[]> marks = Collections.synchronizedList(new ArrayList<>());
         // a message holds a copy of the archive, only those in flight exist at once
         new While<>(pushes).step((push, completion) -> {
             ApplyFeaturePluginCmd cmd = applyCmd(push[1], after, archives);
@@ -216,18 +227,15 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             bus.send(msg, new CloudBusCallBack(completion) {
                 @Override
                 public void run(MessageReply reply) {
-                    String error = !reply.isSuccess() ? reply.getError().toString() : null;
-                    if (error == null) {
-                        ApplyFeaturePluginRsp rsp = ((KVMHostAsyncHttpCallReply) reply).toResponse(ApplyFeaturePluginRsp.class);
-                        error = rsp.isSuccess() ? null : rsp.getError();
-                    }
-                    if (error != null) {
-                        logger.warn(String.format("failed to push the kvmagent part of feature plugin %s to host[uuid:%s]: %s",
-                                push[1], push[0], error));
-                        failed.computeIfAbsent(push[0], k -> ConcurrentHashMap.newKeySet()).add(push[1]);
-                    } else {
-                        // the host has what the index lists now, a mark from an earlier failure no longer holds
+                    String[] answer = answer(reply.isSuccess() ? ((KVMHostAsyncHttpCallReply) reply).toResponse(ApplyFeaturePluginRsp.class) : null,
+                            reply.isSuccess() ? null : reply.getError().toString());
+                    if (answer[0] == null) {
+                        // the host runs what the index lists now, a mark from before no longer holds
                         clearDeploying(push[0], push[1]);
+                    } else {
+                        logger.warn(String.format("host[uuid:%s] does not run the kvmagent part of feature plugin %s pushed to it (%s): %s",
+                                push[0], push[1], answer[0], answer[2]));
+                        marks.add(new String[]{push[0], push[1], answer[0], answer[1], answer[2]});
                     }
                     completion.done();
                 }
@@ -235,33 +243,141 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         }, HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE.value(Integer.class)).run(new WhileDoneCompletion(null) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
-                failed.forEach((hostUuid, ids) -> ids.forEach(id -> markDeploying(hostUuid, id)));
-                reconnect(failed.keySet());
+                Set<String> toReconnect = new TreeSet<>();
+                marks.forEach(m -> {
+                    mark(m[0], m[1], m[2], m[3], m[4]);
+                    if (reconnects(m[2])) {
+                        toReconnect.add(m[0]);
+                    }
+                });
+                reconnect(toReconnect);
             }
         });
     }
 
-    private void markDeploying(String hostUuid, String pluginId) {
-        SystemTagCreator creator = KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.newSystemTagCreator(hostUuid);
-        creator.setTagByTokens(map(e(KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN, pluginId)));
+    /**
+     * What a host's answer to a push means for the plugin there.
+     *
+     * @param success whether the push reached the agent and the agent answered success
+     * @param status the status the agent's loader gave the pushed version, null when it did not load it
+     * @return null when the host runs the pushed version (or removed the plugin), otherwise the state to mark it with
+     */
+    static String stateOf(boolean success, String status) {
+        if (FeaturePluginInventory.STATUS_LOADED.equals(status)) {
+            return null;
+        }
+        // an agent of the earlier behavior answered success for a refusal
+        if (FeaturePluginInventory.STATUS_INCOMPATIBLE.equals(status)) {
+            return STATE_REFUSED;
+        }
+        if (status != null) {
+            return STATE_FAILED;
+        }
+        return success ? null : STATE_WAITING;
+    }
+
+    /**
+     * A connected host runs the agent whose package the platform checked at its connection: a reconnect cures a push
+     * that did not reach it, but cannot make it accept a plugin it refused or failed, and its playbook would replace
+     * the version the host still runs.
+     */
+    static boolean reconnects(String state) {
+        return STATE_WAITING.equals(state);
+    }
+
+    // {state, null if the host runs the pushed version; the version the host still runs; the reason}
+    private static String[] answer(ApplyFeaturePluginRsp rsp, String transportError) {
+        if (rsp == null) {
+            return new String[]{stateOf(false, null), null, transportError};
+        }
+        return new String[]{stateOf(rsp.isSuccess(), rsp.status), rsp.runningVersion,
+                rsp.getError() != null ? rsp.getError() : rsp.status};
+    }
+
+    static String markTag(String pluginId, String state, String version, String reason) {
+        if (STATE_WAITING.equals(state)) {
+            return KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.instantiateTag(map(e(KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN, pluginId)));
+        }
+        String r = reason == null ? "" : reason;
+        if (r.length() > MAX_REASON) {
+            r = r.substring(0, MAX_REASON - 3) + "...";
+        }
+        return KVMSystemTags.FEATURE_PLUGIN_NOT_LOADED.instantiateTag(map(e(KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN, pluginId),
+                e(KVMSystemTags.FEATURE_PLUGIN_STATE_TOKEN, state),
+                e(KVMSystemTags.FEATURE_PLUGIN_VERSION_TOKEN, version == null ? "" : version),
+                e(KVMSystemTags.FEATURE_PLUGIN_REASON_TOKEN, r)));
+    }
+
+    /**
+     * @return pluginId, state, version (none when the host runs nothing of the plugin) and reason of a mark; a mark of
+     * the earlier form, featurePlugin::deploying::&lt;pluginId&gt;, waits for the host's connection; null for another tag
+     */
+    static Map<String, String> readMark(String tag) {
+        if (tag == null || !tag.startsWith(MARK_PREFIX)) {
+            return null;
+        }
+        Map<String, String> ret = new HashMap<>();
+        Map<String, String> tokens = KVMSystemTags.FEATURE_PLUGIN_NOT_LOADED.getTokensByTag(tag);
+        if (tokens == null) {
+            ret.put("pluginId", KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.getTokenByTag(tag, KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN));
+            ret.put("state", STATE_WAITING);
+            return ret;
+        }
+        ret.put("pluginId", tokens.get(KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN));
+        ret.put("state", tokens.get(KVMSystemTags.FEATURE_PLUGIN_STATE_TOKEN));
+        String version = tokens.get(KVMSystemTags.FEATURE_PLUGIN_VERSION_TOKEN);
+        if (version != null && !version.isEmpty()) {
+            ret.put("version", version);
+        }
+        ret.put("reason", tokens.get(KVMSystemTags.FEATURE_PLUGIN_REASON_TOKEN));
+        return ret;
+    }
+
+    // replaces the host's earlier mark for the plugin
+    private void mark(String hostUuid, String pluginId, String state, String version, String reason) {
+        clearDeploying(hostUuid, pluginId);
+        PatternedSystemTag tag = STATE_WAITING.equals(state) ? KVMSystemTags.FEATURE_PLUGIN_DEPLOYING : KVMSystemTags.FEATURE_PLUGIN_NOT_LOADED;
+        SystemTagCreator creator = tag.newSystemTagCreator(hostUuid);
+        creator.tag = markTag(pluginId, state, version, reason);
         creator.ignoreIfExisting = true;
         creator.create();
     }
 
+    // both forms of the plugin's mark, on the host or on every host (null)
     private void clearDeploying(String hostUuid, String pluginId) {
-        KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.delete(hostUuid, KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.instantiateTag(
-                map(e(KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN, pluginId))));
+        String waiting = markTag(pluginId, STATE_WAITING, null, null);
+        KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.delete(hostUuid, waiting);
+        KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.delete(hostUuid, waiting + "::%");
     }
 
     @Override
-    public Map<String, Integer> deployingHosts() {
-        List<String> tags = Q.New(SystemTagVO.class).select(SystemTagVO_.tag)
+    public Map<String, List<Map<String, String>>> deployingHosts() {
+        List<Tuple> tags = Q.New(SystemTagVO.class).select(SystemTagVO_.resourceUuid, SystemTagVO_.tag)
                 .eq(SystemTagVO_.resourceType, HostVO.class.getSimpleName())
-                .like(SystemTagVO_.tag, "featurePlugin::deploying::%")
-                .listValues();
-        Map<String, Integer> ret = new HashMap<>();
-        tags.forEach(tag -> ret.merge(KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.getTokenByTag(tag,
-                KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN), 1, Integer::sum));
+                .like(SystemTagVO_.tag, MARK_PREFIX + "%")
+                .listTuple();
+        if (tags.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> names = new HashMap<>();
+        List<Tuple> hosts = Q.New(HostVO.class).select(HostVO_.uuid, HostVO_.name)
+                .in(HostVO_.uuid, tags.stream().map(t -> t.get(0, String.class)).collect(Collectors.toSet()))
+                .listTuple();
+        hosts.forEach(t -> names.put(t.get(0, String.class), t.get(1, String.class)));
+        Map<String, List<Map<String, String>>> ret = new HashMap<>();
+        for (Tuple t : tags) {
+            Map<String, String> mark = readMark(t.get(1, String.class));
+            if (mark == null) {
+                continue;
+            }
+            String pluginId = mark.remove("pluginId");
+            mark.put("hostUuid", t.get(0, String.class));
+            String name = names.get(t.get(0, String.class));
+            if (name != null) {
+                mark.put("hostName", name);
+            }
+            ret.computeIfAbsent(pluginId, k -> new ArrayList<>()).add(mark);
+        }
         return ret;
     }
 
@@ -274,13 +390,15 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             @Override
             public void run(FlowTrigger trigger, Map data) {
                 String hostUuid = context.getInventory().getUuid();
+                // both forms of every mark of the host
                 KVMSystemTags.FEATURE_PLUGIN_DEPLOYING.delete(hostUuid);
                 Map<String, String> installed = readIndex(new File(index()));
-                // an agent part the host could not load is not ready on it either
+                // an agent part the host refused or could not load when its agent started: it runs nothing of it
                 if (context.getFeaturePlugins() != null) {
                     context.getFeaturePlugins().forEach((id, status) -> {
-                        if (installed.containsKey(id) && !"Loaded".equals(status.get("status"))) {
-                            markDeploying(hostUuid, id);
+                        String state = installed.containsKey(id) ? stateOf(false, status.get("status")) : null;
+                        if (state != null) {
+                            mark(hostUuid, id, state, null, status.get("error"));
                         }
                     });
                 }
@@ -296,15 +414,13 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                         new JsonAsyncRESTCallback<ApplyFeaturePluginRsp>(completion) {
                             @Override
                             public void fail(ErrorCode err) {
-                                missedPushFailed(hostUuid, id, err.toString());
+                                missedPushAnswered(hostUuid, id, answer(null, err.toString()));
                                 completion.done();
                             }
 
                             @Override
                             public void success(ApplyFeaturePluginRsp rsp) {
-                                if (!rsp.isSuccess()) {
-                                    missedPushFailed(hostUuid, id, rsp.getError());
-                                }
+                                missedPushAnswered(hostUuid, id, answer(rsp, null));
                                 completion.done();
                             }
 
@@ -322,11 +438,16 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         };
     }
 
-    // the host stays marked, it gets the agent part when it connects again
-    private void missedPushFailed(String hostUuid, String pluginId, String error) {
-        logger.warn(String.format("failed to push the kvmagent part of feature plugin %s to host[uuid:%s] that was connecting when it changed: %s",
-                pluginId, hostUuid, error));
-        markDeploying(hostUuid, pluginId);
+    // the connection goes on in any case and reconnects nothing: a host not reached gets the agent part when it
+    // connects again
+    private void missedPushAnswered(String hostUuid, String pluginId, String[] answer) {
+        if (answer[0] == null) {
+            clearDeploying(hostUuid, pluginId);
+            return;
+        }
+        logger.warn(String.format("host[uuid:%s] that was connecting when the kvmagent part of feature plugin %s changed does not run it (%s): %s",
+                hostUuid, pluginId, answer[0], answer[2]));
+        mark(hostUuid, pluginId, answer[0], answer[1], answer[2]);
     }
 
     // the kvm playbook deploys what the push could not

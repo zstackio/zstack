@@ -43,6 +43,13 @@ public class KVMSystemTags {
     // the agent part of a feature plugin could not be pushed to the host, the kvm playbook deploys it when it connects
     public static final String FEATURE_PLUGIN_DEPLOYING_TOKEN = "pluginId";
     public static PatternedSystemTag FEATURE_PLUGIN_DEPLOYING = new PatternedSystemTag(String.format("featurePlugin::deploying::{%s}", FEATURE_PLUGIN_DEPLOYING_TOKEN), HostVO.class);
+    // the host refused (Refused) or failed (Failed) to load the agent part: the version it still runs, empty if none,
+    // and why; the connection replaces it like the mark above
+    public static final String FEATURE_PLUGIN_STATE_TOKEN = "state";
+    public static final String FEATURE_PLUGIN_VERSION_TOKEN = "version";
+    public static final String FEATURE_PLUGIN_REASON_TOKEN = "reason";
+    public static PatternedSystemTag FEATURE_PLUGIN_NOT_LOADED = new PatternedSystemTag(String.format("featurePlugin::deploying::{%s}::{%s}::{%s}::{%s}",
+            FEATURE_PLUGIN_DEPLOYING_TOKEN, FEATURE_PLUGIN_STATE_TOKEN, FEATURE_PLUGIN_VERSION_TOKEN, FEATURE_PLUGIN_REASON_TOKEN), HostVO.class);
 
     public static final String HVM_CPU_FLAG_TOKEN = "flag";
     public static PatternedSystemTag HVM_CPU_FLAG = new PatternedSystemTag(String.format("hvm::{%s}", HVM_CPU_FLAG_TOKEN), HostVO.class);

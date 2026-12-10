@@ -76,6 +76,14 @@ public class FeaturePluginInventory  {
         return this.deployingHosts;
     }
 
+    public java.util.List hostStates;
+    public void setHostStates(java.util.List hostStates) {
+        this.hostStates = hostStates;
+    }
+    public java.util.List getHostStates() {
+        return this.hostStates;
+    }
+
     public java.lang.String activation;
     public void setActivation(java.lang.String activation) {
         this.activation = activation;
