@@ -8,6 +8,7 @@ import org.junit.runners.Suite
 import org.zstack.configuration.OfferingUserConfigUtils
 import org.zstack.test.unittest.core.DatabaseUpgradeSqlCase
 import org.zstack.test.unittest.core.MessageTimeoutContextCase
+import org.zstack.test.unittest.kvm.HypervisorMetadataTimeoutCase
 import org.zstack.test.unittest.utils.NetworkUtilsCase
 import org.zstack.test.unittest.utils.OfferingUserConfigUtilsCase
 import org.zstack.test.unittest.utils.SystemTagUtilsCase
@@ -22,6 +23,7 @@ import java.util.stream.Collectors
 @RunWith(Suite.class)
 @Suite.SuiteClasses([
         MessageTimeoutContextCase.class,
+        HypervisorMetadataTimeoutCase.class,
         DatabaseUpgradeSqlCase.class,
         NetworkUtilsCase.class,
         OfferingUserConfigUtilsCase.class,
