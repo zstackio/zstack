@@ -54,6 +54,52 @@ public class MemoryObservationRulesTest {
                 desired("{\"control\":\"active\",\"hotMemory\":{\"enabled\":false}}"), null, now).size());
     }
 
+    private static String swapEvents(MemoryAgentResponse response, MemoryStateVO policy, String previous, long now) {
+        return MemoryObservationRules.serviceEvents("host", response, policy, previous, now).stream()
+                .map(event -> event.getService() + " " + event.getStatus() + " " + event.getReason())
+                .collect(java.util.stream.Collectors.joining(";"));
+    }
+
+    @Test public void aSwapDiskFaultIsReportedOnceAndRecoversWhenTheDiskServesAgain() {
+        long now = System.currentTimeMillis();
+        MemoryAgentResponse response = serviceObservation(now);
+        MemoryStateVO swap = desired("{\"control\":\"active\",\"reclaim\":{\"backend\":\"swap\"}}");
+        String active = "{\"reclaim\":{\"backend\":\"swap\"}}";
+        String fault = "{\"reclaim\":{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}}";
+        response.state.put("reclaim", JSONObjectUtil.toObject("{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}", LinkedHashMap.class));
+        assertEquals("swap-disk Failed SWAP_DISK_IO_ERROR", swapEvents(response, swap, active, now));
+        assertEquals("", swapEvents(response, swap, fault, now));
+        assertEquals("", swapEvents(response, desired("{\"control\":\"active\",\"reclaim\":{\"backend\":\"zram\"}}"), active, now));
+        for (String switching : new String[]{"{\"reasons\":[\"OTHER_SWAP_ACTIVE\"]}", "{\"reasons\":[\"MEMORY_SERVICE_NOT_STOPPED\"]}",
+                "{\"reason\":\"SWAP_DISK_OPERATION_IN_PROGRESS\"}"}) {
+            response.state.put("reclaim", JSONObjectUtil.toObject(switching, LinkedHashMap.class));
+            assertEquals("", swapEvents(response, swap, active, now));
+        }
+        response.state.put("reclaim", Collections.singletonMap("backend", "swap"));
+        assertEquals("swap-disk Recovered SWAP_DISK_ACTIVE", swapEvents(response, swap, fault, now));
+        // Replacing the disk is seen between the fault and the recovery.
+        assertEquals("swap-disk Recovered SWAP_DISK_ACTIVE", swapEvents(response, swap,
+                "{\"reclaim\":{\"reason\":\"SWAP_DISK_OPERATION_IN_PROGRESS\"}}", now));
+        assertEquals("", swapEvents(response, swap, active, now));
+    }
+
+    @Test public void eachVmTheKernelKilledIsReportedOnce() {
+        long now = System.currentTimeMillis();
+        MemoryAgentResponse response = serviceObservation(now);
+        MemoryStateVO policy = desired("{\"control\":\"active\"}");
+        String first = "{\"vmUuid\":\"vm-1\",\"time\":\"10.5\"}", second = "{\"vmUuid\":\"vm-1\",\"time\":\"99.5\"}";
+        response.state.put("bootId", "boot-1");
+        response.state.put("oomKilledVms", JSONObjectUtil.toObject("[" + first + "," + second + "]", java.util.ArrayList.class));
+        String previous = "{\"bootId\":\"%s\",\"oomKilledVms\":[%s]}";
+        assertEquals("vm-oom Failed VM_KILLED_OUT_OF_MEMORY:vm-1",
+                swapEvents(response, policy, String.format(previous, "boot-1", first), now));
+        assertEquals("", swapEvents(response, policy, String.format(previous, "boot-1", first + "," + second), now));
+        assertEquals(2, swapEvents(response, policy, String.format(previous, "boot-0", first), now).split(";").length);
+        // Kills from before the Agent reported them are not new.
+        assertEquals("", swapEvents(response, policy, "{\"bootId\":\"boot-1\"}", now));
+        assertEquals("", swapEvents(response, policy, null, now));
+    }
+
     @Test public void nativeServiceEventsRequireExplicitFailedOrActiveNotScanningOrUnknown() {
         long now = System.currentTimeMillis();
         MemoryStateVO policy = desired(KSM_ENABLED);

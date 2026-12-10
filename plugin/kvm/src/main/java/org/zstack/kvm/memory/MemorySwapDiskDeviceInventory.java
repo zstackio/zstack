@@ -12,6 +12,7 @@ public class MemorySwapDiskDeviceInventory {
         // Data on the disk: a preparation must confirm it is overwritten.
         STATES.put("NEEDS_OVERWRITE_CONFIRMATION", "NeedsOverwriteConfirmation");
         STATES.put("INELIGIBLE", "Ineligible");
+        STATES.put("PREPARING", "Preparing");
         STATES.put("ACTIVE", "Active");
         STATES.put("FAULT", "Fault");
     }
@@ -19,6 +20,7 @@ public class MemorySwapDiskDeviceInventory {
     private String id;
     private String device;
     private String byIdPath;
+    private String model;
     private String serial;
     private String wwn;
     private Long size;
@@ -26,6 +28,8 @@ public class MemorySwapDiskDeviceInventory {
     private List<String> reasons;
     private String swapUuid;
     private Long usedSize;
+    private String tuningState;
+    private List<String> tuningReasons;
 
     static MemorySwapDiskDeviceInventory candidate(Map<?, ?> source) {
         MemorySwapDiskDeviceInventory result = common(source);
@@ -35,11 +39,16 @@ public class MemorySwapDiskDeviceInventory {
     }
 
     /** The Host's swap disk: active while the Agent finds nothing wrong with it. */
-    static MemorySwapDiskDeviceInventory swapDisk(Map<?, ?> source) {
+    static MemorySwapDiskDeviceInventory swapDisk(Map<?, ?> source, String status) {
         MemorySwapDiskDeviceInventory result = common(source);
-        result.state = result.reasons.isEmpty() ? "Active" : "Fault";
+        result.state = "Preparing".equals(status) ? status : result.reasons.isEmpty() ? "Active" : "Fault";
         result.swapUuid = optional(source.get("uuid"));
         result.usedSize = exactLong(source.get("usedBytes"));
+        Map<?, ?> tuning = map(source.get("tuning"));
+        if (tuning != null && tuning.get("applied") instanceof Boolean) {
+            result.tuningState = Boolean.TRUE.equals(tuning.get("applied")) ? "Applied" : "NotApplied";
+            result.tuningReasons = strings(tuning.get("reasons"));
+        }
         return result;
     }
 
@@ -47,6 +56,7 @@ public class MemorySwapDiskDeviceInventory {
         MemorySwapDiskDeviceInventory result = new MemorySwapDiskDeviceInventory();
         result.device = string(source.get("device"));
         result.byIdPath = optional(source.get("byIdPath"));
+        result.model = optional(source.get("model"));
         result.serial = optional(source.get("serial"));
         result.wwn = optional(source.get("wwn"));
         result.size = exactLong(source.get("capacityBytes"));
@@ -61,6 +71,8 @@ public class MemorySwapDiskDeviceInventory {
     public void setDevice(String value) { device = value; }
     public String getByIdPath() { return byIdPath; }
     public void setByIdPath(String value) { byIdPath = value; }
+    public String getModel() { return model; }
+    public void setModel(String value) { model = value; }
     public String getSerial() { return serial; }
     public void setSerial(String value) { serial = value; }
     public String getWwn() { return wwn; }
@@ -75,4 +87,8 @@ public class MemorySwapDiskDeviceInventory {
     public void setSwapUuid(String value) { swapUuid = value; }
     public Long getUsedSize() { return usedSize; }
     public void setUsedSize(Long value) { usedSize = value; }
+    public String getTuningState() { return tuningState; }
+    public void setTuningState(String value) { tuningState = value; }
+    public List<String> getTuningReasons() { return tuningReasons; }
+    public void setTuningReasons(List<String> value) { tuningReasons = value; }
 }
