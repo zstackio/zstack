@@ -6,9 +6,15 @@ import org.zstack.core.CoreGlobalProperty
 import org.zstack.core.Platform
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.gc.GCStatus
+import org.zstack.header.console.APIRequestConsoleAccessMsg
 import org.zstack.header.console.ConsoleConstants
 import org.zstack.header.console.ConsoleProxyAgentVO
 import org.zstack.header.console.ConsoleProxyCommands
+import org.zstack.header.errorcode.OperationFailureException
+import org.zstack.header.errorcode.SysErrors
+import org.zstack.header.identity.rbac.RBACEntity
+import org.zstack.identity.rbac.OperationTargetAPIRequestChecker
+import org.zstack.sdk.ConsoleInventory
 import org.zstack.sdk.GarbageCollectorInventory
 import org.zstack.sdk.SessionInventory
 import org.zstack.sdk.VmInstanceInventory
@@ -17,6 +23,8 @@ import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.HttpError
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
+
+import static org.junit.Assert.assertThrows
 
 class ConsoleProxyCase extends SubCase {
     EnvSpec env
@@ -33,6 +41,11 @@ class ConsoleProxyCase extends SubCase {
         env = env {
             account {
                 name = "test"
+                password = "password"
+            }
+
+            account {
+                name = "console-owner"
                 password = "password"
             }
 
@@ -141,9 +154,7 @@ class ConsoleProxyCase extends SubCase {
         ConsoleGlobalConfig.DELETE_CONSOLE_PROXY_RETRY_DELAY.updateValue(100)
         VmInstanceInventory vm = env.inventoryByName("vm")
 
-        requestConsoleAccess {
-            vmInstanceUuid = vm.uuid
-        }
+        establishConsoleProxyAsOwner(vm)
 
         destroyVmInstance {
             uuid = vm.uuid
@@ -166,6 +177,30 @@ class ConsoleProxyCase extends SubCase {
             }[0] as GarbageCollectorInventory
             assert gc.status == GCStatus.Done.toString()
         }
+    }
+
+    void establishConsoleProxyAsOwner(VmInstanceInventory vm) {
+        SessionInventory ownerSession = env.specByName("console-owner").session
+        SessionInventory other = env.specByName("test").session
+        changeResourceOwner {
+            resourceUuid = vm.uuid
+            accountUuid = ownerSession.accountUuid
+        }
+
+        // Exercise the resource checker in process, before any proxy request is dispatched.
+        def message = new APIRequestConsoleAccessMsg(vmInstanceUuid: vm.uuid)
+        message.session = new org.zstack.header.identity.SessionInventory(accountUuid: other.accountUuid)
+        def denied = assertThrows(OperationFailureException) {
+            new OperationTargetAPIRequestChecker().check(new RBACEntity(message))
+        }
+        assert denied.errorCode.code == SysErrors.OPERATION_ERROR.toString()
+        assert denied.errorCode.details.contains(vm.uuid)
+
+        ConsoleInventory proxy = requestConsoleAccess {
+            vmInstanceUuid = vm.uuid
+            sessionId = ownerSession.uuid
+        }
+        assert proxy.port == 5900
     }
 
     def testUpdateConsoleProxyAgent() {
