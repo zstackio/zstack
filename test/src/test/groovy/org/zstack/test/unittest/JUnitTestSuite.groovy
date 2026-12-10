@@ -1,5 +1,8 @@
 package org.zstack.test.unittest
 
+import org.zstack.test.longjob.TestLongJobInventorySecurity
+import org.zstack.test.longjob.TestLongJobFieldQuerySecurity
+import org.zstack.test.longjob.TestLongJobSumSecurity
 import org.junit.runner.JUnitCore
 import org.junit.runner.Result
 import org.junit.runner.RunWith
@@ -26,6 +29,9 @@ import java.util.stream.Collectors
         NetworkUtilsCase.class,
         OfferingUserConfigUtilsCase.class,
         SystemTagUtilsCase.class,
+        TestLongJobInventorySecurity.class,
+        TestLongJobFieldQuerySecurity.class,
+        TestLongJobSumSecurity.class,
         SizeUnitUtilsCase.class
     ])
 class JUnitTestSuite {

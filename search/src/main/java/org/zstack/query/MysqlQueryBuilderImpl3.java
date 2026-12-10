@@ -16,6 +16,7 @@ import org.zstack.header.configuration.PythonApiBindingWriter;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.longjob.LongJobInventory;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.query.*;
 import org.zstack.header.rest.APINoSee;
@@ -1021,7 +1022,11 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
                         if (value != null && String.class.isAssignableFrom(f.getType())) {
                             value = value.toString();
                         }
-                        f.set(inv, value);
+                        if (inv instanceof LongJobInventory && "jobData".equals(fname)) {
+                            ((LongJobInventory) inv).setJobData((String) value);
+                        } else {
+                            f.set(inv, value);
+                        }
                     } catch (IllegalAccessException e) {
                         throw new CloudRuntimeException(e);
                     }
