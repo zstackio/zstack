@@ -651,7 +651,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     }
 
     private List<FeaturePluginPackageInventory> listFeaturePluginPackages() {
-        return JSONObjectUtil.toCollection(coordinator.runCtl("list --json").trim(), ArrayList.class, FeaturePluginPackageInventory.class);
+        return coordinator.packages();
     }
 
     private void submitFeaturePluginOperation(APIMessage msg, APIEvent event, String name, FeaturePluginOperation operation) {
@@ -758,36 +758,18 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             Map<String, String> failures = coordinator.applyOnAllNodes((String) ret.get("package"),
                     FeaturePluginCoordinator.agentChanged(ret), pkg.getId());
             if (!failures.isEmpty()) {
-                undoInstall(pkg.getId(), previous);
+                // what a first install created is known in this operation only, its undo removes it
+                @SuppressWarnings("unchecked")
+                String kept = coordinator.undoInstall(pkg.getId(), previous, (List<String>) ret.get("created"));
                 throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002,
-                        "feature plugin %s cannot be loaded, the install is undone: %s", pkg.getId(), failures));
+                        "feature plugin %s cannot be loaded, the install is undone: %s%s", pkg.getId(), failures,
+                        kept == null ? "" : "; " + kept));
             }
 
             pkg.setInstalled(true);
             event.setInventory(pkg);
             return null;
         });
-    }
-
-    // back to the package installed before, or to no plugin
-    private void undoInstall(String pluginId, FeaturePluginVO previous) {
-        try {
-            String packagePath = null;
-            if (previous == null) {
-                coordinator.runCtlJson(String.format("uninstall %s --json --rollback", pluginId));
-            } else {
-                packagePath = listFeaturePluginPackages().stream().filter(p -> previous.getSha256().equals(p.getSha256()))
-                        .map(FeaturePluginPackageInventory::getPath).findFirst()
-                        .orElseThrow(() -> new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10003,
-                                "the package of feature plugin %s %s is gone", pluginId, previous.getVersion())));
-                // the previous version is lower than the recorded one, --rollback skips that check
-                coordinator.runCtlJson(String.format("install %s --json --rollback", packagePath));
-            }
-            coordinator.refreshDrivers();
-            coordinator.applyOnAllNodes(packagePath, true, null);
-        } catch (Throwable t) {
-            logger.warn(String.format("failed to undo the install of feature plugin %s", pluginId), t);
-        }
     }
 
     /**
@@ -827,8 +809,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     }
 
     /**
-     * An uninstall stopped while zstack-ctl removed the plugin's data is finished without the plugin's own in-use
-     * checks, which may read its tables already gone; zstack-ctl still refuses what it refuses.
+     * An uninstall whose data removal did not happen or stopped (a node could not unload the plugin, the removal
+     * failed) is finished without the plugin's own in-use checks; zstack-ctl still refuses what it refuses.
      */
     private boolean removalInterrupted(String pluginId) {
         try {
@@ -846,22 +828,11 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             if (!removalInterrupted(msg.getPluginId())) {
                 checkUninstallable(msg.getPluginId());
             }
-            Map<String, Object> ret = coordinator.runCtlJson(String.format("uninstall %s --json", msg.getPluginId()));
-            // zstack-ctl backed up the plugin's tables and config values on this node, then deleted them
-            event.setBackupPath((String) ret.get("backup"));
+            // zstack-ctl backs up the plugin's data on this node, the nodes unload the plugin, then its data goes
+            event.setBackupPath(coordinator.uninstall(msg.getPluginId()));
             if (event.getBackupPath() != null) {
                 logger.info(String.format("feature plugin %s uninstalled, its data was backed up to %s on management node %s",
                         msg.getPluginId(), event.getBackupPath(), Platform.getManagementServerIp()));
-            }
-            if (ret.get("dataKept") != null) {
-                logger.info(String.format("feature plugin %s uninstalled: %s", msg.getPluginId(), ret.get("dataKept")));
-            }
-            coordinator.refreshDrivers();
-            // unloading never fails a node; a node that could not apply the change unloads the plugin when it restarts
-            Map<String, String> failures = coordinator.applyOnAllNodes(null, FeaturePluginCoordinator.agentChanged(ret), null);
-            if (!failures.isEmpty()) {
-                logger.warn(String.format("management nodes %s could not unload feature plugin %s: %s",
-                        failures.keySet(), msg.getPluginId(), failures));
             }
             return null;
         });

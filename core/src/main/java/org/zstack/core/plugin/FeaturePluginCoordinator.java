@@ -38,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_CORE_PLUGIN_10002;
@@ -64,6 +65,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     // plugin id -> sha256 of the package this node has loaded
     private final Map<String, String> loadedSha = new ConcurrentHashMap<>();
+
+    // what zstack-ctl install reports a first install created, as remove-data --created takes it
+    // the name zstack-ctl gives an installed package
+    private static final Pattern PACKAGE_NAME = Pattern.compile("^[A-Za-z0-9._-]+\\.zpkg$");
+    private static final Pattern CREATED_NAME = Pattern.compile("^(table|config|timeout):[A-Za-z0-9._-]+$");
 
     String runCtl(String args) {
         ShellResult ret = ShellUtils.runAndReturn(String.format("zstack-ctl plugin %s", args));
@@ -260,7 +266,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
     }
 
-    private List<ManagementNodeVO> runningPeers() {
+    List<ManagementNodeVO> runningPeers() {
         return Q.New(ManagementNodeVO.class)
                 .notEq(ManagementNodeVO_.uuid, Platform.getManagementServerId())
                 .eq(ManagementNodeVO_.state, ManagementNodeState.RUNNING)
@@ -448,6 +454,96 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         bus.reply(msg, reply);
     }
 
+    List<FeaturePluginPackageInventory> packages() {
+        return JSONObjectUtil.toCollection(runCtl("list --json").trim(), ArrayList.class, FeaturePluginPackageInventory.class);
+    }
+
+    /**
+     * Uninstalls a plugin: zstack-ctl checks it, backs up its data and takes it out of the desired state, every
+     * running management node unloads it, then, only when all of them could, zstack-ctl removes its data
+     * (remove-data). A node that cannot unload it leaves the data and its backup in place; an uninstall again
+     * finishes the removal.
+     *
+     * @return the backup of what was removed, or of the data before the unload, null if there was none
+     */
+    String uninstall(String pluginId) {
+        Map<String, Object> ret = runCtlJson(String.format("uninstall %s --json", pluginId));
+        String backup = (String) ret.get("backup");
+        if (ret.get("dataKept") != null) {
+            logger.info(String.format("feature plugin %s uninstalled: %s", pluginId, ret.get("dataKept")));
+        }
+        refreshDrivers();
+        Map<String, String> failures = applyOnAllNodes(null, agentChanged(ret), null);
+        if (!Boolean.TRUE.equals(ret.get("removal"))) {
+            // a node that could not apply the change unloads the plugin when it restarts
+            if (!failures.isEmpty()) {
+                logger.warn(String.format("management nodes %s could not unload feature plugin %s: %s",
+                        failures.keySet(), pluginId, failures));
+            }
+            return backup;
+        }
+        if (!failures.isEmpty()) {
+            throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but management nodes %s"
+                    + " could not unload it: %s; its data is kept%s, uninstall it again to delete it once those nodes"
+                    + " have unloaded the plugin or are stopped", pluginId, failures.keySet(), failures,
+                    backup == null ? "" : String.format(" (backed up to %s on this management node)", backup)));
+        }
+        try {
+            String removed = (String) runCtlJson(String.format("remove-data %s --json", pluginId)).get("backup");
+            return removed == null ? backup : removed;
+        } catch (OperationFailureException e) {
+            throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled and unloaded, but its data"
+                    + " could not be deleted: %s; uninstall it again to delete it", pluginId, e.getErrorCode().getDetails()));
+        }
+    }
+
+    /**
+     * Goes back to the package installed before (previous), or to no plugin. The undo of a first install then
+     * removes what that install created (created, as zstack-ctl install reported it), once every running node has
+     * unloaded the plugin; the undo of an upgrade removes nothing.
+     *
+     * @return why what the install created is kept, null if nothing is
+     */
+    String undoInstall(String pluginId, FeaturePluginVO previous, List<String> created) {
+        Map<String, String> failures;
+        try {
+            String packagePath = null;
+            if (previous == null) {
+                runCtlJson(String.format("uninstall %s --json --rollback", pluginId));
+            } else {
+                String path = packages().stream().filter(p -> previous.getSha256().equals(p.getSha256()))
+                        .map(FeaturePluginPackageInventory::getPath).findFirst()
+                        .orElseThrow(() -> new CloudRuntimeException(String.format(
+                                "the package of feature plugin %s %s is gone", pluginId, previous.getVersion())));
+                // the previous version is lower than the recorded one, --rollback skips that check; the other nodes
+                // get the package under the name zstack-ctl stored it
+                packagePath = (String) runCtlJson(String.format("install %s --json --rollback", path)).get("package");
+            }
+            refreshDrivers();
+            failures = applyOnAllNodes(packagePath, true, null);
+        } catch (Throwable t) {
+            logger.warn(String.format("failed to undo the install of feature plugin %s", pluginId), t);
+            return null;
+        }
+        if (previous != null || created == null || created.isEmpty()) {
+            return null;
+        }
+        if (!created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches())) {
+            return String.format("the data the install created is kept: zstack-ctl reported names that are not tables,"
+                    + " configs or timeouts: %s", created);
+        }
+        if (!failures.isEmpty()) {
+            return String.format("the data the install created is kept: management nodes %s could not unload the"
+                    + " plugin", failures.keySet());
+        }
+        try {
+            runCtlJson(String.format("remove-data %s --json --created %s", pluginId, String.join(",", created)));
+            return null;
+        } catch (OperationFailureException e) {
+            return String.format("the data the install created is kept: %s", e.getErrorCode().getDetails());
+        }
+    }
+
     @Override
     public void managementNodeReady() {
         thdf.submit(new Task<Void>() {
@@ -469,13 +565,20 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     @SuppressWarnings("unchecked")
-    private void fetchMissingPackages() throws IOException {
+    void fetchMissingPackages() throws IOException {
         List<Map<String, Object>> missing = (List<Map<String, Object>>) runCtlJson("reconcile --json --dry-run").get("missing");
         if (missing == null || missing.isEmpty()) {
             return;
         }
 
         for (Map<String, Object> m : missing) {
+            // stored under the name the desired state gives it, <id>-<version>.zpkg; the source node may hold the
+            // bytes under another name, and a stale file under the desired one goes (zstack-ctl add)
+            String name = (String) m.get("packageName");
+            if (name == null || !PACKAGE_NAME.matcher(name).matches()) {
+                logger.warn(String.format("feature plugin package %s of %s has no valid name, it is not fetched", name, m.get("id")));
+                continue;
+            }
             for (ManagementNodeVO peer : runningPeers()) {
                 FetchFeaturePluginPackageMsg msg = new FetchFeaturePluginPackageMsg();
                 msg.setSha256((String) m.get("sha256"));
@@ -483,7 +586,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 MessageReply reply = bus.call(msg);
                 if (reply.isSuccess()) {
                     FetchFeaturePluginPackageReply r = reply.castReply();
-                    addPackage(r.getPackageName(), Base64.getDecoder().decode(r.getContent()));
+                    addPackage(name, Base64.getDecoder().decode(r.getContent()));
                     break;
                 }
             }

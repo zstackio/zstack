@@ -6,9 +6,15 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.zstack.core.CoreGlobalProperty;
+import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.core.external.plugin.FeaturePluginVO;
+import org.zstack.header.core.external.plugin.FetchFeaturePluginPackageReply;
+import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.managementnode.ManagementNodeVO;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -20,10 +26,12 @@ import java.util.*;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * FeaturePluginCoordinator.apply with the records in a folder of its own and a loader that only remembers what it
- * loaded.
+ * loaded; the steps of an uninstall, of an undone install and of a fetch at start with zstack-ctl and the other
+ * management nodes scripted.
  */
 public class TestFeaturePluginCoordinator {
     private static final String SHA_OLD = repeat('a');
@@ -142,5 +150,156 @@ public class TestFeaturePluginCoordinator {
         assertEquals("0.9.0", inv.getVersion());
         assertEquals(FeaturePluginInventory.STATUS_LOADED, inv.getStatus());
         assertNull(inv.getError());
+    }
+
+    /**
+     * zstack-ctl answers from a script, and the management nodes apply a change with the failures given.
+     */
+    static class ScriptedCoordinator extends FeaturePluginCoordinator {
+        final List<String> calls = new ArrayList<>();
+        final Map<String, String> answers = new HashMap<>();
+        final Map<String, String> refused = new HashMap<>();
+        Map<String, String> applyFailures = new HashMap<>();
+
+        @Override
+        String runCtl(String args) {
+            calls.add(args);
+            if (refused.containsKey(args)) {
+                throw new OperationFailureException(new ErrorCode("ORG_ZSTACK_CORE_PLUGIN_10002", "failed", refused.get(args)));
+            }
+            return answers.getOrDefault(args, "{}");
+        }
+
+        @Override
+        void refreshDrivers() {
+        }
+
+        @Override
+        Map<String, String> applyOnAllNodes(String packagePath, boolean agentChanged, String pluginId) {
+            calls.add("APPLY " + packagePath);
+            return applyFailures;
+        }
+
+        @Override
+        Map<String, String> applyAndPublish(boolean agentChanged) {
+            calls.add("APPLY HERE");
+            return new HashMap<>();
+        }
+
+        @Override
+        List<ManagementNodeVO> runningPeers() {
+            ManagementNodeVO peer = new ManagementNodeVO();
+            peer.setUuid("peer");
+            peer.setHostName("10.0.0.2");
+            return Collections.singletonList(peer);
+        }
+    }
+
+    private static final String REMOVAL = "{\"id\": \"net\", \"backup\": \"/b/net-1.0.0-t.sql.gz\", \"removal\": true}";
+
+    @Test
+    public void anUninstallRemovesTheDataOnlyOnceEveryNodeHasUnloadedThePlugin() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", REMOVAL);
+        c.answers.put("remove-data net --json", "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
+        assertEquals("/b/net-t.sql.gz", c.uninstall("net"));
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null", "remove-data net --json"), c.calls);
+    }
+
+    @Test
+    public void aNodeThatCouldNotUnloadThePluginKeepsItsData() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", REMOVAL);
+        c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
+        try {
+            c.uninstall("net");
+            fail("the uninstall reports the data kept");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("[10.0.0.2] could not unload it"));
+            assertTrue(e.getMessage(), e.getMessage().contains("its data is kept (backed up to /b/net-1.0.0-t.sql.gz"));
+            assertTrue(e.getMessage(), e.getMessage().contains("uninstall it again"));
+        }
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
+    }
+
+    @Test
+    public void aRemovalThatFailsAfterTheUnloadSaysTheDataIsKept() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", REMOVAL);
+        c.refused.put("remove-data net --json", "cannot back up the data of plugin net, nothing is removed: disk full");
+        try {
+            c.uninstall("net");
+            fail("the uninstall reports the data kept");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("unloaded, but its data could not be deleted: cannot back up"));
+        }
+    }
+
+    @Test
+    public void aPluginWhoseDataStaysIsOnlyUnloaded() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", "{\"id\": \"net\", \"backup\": null, \"removal\": false, \"dataKept\": \"kept\"}");
+        c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
+        assertNull(c.uninstall("net"));
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
+    }
+
+    @Test
+    public void theUndoOfAFirstInstallRemovesWhatItCreatedOnceThePluginIsUnloaded() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        assertNull(c.undoInstall("net", null, Arrays.asList("table:NetTaskVO", "config:tickInterval")));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null",
+                "remove-data net --json --created table:NetTaskVO,config:tickInterval"), c.calls);
+    }
+
+    @Test
+    public void theUndoKeepsWhatTheInstallCreatedWhenItCannotRemoveIt() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
+        String kept = c.undoInstall("net", null, Collections.singletonList("table:NetTaskVO"));
+        assertTrue(kept, kept.contains("kept") && kept.contains("10.0.0.2"));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+
+        c = new ScriptedCoordinator();
+        c.refused.put("remove-data net --json --created table:NetTaskVO", "the backup of plugin net is incomplete");
+        kept = c.undoInstall("net", null, Collections.singletonList("table:NetTaskVO"));
+        assertTrue(kept, kept.contains("kept") && kept.contains("the backup of plugin net is incomplete"));
+
+        // a name that is not one zstack-ctl reports is never put on the command line
+        c = new ScriptedCoordinator();
+        kept = c.undoInstall("net", null, Arrays.asList("table:NetTaskVO", "table:x;reboot"));
+        assertTrue(kept, kept.contains("kept"));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+    }
+
+    @Test
+    public void theUndoOfAnUpgradeRemovesNothingAndSyncsThePackageUnderItsStoredName() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("list --json", "[{\"path\": \"/repo/net-0.9.0-good.zpkg\", \"sha256\": \"" + SHA_OLD + "\"}]");
+        c.answers.put("install /repo/net-0.9.0-good.zpkg --json --rollback", "{\"package\": \"/repo/net-0.9.0.zpkg\"}");
+        FeaturePluginVO previous = new FeaturePluginVO();
+        previous.setSha256(SHA_OLD);
+        previous.setVersion("0.9.0");
+        assertNull(c.undoInstall("net", previous, Collections.singletonList("table:NetTaskVO")));
+        assertEquals(Arrays.asList("list --json", "install /repo/net-0.9.0-good.zpkg --json --rollback",
+                "APPLY /repo/net-0.9.0.zpkg"), c.calls);
+    }
+
+    @Test
+    public void aPackageFetchedAtStartIsStoredUnderItsDesiredName() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("reconcile --json --dry-run",
+                "{\"missing\": [{\"id\": \"p\", \"sha256\": \"" + SHA_NEW + "\", \"packageName\": \"p-1.0.0.zpkg\"}]}");
+        // the source node holds the bytes under another name
+        FetchFeaturePluginPackageReply reply = new FetchFeaturePluginPackageReply();
+        reply.setPackageName("p-1.0.0-good.zpkg");
+        reply.setContent(Base64.getEncoder().encodeToString("bytes".getBytes(StandardCharsets.UTF_8)));
+        Field bus = FeaturePluginCoordinator.class.getDeclaredField("bus");
+        bus.setAccessible(true);
+        bus.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
+                (proxy, method, args) -> "call".equals(method.getName()) ? reply : null));
+        c.fetchMissingPackages();
+        String add = c.calls.stream().filter(a -> a.startsWith("add ")).findFirst().get();
+        assertEquals("p-1.0.0.zpkg", new File(add.substring("add ".length())).getName());
     }
 }
