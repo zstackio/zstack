@@ -23,6 +23,12 @@
         </zstack:plugin>
     </bean>
 
+    <bean id="ImageResourceTypeScopeResolver" class="org.zstack.image.ImageResourceTypeScopeResolver">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.header.identity.rbac.ResourceTypeScopeResolverExtensionPoint"/>
+        </zstack:plugin>
+    </bean>
+
     <bean id="ImageApiInterceptor" class="org.zstack.image.ImageApiInterceptor">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.apimediator.ApiMessageInterceptor"/>
