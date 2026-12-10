@@ -69,6 +69,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     // what zstack-ctl install reports a first install created, as remove-data --created takes it
     // the name zstack-ctl gives an installed package
     private static final Pattern PACKAGE_NAME = Pattern.compile("^[A-Za-z0-9._-]+\\.zpkg$");
+    // the checksum by which zstack-ctl finds the package of an uninstall or an install in its repositories
+    private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern CREATED_NAME = Pattern.compile("^(table|config|timeout):[A-Za-z0-9._-]+$");
 
     String runCtl(String args) {
@@ -460,15 +462,19 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     /**
      * Uninstalls a plugin: zstack-ctl checks it, backs up its data and takes it out of the desired state, every
-     * running management node unloads it, then, only when all of them could, zstack-ctl removes its data
-     * (remove-data). A node that cannot unload it leaves the data and its backup in place; an uninstall again
-     * finishes the removal.
+     * running management node unloads it, then, only when all of them could, zstack-ctl removes the data of the
+     * package the uninstall named (remove-data --sha256, the checksum held here for this operation only). A node that
+     * cannot unload it leaves the data and its backup in place; an uninstall again finishes the removal.
      *
      * @return the backup of what was removed, or of the data before the unload, null if there was none
      */
     String uninstall(String pluginId) {
         Map<String, Object> ret = runCtlJson(String.format("uninstall %s --json", pluginId));
         String backup = (String) ret.get("backup");
+        String sha256 = (String) ret.get("sha256");
+        if (Boolean.TRUE.equals(ret.get("earlier"))) {
+            logger.info(String.format("feature plugin %s is not installed, this uninstall finishes its earlier one", pluginId));
+        }
         if (ret.get("dataKept") != null) {
             logger.info(String.format("feature plugin %s uninstalled: %s", pluginId, ret.get("dataKept")));
         }
@@ -482,6 +488,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
             return backup;
         }
+        if (sha256 == null || !SHA256.matcher(sha256).matches()) {
+            throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but zstack-ctl did not"
+                    + " name its package: its data is kept, uninstall it again to delete it", pluginId));
+        }
         if (!failures.isEmpty()) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but management nodes %s"
                     + " could not unload it: %s; its data is kept%s, uninstall it again to delete it once those nodes"
@@ -489,7 +499,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     backup == null ? "" : String.format(" (backed up to %s on this management node)", backup)));
         }
         try {
-            String removed = (String) runCtlJson(String.format("remove-data %s --json", pluginId)).get("backup");
+            String removed = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s", pluginId, sha256))
+                    .get("backup");
             return removed == null ? backup : removed;
         } catch (OperationFailureException e) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled and unloaded, but its data"
@@ -499,12 +510,14 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     /**
      * Goes back to the package installed before (previous), or to no plugin. The undo of a first install then
-     * removes what that install created (created, as zstack-ctl install reported it), once every running node has
-     * unloaded the plugin; the undo of an upgrade removes nothing.
+     * removes what that install of package sha256 created (created, both as zstack-ctl install reported them), once
+     * every running node has unloaded the plugin; the undo of an upgrade removes nothing.
      *
-     * @return why what the install created is kept, null if nothing is
+     * @return what the caller's refusal adds: why what the install created is kept, or why the undo did not finish;
+     * null if nothing
      */
-    String undoInstall(String pluginId, FeaturePluginVO previous, List<String> created) {
+    String undoInstall(String pluginId, FeaturePluginVO previous, String sha256, List<String> created) {
+        boolean removes = previous == null && created != null && !created.isEmpty();
         Map<String, String> failures;
         try {
             String packagePath = null;
@@ -523,12 +536,16 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             failures = applyOnAllNodes(packagePath, true, null);
         } catch (Throwable t) {
             logger.warn(String.format("failed to undo the install of feature plugin %s", pluginId), t);
+            String why = t instanceof OperationFailureException ? ((OperationFailureException) t).getErrorCode().getDetails()
+                    : t.getMessage();
+            return removes ? String.format("the data the install created is kept, the undo did not finish: %s", why)
+                    : String.format("the undo did not finish: %s", why);
+        }
+        if (!removes) {
             return null;
         }
-        if (previous != null || created == null || created.isEmpty()) {
-            return null;
-        }
-        if (!created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches())) {
+        if (sha256 == null || !SHA256.matcher(sha256).matches()
+                || !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches())) {
             return String.format("the data the install created is kept: zstack-ctl reported names that are not tables,"
                     + " configs or timeouts: %s", created);
         }
@@ -537,7 +554,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     + " plugin", failures.keySet());
         }
         try {
-            runCtlJson(String.format("remove-data %s --json --created %s", pluginId, String.join(",", created)));
+            runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s", pluginId, sha256,
+                    String.join(",", created)));
             return null;
         } catch (OperationFailureException e) {
             return String.format("the data the install created is kept: %s", e.getErrorCode().getDetails());
@@ -566,10 +584,15 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     @SuppressWarnings("unchecked")
     void fetchMissingPackages() throws IOException {
-        List<Map<String, Object>> missing = (List<Map<String, Object>>) runCtlJson("reconcile --json --dry-run").get("missing");
-        if (missing == null || missing.isEmpty()) {
+        Map<String, Object> plan = runCtlJson("reconcile --json --dry-run");
+        List<Map<String, Object>> missing = (List<Map<String, Object>>) plan.get("missing");
+        // a plugin this node loaded while it started and that an operation took out of the desired state since, e.g.
+        // an uninstall that read the running nodes before this one ran: it is unloaded now
+        List<String> removed = (List<String>) plan.get("removed");
+        if ((missing == null || missing.isEmpty()) && (removed == null || removed.isEmpty())) {
             return;
         }
+        missing = missing == null ? new ArrayList<>() : missing;
 
         for (Map<String, Object> m : missing) {
             // stored under the name the desired state gives it, <id>-<version>.zpkg; the source node may hold the
@@ -594,7 +617,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
         Map<String, Object> result = runCtlJson("reconcile --json");
         refreshDrivers();
-        logger.info("fetched missing feature plugin packages from other management nodes, loading them");
+        logger.info(String.format("fetched missing feature plugin packages %s from other management nodes, applying the"
+                + " feature plugins; no longer installed: %s", missing, removed));
         applyAndPublish(agentChanged(result)).forEach((id, error) ->
                 logger.warn(String.format("feature plugin %s is not loaded: %s", id, error)));
     }

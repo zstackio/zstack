@@ -195,15 +195,16 @@ public class TestFeaturePluginCoordinator {
         }
     }
 
-    private static final String REMOVAL = "{\"id\": \"net\", \"backup\": \"/b/net-1.0.0-t.sql.gz\", \"removal\": true}";
+    private static final String REMOVAL = "{\"id\": \"net\", \"backup\": \"/b/net-1.0.0-t.sql.gz\", \"removal\": true,"
+            + " \"sha256\": \"" + SHA_OLD + "\"}";
 
     @Test
     public void anUninstallRemovesTheDataOnlyOnceEveryNodeHasUnloadedThePlugin() {
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.answers.put("uninstall net --json", REMOVAL);
-        c.answers.put("remove-data net --json", "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
+        c.answers.put("remove-data net --json --sha256 " + SHA_OLD, "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
         assertEquals("/b/net-t.sql.gz", c.uninstall("net"));
-        assertEquals(Arrays.asList("uninstall net --json", "APPLY null", "remove-data net --json"), c.calls);
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null", "remove-data net --json --sha256 " + SHA_OLD), c.calls);
     }
 
     @Test
@@ -226,13 +227,40 @@ public class TestFeaturePluginCoordinator {
     public void aRemovalThatFailsAfterTheUnloadSaysTheDataIsKept() {
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.answers.put("uninstall net --json", REMOVAL);
-        c.refused.put("remove-data net --json", "cannot back up the data of plugin net, nothing is removed: disk full");
+        c.refused.put("remove-data net --json --sha256 " + SHA_OLD, "cannot back up the data of plugin net, nothing is removed: disk full");
         try {
             c.uninstall("net");
             fail("the uninstall reports the data kept");
         } catch (CloudRuntimeException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("unloaded, but its data could not be deleted: cannot back up"));
         }
+    }
+
+    @Test
+    public void anUninstallWithoutThePackageChecksumRemovesNothing() {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", "{\"id\": \"net\", \"removal\": true, \"sha256\": \"x;reboot\"}");
+        try {
+            c.uninstall("net");
+            fail("the uninstall reports the data kept");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("its data is kept"));
+        }
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
+    }
+
+    @Test
+    public void aNodeThatStartedDuringAnUninstallUnloadsThePluginWhenReady() throws Exception {
+        // it laid out and loaded the plugin before the uninstall took it out of the desired state
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": [\"net\"]}");
+        c.fetchMissingPackages();
+        assertEquals(Arrays.asList("reconcile --json --dry-run", "reconcile --json", "APPLY HERE"), c.calls);
+        // nothing changed: nothing to do
+        c = new ScriptedCoordinator();
+        c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": []}");
+        c.fetchMissingPackages();
+        assertEquals(Collections.singletonList("reconcile --json --dry-run"), c.calls);
     }
 
     @Test
@@ -247,29 +275,40 @@ public class TestFeaturePluginCoordinator {
     @Test
     public void theUndoOfAFirstInstallRemovesWhatItCreatedOnceThePluginIsUnloaded() {
         ScriptedCoordinator c = new ScriptedCoordinator();
-        assertNull(c.undoInstall("net", null, Arrays.asList("table:NetTaskVO", "config:tickInterval")));
+        assertNull(c.undoInstall("net", null, SHA_NEW, Arrays.asList("table:NetTaskVO", "config:tickInterval")));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null",
-                "remove-data net --json --created table:NetTaskVO,config:tickInterval"), c.calls);
+                "remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO,config:tickInterval"), c.calls);
     }
 
     @Test
     public void theUndoKeepsWhatTheInstallCreatedWhenItCannotRemoveIt() {
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
-        String kept = c.undoInstall("net", null, Collections.singletonList("table:NetTaskVO"));
+        String kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
         assertTrue(kept, kept.contains("kept") && kept.contains("10.0.0.2"));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
 
         c = new ScriptedCoordinator();
-        c.refused.put("remove-data net --json --created table:NetTaskVO", "the backup of plugin net is incomplete");
-        kept = c.undoInstall("net", null, Collections.singletonList("table:NetTaskVO"));
+        c.refused.put("remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO",
+                "the backup of plugin net is incomplete");
+        kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
         assertTrue(kept, kept.contains("kept") && kept.contains("the backup of plugin net is incomplete"));
 
         // a name that is not one zstack-ctl reports is never put on the command line
         c = new ScriptedCoordinator();
-        kept = c.undoInstall("net", null, Arrays.asList("table:NetTaskVO", "table:x;reboot"));
+        kept = c.undoInstall("net", null, SHA_NEW, Arrays.asList("table:NetTaskVO", "table:x;reboot"));
         assertTrue(kept, kept.contains("kept"));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+        c = new ScriptedCoordinator();
+        kept = c.undoInstall("net", null, "x;reboot", Collections.singletonList("table:NetTaskVO"));
+        assertTrue(kept, kept.contains("kept"));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+
+        // the undo itself fails: the refusal says what the install created is kept
+        c = new ScriptedCoordinator();
+        c.refused.put("uninstall net --json --rollback", "database error: ERROR 2003");
+        kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
+        assertTrue(kept, kept != null && kept.contains("the data the install created is kept") && kept.contains("ERROR 2003"));
     }
 
     @Test
@@ -280,7 +319,7 @@ public class TestFeaturePluginCoordinator {
         FeaturePluginVO previous = new FeaturePluginVO();
         previous.setSha256(SHA_OLD);
         previous.setVersion("0.9.0");
-        assertNull(c.undoInstall("net", previous, Collections.singletonList("table:NetTaskVO")));
+        assertNull(c.undoInstall("net", previous, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
         assertEquals(Arrays.asList("list --json", "install /repo/net-0.9.0-good.zpkg --json --rollback",
                 "APPLY /repo/net-0.9.0.zpkg"), c.calls);
     }
