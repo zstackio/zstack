@@ -315,6 +315,51 @@ public class TestLongJobInventorySecurity {
     }
 
     @Test
+    public void excessiveJsonNestingFailsClosedBeforeRecursiveParsing() throws Exception {
+        String deeplyNested = "0";
+        for (int i = 0; i < 20000; i++) {
+            deeplyNested = "[" + deeplyNested + "]";
+        }
+        LongJobVO vo = new LongJobVO();
+        vo.setJobData(deeplyNested);
+        for (LongJobInventory inv : publicMappings(vo)) {
+            assertEquals("{}", inv.getJobData());
+        }
+        assertEquals(deeplyNested, vo.getJobData());
+
+        JsonObject data = new JsonObject();
+        data.addProperty("payload", deeplyNested);
+        vo.setJobData(data.toString());
+        for (LongJobInventory inv : publicMappings(vo)) {
+            assertEquals("{}", new JsonParser().parse(inv.getJobData()).getAsJsonObject()
+                    .get("payload").getAsString());
+        }
+        assertEquals(data.toString(), vo.getJobData());
+    }
+
+    @Test
+    public void nestingLimitDoesNotCountBracketsOrEscapedQuotesInsideStrings() throws Exception {
+        JsonObject data = new JsonObject();
+        StringBuilder text = new StringBuilder("quoted \\\" ");
+        for (int i = 0; i < 200; i++) {
+            text.append("[{\\\"business\\\"}]");
+        }
+        data.addProperty("description", text.toString());
+        String nested = "0";
+        for (int i = 0; i < 63; i++) {
+            nested = "[" + nested + "]";
+        }
+        data.add("nested", new JsonParser().parse(nested));
+        LongJobVO vo = new LongJobVO();
+        vo.setJobData(data.toString());
+        for (LongJobInventory inv : publicMappings(vo)) {
+            JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+            assertEquals(text.toString(), safe.get("description").getAsString());
+            assertTrue(safe.has("nested"));
+        }
+    }
+
+    @Test
     public void nullAndUnparseablePayloadsFailClosed() {
         LongJobInventory inv = new LongJobInventory();
         inv.setJobData(null);

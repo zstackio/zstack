@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 public final class LongJobDataSanitizer {
+    private static final int MAX_DEPTH = 64;
     private static final TypeAdapter<JsonElement> JSON_ELEMENT = new Gson().getAdapter(JsonElement.class);
     private static final Pattern URI_PREFIX = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*://");
 
@@ -41,6 +42,7 @@ public final class LongJobDataSanitizer {
     }
 
     private static JsonElement parseJson(String text) {
+        checkNestingDepth(text);
         try (JsonReader reader = new JsonReader(new StringReader(text))) {
             reader.setLenient(false);
             JsonElement value = JSON_ELEMENT.read(reader);
@@ -53,8 +55,34 @@ public final class LongJobDataSanitizer {
         }
     }
 
+    private static void checkNestingDepth(String text) {
+        int depth = 0;
+        boolean quoted = false;
+        boolean escaped = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quoted) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    quoted = false;
+                }
+            } else if (c == '"') {
+                quoted = true;
+            } else if (c == '{' || c == '[') {
+                if (++depth > MAX_DEPTH) {
+                    throw new JsonSyntaxException("JSON nesting exceeds public job data limit");
+                }
+            } else if (c == '}' || c == ']') {
+                depth--;
+            }
+        }
+    }
+
     private static JsonElement sanitize(JsonElement value, int depth) {
-        if (depth >= 64) {
+        if (depth >= MAX_DEPTH) {
             return new JsonObject();
         }
         if (value.isJsonObject()) {
