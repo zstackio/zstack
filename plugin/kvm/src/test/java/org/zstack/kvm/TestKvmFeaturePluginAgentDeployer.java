@@ -118,4 +118,11 @@ public class TestKvmFeaturePluginAgentDeployer {
         assertEquals("1.0.0x", mark.get("version"));
         assertEquals("why", mark.get("reason"));
     }
+
+    @Test
+    public void aVersionIsCut() {
+        Map<String, String> mark = KvmFeaturePluginAgentDeployer.readMark(
+                KvmFeaturePluginAgentDeployer.markTag("p", "Refused", repeat('1', 100), "why"));
+        assertEquals(repeat('1', KvmFeaturePluginAgentDeployer.MAX_VERSION), mark.get("version"));
+    }
 }

@@ -176,14 +176,30 @@ public class TestKvmFeaturePluginMarks {
         deployer.writeTag("h3", false, "featurePlugin::deploying::q::Refused::::contract");
         deployer.writeTag("h4", false, "featurePlugin::deploying::q::Failed::::boom");
 
-        // p uninstalled, q changed; h3 is disconnected, h4 is connected (its push replaces the mark)
+        // p uninstalled, q changed; h1 to h3 are disconnected, h4 is connected (its push replaces the mark)
         deployer.clearOnChange(new TreeSet<>(Arrays.asList("p", "q")), Collections.singletonMap("q", "bb"),
-                Arrays.asList("h1", "h2", "h3"));
+                Arrays.asList(new String[]{"h1", "Disconnected"}, new String[]{"h2", "Disconnected"},
+                        new String[]{"h3", "Disconnected"}, new String[]{"h4", "Connected"}), h -> true);
         assertEquals(Collections.emptySet(), deployer.of("h1"));
         assertEquals(Collections.emptySet(), deployer.of("h2"));
         // a host that is not connected is not turned into a waiting one
         assertEquals(Collections.emptySet(), deployer.of("h3"));
         assertEquals(Collections.singleton("featurePlugin::deploying::q::Failed::::boom"), deployer.of("h4"));
+    }
+
+    @Test
+    public void aChangeLeavesTheMarksOfConnectingHostsAndOfOtherNodesHosts() {
+        // h1: this node's host whose connect flow has just marked it refused; h2: another node's disconnected host;
+        // h3: this node's disconnected host, whose reason was about the version before
+        deployer.writeTag("h1", false, "featurePlugin::deploying::q::Refused::::contract");
+        deployer.writeTag("h2", false, "featurePlugin::deploying::q::Failed::::boom");
+        deployer.writeTag("h3", false, "featurePlugin::deploying::q::Failed::::boom");
+        deployer.clearOnChange(Collections.singleton("q"), Collections.singletonMap("q", "bb"),
+                Arrays.asList(new String[]{"h1", "Connecting"}, new String[]{"h2", "Disconnected"},
+                        new String[]{"h3", "Disconnected"}), h -> !"h2".equals(h));
+        assertEquals(Collections.singleton("featurePlugin::deploying::q::Refused::::contract"), deployer.of("h1"));
+        assertEquals(Collections.singleton("featurePlugin::deploying::q::Failed::::boom"), deployer.of("h2"));
+        assertEquals(Collections.emptySet(), deployer.of("h3"));
     }
 
     @Test

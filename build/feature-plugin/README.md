@@ -268,7 +268,7 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   upgrade) refuses for that reason, and reconnecting it, which deploys the platform's kvmagent, cures the refusal.
 - The state clears when a later push is loaded, when the host connects and loads the plugin, when the plugin is
   uninstalled, or when the host is deleted. A further change of the plugin clears the refused and failed marks of
-  hosts that are not connected (they get the plugin when they connect). A refused host takes a version it
+  disconnected hosts (they get the plugin when they connect). A refused host takes a version it
   accepts, or the plugin after a platform upgrade; a failed host is retried by reconnecting it once the cause is
   fixed. Reconnecting a host that kept an older version (a management node restart reconnects its hosts) lets the
   kvm playbook lay the platform's version down again: the host then runs nothing of the plugin and is listed as

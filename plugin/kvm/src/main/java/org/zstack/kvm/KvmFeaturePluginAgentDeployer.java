@@ -57,6 +57,7 @@ import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.zstack.utils.CollectionDSL.e;
@@ -195,10 +196,12 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 .eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
                 .eq(HostVO_.status, HostStatus.Connecting)
                 .listValues();
-        clearOnChange(changed, after, Q.New(HostVO.class).select(HostVO_.uuid)
+        List<Tuple> disconnected = Q.New(HostVO.class).select(HostVO_.uuid, HostVO_.status)
                 .eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
-                .notEq(HostVO_.status, HostStatus.Connected)
-                .listValues());
+                .eq(HostVO_.status, HostStatus.Disconnected)
+                .listTuple();
+        clearOnChange(changed, after, disconnected.stream().map(t -> new String[]{t.get(0, String.class),
+                t.get(1, HostStatus.class).toString()}).collect(Collectors.toList()), destMaker::isManagedByUs);
         // their connections push them, until then they are not ready there
         connecting.stream().filter(destMaker::isManagedByUs).forEach(h -> {
             missedByConnectingHosts.computeIfAbsent(h, k -> ConcurrentHashMap.newKeySet()).addAll(changed);
@@ -272,17 +275,23 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
 
     /**
      * After the agent parts changed: an uninstalled plugin's marks go on every host; a changed plugin's refused or
-     * failed marks go on the hosts that are not connected, whose reasons were about the version before (they are not
-     * made waiting: they get the plugin when they connect, which marks them again).
+     * failed marks go on the Disconnected hosts this node manages, whose reasons were about the version before (they
+     * are not made waiting: they get the plugin when they connect, which marks them again). A Connecting host is left
+     * to its connect flow, which may just have marked it, and another node's host to that node.
+     *
+     * @param hosts {uuid, status} of KVM hosts
+     * @param ours whether this node manages the host
      */
-    void clearOnChange(Set<String> changed, Map<String, String> after, List<String> notConnected) {
+    void clearOnChange(Set<String> changed, Map<String, String> after, List<String[]> hosts, Predicate<String> ours) {
         for (String id : changed) {
             if (!after.containsKey(id)) {
                 clearDeploying(null, id);
                 continue;
             }
-            for (String host : notConnected) {
-                deleteQuietly(host, id, markTag(id, STATE_WAITING, null, null) + "::%");
+            for (String[] host : hosts) {
+                if (HostStatus.Disconnected.toString().equals(host[1]) && ours.test(host[0])) {
+                    deleteQuietly(host[0], id, markTag(id, STATE_WAITING, null, null) + "::%");
+                }
             }
         }
     }
@@ -332,13 +341,18 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         }
         return KVMSystemTags.FEATURE_PLUGIN_NOT_LOADED.instantiateTag(map(e(KVMSystemTags.FEATURE_PLUGIN_DEPLOYING_TOKEN, pluginId),
                 e(KVMSystemTags.FEATURE_PLUGIN_STATE_TOKEN, state),
-                e(KVMSystemTags.FEATURE_PLUGIN_VERSION_TOKEN, version == null ? "" : VERSION_UNSAFE.matcher(version).replaceAll("")),
+                e(KVMSystemTags.FEATURE_PLUGIN_VERSION_TOKEN, storableVersion(version)),
                 e(KVMSystemTags.FEATURE_PLUGIN_REASON_TOKEN, storable(reason))));
     }
 
     // the version is a token before the reason: only the characters of a version, so no separator moves the reason
     private static final java.util.regex.Pattern VERSION_UNSAFE = java.util.regex.Pattern.compile("[^A-Za-z0-9._+~-]");
-    private static final int MAX_VERSION = 64;
+    static final int MAX_VERSION = 64;
+
+    private static String storableVersion(String version) {
+        String v = version == null ? "" : VERSION_UNSAFE.matcher(version).replaceAll("");
+        return v.length() > MAX_VERSION ? v.substring(0, MAX_VERSION) : v;
+    }
 
     /**
      * The reason as the tag column (utf8: at most three bytes a character, strict mode) and the tag take it: a
