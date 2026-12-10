@@ -172,13 +172,15 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   once. If none or several that would remove different things match, it removes nothing, names the first backup if
   this node has it, and says to install that version again and uninstall it. A limit: once the installed package's
   bytes have left the repository, a never-installed package with byte-identical schema files can be the one match,
-  and its own cleanup statements then run. A plugin without schema files leaves no schema history: if its removal
-  did not happen, its config values and timeouts stay, the plugin is "not installed", and they clear by installing
-  that version again and uninstalling it. A rerun is refused, naming the package, while another installed plugin's
-  package is missing (below). The same uninstall again also deletes, after a backup, the tables and values an
-  uninstall before this change left, when the package that created them is in the repository. By hand: `zstack-ctl
-  plugin uninstall <id>` backs up and takes the plugin out and prints the `remove-data` command with the package's
-  checksum; run it after the management nodes restart.
+  and its own cleanup statements then run. A rerun after the uninstall of a plugin whose upgrade had not completed
+  takes the newer package's config values, timeouts and cleanup statements; values only the installed version
+  declared may stay. A plugin without schema files leaves no schema history: if its removal did not happen, its
+  config values and timeouts stay, the plugin is "not installed", and they clear by installing that version again
+  and uninstalling it. A rerun is refused, naming the package, while another installed plugin's package is missing
+  (below). The same uninstall again also deletes, after a backup, the tables and values an uninstall before this
+  change left, when the package that created them is in the repository. By hand: `zstack-ctl plugin uninstall
+  <id>` backs up and takes the plugin out and prints the `remove-data` command with the package's checksum; run it
+  after the management nodes restart.
 - The tables an uninstall takes are those the plugin's schema history marks: the history must record the installed
   package's schema files as they are (else the uninstall is refused, nothing changed). After an upgrade that ran
   its migrations and was undone (a node could not load the new version), the history records the newer version's
@@ -186,6 +188,13 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   content, lists them in the warning and backs them up with the rest. If that package is not in the repository the
   uninstall is refused, naming the scripts: upload the package of the version whose upgrade did not complete (the
   same bytes), or finish that upgrade, then uninstall the plugin.
+- While the plugin's schema history records a migration that failed (flyway 3.2.1 on MySQL keeps what the script
+  did so far and records the row with success 0), every uninstall, check, removal and rerun is refused, naming the
+  script, and nothing changes; so is every later install or upgrade of the plugin (flyway: "contains a failed
+  migration"). Repair it by hand first: undo what the failed script left (the tables it created), then delete that
+  row from `plugin_<id>_schema_version`, which is what flyway's repair does. A first install whose migration fails
+  never becomes desired and has nothing undone: its partial tables and the history with the failed row stay until
+  repaired so.
 - The backups are files on the management node that carries out the uninstall, under
   `/var/lib/zstack/mysql-backup/feature-plugins/` (mode 600): `<id>-<version>-<time>.sql.gz` before the unload and
   `<id>-<time>.sql.gz` of what the removal deleted, with the tables' structure and rows and the config values and
