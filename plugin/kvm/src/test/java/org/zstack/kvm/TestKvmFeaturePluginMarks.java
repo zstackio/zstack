@@ -79,6 +79,7 @@ public class TestKvmFeaturePluginMarks {
         }
     }
 
+    private static final Map<String, String> INDEX = Collections.singletonMap("p", "aa");
     private Deployer deployer;
 
     @Before
@@ -97,7 +98,7 @@ public class TestKvmFeaturePluginMarks {
     @Test
     public void onlyTheHostsThePushDidNotReachAreReconnected() {
         deployer.markAnswered(Arrays.asList(answer("h1", "Waiting", null, "timeout"), answer("h2", "Refused", "1.0.0", "contract"),
-                answer("h3", "Failed", null, "boom"), answer("h4", "Waiting", null, "no archive")));
+                answer("h3", "Failed", null, "boom"), answer("h4", "Waiting", null, "no archive")), INDEX);
         assertEquals(Arrays.asList("h1", "h4"), deployer.reconnected);
         assertEquals(Collections.singleton("featurePlugin::deploying::p::Refused::1.0.0::contract"), deployer.of("h2"));
         assertEquals(Collections.singleton("featurePlugin::deploying::p"), deployer.of("h1"));
@@ -107,7 +108,7 @@ public class TestKvmFeaturePluginMarks {
     public void aMarkThatCannotBeWrittenDoesNotStopThePush() {
         deployer.unwritable.add("h1");
         deployer.markAnswered(Arrays.asList(answer("h1", "Waiting", null, "timeout"), answer("h2", "Refused", null, "contract"),
-                answer("h3", "Waiting", null, "timeout")));
+                answer("h3", "Waiting", null, "timeout")), INDEX);
         // every host is still handled: marked, and reconnected if the push did not reach it
         assertEquals(Arrays.asList("h1", "h3"), deployer.reconnected);
         assertEquals(1, deployer.of("h2").size());
@@ -116,7 +117,7 @@ public class TestKvmFeaturePluginMarks {
 
     @Test
     public void aReasonTheColumnWouldRefuseIsStored() {
-        deployer.markAnswered(Collections.singletonList(answer("h1", "Failed", "1.0.0", "boom 🙂")));
+        deployer.markAnswered(Collections.singletonList(answer("h1", "Failed", "1.0.0", "boom 🙂")), INDEX);
         assertEquals(Collections.singleton("featurePlugin::deploying::p::Failed::1.0.0::boom �"), deployer.of("h1"));
     }
 
@@ -153,6 +154,22 @@ public class TestKvmFeaturePluginMarks {
         deployer.silent.get("h2").accept(new String[]{"Failed", "1.0.0", "boom"});
         assertEquals(Collections.singleton("featurePlugin::deploying::p::Failed::1.0.0::boom"), deployer.of("h2"));
         assertTrue(deployer.of("h1").isEmpty());
+    }
+
+    @Test
+    public void anUninstallLeavesNoMarkOfThePluginAlsoOnAHostThatNeverAnswers() {
+        // the push removes p: the index has it no more
+        deployer.pushAnswers.put("h1", new String[]{"Waiting", null, "no route to host"});
+        List<String[]> pushes = Arrays.asList(new String[]{"h1", "p"}, new String[]{"h2", "p"});
+        deployer.pushAndWait(pushes, Collections.emptyMap(), Collections.emptyMap(), 10, 200);
+        assertTrue(deployer.of("h1").isEmpty());
+        assertTrue(deployer.of("h2").isEmpty());
+
+        // a late answer that the push did not reach the host: reconnected, still no mark
+        deployer.silent.get("h2").accept(new String[]{"Waiting", null, "timeout"});
+        assertTrue(deployer.of("h1").isEmpty());
+        assertTrue(deployer.of("h2").isEmpty());
+        assertEquals(Arrays.asList("h1", "h2"), deployer.reconnected);
     }
 
     @Test
@@ -218,8 +235,8 @@ public class TestKvmFeaturePluginMarks {
 
     @Test
     public void aLoadedPushClearsBothFormsOfTheMark() {
-        deployer.markAnswered(Collections.singletonList(answer("h1", "Refused", "1.0.0", "contract")));
-        deployer.markAnswered(Collections.singletonList(answer("h1", null, null, null)));
+        deployer.markAnswered(Collections.singletonList(answer("h1", "Refused", "1.0.0", "contract")), INDEX);
+        deployer.markAnswered(Collections.singletonList(answer("h1", null, null, null)), INDEX);
         assertTrue(deployer.of("h1").isEmpty());
     }
 

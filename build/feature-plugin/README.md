@@ -404,8 +404,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   manages, and a host that is connecting or disconnected gets it from the kvm playbook when it connects. What a
   host answers never fails or undoes the install or upgrade: "installed on the platform, not yet on every host" is
   a normal state, and the plugin list shows it.
-- An install, upgrade or uninstall answers once the connected hosts it pushed to have answered, or after 15
-  seconds: a host that has not answered by then is listed as `Waiting` until its answer or its next connection.
+- An install, upgrade or uninstall answers once the connected hosts it pushed to have answered, or after at most 15
+  seconds per management node: each node waits for its own hosts, and the other nodes are asked one after another,
+  so the answer can come up to 15 seconds later for each of them. After an install or upgrade, a host that has not
+  answered by then is listed as `Waiting` until its answer or its next connection; after an uninstall no host is
+  listed as waiting, and a host the push did not reach is reconnected.
 - A host refuses the plugin (`Refused`) when its plugin contract or SDK version does not satisfy the plugin
   (`requires.contract` / `requires.sdk`), and fails it (`Failed`) when the plugin cannot start there. In both
   cases the host keeps the version it ran before: loaded, on disk and in its package record, so a kvmagent restart

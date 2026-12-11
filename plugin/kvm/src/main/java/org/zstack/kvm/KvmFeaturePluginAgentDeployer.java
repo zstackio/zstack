@@ -252,7 +252,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             public void done(ErrorCodeList errorCodeList) {
                 // after the waiting marks, if the wait wrote them
                 synchronized (answers) {
-                    markAnswered(answers);
+                    markAnswered(answers, index);
                     marked.countDown();
                 }
             }
@@ -270,7 +270,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 return;
             }
             Set<String> answered = answers.stream().map(a -> a[0] + " " + a[1]).collect(Collectors.toSet());
-            pushes.stream().filter(p -> !answered.contains(p[0] + " " + p[1])).forEach(p -> {
+            // an uninstalled plugin is marked on no host
+            pushes.stream().filter(p -> index.containsKey(p[1]) && !answered.contains(p[0] + " " + p[1])).forEach(p -> {
                 logger.info(String.format("host[uuid:%s] has not answered the push of feature plugin %s in %s ms, it is"
                         + " marked waiting until it does", p[0], p[1], waitMillis));
                 mark(p[0], p[1], STATE_WAITING, null, null);
@@ -298,19 +299,20 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
 
     /**
      * Marks or clears each host by its answer and reconnects the hosts the push did not reach; a mark that cannot be
-     * written is logged and the others go on.
+     * written is logged and the others go on. A plugin the index no longer lists (uninstalled) is not marked.
      *
      * @param answers {host uuid, plugin id, state (null: the host runs the pushed version), version, reason}
+     * @param index the index pushed, plugin id -&gt; sha256
      */
-    void markAnswered(List<String[]> answers) {
+    void markAnswered(List<String[]> answers, Map<String, String> index) {
         Set<String> toReconnect = new LinkedHashSet<>();
         for (String[] a : answers) {
-            if (a[2] == null) {
-                // the host runs what the index lists now, a mark from before no longer holds
+            if (a[2] == null || !index.containsKey(a[1])) {
+                // the host runs what the index lists now, or the plugin is gone: a mark from before no longer holds
                 clearDeploying(a[0], a[1]);
-                continue;
+            } else {
+                mark(a[0], a[1], a[2], a[3], a[4]);
             }
-            mark(a[0], a[1], a[2], a[3], a[4]);
             if (reconnects(a[2])) {
                 toReconnect.add(a[0]);
             }
@@ -590,13 +592,13 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                         new JsonAsyncRESTCallback<ApplyFeaturePluginRsp>(completion) {
                             @Override
                             public void fail(ErrorCode err) {
-                                missedPushAnswered(hostUuid, id, answer(null, err.toString()));
+                                missedPushAnswered(hostUuid, id, answer(null, err.toString()), installed);
                                 completion.done();
                             }
 
                             @Override
                             public void success(ApplyFeaturePluginRsp rsp) {
-                                missedPushAnswered(hostUuid, id, answer(rsp, null));
+                                missedPushAnswered(hostUuid, id, answer(rsp, null), installed);
                                 completion.done();
                             }
 
@@ -616,8 +618,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
 
     // the connection goes on in any case and reconnects nothing: a host not reached gets the agent part when it
     // connects again
-    private void missedPushAnswered(String hostUuid, String pluginId, String[] answer) {
-        if (answer[0] == null) {
+    private void missedPushAnswered(String hostUuid, String pluginId, String[] answer, Map<String, String> installed) {
+        if (answer[0] == null || !installed.containsKey(pluginId)) {
             clearDeploying(hostUuid, pluginId);
             return;
         }
