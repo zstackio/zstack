@@ -2,6 +2,7 @@ package org.zstack.core.config;
 
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.core.timeout.ApiTimeoutManagerImpl;
 import org.zstack.header.core.external.plugin.FeaturePluginVO;
 import org.zstack.header.core.external.plugin.FeaturePluginVO_;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -467,11 +468,10 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 toSave.add(config.toVO());
             }
 
-            // a category no definition uses is a feature plugin's (its id), whose values stay while it is not installed
             Set<String> definedCategories = configsFromXml.values().stream().map(GlobalConfig::getCategory).collect(Collectors.toSet());
             for (GlobalConfig config : configsFromDatabase.values()) {
                 if (!configsFromXml.containsKey(config.getIdentity())) {
-                    if (!keptCategories.contains(config.getCategory()) && definedCategories.contains(config.getCategory())) {
+                    if (removedAtStart(config, definedCategories, keptCategories)) {
                         toRemove.add(config);
                     }
                 } else {
@@ -860,6 +860,22 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                         config.getCategory(), config.getName(), config.getDefaultValue(), field.getDeclaringClass().getName(), field.getName()));
             }
         }
+    }
+
+    /**
+     * Whether a node that starts removes a database row no definition has. A category no definition uses is a
+     * feature plugin's (its id), whose values stay while it is not installed; the categories of installed plugins
+     * (installedPlugins) stay. While a feature plugin is installed, the timeout of a message no definition has may be
+     * one of its messages, unknown until the plugin loads: it is removed only when it holds its default, which the
+     * load generates again; a value an admin changed stays and the load takes it over.
+     */
+    static boolean removedAtStart(GlobalConfig row, Set<String> definedCategories, Set<String> installedPlugins) {
+        if (installedPlugins.contains(row.getCategory()) || !definedCategories.contains(row.getCategory())) {
+            return false;
+        }
+        boolean timeout = ApiTimeoutManagerImpl.APITIMEOUT_GLOBAL_CONFIG_TYPE.equals(row.getCategory())
+                || ApiTimeoutManagerImpl.CONFIGURABLE_TIMEOUT_GLOBAL_CONFIG_TYPE.equals(row.getCategory());
+        return !timeout || installedPlugins.isEmpty() || Objects.equals(row.value(), row.getDefaultValue());
     }
 
     @Override
