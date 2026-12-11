@@ -1012,6 +1012,15 @@ class TestContractList(CheckCase):
         self.assertEqual(['contract-reference: org.zstack.identity.Session'],
                          self.run_check(refs=['org.zstack.identity.Session'], desc=CONTRACT_DESC))
 
+    def test_contract_mode_admits_the_license_question_not_the_license_manager(self):
+        # a plugin asks whether the license is an enterprise one; the manager, which can delete licenses, stays out
+        self.platform_classes({'org.zstack.header.plugin.sdk.PlatformLicenseQuery': ((), (), INTERFACE),
+                               'org.zstack.license.LicenseManager': ((), (), INTERFACE)})
+        self.assertEqual([], self.run_check(refs=['org.zstack.header.plugin.sdk.PlatformLicenseQuery'],
+                                            desc=CONTRACT_DESC))
+        self.assertEqual(['contract-reference: org.zstack.license.LicenseManager'],
+                         self.run_check(refs=['org.zstack.license.LicenseManager'], desc=CONTRACT_DESC))
+
     def test_contract_mode_refuses_startup_registrations(self):
         # ruling 1: no contract plugin takes effect with a restart
         self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmJob (long job)'],
