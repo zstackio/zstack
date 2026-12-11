@@ -245,9 +245,14 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
     }
 
     protected void buildResourceConfig(Field field) throws Exception {
+        ResourceConfig rc = newResourceConfig(field);
+        resourceConfigs.putIfAbsent(rc.globalConfig.getIdentity(), rc);
+    }
+
+    ResourceConfig newResourceConfig(Field field) throws Exception {
         BindResourceConfig at = field.getAnnotation(BindResourceConfig.class);
         GlobalConfig gc = (GlobalConfig) field.get(null);
-        resourceConfigs.putIfAbsent(gc.getIdentity(), ResourceConfig.valueOf(gc, at));
+        return ResourceConfig.valueOf(gc, at);
     }
 
     /**
@@ -287,19 +292,24 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
             identities.add(gc.getIdentity());
         }
 
-        // what is bound before a failure is unbound when the loader undoes the load (featurePluginUnloading)
+        // a config shows in the map only once it is wired and initialized; one whose init fails takes back its
+        // callbacks at once, and what is bound before it is unbound when the loader undoes the load
         for (int i = 0; i < fields.size(); i++) {
             String identity = identities.get(i);
-            pluginLoaders.put(identity, fields.get(i).getDeclaringClass().getClassLoader());
+            ResourceConfig config = null;
             try {
-                buildResourceConfig(fields.get(i));
-                ResourceConfig config = resourceConfigs.get(identity);
+                config = newResourceConfig(fields.get(i));
                 config.wire(dbf, evtf);
                 config.init();
             } catch (Throwable t) {
+                if (config != null) {
+                    config.uninstall();
+                }
                 throw new CloudRuntimeException(String.format("cannot bind resource config %s of feature plugin %s: %s",
                         identity, pluginId, t), t);
             }
+            pluginLoaders.put(identity, fields.get(i).getDeclaringClass().getClassLoader());
+            resourceConfigs.put(identity, config);
         }
     }
 

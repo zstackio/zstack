@@ -134,11 +134,11 @@ org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint
 # bus interceptors it installs at start looks the table up at each delivery and publish of an API
 org.zstack.header.plugin.contract.MessageDoneHook
 
+# annotations admitted to contract 1.1, each read by a registry at load
 # per-resource settings: ResourceConfigFacadeImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint,
 # resourceConfig.xml order 45, after the plugin's global configs at 50) binds the plugin's static global config fields
 # annotated @BindResourceConfig, featurePluginUnloading unbinds them and takes back their event callbacks
 org.zstack.resourceconfig.BindResourceConfig
-
 # system tags: TagManagerImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, tag.xml order 45) registers
 # the tags of the plugin's @TagDefinition classes (TagDefinition, SystemTag and PatternedSystemTag are listed above),
 # featurePluginUnloading removes them; a create call checks its system tags against them, and @AdminOnlyTag ones

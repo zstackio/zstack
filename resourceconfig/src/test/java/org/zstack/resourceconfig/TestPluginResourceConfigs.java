@@ -13,7 +13,10 @@ import java.lang.reflect.Field;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,13 +60,31 @@ public class TestPluginResourceConfigs {
         static GlobalConfig SHARED = PlatformConfigs.SHARED;
     }
 
+    static class TwoConfigs {
+        @BindResourceConfig({VmInstanceVO.class})
+        static GlobalConfig FIRST = new GlobalConfig("two", "first");
+
+        @BindResourceConfig({VmInstanceVO.class})
+        static GlobalConfig SECOND = new GlobalConfig("two", "second");
+    }
+
     // the order in which resource configs installed (+) and took back (-) their callbacks
     private final List<String> callbacks = new ArrayList<>();
+    // the identities whose config the facade showed while it was being initialized
+    private final List<String> visibleAtInit = new ArrayList<>();
+    // the identity whose init() fails after it installed its callbacks, as a failing real init() can
+    private String failingInit;
 
     private class Recording extends ResourceConfig {
         @Override
         void init() {
             callbacks.add("+" + globalConfig.getIdentity());
+            if (facade.getResourceConfig(globalConfig.getIdentity()) == this) {
+                visibleAtInit.add(globalConfig.getIdentity());
+            }
+            if (globalConfig.getIdentity().equals(failingInit)) {
+                throw new IllegalStateException("init failed");
+            }
         }
 
         @Override
@@ -74,10 +95,10 @@ public class TestPluginResourceConfigs {
 
     private final ResourceConfigFacadeImpl facade = new ResourceConfigFacadeImpl() {
         @Override
-        protected void buildResourceConfig(Field field) throws Exception {
+        ResourceConfig newResourceConfig(Field field) throws Exception {
             Recording rc = new Recording();
             rc.globalConfig = (GlobalConfig) field.get(null);
-            resourceConfigs.putIfAbsent(rc.globalConfig.getIdentity(), rc);
+            return rc;
         }
     };
 
@@ -92,6 +113,7 @@ public class TestPluginResourceConfigs {
         declared.put("other", Collections.singleton("other.level"));
         // a second plugin declaring the same config, which the global config facade refuses before
         declared.put("again", Collections.singleton("other.level"));
+        declared.put("two", new HashSet<>(Arrays.asList("two.first", "two.second")));
         Field g = ResourceConfigFacadeImpl.class.getDeclaredField("gcf");
         g.setAccessible(true);
         g.set(facade, gcf);
@@ -225,5 +247,43 @@ public class TestPluginResourceConfigs {
         assertTrue(facade.resourceConfigs.isEmpty());
         assertTrue(facade.pluginLoaders.isEmpty());
         assertTrue(callbacks.isEmpty());
+    }
+
+    @Test
+    public void aPluginConfigIsWiredBeforeItShows() throws Exception {
+        facade.featurePluginLoaded(plugin("tpm", loadApart(TpmConfigs.class)));
+        assertEquals(Collections.singletonList("+tpm.flag"), callbacks);
+        assertTrue(visibleAtInit.isEmpty());
+        assertNotNull(facade.getResourceConfig("tpm.flag"));
+    }
+
+    @Test
+    public void aFailedLoadLeavesTheFacadeAsBefore() throws Exception {
+        bindAtStart("SHARED");
+        bindAtStart("FLAG");
+        Map<String, ResourceConfig> before = new HashMap<>(facade.resourceConfigs);
+
+        // refused while checking (bound already, not declared), and failing after one config was bound
+        List<LoadedFeaturePlugin> failing = Arrays.asList(plugin("tpm", loadApart(TpmConfigs.class)),
+                plugin("other", loadApart(TpmConfigs.class)), plugin("two", loadApart(TwoConfigs.class)));
+        failingInit = "two.second";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            for (LoadedFeaturePlugin p : failing) {
+                try {
+                    facade.featurePluginLoaded(p);
+                    fail("loaded " + p.getId());
+                } catch (CloudRuntimeException e) {
+                    // the loader undoes the load
+                    facade.featurePluginUnloading(p);
+                }
+                assertEquals(before, facade.resourceConfigs);
+                assertTrue(facade.pluginLoaders.isEmpty());
+            }
+        }
+        // every callback installed was taken back, the one of the config whose init failed at once
+        List<String> once = Arrays.asList("+two.first", "+two.second", "-two.second", "-two.first");
+        List<String> twice = new ArrayList<>(once);
+        twice.addAll(once);
+        assertEquals(twice, callbacks);
     }
 }
