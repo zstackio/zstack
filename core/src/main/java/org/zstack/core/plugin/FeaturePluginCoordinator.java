@@ -482,14 +482,17 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         Map<String, Object> ret = runCtlJson(String.format("uninstall %s --json", pluginId));
         String backup = (String) ret.get("backup");
         String sha256 = (String) ret.get("sha256");
-        if (Boolean.TRUE.equals(ret.get("earlier"))) {
+        boolean earlier = Boolean.TRUE.equals(ret.get("earlier"));
+        if (earlier) {
             logger.info(String.format("feature plugin %s is not installed, this uninstall finishes its earlier one", pluginId));
         }
         if (ret.get("dataKept") != null) {
             logger.info(String.format("feature plugin %s uninstalled: %s", pluginId, ret.get("dataKept")));
         }
         refreshDrivers();
-        Map<String, String> failures = applyOnAllNodes(null, agentChanged(ret), null);
+        // the earlier uninstall may have taken the agent part out of the index without deploying that to the hosts;
+        // the deployers compare and do nothing when the hosts are up to date
+        Map<String, String> failures = applyOnAllNodes(null, earlier || agentChanged(ret), null);
         if (!Boolean.TRUE.equals(ret.get("removal"))) {
             // a node that could not apply the change unloads the plugin when it restarts
             if (!failures.isEmpty()) {

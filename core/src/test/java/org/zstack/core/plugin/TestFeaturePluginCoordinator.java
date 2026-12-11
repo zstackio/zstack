@@ -160,6 +160,8 @@ public class TestFeaturePluginCoordinator {
         final Map<String, String> answers = new HashMap<>();
         final Map<String, String> refused = new HashMap<>();
         Map<String, String> applyFailures = new HashMap<>();
+        // whether each change applied on all nodes deploys the agent parts
+        final List<Boolean> agentChanges = new ArrayList<>();
 
         @Override
         String runCtl(String args) {
@@ -177,6 +179,7 @@ public class TestFeaturePluginCoordinator {
         @Override
         Map<String, String> applyOnAllNodes(String packagePath, boolean agentChanged, String pluginId) {
             calls.add("APPLY " + packagePath);
+            agentChanges.add(agentChanged);
             return applyFailures;
         }
 
@@ -210,6 +213,21 @@ public class TestFeaturePluginCoordinator {
         c.answers.put("remove-data net --json --sha256 " + SHA_OLD, "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
         assertEquals("/b/net-t.sql.gz", c.uninstall("net"));
         assertEquals(Arrays.asList("uninstall net --json", "APPLY null", "remove-data net --json --sha256 " + SHA_OLD), c.calls);
+        // zstack-ctl changed no agent part
+        assertEquals(Collections.singletonList(false), c.agentChanges);
+    }
+
+    @Test
+    public void anUninstallThatFinishesAnEarlierOneDeploysTheAgentParts() {
+        // the earlier uninstall took the agent part out of the index without deploying it to the hosts
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", "{\"id\": \"net\", \"agentChanged\": false, \"uiChanged\": false,"
+                + " \"backup\": null, \"dataKept\": null, \"removal\": true, \"sha256\": \"" + SHA_OLD + "\","
+                + " \"earlier\": true}");
+        c.answers.put("remove-data net --json --sha256 " + SHA_OLD, "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
+        assertEquals("/b/net-t.sql.gz", c.uninstall("net"));
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null", "remove-data net --json --sha256 " + SHA_OLD), c.calls);
+        assertEquals(Collections.singletonList(true), c.agentChanges);
     }
 
     @Test

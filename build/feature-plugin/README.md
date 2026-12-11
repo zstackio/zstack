@@ -208,15 +208,15 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   content, lists them in the warning and backs them up with the rest. If that package is not in the repository the
   uninstall is refused, naming the scripts: upload the package of the version whose upgrade did not complete (the
   same bytes), or finish that upgrade, then uninstall the plugin.
-- While the plugin's schema history records a migration that failed (flyway 3.2.1 on MySQL keeps what the script
-  did so far and records the row with success 0), every uninstall, check, removal and rerun is refused, naming the
-  script, and nothing changes; so is every later install or upgrade of the plugin (flyway: "contains a failed
-  migration"). The refusal of the install or upgrade whose migration fails names flyway's reason (the script and
-  the database's message) and what may be left: the script's row marked failed and whatever the script created
-  before it failed. Repair it by hand first: undo what the failed script left (the tables it created), then delete
-  that row from `plugin_<id>_schema_version`, which is what flyway's repair does. A first install whose migration
-  fails never becomes desired and has nothing undone: its partial tables and the history with the failed row stay
-  until repaired so.
+- While the plugin's schema history records a migration that failed (flyway 3.2.1 on MySQL keeps what the script did
+  so far and records the row with success 0), every uninstall, check, removal and rerun is refused, naming the
+  script, and nothing changes; so is every later install or upgrade of the plugin, before any other check, naming the
+  failed script and the repair below, as the uninstall's check does. The refusal of the install or upgrade whose
+  migration fails names flyway's reason (the script and the database's message) and what may be left: the script's
+  row marked failed and whatever the script created before it failed. Repair it by hand first: undo what the failed
+  script left (the tables it created), then delete that row from `plugin_<id>_schema_version`, which is what flyway's
+  repair does. A first install whose migration fails never becomes desired and has nothing undone: its partial tables
+  and the history with the failed row stay until repaired so.
 - The backups are files on the management node that carries out the uninstall, under
   `/var/lib/zstack/mysql-backup/feature-plugins/` (mode 600): `<id>-<version>-<time>.sql.gz` before the unload and
   `<id>-<time>.sql.gz` of what the removal deleted, with the tables' structure and rows and the config values and
