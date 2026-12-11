@@ -169,12 +169,15 @@ itself: a field on any other config (a platform config too), a field whose confi
 not a static global config fails the load, naming the plugin. When the plugin is unloaded the
 binding goes, with its event callbacks: the APIs then refuse its identity as any unknown one. The values set per
 resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
-removes them (below). Only the admin sets a plugin's per-resource value: the resource config APIs refuse an update,
-a batch update or a delete of a setting a plugin declares unless the session is the admin account's
-(`ORG_ZSTACK_RESOURCECONFIG_10010`, "the resource config[category:..., name:...] belongs to a feature plugin, only
-the admin can set or delete its value"), and a batch holding one such setting is refused as a whole. Reading the
-values keeps the platform's rule (an account reads them on the resources it may access), and so does writing the
-platform's own settings, which the resource's owner may set.
+removes them (below). Only the admin sets the per-resource value of a config a plugin loaded at runtime declares
+(every contract plugin; a plugin taking effect with a restart has its configs bound as the platform's, under the
+platform's rule): the resource config APIs refuse an update, a batch update or a delete of such a setting unless the
+session is the admin account's (`ORG_ZSTACK_RESOURCECONFIG_10010`, "the resource config[category:..., name:...]
+belongs to a feature plugin, only the admin can set or delete its value"), and a batch holding one such setting is
+refused as a whole. The same value can be set by the system tag `resourceConfig::<category>::<name>::<value>` in an
+API's system tags: such a tag of a plugin's config is the admin's too (`ORG_ZSTACK_TAG_10008`, "tag[...] is only for
+admin"), on every API. Reading the values keeps the platform's rule (an account reads them on the resources it may
+access), and so does writing the platform's own settings, which the resource's owner may set.
 
 ### System tags on existing operations
 
