@@ -5,6 +5,7 @@ import org.zstack.utils.ShellResult;
 import org.zstack.utils.ShellUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
+import org.zstack.utils.ssh.SshCmdHelper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -104,7 +105,8 @@ public class HypervisorMetadataCollectorImpl implements HypervisorMetadataCollec
      *   platform.id: Core
      */
     protected String collectHypervisorMetadataAsProperties(HypervisorMetadataDefinition definition) throws IOException {
-        String shellCmd = String.format("/bin/bash %s", definition.virtualizerScriptPath());
+        String shellCmd = String.format("timeout -k 5s 60s /bin/bash %s",
+                SshCmdHelper.shellQuote(definition.virtualizerScriptPath().toString()));
         ShellResult result = ShellUtils.runAndReturn(shellCmd);
         result.raiseExceptionIfFail();
 
