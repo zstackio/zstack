@@ -1114,15 +1114,21 @@ def pack(stage, out):
     path = os.path.join(out, '%s-%s.zpkg' % (desc['id'], desc['version']))
     with tarfile.open(path, 'w:gz') as tar:
         for n in files:
-            tar.add(os.path.join(stage, n), arcname=n)
+            tar.add(os.path.join(stage, n), arcname=n, filter=_package_mode)
         _add_bytes(tar, MANIFEST, manifest)
     return path
 
 
-def _add_bytes(tar, name, data):
+def _package_mode(info):
+    # a file keeps its execute bits (a program of the agent part), never group or other write
+    info.mode &= 0o755
+    return info
+
+
+def _add_bytes(tar, name, data, mode=0o644):
     info = tarfile.TarInfo(name)
     info.size = len(data)
-    info.mode = 0o644
+    info.mode = mode
     tar.addfile(info, io.BytesIO(data))
 
 
@@ -1140,7 +1146,7 @@ def sign(package, key):
             sig = f.read()
         with tarfile.open(package, 'w:gz') as tar:
             for m, d in entries:
-                _add_bytes(tar, m.name, d)
+                _add_bytes(tar, m.name, d, m.mode & 0o755)
             _add_bytes(tar, SIGNATURE, sig)
     finally:
         shutil.rmtree(tmp)

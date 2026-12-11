@@ -1339,6 +1339,25 @@ class TestPack(CheckCase):
             manifest = tar.extractfile(zpkg_tool.MANIFEST).read().decode('utf-8')
         self.assertIn('  agent/kvmagent/a.py\n', manifest)
 
+    def test_pack_and_sign_keep_execute_bits_only(self):
+        stage = self.make_stage()
+        os.makedirs(os.path.join(stage, 'agent', 'kvmagent'))
+        for name, mode in (('a.py', 0o664), ('tool.sh', 0o775)):
+            path = os.path.join(stage, 'agent', 'kvmagent', name)
+            with open(path, 'w') as f:
+                f.write('#!/bin/sh\n')
+            os.chmod(path, mode)
+        key = os.path.join(self.tmp, 'key.pem')
+        with open(os.devnull, 'w') as null:
+            subprocess.check_call(['openssl', 'genrsa', '-out', key, '2048'], stdout=null, stderr=null)
+        pkg = zpkg_tool.pack(stage, self.tmp)
+        zpkg_tool.sign(pkg, key)
+        with tarfile.open(pkg, 'r:gz') as tar:
+            modes = dict((m.name, m.mode) for m in tar.getmembers())
+        self.assertEqual(0o644, modes['agent/kvmagent/a.py'])
+        self.assertEqual(0o755, modes['agent/kvmagent/tool.sh'])
+        self.assertEqual(0o644, modes[zpkg_tool.SIGNATURE])
+
     def test_pack_includes_ui_files(self):
         stage = self.make_stage()
         os.makedirs(os.path.join(stage, 'ui', 'remote'))
