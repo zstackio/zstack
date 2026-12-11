@@ -283,18 +283,26 @@ public class TestMessageDoneNotifier {
     }
 
     @Test
-    public void theQueueOfAHookIsBounded() throws Exception {
+    public void theQueueOfAHookIsBounded() {
+        // the first call does not return: none of the queued calls runs
         inline = false;
         notifier.add("p1", Collections.singletonList(new Recorder()));
-        notifier.delivered(msg("m1"));
-        notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
-        ChainTask task = queued.get(0);
-        assertEquals(MessageDoneNotifier.MAX_QUEUED_CALLS, invoke(task, "getMaxPendingTasks"));
-        assertEquals(task.getSyncSignature(), invoke(task, "getDeduplicateString"));
-        invoke(task, "exceedMaxPendingCallback");
+        MessageDoneNotifier.Hook hook = notifier.hooksFor(APIUpdateInstanceOfferingMsg.class).get(0);
+        for (int i = 0; i <= MessageDoneNotifier.MAX_QUEUED_CALLS; i++) {
+            notifier.delivered(msg("m" + i));
+            notifier.published(new APIUpdateInstanceOfferingEvent("m" + i));
+        }
+        assertEquals(MessageDoneNotifier.MAX_QUEUED_CALLS, queued.size());
+        assertEquals(MessageDoneNotifier.MAX_QUEUED_CALLS, hook.calls.get());
         assertEquals(1, warnings.size());
-        assertTrue(warnings.get(0), warnings.get(0).contains("feature plugin p1")
-                && warnings.get(0).contains("APIUpdateInstanceOfferingMsg[m1]"));
+        String dropped = "APIUpdateInstanceOfferingMsg[m" + MessageDoneNotifier.MAX_QUEUED_CALLS + "]";
+        assertTrue(warnings.get(0), warnings.get(0).contains("feature plugin p1") && warnings.get(0).contains(dropped));
+        // the calls end, the last one skipped as its plugin was unloaded meanwhile
+        queued.subList(0, queued.size() - 1).forEach(t -> t.run(CHAIN));
+        assertEquals(1, hook.calls.get());
+        notifier.remove("p1");
+        queued.get(queued.size() - 1).run(CHAIN);
+        assertEquals(0, hook.calls.get());
     }
 
     @Test

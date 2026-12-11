@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tells the MessageDoneHook extensions of feature plugins that an API they list is done. The hooks and the messages
@@ -39,7 +40,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * interceptor are installed at start for all plugins (bus interceptors cannot be removed): the delivery of a listed
  * API message to its service keeps it by its id, the publish of its APIEvent takes it and queues one call per hook
  * listing it. The calls of a hook run one at a time in the order this node published the events, on threads of the
- * platform, so a hook never fails or delays the API.
+ * platform, so a hook never fails or delays the API; at most MAX_QUEUED_CALLS of them wait or run, a further one is
+ * dropped with a warning. The hooks are the beans of a plugin that implement MessageDoneHook, read from the plugin's
+ * own context at its load. An API message that a service forwards to another node's service (the tag service does)
+ * is told on the node that publishes the event; the forwarding node's entry is dropped by age or by the bound.
  */
 public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(MessageDoneNotifier.class);
@@ -59,6 +63,8 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
     static class Hook {
         final String pluginId;
         final MessageDoneHook hook;
+        // its calls that wait or run
+        final AtomicInteger calls = new AtomicInteger();
 
         Hook(String pluginId, MessageDoneHook hook) {
             this.pluginId = pluginId;
@@ -188,9 +194,16 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
             return;
         }
         for (Hook hook : hooksFor(p.msg.getClass())) {
+            if (hook.calls.incrementAndGet() > MAX_QUEUED_CALLS) {
+                hook.calls.decrementAndGet();
+                warn(String.format("%s calls of %s wait already, it is not told of %s[%s]", MAX_QUEUED_CALLS, hook,
+                        p.msg.getClass().getSimpleName(), p.msg.getId()));
+                continue;
+            }
             try {
                 thdf.chainSubmit(call(hook, p.msg, (APIEvent) evt));
             } catch (Throwable t) {
+                hook.calls.decrementAndGet();
                 logger.warn(String.format("cannot queue the call of %s for %s[%s]", hook,
                         p.msg.getClass().getSimpleName(), p.msg.getId()), t);
             }
@@ -225,6 +238,7 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
                         }
                     }
                 } finally {
+                    hook.calls.decrementAndGet();
                     chain.next();
                 }
             }
@@ -242,22 +256,6 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
             @Override
             protected int getSyncLevel() {
                 return 1;
-            }
-
-            @Override
-            protected int getMaxPendingTasks() {
-                return MAX_QUEUED_CALLS;
-            }
-
-            @Override
-            protected String getDeduplicateString() {
-                return hook.signature();
-            }
-
-            @Override
-            protected void exceedMaxPendingCallback() {
-                warn(String.format("%s calls of %s wait already, it is not told of %s[%s]", MAX_QUEUED_CALLS, hook,
-                        msg.getClass().getSimpleName(), msg.getId()));
             }
         };
     }
