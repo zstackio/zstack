@@ -171,13 +171,16 @@ binding goes, with its event callbacks: the APIs then refuse its identity as any
 resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
 removes them (below). Only the admin sets the per-resource value of a config a plugin loaded at runtime declares
 (every contract plugin; a plugin taking effect with a restart has its configs bound as the platform's, under the
-platform's rule): the resource config APIs refuse an update, a batch update or a delete of such a setting unless the
-session is the admin account's (`ORG_ZSTACK_RESOURCECONFIG_10010`, "the resource config[category:..., name:...]
-belongs to a feature plugin, only the admin can set or delete its value"), and a batch holding one such setting is
-refused as a whole. The same value can be set by the system tag `resourceConfig::<category>::<name>::<value>` in an
-API's system tags: such a tag of a plugin's config is the admin's too (`ORG_ZSTACK_TAG_10008`, "tag[...] is only for
-admin"), on every API. Reading the values keeps the platform's rule (an account reads them on the resources it may
-access), and so does writing the platform's own settings, which the resource's owner may set.
+platform's rule), and only through the resource config APIs: they refuse an update, a batch update or a delete of such
+a setting unless the session is the admin account's (`ORG_ZSTACK_RESOURCECONFIG_10010`, "the resource
+config[category:..., name:...] belongs to a feature plugin, only the admin can set or delete its value"), and a batch
+holding one such setting is refused as a whole. Such a setting has no system tag form: the tag
+`resourceConfig::<category>::<name>::<value>` naming it is refused with the same error, for the admin too, where an
+API's system tags are checked (the top-level `systemTags` of a create API; the tag APIs refuse every resource config
+tag, as before), and is ignored, with a warning in the management node log, wherever else it reaches the platform (a
+tag field that is not checked, an inner message): the operation goes on and the value is not set. Reading the values
+keeps the platform's rule (an account reads them on the resources it may access); writing the platform's own settings,
+by the APIs or by the tag, is as before: the resource's owner may set them.
 
 ### System tags on existing operations
 
