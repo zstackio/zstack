@@ -11,10 +11,12 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginVO;
 import org.zstack.header.core.external.plugin.FetchFeaturePluginPackageReply;
+import org.zstack.header.core.external.plugin.SyncFeaturePluginPackageMsg;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.managementnode.ManagementNodeVO;
+import org.zstack.header.message.MessageReply;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -186,6 +188,7 @@ public class TestFeaturePluginCoordinator {
         @Override
         Map<String, String> applyAndPublish(boolean agentChanged) {
             calls.add("APPLY HERE");
+            agentChanges.add(agentChanged);
             return new HashMap<>();
         }
 
@@ -257,6 +260,23 @@ public class TestFeaturePluginCoordinator {
         } catch (CloudRuntimeException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("unloaded, but its data could not be deleted: cannot back up"));
         }
+    }
+
+    @Test
+    public void aPeerComparesItsAgentPartsAtEverySync() throws Exception {
+        // a by-hand command changed this node's index without a push: its reconcile reports no change
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("reconcile --json", "{\"agentChanged\": false}");
+        List<Object> replies = new ArrayList<>();
+        Field bus = FeaturePluginCoordinator.class.getDeclaredField("bus");
+        bus.setAccessible(true);
+        bus.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
+                (proxy, method, args) -> method.getName().equals("reply") ? replies.add(args[1]) : null));
+        c.syncFromPeer(new SyncFeaturePluginPackageMsg());
+        assertEquals(Arrays.asList("reconcile --json", "APPLY HERE"), c.calls);
+        assertEquals(Collections.singletonList(true), c.agentChanges);
+        assertEquals(1, replies.size());
+        assertTrue(((MessageReply) replies.get(0)).isSuccess());
     }
 
     @Test

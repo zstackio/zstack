@@ -417,7 +417,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         });
     }
 
-    private void syncFromPeer(SyncFeaturePluginPackageMsg msg) {
+    void syncFromPeer(SyncFeaturePluginPackageMsg msg) {
         SyncFeaturePluginPackageReply reply = new SyncFeaturePluginPackageReply();
         try {
             if (msg.getContent() != null) {
@@ -428,9 +428,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 }
                 addPackage(msg.getPackageName(), content);
             }
-            Map<String, Object> result = runCtlJson("reconcile --json");
+            runCtlJson("reconcile --json");
             refreshDrivers();
-            Map<String, String> failures = applyAndPublish(agentChanged(result));
+            // a by-hand zstack-ctl command may have changed this node's index without deploying it, its reconcile
+            // then reports no change; the deployers compare and do nothing when the hosts are up to date
+            Map<String, String> failures = applyAndPublish(true);
             // a plugin that fails here for another reason does not fail the change of another plugin
             String failure = msg.getPluginId() == null ? null : failures.get(msg.getPluginId());
             if (failure != null) {
