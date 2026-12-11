@@ -67,7 +67,8 @@ takes part in platform operations: `MessageDoneHook` ("Told when an API is done"
 / `sdk.register_after_command` ("Agent command hooks"); and platform registries that take a plugin's own
 declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings"),
 `@TagDefinition` ("System tags on existing operations") and `@Inventory` with the query APIs over it ("Query APIs of
-a plugin"); and the page slots `list.column`, `detail.field` and `form.field` ("Page slots"). The kvmagent of a host
+a plugin"); the page slots `list.column`, `detail.field` and `form.field` ("Page slots"); and the page channel's
+writes of the plugin's own per-resource settings ("Plugin pages call the management node"). The kvmagent of a host
 provides the contract too: a host whose kvmagent is older than the platform's refuses an agent part requiring
 `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
 
@@ -151,6 +152,12 @@ error naming the plugin, and the handler does not run; an after hook that does f
 fields with success false and that error. A hook's thread that runs past its timeout cannot be stopped and is left
 running. A plugin's hooks go with it when it is unloaded.
 
+Hooks apply to the agent's sync and async commands; a raw uri (`register_raw_uri`) is not hooked. After hooks run
+only when the handler replies: a handler that raises fails the command as before, and no after hook runs. A hook
+runs outside the handler's own locks: before hooks before the handler takes them, after hooks once it has released
+them. At unload the plugin's `stop()` runs first and its uris and hooks are dropped after it, so its hooks can still
+run while `stop()` runs.
+
 ### Per-resource settings
 
 A static `GlobalConfig` field of a plugin class annotated `@BindResourceConfig({VmInstanceVO.class, ...})`, its
@@ -161,7 +168,9 @@ itself: a field on any other config (a platform config too), a field whose confi
 not a static global config fails the load, naming the plugin. When the plugin is unloaded the
 binding goes, with its event callbacks: the APIs then refuse its identity as any unknown one. The values set per
 resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
-removes them (below).
+removes them (below). Who may set a value is the platform's rule for its resource config APIs, which every account
+may call on the resources it may operate on: the resource's owner may set or reset the plugin's value on it, not
+only the admin.
 
 ### System tags on existing operations
 
@@ -220,19 +229,38 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource}` (the row) | appends one column per slot, headed `title` |
 | `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
-| `form.field` | `ResizeRootVolume` | the root volume resize dialog | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
-| `form.field` | `ResizeDataVolume` | the data volume expand dialog | the same | the same |
+| `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
+| `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
 
 A `list.column` is appended after the list's own columns and is always shown: in contract 1.1 it is not part of the
-user's column chooser nor of an export of the list. A `detail.field` appears where the page's layout places plugin
-fields: on the VM page at the end of the basic information; with no plugin field the page shows nothing there. A
-`form.field`'s resource is the operation the dialog calls, so one plugin field serves every dialog of that
-operation. A `form.field` brings its own label: its `title` is not shown (it heads a `list.column` and labels a
-`detail.field` or a `detail.tab`), the module renders the label with the field. The field calls `onChange` with
-the system tags it wants on the calls (a field that never reports adds none, and with no plugin field the dialog
-sends no `systemTags`); the platform does not check system tags on these calls, the plugin checks its own (see
-"System tags on existing operations"). `zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or
-resource.
+user's column chooser nor of an export of the list. A cell's module gets its own row only, not the page nor the
+other rows. A `detail.field` appears where the page's layout places plugin fields: on the VM page at the end of the
+basic information; with no plugin field the page shows nothing there. A `form.field`'s resource is the operation the
+dialog calls, so one plugin field serves every dialog of that operation that offers the slot (those in the table);
+an operation started elsewhere carries no plugin option. In a `form.field`, `resourceUuids` are the uuids of the
+volumes being resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes or
+block volumes in the others; read `resourceUuids`. A `form.field` brings its own label: its `title` is not shown (it
+heads a `list.column` and labels a `detail.field` or a `detail.tab`), the module renders the label with the field.
+The field calls `onChange` with the system tags it wants on the calls (a field that never reports adds none, and
+with no plugin field the dialog sends no `systemTags`); the platform does not check system tags on these calls, the
+plugin checks its own (see "System tags on existing operations"). A field's tags are dropped when it leaves the page
+(its dialog closed, or the field replaced by its error boundary), so a field reports when it appears and at every
+change, not only on a change; reporting the same tags again is ignored, so a field may report at every render.
+`zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or resource.
+
+### Plugin pages call the management node
+
+A plugin page calls the management node's REST API with `useFeaturePluginQuery` (GET) and `useFeaturePluginAction`
+(POST, PUT, DELETE, shown in the operation history) of `@zstack/design-biz-cloud`, on the session of the user. A
+page reads any GET path. It writes only the plugin's own APIs, the paths beginning with `/<id>/`, and, from contract
+1.1, the per-resource settings of its own category, in exactly two forms: `PUT
+/resource-configurations/<id>/<name>/<resourceUuid>/actions` (body `{updateResourceConfig: {value}}`) and `DELETE
+/resource-configurations/<id>/<name>/<resourceUuid>` (back to the default). Any other write is refused before it
+reaches the management node ("feature plugin <id> can only change APIs under /<id>/"), and so are these two on a 1.0
+platform. A path is plain segments of letters, digits and `._~-`. The management node checks the session's
+permissions as for any call (see "Per-resource settings" for who may set a value). A known limit: the category is
+compared with the plugin's id only, so a plugin whose id equals a platform config category could write that
+category's per-resource settings this way.
 
 ### Plugins building on a module package
 
@@ -302,10 +330,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   plugin is uninstalled and unloaded where it could be, its data and the first backup stay. The uninstall answers
   with an error saying so; uninstalling the plugin again (License page or API; it needs no install) unloads it on
   every running node and removes the data. The same finishes a removal that failed or stopped half way.
-- Before the removal, the management node asks every running node, itself included, for its plugin list: if a node
-  still lists the plugin or does not answer, nothing is removed and the uninstall answers the same error, naming
-  that node. An uninstall again whose first part ran elsewhere (by hand on another node) brings the answering
-  node's own records to the desired state first, so that it unloads the plugin too.
+- Before the removal, the management node asks every running node, itself included, for its plugin list and what it
+  has loaded: if a node still lists the plugin, still has it loaded, or does not answer, nothing is removed and the
+  uninstall answers the same error, naming that node. An uninstall again whose first part ran elsewhere (by hand
+  on another node) brings the answering node's own records to the desired state first, so that it unloads the
+  plugin too.
 - The uninstall records which package's data is still to be removed: the plugin's id, version and package checksum
   in the table `FeaturePluginRemovalVO`, written as the plugin leaves the desired state with its data to go (not by
   `--rollback`, nor for an `R` plugin or a module package). An uninstall again, or `zstack-ctl plugin remove-data
@@ -389,9 +418,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   install left (the schema history exists) reports nothing created and its undo removes nothing; the undo of an
   upgrade (back to the version installed before) removes nothing. The install's error says the install is undone
   and, when that removal deleted something, that the data the install created was removed, naming the backup
-  file and the management node it is on; when nothing was left to remove, it adds nothing. If that removal cannot
-  run (a node could not unload, the backup fails) the data stays and the install's error says so; an uninstall
-  again removes it later, by content (above).
+  file and the management node it is on; when nothing was left to remove, it adds nothing. Before that removal it
+  makes the same check of every running node as an uninstall (above). If that removal cannot run (a node could not
+  unload the plugin, still lists it, still has it loaded or does not answer; the backup fails) the data stays and
+  the install's error says so; an uninstall again removes it later, by content (above).
 - `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps tables and config values: only
   the cleanup runs. Run by hand on an installed hot loaded plugin, it takes the plugin out of the plugin list at
   once, runs its `lifecycle.cleanup` statements, which may delete rows of its tables, without a backup, and leaves
@@ -404,6 +434,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   manages, and a host that is connecting or disconnected gets it from the kvm playbook when it connects. What a
   host answers never fails or undoes the install or upgrade: "installed on the platform, not yet on every host" is
   a normal state, and the plugin list shows it.
+- Both ways lay the same archive, which zstack-ctl cuts from the package: its files owned by root and written only
+  by root, 644, or 755 for a file executable in the package; folders 755. The agent imports a plugin's modules
+  without writing a bytecode cache, and first removes any `__pycache__` folder in the plugin's `kvmagent/` folder; a
+  module imported later, from a function, is not covered, so a plugin imports its bundled libraries at module level.
 - An install, upgrade or uninstall answers once the connected hosts it pushed to have answered, or after at most 15
   seconds per management node: each node waits for its own hosts, and the other nodes are asked one after another,
   so the answer can come up to 15 seconds later for each of them. After an install or upgrade, a host that has not
