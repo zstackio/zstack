@@ -73,6 +73,10 @@ public class TestPluginInventories {
     }
 
     // defects a load refuses before it adds anything
+    @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = PlatformThingInventory.class)
+    public static class APIQueryPlatformThingMsg extends APIQueryMessage {
+    }
+
     public static class Clash {
         // the query name of the platform's inventory, in another package of a plugin
         @Inventory(mappingVOClass = ProbeThingVO.class)
@@ -206,7 +210,7 @@ public class TestPluginInventories {
         ((Map<Class, Object>) read(QueryFacadeImpl.class, facade, "autoQueryMap"))
                 .put(classes.get(2), classes.get(2).getAnnotation(AutoQuery.class));
         ((Map<Class, Object>) read(QueryFacadeImpl.class, facade, "replySetter"))
-                .put(classes.get(1), classes.get(1).getDeclaredMethod("setInventories", List.class));
+                .put(classes.get(0), classes.get(1).getDeclaredMethod("setInventories", List.class));
 
         facade.featurePluginUnloading(p);
         assertEquals(before, state());
@@ -247,6 +251,14 @@ public class TestPluginInventories {
                 refused("probe", SameEntityInventory.class));
         assertEquals(prefix + ExpandingInventory.class.getName() + " adds an expanded query to the inventory "
                 + platform + ", which is not one of its own", refused("probe", ExpandingInventory.class));
+        // its query APIs answer from its own inventories only, also when it has inventories of its own
+        assertEquals("feature plugin probe declares the query API " + APIQueryPlatformThingMsg.class.getName()
+                + " over the inventory " + platform + ", which is not one of its own",
+                refused("probe", ProbeThingInventory.class, APIQueryProbeThingReply.class,
+                        APIQueryPlatformThingMsg.class));
+        assertEquals("feature plugin probe declares the query API " + APIQueryPlatformThingMsg.class.getName()
+                + " over the inventory " + platform + ", which is not one of its own",
+                refused("probe", APIQueryPlatformThingMsg.class));
         assertTrue(found("PlatformThing"));
 
         // nor may a second plugin take the first one's

@@ -327,14 +327,15 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         bus.publish(evt);
     }
 
-    // filled by the queries on the query threads: setters by reply class, annotations by message class
+    // filled by the queries on the query threads
     private Map<Class, Method> replySetter = new ConcurrentHashMap<>();
     private Map<Class, AutoQuery> autoQueryMap = new ConcurrentHashMap<>();
 
     private Method getReplySetter(AutoQuery at) {
         Class replyClass = at.replyClass();
+        Class inventoryClass = at.inventoryClass();
         try {
-            Method setter = replySetter.get(replyClass);
+            Method setter = replySetter.get(inventoryClass);
             if (setter == null) {
                 setter = replyClass.getDeclaredMethod("setInventories", List.class);
                 if (setter == null) {
@@ -343,7 +344,7 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
                     ));
                 }
                 setter.setAccessible(true);
-                replySetter.put(replyClass, setter);
+                replySetter.put(inventoryClass, setter);
             }
 
             return setter;
@@ -623,14 +624,29 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
     /**
      * Adds the query metadata of a feature plugin loaded at runtime, on the loader's thread: its own @Inventory
      * classes (ZQLMetadata.addInventories, which refuses the load, adding nothing, when one is not its own), the
-     * fields they hide by @APINoSee, and its query APIs over them for the permission check of ZQL queries. Runs
-     * before the REST server adds the plugin's routes, and its unloading after they are dropped.
+     * fields they hide by @APINoSee, and its query APIs over them for the permission check of ZQL queries. A query
+     * API of the plugin answers from an inventory of the plugin only: one over another inventory fails the load
+     * before anything is added. Runs before the REST server adds the plugin's routes, and its unloading after they
+     * are dropped.
      */
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         ClassLoader loader = plugin.getClassLoader();
         List<Class<?>> inventories = plugin.classesAnnotatedWith(Inventory.class).stream()
                 .filter(c -> c.getClassLoader() == loader).collect(Collectors.toList());
+        Map<Class, Class> queries = new HashMap<>();
+        for (Class<?> msgClass : plugin.subTypesOf(APIQueryMessage.class)) {
+            AutoQuery at = msgClass.getAnnotation(AutoQuery.class);
+            if (msgClass.getClassLoader() != loader || at == null) {
+                continue;
+            }
+            if (at.inventoryClass().getClassLoader() != loader) {
+                throw new CloudRuntimeException(String.format("feature plugin %s declares the query API %s over the"
+                        + " inventory %s, which is not one of its own", plugin.getId(), msgClass.getName(),
+                        at.inventoryClass().getName()));
+            }
+            queries.put(at.inventoryClass(), msgClass);
+        }
         if (inventories.isEmpty()) {
             return;
         }
@@ -643,12 +659,7 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         }
         pluginInventories.put(loader, inventories);
         collectInventoryAPINoSee(inventories);
-        for (Class<?> msgClass : plugin.subTypesOf(APIQueryMessage.class)) {
-            AutoQuery at = msgClass.getAnnotation(AutoQuery.class);
-            if (msgClass.getClassLoader() == loader && at != null && inventories.contains(at.inventoryClass())) {
-                QueryHelper.inventoryQueryMessageMap.put(at.inventoryClass(), msgClass);
-            }
-        }
+        QueryHelper.inventoryQueryMessageMap.putAll(queries);
     }
 
     /**
