@@ -251,15 +251,16 @@ change, not only on a change; reporting the same tags again is ignored, so a fie
 ### Plugin pages call the management node
 
 A plugin page calls the management node's REST API with `useFeaturePluginQuery` (GET) and `useFeaturePluginAction`
-(POST, PUT, DELETE, shown in the operation history) of `@zstack/design-biz-cloud`, on the session of the user. A
-page reads any GET path. It writes only the plugin's own APIs, the paths beginning with `/<id>/`, and, from contract
-1.1, the per-resource settings of its own category, in exactly two forms: `PUT
-/resource-configurations/<id>/<name>/<resourceUuid>/actions` (body `{updateResourceConfig: {value}}`) and `DELETE
-/resource-configurations/<id>/<name>/<resourceUuid>` (back to the default). Any other write is refused before it
-reaches the management node ("feature plugin <id> can only change APIs under /<id>/"), and so are these two on a 1.0
-platform. A path is plain segments of letters, digits and `._~-`. The management node checks the session's
-permissions as for any call (see "Per-resource settings" for who may set a value). A known limit: the category is
-compared with the plugin's id only, so a plugin whose id equals a platform config category could write that
+(POST, PUT, DELETE, shown in the operation history) of `@zstack/design-biz-cloud`, on the session of the user. Each
+call names a plugin id, which must be that of a loaded plugin, and the path is checked against that id: a page reads
+any GET path, and writes only the APIs under `/<id>/` and, from contract 1.1, the per-resource settings of category
+`<id>`, in exactly two forms: `PUT /resource-configurations/<id>/<name>/<resourceUuid>/actions` (body
+`{updateResourceConfig: {value}}`) and `DELETE /resource-configurations/<id>/<name>/<resourceUuid>` (back to the
+default). Any other write is refused before it reaches the management node ("feature plugin <id> can only change
+APIs under /<id>/"), and so are these two on a 1.0 platform. A path is plain segments of letters, digits and `._~-`.
+The check keeps a page to its own paths by the id it passes; it is not a sandbox: the management node checks the
+session's permissions as for any call (see "Per-resource settings" for who may set a value). A known limit: the
+category is compared with the id only, so a plugin whose id equals a platform config category could write that
 category's per-resource settings this way.
 
 ### Plugins building on a module package
@@ -434,10 +435,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   manages, and a host that is connecting or disconnected gets it from the kvm playbook when it connects. What a
   host answers never fails or undoes the install or upgrade: "installed on the platform, not yet on every host" is
   a normal state, and the plugin list shows it.
-- Both ways lay the same archive, which zstack-ctl cuts from the package: its files owned by root and written only
-  by root, 644, or 755 for a file executable in the package; folders 755. The agent imports a plugin's modules
-  without writing a bytecode cache, and first removes any `__pycache__` folder in the plugin's `kvmagent/` folder; a
-  module imported later, from a function, is not covered, so a plugin imports its bundled libraries at module level.
+- Both ways lay the same archive, which zstack-ctl cuts from the package: its files owned by root, each with its
+  mode in the package less group and other write (644, or 755 for an executable, as usually packed); folders 755.
+  The agent imports a plugin's modules without writing a bytecode cache, and first removes any `__pycache__` folder
+  in the plugin's `kvmagent/` folder; a module imported later, from a function, is not covered, so a plugin imports
+  its bundled libraries at module level.
 - An install, upgrade or uninstall answers once the connected hosts it pushed to have answered, or after at most 15
   seconds per management node: each node waits for its own hosts, and the other nodes are asked one after another,
   so the answer can come up to 15 seconds later for each of them. After an install or upgrade, a host that has not
