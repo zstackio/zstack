@@ -37,6 +37,8 @@ public class TestGlobalConfigFacadeImpl {
         // an unchanged one is generated again, identically, when the plugin loads
         assertTrue(GlobalConfigFacadeImpl.removedAtStart(row("apiTimeout", "org.net.APIProbeNetMsg", "1800000",
                 "1800000"), DEFINED, INSTALLED));
+        assertTrue(GlobalConfigFacadeImpl.removedAtStart(row("configurableTimeout", "org.net.ProbeNetMsg", "1800000",
+                "1800000"), DEFINED, INSTALLED));
     }
 
     @Test

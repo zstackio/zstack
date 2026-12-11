@@ -759,11 +759,11 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             if (!failures.isEmpty()) {
                 // what a first install created is known in this operation only, its undo removes it
                 @SuppressWarnings("unchecked")
-                String kept = coordinator.undoInstall(pkg.getId(), previous, (String) ret.get("sha256"),
+                String undoResult = coordinator.undoInstall(pkg.getId(), previous, (String) ret.get("sha256"),
                         (List<String>) ret.get("created"));
                 throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002,
                         "feature plugin %s cannot be loaded, the install is undone: %s%s", pkg.getId(), failures,
-                        kept == null ? "" : "; " + kept));
+                        undoResult == null ? "" : "; " + undoResult));
             }
 
             pkg.setInstalled(true);

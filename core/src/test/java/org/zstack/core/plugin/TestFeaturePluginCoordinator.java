@@ -280,22 +280,18 @@ public class TestFeaturePluginCoordinator {
     @Test
     public void theUndoOfAFirstInstallRemovesWhatItCreatedOnceThePluginIsUnloaded() {
         ScriptedCoordinator c = new ScriptedCoordinator();
-        assertNull(c.undoInstall("net", null, SHA_NEW, Arrays.asList("table:NetTaskVO", "config:tickInterval")));
+        c.answers.put("remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO,config:tickInterval",
+                "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
+        // the refusal says what was removed and where the backup is
+        assertEquals("the data the install created was removed, backed up to /b/net-t.sql.gz on management node"
+                + " 10.0.0.1", c.undoInstall("net", null, SHA_NEW, Arrays.asList("table:NetTaskVO", "config:tickInterval")));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null",
                 "remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO,config:tickInterval"), c.calls);
     }
 
     @Test
-    public void theUndoOfAFirstInstallSaysWhatItRemovedAndWhereTheBackupIs() {
+    public void theUndoOfAFirstInstallAddsNothingWhenNothingOfItWasLeftToRemove() {
         ScriptedCoordinator c = new ScriptedCoordinator();
-        c.answers.put("remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO",
-                "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
-        String text = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
-        assertEquals("the data the install created was removed, backed up to /b/net-t.sql.gz on management node"
-                + " 10.0.0.1", text);
-
-        // nothing of it was left to remove: nothing is added
-        c = new ScriptedCoordinator();
         c.answers.put("remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO",
                 "{\"id\": \"net\", \"backup\": null}");
         assertNull(c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
