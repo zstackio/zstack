@@ -1,7 +1,9 @@
 package org.zstack.resourceconfig;
 
+import org.junit.Before;
 import org.junit.Test;
 import org.zstack.core.config.GlobalConfig;
+import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.vm.VmInstanceVO;
@@ -13,6 +15,8 @@ import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -38,12 +42,19 @@ public class TestPluginResourceConfigs {
         static GlobalConfig LEVEL = new GlobalConfig("other", "level");
     }
 
-    static class PlatformConfigs {
+    // public: a plugin's class, defined by another loader, reads it
+    public static class PlatformConfigs {
         @BindResourceConfig({VmInstanceVO.class})
-        static GlobalConfig SHARED = new GlobalConfig("vm", "shared");
+        public static GlobalConfig SHARED = new GlobalConfig("vm", "shared");
 
         @BindResourceConfig({VmInstanceVO.class})
         static GlobalConfig FLAG = new GlobalConfig("tpm", "flag");
+    }
+
+    // a plugin's field on a config it does not declare
+    static class BorrowingConfigs {
+        @BindResourceConfig({VmInstanceVO.class})
+        static GlobalConfig SHARED = PlatformConfigs.SHARED;
     }
 
     // the order in which resource configs installed (+) and took back (-) their callbacks
@@ -69,6 +80,22 @@ public class TestPluginResourceConfigs {
             resourceConfigs.putIfAbsent(rc.globalConfig.getIdentity(), rc);
         }
     };
+
+    // the configs each plugin declares, as GlobalConfigFacadeImpl records them when it loads the plugin's configs
+    @Before
+    public void setUp() throws Exception {
+        GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+        Field f = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
+        f.setAccessible(true);
+        Map<String, Set<String>> declared = (Map<String, Set<String>>) f.get(gcf);
+        declared.put("tpm", Collections.singleton("tpm.flag"));
+        declared.put("other", Collections.singleton("other.level"));
+        // a second plugin declaring the same config, which the global config facade refuses before
+        declared.put("again", Collections.singleton("other.level"));
+        Field g = ResourceConfigFacadeImpl.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(facade, gcf);
+    }
 
     // the platform's binding at start
     private ResourceConfig bindAtStart(String field) throws Exception {
@@ -174,6 +201,29 @@ public class TestPluginResourceConfigs {
             assertEquals("resource config other.level of feature plugin again is bound already", e.getMessage());
         }
         assertSame(value(other, "LEVEL"), facade.getResourceConfig("other.level").globalConfig);
+        assertTrue(callbacks.isEmpty());
+    }
+
+    @Test
+    public void aPluginBindsOnlyTheConfigsItDeclares() throws Exception {
+        try {
+            facade.featurePluginLoaded(plugin("tpm", loadApart(BorrowingConfigs.class)));
+            fail("bound a config the plugin does not declare");
+        } catch (CloudRuntimeException e) {
+            assertEquals("feature plugin tpm binds the global config[category:vm, name:shared] as a resource config,"
+                    + " but does not declare it", e.getMessage());
+        }
+        try {
+            facade.featurePluginLoaded(plugin("other", loadApart(TpmConfigs.class)));
+            fail("bound a config of another plugin");
+        } catch (CloudRuntimeException e) {
+            assertEquals("feature plugin other binds the global config[category:tpm, name:flag] as a resource config,"
+                    + " but does not declare it", e.getMessage());
+        }
+        assertNull(facade.getResourceConfig("vm.shared"));
+        assertNull(facade.getResourceConfig("tpm.flag"));
+        assertTrue(facade.resourceConfigs.isEmpty());
+        assertTrue(facade.pluginLoaders.isEmpty());
         assertTrue(callbacks.isEmpty());
     }
 }

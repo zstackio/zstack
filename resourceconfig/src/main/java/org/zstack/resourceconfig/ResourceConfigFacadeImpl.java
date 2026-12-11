@@ -7,6 +7,7 @@ import org.zstack.core.cloudbus.MessageSafe;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
+import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.db.*;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
@@ -252,10 +253,13 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
     /**
      * Binds the resource configs the static fields of a feature plugin loaded at runtime declare. Their global
      * configs were added before (GlobalConfigFacadeImpl, a runtime extension of a higher order). Binds none of them
-     * when one of them is not a global config or its identity is bound already (by the platform or another plugin).
+     * when one of them is not a global config, its identity is bound already (by the platform or another plugin) or
+     * it is not one of the plugin's own configs (those GlobalConfigFacadeImpl added for it).
      */
     synchronized void bind(String pluginId, List<Field> fields) {
         List<String> identities = new ArrayList<>();
+        Set<String> declared = fields.isEmpty() ? Collections.emptySet()
+                : ((GlobalConfigFacadeImpl) gcf).getPluginConfigs(pluginId);
         for (Field field : fields) {
             GlobalConfig gc;
             try {
@@ -273,6 +277,12 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
             if (resourceConfigs.containsKey(gc.getIdentity()) || identities.contains(gc.getIdentity())) {
                 throw new CloudRuntimeException(String.format("resource config %s of feature plugin %s is bound already",
                         gc.getIdentity(), pluginId));
+            }
+            // the uninstall removes the per-resource values of the plugin's own configs only
+            if (!declared.contains(gc.getIdentity())) {
+                throw new CloudRuntimeException(String.format("feature plugin %s binds the global config[category:%s,"
+                        + " name:%s] as a resource config, but does not declare it", pluginId, gc.getCategory(),
+                        gc.getName()));
             }
             identities.add(gc.getIdentity());
         }

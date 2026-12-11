@@ -154,8 +154,9 @@ running. A plugin's hooks go with it when it is unloaded.
 A static `GlobalConfig` field of a plugin class annotated `@BindResourceConfig({VmInstanceVO.class, ...})`, its
 config declared in the plugin's `classes/globalConfig/*.xml` in the category of its id, is bound when the plugin
 loads: the resource config APIs list and set it per resource and `ResourceConfigFacade.getResourceConfigValue(gc,
-uuid, cls)` reads it, as for a platform config. A field whose config is bound already (by the platform or another
-plugin), or that is not a static global config, fails the load, naming the plugin. When the plugin is unloaded the
+uuid, cls)` reads it, as for a platform config. A plugin's `@BindResourceConfig` applies to the configs it declares
+itself: a field on any other config (a platform config too), a field whose config is bound already, or one that is
+not a static global config fails the load, naming the plugin. When the plugin is unloaded the
 binding goes, with its event callbacks: the APIs then refuse its identity as any unknown one. The values set per
 resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
 removes them (below).

@@ -908,6 +908,14 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         new GlobalConfigInitializer(pluginId, xmlFiles, definitions, generated).init();
     }
 
+    /**
+     * Identities of the global configs the load of a feature plugin added (featurePluginLoaded): the configs it
+     * declares.
+     */
+    public Set<String> getPluginConfigs(String pluginId) {
+        return Collections.unmodifiableSet(pluginConfigs.getOrDefault(pluginId, Collections.emptySet()));
+    }
+
     public synchronized void removePluginConfigs(String pluginId) {
         Set<String> identities = pluginConfigs.remove(pluginId);
         if (identities != null) {
