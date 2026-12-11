@@ -227,10 +227,12 @@ A `list.column` is appended after the list's own columns and is always shown: in
 user's column chooser nor of an export of the list. A `detail.field` appears where the page's layout places plugin
 fields: on the VM page at the end of the basic information; with no plugin field the page shows nothing there. A
 `form.field`'s resource is the operation the dialog calls, so one plugin field serves every dialog of that
-operation; the field calls `onChange` with the system tags it wants on the calls (a field that never reports adds
-none, and with no plugin field the dialog sends no `systemTags`); the platform does not check system tags on these
-calls, the plugin checks its own (see "System tags on existing operations"). `zpkg_tool.py` (`ui-slot`) and
-zstack-ctl refuse another slot kind or resource.
+operation. A `form.field` brings its own label: its `title` is not shown (it heads a `list.column` and labels a
+`detail.field` or a `detail.tab`), the module renders the label with the field. The field calls `onChange` with
+the system tags it wants on the calls (a field that never reports adds none, and with no plugin field the dialog
+sends no `systemTags`); the platform does not check system tags on these calls, the plugin checks its own (see
+"System tags on existing operations"). `zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or
+resource.
 
 ### Plugins building on a module package
 
@@ -300,6 +302,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   plugin is uninstalled and unloaded where it could be, its data and the first backup stay. The uninstall answers
   with an error saying so; uninstalling the plugin again (License page or API; it needs no install) unloads it on
   every running node and removes the data. The same finishes a removal that failed or stopped half way.
+- Before the removal, the management node asks every running node, itself included, for its plugin list: if a node
+  still lists the plugin or does not answer, nothing is removed and the uninstall answers the same error, naming
+  that node. An uninstall again whose first part ran elsewhere (by hand on another node) brings the answering
+  node's own records to the desired state first, so that it unloads the plugin too.
 - The uninstall records which package's data is still to be removed: the plugin's id, version and package checksum
   in the table `FeaturePluginRemovalVO`, written as the plugin leaves the desired state with its data to go (not by
   `--rollback`, nor for an `R` plugin or a module package). An uninstall again, or `zstack-ctl plugin remove-data
