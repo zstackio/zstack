@@ -6,14 +6,18 @@ import org.zstack.header.message.APIMessage;
 import java.util.List;
 
 /**
- * Tells a feature plugin that an API it lists is done, after the platform decided its outcome: a plugin bean declared
- * with this extension interface is called on the management node that published the API's event, on a thread of the
- * platform, for a success and for a failure (evt.isSuccess()). It cannot fail or delay the API; what it throws is
- * logged. Only APIs answered by an APIEvent are told, not APISyncCallMessage.
+ * Tells a feature plugin that an API it lists is done: a bean of the plugin implementing this interface, declared with
+ * this extension interface, is called on the management node that published the API's event, after the platform
+ * decided the API's outcome, for a success and for a failure (evt.isSuccess()). The calls of one hook run one at a
+ * time, on a thread of the platform, in the order the node saw the outcomes. A hook cannot fail or delay the API; what
+ * it throws is logged. It must return quickly: long work is the plugin's own task, and later calls of the hook wait
+ * for it. It is not called for an API refused before it reached its service (by an API interceptor or a parameter
+ * check), nor for APISyncCallMessage.
  */
 public interface MessageDoneHook {
     /**
-     * @return the API message classes this hook is told of; read for each message delivered and each event published
+     * @return the API message classes this hook is told of; read once, when the plugin loads: a hook that throws here
+     * or returns null fails the load
      */
     List<Class<? extends APIMessage>> messages();
 

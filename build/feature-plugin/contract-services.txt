@@ -128,9 +128,9 @@ org.zstack.zwatch.alarm.system.SystemAlarmDefinitionExtensionPoint
 org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint
 
 # extension interfaces admitted to contract 1.1, each with a hot-loaded implementation called
-# MessageDoneNotifier reads pluginRgty.getExtensionList(MessageDoneHook.class), the list the loader changes in place
-# (PluginRegistryImpl.addExtensions), at each delivery and publish of an API, through the one pair of bus
-# interceptors it installs at start
+# MessageDoneNotifier.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, plugin.xml order 5) reads the
+# plugin's MessageDoneHook beans and their messages() into its table, featurePluginUnloading drops them; the one pair
+# of bus interceptors it installs at start looks the table up at each delivery and publish of an API
 org.zstack.header.plugin.contract.MessageDoneHook
 
 # callbacks a plugin installs on its own objects: GlobalConfig.installUpdateExtension() puts one on a single

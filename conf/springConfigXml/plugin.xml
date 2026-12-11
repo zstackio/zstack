@@ -19,6 +19,7 @@
     <bean id="MessageDoneNotifier" class="org.zstack.core.plugin.MessageDoneNotifier">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.Component" />
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" order="5"/>
         </zstack:plugin>
     </bean>
 

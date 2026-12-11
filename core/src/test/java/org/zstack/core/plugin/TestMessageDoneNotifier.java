@@ -1,37 +1,74 @@
 package org.zstack.core.plugin;
 
+import org.junit.Before;
 import org.junit.Test;
-import org.zstack.core.componentloader.PluginRegistry;
-import org.zstack.core.thread.Task;
+import org.zstack.core.thread.ChainTask;
+import org.zstack.core.thread.SyncTaskChain;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.core.thread.ThreadFacadeImpl;
+import org.zstack.header.apimediator.ApiMediatorConstant;
 import org.zstack.header.configuration.APIUpdateInstanceOfferingEvent;
 import org.zstack.header.configuration.APIUpdateInstanceOfferingMsg;
+import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.message.APIEvent;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.plugin.contract.MessageDoneHook;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
- * MessageDoneNotifier with the hooks of a list the test changes and the calls run inline.
+ * MessageDoneNotifier with the plugins' hooks added and removed as the loader does, and a ThreadFacade that runs the
+ * queued calls inline, or keeps them for the test to run.
  */
 public class TestMessageDoneNotifier {
-    private final List<MessageDoneHook> hooks = new CopyOnWriteArrayList<>();
-    private final MessageDoneNotifier notifier = new MessageDoneNotifier(() -> hooks, Runnable::run);
+    private final List<String> warnings = new ArrayList<>();
+    private final MessageDoneNotifier notifier = new MessageDoneNotifier() {
+        @Override
+        void warn(String text) {
+            warnings.add(text);
+        }
+    };
+    // the calls queued, in the order they were queued
+    private final List<ChainTask> queued = new ArrayList<>();
+    private final List<Runnable> watchdogs = new ArrayList<>();
+    private boolean inline = true;
+
+    private static final SyncTaskChain CHAIN = new SyncTaskChain() {
+        @Override
+        public void next() {
+        }
+    };
+
+    @Before
+    public void setUp() throws Exception {
+        Field f = MessageDoneNotifier.class.getDeclaredField("thdf");
+        f.setAccessible(true);
+        f.set(notifier, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("chainSubmit")) {
+                        queued.add((ChainTask) args[0]);
+                        if (inline) {
+                            ((ChainTask) args[0]).run(CHAIN);
+                        }
+                    } else if (method.getName().equals("submitTimeoutTask")) {
+                        watchdogs.add((Runnable) args[0]);
+                        return (ThreadFacadeImpl.TimeoutTaskReceipt) () -> true;
+                    }
+                    return null;
+                }));
+    }
 
     static class Recorder implements MessageDoneHook {
         final List<Object[]> calls = new ArrayList<>();
@@ -50,13 +87,20 @@ public class TestMessageDoneNotifier {
     private static APIUpdateInstanceOfferingMsg msg(String id) {
         APIUpdateInstanceOfferingMsg msg = new APIUpdateInstanceOfferingMsg();
         msg.setId(id);
+        msg.setServiceId("mn1:::instanceOffering");
         return msg;
+    }
+
+    private static Object invoke(ChainTask task, String name) throws Exception {
+        Method m = task.getClass().getDeclaredMethod(name);
+        m.setAccessible(true);
+        return m.invoke(task);
     }
 
     @Test
     public void aHookIsCalledWithTheMessageAndItsEvent() {
         Recorder hook = new Recorder();
-        hooks.add(hook);
+        notifier.add("p1", Collections.singletonList(hook));
         APIUpdateInstanceOfferingMsg msg = msg("m1");
         msg.setSystemTags(Collections.singletonList("trial::tag"));
         notifier.delivered(msg);
@@ -74,20 +118,37 @@ public class TestMessageDoneNotifier {
 
     @Test
     public void aMessageNoHookListsIsNotKept() {
-        hooks.add(new Recorder() {
+        notifier.add("p1", Collections.singletonList(new Recorder() {
             @Override
             public List<Class<? extends APIMessage>> messages() {
                 return Collections.emptyList();
             }
-        });
+        }));
         notifier.delivered(msg("m1"));
         assertTrue(notifier.pending.isEmpty());
     }
 
     @Test
+    public void aMessageToTheApiServiceIsNotKept() {
+        Recorder hook = new Recorder();
+        notifier.add("p1", Collections.singletonList(hook));
+        // the node that received the call hands it to its API service first
+        APIUpdateInstanceOfferingMsg msg = msg("m1");
+        msg.setServiceId(ApiMediatorConstant.SERVICE_ID);
+        notifier.delivered(msg);
+        assertTrue(notifier.pending.isEmpty());
+        // then the API service routes it to its own service
+        msg.setServiceId("mn1:::instanceOffering");
+        notifier.delivered(msg);
+        assertTrue(notifier.pending.containsKey("m1"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
+        assertEquals(1, hook.calls.size());
+    }
+
+    @Test
     public void anEventWithoutItsMessageCallsNothing() {
         Recorder hook = new Recorder();
-        hooks.add(hook);
+        notifier.add("p1", Collections.singletonList(hook));
         notifier.delivered(msg("m1"));
         notifier.published(new APIUpdateInstanceOfferingEvent("m2"));
         assertTrue(hook.calls.isEmpty());
@@ -96,14 +157,13 @@ public class TestMessageDoneNotifier {
 
     @Test
     public void aHookThatThrowsDoesNotStopTheOthersNorThePublish() {
-        hooks.add(new Recorder() {
+        Recorder hook = new Recorder();
+        notifier.add("p1", Arrays.asList(new Recorder() {
             @Override
             public void done(APIMessage msg, APIEvent evt) {
                 throw new IllegalStateException("broken hook");
             }
-        });
-        Recorder hook = new Recorder();
-        hooks.add(hook);
+        }, hook));
         notifier.delivered(msg("m1"));
         notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
         assertEquals(1, hook.calls.size());
@@ -112,10 +172,10 @@ public class TestMessageDoneNotifier {
     @Test
     public void aHookAddedAfterDeliveryIsCalled() {
         Recorder first = new Recorder();
-        hooks.add(first);
+        notifier.add("p1", Collections.singletonList(first));
         notifier.delivered(msg("m1"));
         Recorder added = new Recorder();
-        hooks.add(added);
+        notifier.add("p2", Collections.singletonList(added));
         notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
         assertEquals(1, first.calls.size());
         assertEquals(1, added.calls.size());
@@ -125,70 +185,126 @@ public class TestMessageDoneNotifier {
     public void aHookRemovedBeforePublishIsNotCalled() {
         Recorder removed = new Recorder();
         Recorder kept = new Recorder();
-        hooks.add(removed);
-        hooks.add(kept);
+        notifier.add("p1", Collections.singletonList(removed));
+        notifier.add("p2", Collections.singletonList(kept));
         notifier.delivered(msg("m1"));
-        hooks.remove(removed);
+        notifier.remove("p1");
         notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
         assertTrue(removed.calls.isEmpty());
         assertEquals(1, kept.calls.size());
     }
 
     @Test
+    public void aHookWhoseMessagesThrowsFailsTheLoad() {
+        try {
+            notifier.add("p1", Collections.singletonList(new Recorder() {
+                @Override
+                public List<Class<? extends APIMessage>> messages() {
+                    throw new IllegalStateException("no list");
+                }
+            }));
+            fail("the load goes on");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("feature plugin p1"));
+            assertTrue(e.getMessage(), e.getMessage().contains(TestMessageDoneNotifier.class.getName() + "$"));
+            assertTrue(e.getMessage(), e.getMessage().contains("no list"));
+        }
+        assertTrue(notifier.hooksFor(APIUpdateInstanceOfferingMsg.class).isEmpty());
+    }
+
+    @Test
+    public void callsOfOneHookRunInPublishOrderOneAtATime() throws Exception {
+        inline = false;
+        Recorder hook = new Recorder();
+        Recorder other = new Recorder();
+        notifier.add("p1", Collections.singletonList(hook));
+        notifier.add("p2", Collections.singletonList(other));
+        for (String id : Arrays.asList("m1", "m2")) {
+            notifier.delivered(msg(id));
+        }
+        notifier.published(new APIUpdateInstanceOfferingEvent("m2"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
+
+        // one queue per hook, one call of it at a time
+        assertEquals(4, queued.size());
+        String sig = queued.get(0).getSyncSignature();
+        assertEquals(sig, queued.get(2).getSyncSignature());
+        assertEquals(queued.get(1).getSyncSignature(), queued.get(3).getSyncSignature());
+        assertFalse(sig.equals(queued.get(1).getSyncSignature()));
+        assertTrue(sig, sig.contains("p1") && sig.contains(Recorder.class.getName()));
+        for (ChainTask t : queued) {
+            assertEquals(1, invoke(t, "getSyncLevel"));
+        }
+        queued.forEach(t -> t.run(CHAIN));
+        assertEquals("m2", ((APIMessage) hook.calls.get(0)[0]).getId());
+        assertEquals("m1", ((APIMessage) hook.calls.get(1)[0]).getId());
+    }
+
+    @Test
+    public void aWaitingCallOfAnUnloadedHookIsSkipped() {
+        inline = false;
+        Recorder hook = new Recorder();
+        notifier.add("p1", Collections.singletonList(hook));
+        notifier.delivered(msg("m1"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
+        // unloaded, then loaded again with a new bean, before the call's turn
+        notifier.remove("p1");
+        Recorder upgraded = new Recorder();
+        notifier.add("p1", Collections.singletonList(upgraded));
+        queued.get(0).run(CHAIN);
+        assertTrue(hook.calls.isEmpty());
+        assertTrue(upgraded.calls.isEmpty());
+        assertTrue(watchdogs.isEmpty());
+    }
+
+    @Test
+    public void aCallStillRunningAfterTheTimeoutIsLogged() {
+        Recorder hook = new Recorder() {
+            @Override
+            public void done(APIMessage msg, APIEvent evt) {
+                // the watchdog fires while the call runs
+                watchdogs.get(0).run();
+                super.done(msg, evt);
+            }
+        };
+        notifier.add("p1", Collections.singletonList(hook));
+        notifier.delivered(msg("m1"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
+        assertEquals(1, hook.calls.size());
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0), warnings.get(0).contains("feature plugin p1")
+                && warnings.get(0).contains("APIUpdateInstanceOfferingMsg[m1]")
+                && warnings.get(0).contains("later notifications of this hook wait for it"));
+        // a call that returned in time is not logged
+        notifier.delivered(msg("m2"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m2"));
+        watchdogs.get(1).run();
+        assertEquals(1, warnings.size());
+    }
+
+    @Test
+    public void theQueueOfAHookIsBounded() throws Exception {
+        inline = false;
+        notifier.add("p1", Collections.singletonList(new Recorder()));
+        notifier.delivered(msg("m1"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
+        ChainTask task = queued.get(0);
+        assertEquals(MessageDoneNotifier.MAX_QUEUED_CALLS, invoke(task, "getMaxPendingTasks"));
+        assertEquals(task.getSyncSignature(), invoke(task, "getDeduplicateString"));
+        invoke(task, "exceedMaxPendingCallback");
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0), warnings.get(0).contains("feature plugin p1")
+                && warnings.get(0).contains("APIUpdateInstanceOfferingMsg[m1]"));
+    }
+
+    @Test
     public void pendingEntriesAreBounded() {
-        hooks.add(new Recorder());
+        notifier.add("p1", Collections.singletonList(new Recorder()));
         for (int i = 0; i <= MessageDoneNotifier.MAX_PENDING; i++) {
             notifier.delivered(msg("m" + i));
         }
         assertEquals(MessageDoneNotifier.MAX_PENDING, notifier.pending.size());
         assertFalse(notifier.pending.containsKey("m0"));
         assertTrue(notifier.pending.containsKey("m" + MessageDoneNotifier.MAX_PENDING));
-    }
-
-    @Test
-    public void aHookThatRunsTooLongIsInterrupted() throws Exception {
-        CountDownLatch started = new CountDownLatch(1);
-        CountDownLatch interrupted = new CountDownLatch(1);
-        hooks.add(new Recorder() {
-            @Override
-            public void done(APIMessage msg, APIEvent evt) {
-                started.countDown();
-                try {
-                    Thread.sleep(TimeUnit.MINUTES.toMillis(5));
-                } catch (InterruptedException e) {
-                    interrupted.countDown();
-                }
-            }
-        });
-        ExecutorService pool = Executors.newSingleThreadExecutor();
-        try {
-            // the platform's pool, whose timeout task runs as soon as the hook has started
-            Object thdf = Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
-                    (proxy, method, args) -> {
-                        if (method.getName().equals("submit")) {
-                            return pool.submit(((Task<?>) args[0])::call);
-                        }
-                        if (method.getName().equals("submitTimeoutTask")) {
-                            started.await();
-                            ((Runnable) args[0]).run();
-                        }
-                        return null;
-                    });
-            MessageDoneNotifier platform = new MessageDoneNotifier();
-            set(platform, "thdf", thdf);
-            set(platform, "pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(),
-                    new Class[]{PluginRegistry.class}, (proxy, method, args) -> hooks));
-            platform.delivered(msg("m1"));
-            platform.published(new APIUpdateInstanceOfferingEvent("m1"));
-            assertTrue(interrupted.await(10, TimeUnit.SECONDS));
-        } finally {
-            pool.shutdownNow();
-        }
-    }
-
-    private static void set(MessageDoneNotifier n, String field, Object value) throws Exception {
-        Field f = MessageDoneNotifier.class.getDeclaredField(field);
-        f.setAccessible(true);
-        f.set(n, value);
     }
 }

@@ -115,12 +115,15 @@ dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted
 A plugin bean declared with `<zstack:extension interface="org.zstack.header.plugin.contract.MessageDoneHook"/>` is
 told when an API it lists in `messages()` is done: `done(msg, evt)` gets the API message as its service received it
 (system tags included) and its event, for a success and for a failure (`evt.isSuccess()`), on the management node
-that published the event. Only APIs answered by an event are told, not the sync call APIs (`APISyncCallMessage`).
-The call comes after the platform decided the outcome, on a thread of the platform: a hook cannot fail, delay or
-change the API. What a hook throws is logged with its class and the plugin's id; a hook still running after 60
-seconds is logged and interrupted. The message is kept when its service receives it only if a loaded hook lists it;
-the hooks told are those loaded when its event is published. A node keeps at most 10,000 delivered messages waiting
-for their events and drops one waiting longer than 24 hours: a hook is not told of a dropped message.
+that published the event. `messages()` is read once, when the plugin loads; a hook that throws there or returns null
+fails the load, naming the plugin and the hook. The call comes after the platform decided the outcome: the calls of
+one hook run one at a time, on a thread of the platform, in the order the node saw the outcomes. A hook cannot fail,
+delay or change the API, and must return quickly (long work is the plugin's own task): what it throws is logged with
+its class and the plugin's id; a call still running after 60 seconds is logged once, is not interrupted, and the
+later calls of that hook wait for it. A call still waiting when its plugin is unloaded or upgraded is skipped. A
+hook is not told of an API refused before it reached its service (by an API interceptor or a parameter check), nor
+of the sync call APIs (`APISyncCallMessage`). A node keeps at most 10,000 delivered messages waiting for their
+events and drops one waiting longer than 24 hours: a hook is not told of a dropped message.
 
 ### Plugins building on a module package
 
