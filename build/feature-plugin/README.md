@@ -63,9 +63,10 @@ beyond admin-only APIs (`contract-non-admin-permission`); a node refuses to load
 A minor version of the contract only adds to it: a plugin requiring `>=1.0` keeps loading on a 1.1 platform, and a
 plugin that uses something 1.1 adds requires `>=1.1`. Contract 1.1 adds hooks: interfaces of
 `org.zstack.header.plugin.contract` and functions of `kvmagent/kvmagent/sdk.py` by which a plugin is told of or
-takes part in platform operations: `MessageDoneHook` (below). The kvmagent of a host provides the contract too: a
-host whose kvmagent is older than the platform's refuses an agent part requiring `>=1.1` until it is reconnected
-(see "Hosts that refuse or fail a plugin's kvmagent part").
+takes part in platform operations: `MessageDoneHook` ("Told when an API is done") and `sdk.register_before_command`
+/ `sdk.register_after_command` ("Agent command hooks"). The kvmagent of a host provides the contract too: a host
+whose kvmagent is older than the platform's refuses an agent part requiring `>=1.1` until it is reconnected (see
+"Hosts that refuse or fail a plugin's kvmagent part").
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract;
 any other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -124,6 +125,18 @@ later calls of that hook wait for it. A call still waiting when its plugin is un
 hook is not told of an API refused before it reached its service (by an API interceptor or a parameter check), nor
 of the sync call APIs (`APISyncCallMessage`). A node keeps at most 10,000 delivered messages waiting for their
 events and drops one waiting longer than 24 hours: a hook is not told of a dropped message.
+
+### Agent command hooks
+
+A plugin's kvmagent part calls `sdk.register_before_command(plugin_id, uri, fn, timeout=30)` to run `fn(cmd)` before
+the agent's handler of a command, and `sdk.register_after_command(plugin_id, uri, fn, timeout=30)` to run
+`fn(cmd, rsp)` after it; `cmd` and `rsp` are copies of the command's body and the handler's reply (None when not
+JSON). A hook is matched by `uri` exactly as the agent registered its handler. Hooks of one uri run in the order
+they were registered, each in a thread of its own for at most `timeout` seconds (default 30, 1 to 300; another value
+is refused when registering). A before hook that raises, exits or runs past its timeout fails the command with an
+error naming the plugin, and the handler does not run; an after hook that does fails the reply, which keeps its
+fields with success false and that error. A hook's thread that runs past its timeout cannot be stopped and is left
+running. A plugin's hooks go with it when it is unloaded.
 
 ### Plugins building on a module package
 
