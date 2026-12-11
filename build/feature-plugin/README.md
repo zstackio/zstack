@@ -67,9 +67,9 @@ takes part in platform operations: `MessageDoneHook` ("Told when an API is done"
 / `sdk.register_after_command` ("Agent command hooks"); and platform registries that take a plugin's own
 declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings"),
 `@TagDefinition` ("System tags on existing operations") and `@Inventory` with the query APIs over it ("Query APIs of
-a plugin"). The kvmagent of a host provides the contract too: a host whose kvmagent is older than the platform's
-refuses an agent part requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent
-part").
+a plugin"); and the page slots `list.column`, `detail.field` and `form.field` ("Page slots"). The kvmagent of a host
+provides the contract too: a host whose kvmagent is older than the platform's refuses an agent part requiring
+`>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -197,6 +197,30 @@ or another plugin's, or whose entity another inventory maps, or that adds an exp
 plugin is added then. When the plugin is unloaded, its route goes first, then its metadata and what its queries
 left in the platform's caches: the path then answers as an unknown one.
 
+### Page slots
+
+A UI part puts its remote modules into platform pages by `ui/slots.json`: entries `{slot, resource, module,
+title}`, `title` a message id of its locale files. A page renders the module in a place of its own, inside an error
+boundary: a module that fails to load or throws breaks only its own tab, cell, item or field, which shows the
+load-failed text. The platform's slots (a module package adds those its module declares, below):
+
+| slot | resource | page | the module gets | what the page does |
+| --- | --- | --- | --- | --- |
+| `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
+| `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource}` (the row) | appends one column per slot, headed `title` |
+| `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
+| `form.field` | `ResizeRootVolume` | the root volume resize dialog | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
+| `form.field` | `ResizeDataVolume` | the data volume expand dialog | the same | the same |
+
+A `list.column` is appended after the list's own columns and is always shown: in contract 1.1 it is not part of the
+user's column chooser nor of an export of the list. A `detail.field` appears where the page's layout places plugin
+fields: on the VM page at the end of the basic information; with no plugin field the page shows nothing there. A
+`form.field`'s resource is the operation the dialog calls, so one plugin field serves every dialog of that
+operation; the field calls `onChange` with the system tags it wants on the calls (a field that never reports adds
+none, and with no plugin field the dialog sends no `systemTags`); the platform does not check system tags on these
+calls, the plugin checks its own (see "System tags on existing operations"). `zpkg_tool.py` (`ui-slot`) and
+zstack-ctl refuse another slot kind or resource.
+
 ### Plugins building on a module package
 
 A plugin may hook into what a module package adds to its module (an extension point, a page slot) before the
@@ -208,14 +232,14 @@ requires:
     - {id: compute-module, version: ">=5.5.48.157.1"}
 ```
 
-Ids ending with `-module` are module packages'; their versions compare by every part (`5.5.48.157.1` is lower
-than `5.5.48.157.4`), a plugin's by the first three. Build and check the plugin with each such package:
-`--module-package <zpkg>` (once for each). Its jars stand in for the platform's in the check, and the page slots
-it declares (`provides.uiSlots`) add to the platform's own (`detail.tab` of `Host`, `VmInstance` and
-`IAM2Project`). A package given must be one the plugin requires at a version it accepts
-(`module-package-not-required`) and bound to the checked builds (`module-package-build-mismatch`). zstack-ctl
-installs the plugin only while the module package is installed at that version, restores the module package only
-after the plugin is uninstalled, and does not lay the plugin into the war when the module package is not laid.
+Ids ending with `-module` are module packages'; their versions compare by every part (`5.5.48.157.1` is lower than
+`5.5.48.157.4`), a plugin's by the first three. Build and check the plugin with each such package: `--module-package
+<zpkg>` (once for each). Its jars stand in for the platform's in the check, and the page slots it declares
+(`provides.uiSlots`) add to the platform's own ("Page slots"). A package given must be one the plugin requires at a
+version it accepts (`module-package-not-required`) and bound to the checked builds
+(`module-package-build-mismatch`). zstack-ctl installs the plugin only while the module package is installed at that
+version, restores the module package only after the plugin is uninstalled, and does not lay the plugin into the war
+when the module package is not laid.
 
 A SUG that changes what a released module does is delivered this way: a hook version of the module (an
 extension point or a page slot, nothing else changes) and the SUG itself as a plugin requiring it, installed,
