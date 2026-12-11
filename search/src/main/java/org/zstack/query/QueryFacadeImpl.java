@@ -327,9 +327,14 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         bus.publish(evt);
     }
 
-    // filled by the queries on the query threads
+    // filled by the queries on the query threads, with the platform's classes only: a query of a feature plugin
+    // running while the plugin is unloaded must not keep a class of it, and its class loader, for good
     private Map<Class, Method> replySetter = new ConcurrentHashMap<>();
     private Map<Class, AutoQuery> autoQueryMap = new ConcurrentHashMap<>();
+
+    private static boolean platformClass(Class clz) {
+        return clz.getClassLoader() == QueryFacadeImpl.class.getClassLoader();
+    }
 
     private Method getReplySetter(AutoQuery at) {
         Class replyClass = at.replyClass();
@@ -344,7 +349,9 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
                     ));
                 }
                 setter.setAccessible(true);
-                replySetter.put(inventoryClass, setter);
+                if (platformClass(inventoryClass)) {
+                    replySetter.put(inventoryClass, setter);
+                }
             }
 
             return setter;
@@ -356,17 +363,24 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         }
     }
 
-    private APIQueryReply doQuery(APIQueryMessage msg) {
-        AutoQuery at = autoQueryMap.get(msg.getClass());
+    private AutoQuery autoQueryOf(Class msgClass) {
+        AutoQuery at = autoQueryMap.get(msgClass);
         if (at == null) {
-            at = msg.getClass().getAnnotation(AutoQuery.class);
+            at = (AutoQuery) msgClass.getAnnotation(AutoQuery.class);
             if (at == null) {
                 throw new OperationFailureException(inerr(
-                ORG_ZSTACK_QUERY_10014,         "message[%s] is not annotated by @AutoQuery", msg.getClass()
+                ORG_ZSTACK_QUERY_10014,         "message[%s] is not annotated by @AutoQuery", msgClass
                 ));
             }
-            autoQueryMap.put(msg.getClass(), at);
+            if (platformClass(msgClass)) {
+                autoQueryMap.put(msgClass, at);
+            }
         }
+        return at;
+    }
+
+    private APIQueryReply doQuery(APIQueryMessage msg) {
+        AutoQuery at = autoQueryOf(msg.getClass());
 
         Class replyClass = at.replyClass();
         Class inventoryClass = at.inventoryClass();
@@ -694,13 +708,11 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
     }
 
     /**
-     * Removes what the plugin's load added, and what its queries left in the caches of this facade.
+     * Removes what the plugin's load added.
      */
     @Override
     public synchronized void featurePluginUnloading(LoadedFeaturePlugin plugin) {
         ClassLoader loader = plugin.getClassLoader();
-        autoQueryMap.keySet().removeIf(c -> c.getClassLoader() == loader);
-        replySetter.keySet().removeIf(c -> c.getClassLoader() == loader);
         List<Class<?>> inventories = pluginInventories.remove(loader);
         if (inventories == null) {
             return;
@@ -735,8 +747,10 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         });
     }
 
+    // each map is read once: a plugin unloaded meanwhile takes its entries away
     private Class getAPINoSeeClassDirectly(Class inventoryClass) {
-        if (apiNoSeeFields.get(inventoryClass.getName()) != null && !apiNoSeeFields.get(inventoryClass.getName()).isEmpty()) {
+        List<String> fields = apiNoSeeFields.get(inventoryClass.getName());
+        if (fields != null && !fields.isEmpty()) {
             return inventoryClass;
         }
         return null;
@@ -748,10 +762,11 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         if (clz != null) {
             apiNoSeeClasses.add(clz);
         }
-        if (!inventoryFamilies.containsKey(inventoryClass.getName())) {
+        List<Class> family = inventoryFamilies.get(inventoryClass.getName());
+        if (family == null) {
             return apiNoSeeClasses;
         }
-        for (Class inventory: inventoryFamilies.get(inventoryClass.getName())) {
+        for (Class inventory: family) {
             clz = getAPINoSeeClassDirectly(inventory);
             if (clz != null) {
                 apiNoSeeClasses.add(clz);
@@ -766,7 +781,7 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
             return;
         }
         for(Class clz: clzs) {
-            for (String field : apiNoSeeFields.get(clz.getName())) {
+            for (String field : apiNoSeeFields.getOrDefault(clz.getName(), Collections.emptyList())) {
                 try {
                     Field f = clz.getDeclaredField(field);
                     f.setAccessible(true);

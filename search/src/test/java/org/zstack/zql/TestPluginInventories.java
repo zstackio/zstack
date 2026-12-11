@@ -16,6 +16,7 @@ import org.zstack.query.QueryHelper;
 import org.zstack.zql.ast.ZQLMetadata;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
@@ -111,6 +112,26 @@ public class TestPluginInventories {
 
     @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = ExpandingInventory.class)
     public static class APIQueryExpandingMsg extends APIQueryMessage {
+    }
+
+    // a plugin inventory extending the platform's would inherit its expanded queries
+    @Inventory(mappingVOClass = ProbeThingVO.class)
+    public static class ExtendingInventory extends PlatformThingInventory {
+    }
+
+    @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = ExtendingInventory.class)
+    public static class APIQueryExtendingMsg extends APIQueryMessage {
+    }
+
+    // two inventories of one plugin with one query name
+    public static class Twin {
+        @Inventory(mappingVOClass = ProbeThingVO.class)
+        public static class ProbeThingInventory {
+        }
+
+        @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = ProbeThingInventory.class)
+        public static class APIQueryTwinMsg extends APIQueryMessage {
+        }
     }
 
     // a plugin's inventory, its entity and its query API
@@ -234,15 +255,33 @@ public class TestPluginInventories {
         assertEquals(classes.get(2), QueryHelper.inventoryQueryMessageMap.get(classes.get(0)));
         assertEquals(Collections.singletonList("secret"),
                 ((Map<?, ?>) read(QueryFacadeImpl.class, facade, "apiNoSeeFields")).get(classes.get(0).getName()));
-        // what a query of the plugin's API leaves in the facade's caches
-        ((Map<Class, Object>) read(QueryFacadeImpl.class, facade, "autoQueryMap"))
-                .put(classes.get(2), classes.get(2).getAnnotation(AutoQuery.class));
-        ((Map<Class, Object>) read(QueryFacadeImpl.class, facade, "replySetter"))
-                .put(classes.get(0), classes.get(1).getDeclaredMethod("setInventories", List.class));
-
         facade.featurePluginUnloading(p);
         assertEquals(before, state());
         assertFalse(found("ProbeThing"));
+    }
+
+    // a query keeps the annotation and the reply setter of the platform's classes only: a plugin's query running
+    // while its plugin is unloaded cannot put a class of it back, which would keep its class loader for good
+    @Test
+    public void theFacadeCachesNoClassOfAPlugin() throws Exception {
+        List<Class<?>> classes = loadApart(PROBE);
+        Method autoQuery = QueryFacadeImpl.class.getDeclaredMethod("autoQueryOf", Class.class);
+        Method replySetter = QueryFacadeImpl.class.getDeclaredMethod("getReplySetter", AutoQuery.class);
+        autoQuery.setAccessible(true);
+        replySetter.setAccessible(true);
+        Map<?, ?> autoQueries = (Map<?, ?>) read(QueryFacadeImpl.class, facade, "autoQueryMap");
+        Map<?, ?> setters = (Map<?, ?>) read(QueryFacadeImpl.class, facade, "replySetter");
+
+        AutoQuery at = (AutoQuery) autoQuery.invoke(facade, classes.get(2));
+        assertEquals(classes.get(0), at.inventoryClass());
+        assertEquals(classes.get(3), ((Method) replySetter.invoke(facade, at)).getDeclaringClass());
+        assertTrue(autoQueries.isEmpty());
+        assertTrue(setters.isEmpty());
+
+        autoQuery.invoke(facade, APIQueryProbeThingMsg.class);
+        replySetter.invoke(facade, APIQueryProbeThingMsg.class.getAnnotation(AutoQuery.class));
+        assertEquals(Collections.singleton(APIQueryProbeThingMsg.class), autoQueries.keySet());
+        assertEquals(Collections.singleton(ProbeThingInventory.class), setters.keySet());
     }
 
     @Test
@@ -315,6 +354,12 @@ public class TestPluginInventories {
         assertEquals(prefix + ExpandingInventory.class.getName() + " adds an expanded query to the inventory "
                 + platform + ", which is not one of its own", refused("probe", ExpandingInventory.class,
                 ProbeThingVO.class, APIQueryExpandingMsg.class, APIQueryProbeThingReply.class));
+        assertEquals(prefix + ExtendingInventory.class.getName() + " extends the inventory " + platform
+                + ", which is not one of its own", refused("probe", ExtendingInventory.class, ProbeThingVO.class,
+                APIQueryExtendingMsg.class, APIQueryProbeThingReply.class));
+        assertEquals(prefix + Twin.ProbeThingInventory.class.getName() + " has the name of the inventory "
+                + ProbeThingInventory.class.getName(), refused("probe", with(PROBE, Twin.ProbeThingInventory.class,
+                Twin.APIQueryTwinMsg.class)));
         // every inventory of a plugin is answered by a query API of the plugin, which checks the permission
         assertEquals("feature plugin probe declares the inventory " + ProbeThingInventory.class.getName()
                 + ", which no query API of it answers", refused("probe", ProbeThingInventory.class,

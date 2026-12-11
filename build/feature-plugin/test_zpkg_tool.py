@@ -1036,6 +1036,11 @@ class TestContractList(CheckCase):
         refs = ['org.zstack.header.query.ExpandedQueries', 'org.zstack.header.query.Queryable']
         self.assertEqual(['contract-reference: %s' % r for r in refs], self.run_check(refs=refs, desc=CONTRACT_DESC))
 
+    def test_contract_mode_admits_api_no_see(self):
+        # QueryFacadeImpl leaves out the @APINoSee fields of a plugin's inventories it takes at load
+        self.platform_classes({'org.zstack.header.rest.APINoSee': ((), (), 0x2601)})
+        self.assertEqual([], self.run_check(refs=['org.zstack.header.rest.APINoSee'], desc=CONTRACT_DESC))
+
     def test_contract_mode_still_refuses_resources(self):
         # a plugin's own resource type is not part of contract 1.1
         self.platform_has('org.zstack.header.vo.ResourceVO')

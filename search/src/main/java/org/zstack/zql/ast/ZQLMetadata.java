@@ -530,12 +530,20 @@ public class ZQLMetadata {
 
     /**
      * Refuses inventory classes loaded at runtime that addInventories cannot add as their own, naming both classes:
-     * an inventory whose class name or query name (its simple name, by which ZQL finds it) is taken, whose entity
-     * another inventory maps, or which adds an expanded query, an alias or a child to an inventory not among the
-     * given ones.
+     * an inventory whose class name or query name (its simple name, by which ZQL finds it) is taken, also by another
+     * of the given ones, whose entity another inventory maps, which extends an inventory not among the given ones
+     * (and would inherit its expanded queries), or which adds an expanded query, an alias or a child to one.
      */
     public static synchronized void checkInventories(Collection<Class<?>> classes) {
+        List<Class<?>> checked = new ArrayList<>();
         for (Class<?> clz : classes) {
+            for (Class<?> other : checked) {
+                if (other.getSimpleName().equalsIgnoreCase(clz.getSimpleName())) {
+                    throw new CloudRuntimeException(String.format("the inventory %s has the name of the inventory %s",
+                            clz.getName(), other.getName()));
+                }
+            }
+            checked.add(clz);
             Inventory inventory = clz.getAnnotation(Inventory.class);
             if (inventory == null) {
                 throw new CloudRuntimeException(String.format("the class %s is not annotated by @Inventory", clz.getName()));
@@ -562,6 +570,12 @@ public class ZQLMetadata {
                 if (target != Object.class && !classes.contains(target)) {
                     throw new CloudRuntimeException(String.format("the inventory %s adds an expanded query to the"
                             + " inventory %s, which is not one of its own", clz.getName(), target.getName()));
+                }
+            }
+            for (Class<?> sup = clz.getSuperclass(); sup != null; sup = sup.getSuperclass()) {
+                if (sup.isAnnotationPresent(Inventory.class) && !classes.contains(sup)) {
+                    throw new CloudRuntimeException(String.format("the inventory %s extends the inventory %s, which is"
+                            + " not one of its own", clz.getName(), sup.getName()));
                 }
             }
             for (Parent parent : inventory.parent()) {

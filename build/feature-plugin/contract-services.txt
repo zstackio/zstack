@@ -149,6 +149,10 @@ org.zstack.header.tag.AdminOnlyTag
 # (ZQLMetadata.addInventories), featurePluginUnloading removes it; APIQueryMessage, APIQueryReply and AutoQuery are
 # listed above
 org.zstack.header.search.Inventory
+# hidden inventory fields: QueryFacadeImpl.featurePluginLoaded reads the @APINoSee fields of the plugin's
+# @Inventory classes (collectInventoryAPINoSee) and leaves them out of its query replies, featurePluginUnloading
+# drops them
+org.zstack.header.rest.APINoSee
 
 # callbacks a plugin installs on its own objects: GlobalConfig.installUpdateExtension() puts one on a single
 # config, no registry reads it (contract-extension-audit.csv row 96); installed only on global configs the plugin
