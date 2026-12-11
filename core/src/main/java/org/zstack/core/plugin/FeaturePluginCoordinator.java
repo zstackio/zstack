@@ -286,10 +286,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     /**
-     * The feature plugins as all running management nodes report them (FeaturePlugins.acrossNodes); a node that does
-     * not answer within PEER_QUERY_SECONDS is left out.
+     * The feature plugins of each running management node, this one included, by host name; a node that does not
+     * answer within PEER_QUERY_SECONDS is left out and put into silent with why.
      */
-    List<FeaturePluginInventory> installedOnAllNodes() {
+    Map<String, List<FeaturePluginInventory>> pluginsOnNodes(Map<String, String> silent) {
         Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
         nodes.put(managementNodeIp(), FeaturePlugins.installed());
         for (ManagementNodeVO peer : runningPeers()) {
@@ -302,9 +302,29 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             } else {
                 logger.warn(String.format("management node[%s] did not list its feature plugins: %s",
                         peer.getHostName(), reply.getError()));
+                silent.put(peer.getHostName(), String.format("it did not answer: %s", reply.getError().getReadableDetails()));
             }
         }
-        return FeaturePlugins.acrossNodes(nodes);
+        return nodes;
+    }
+
+    /**
+     * The feature plugins as all running management nodes report them (FeaturePlugins.acrossNodes); a node that does
+     * not answer within PEER_QUERY_SECONDS is left out.
+     */
+    List<FeaturePluginInventory> installedOnAllNodes() {
+        return FeaturePlugins.acrossNodes(pluginsOnNodes(new LinkedHashMap<>()));
+    }
+
+    /**
+     * @return host name of each running management node that may still run the plugin -&gt; why: it still lists the
+     * plugin, or it did not answer
+     */
+    Map<String, String> nodesRunning(String pluginId) {
+        Map<String, String> ret = new LinkedHashMap<>();
+        pluginsOnNodes(ret).forEach((node, plugins) -> plugins.stream().filter(p -> pluginId.equals(p.getId()))
+                .findFirst().ifPresent(p -> ret.put(node, String.format("it still lists the plugin as %s", p.getStatus()))));
+        return ret;
     }
 
     void handle(GetFeaturePluginsOnNodeMsg msg) {
@@ -474,9 +494,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     /**
      * Uninstalls a plugin: zstack-ctl checks it, backs up its data and takes it out of the desired state, every
-     * running management node unloads it, then, only when all of them could, zstack-ctl removes the data of the
-     * package the uninstall named (remove-data --sha256, the checksum held here for this operation only). A node that
-     * cannot unload it leaves the data and its backup in place; an uninstall again finishes the removal.
+     * running management node unloads it, then, only when all of them could and none of them lists it any more,
+     * zstack-ctl removes the data of the package the uninstall named (remove-data --sha256, the checksum held here
+     * for this operation only). A node that cannot unload it, still lists it or does not answer leaves the data and
+     * its backup in place; an uninstall again finishes the removal.
      *
      * @return the backup of what was removed, or of the data before the unload, null if there was none
      */
@@ -487,6 +508,13 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         boolean earlier = Boolean.TRUE.equals(ret.get("earlier"));
         if (earlier) {
             logger.info(String.format("feature plugin %s is not installed, this uninstall finishes its earlier one", pluginId));
+            // the earlier one may have run on another node, whose records it changed: this node's are brought to the
+            // desired state as a peer's are at a sync; if they cannot be, this node still lists the plugin below
+            try {
+                runCtlJson("reconcile --json");
+            } catch (OperationFailureException e) {
+                logger.warn(String.format("failed to reconcile the feature plugins of this node: %s", e.getErrorCode()));
+            }
         }
         if (ret.get("dataKept") != null) {
             logger.info(String.format("feature plugin %s uninstalled: %s", pluginId, ret.get("dataKept")));
@@ -506,6 +534,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         if (sha256 == null || !SHA256.matcher(sha256).matches()) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but zstack-ctl did not"
                     + " name its package: its data is kept, uninstall it again to delete it", pluginId));
+        }
+        if (failures.isEmpty()) {
+            // by state: no failure reported does not prove a node unloaded the plugin
+            failures = nodesRunning(pluginId);
         }
         if (!failures.isEmpty()) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but management nodes %s"
