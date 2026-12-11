@@ -154,7 +154,7 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
     @Override
     public void activate(BaseVolumeInfo v, HostInventory h, boolean shareable, ReturnValueCompletion<ActiveVolumeTO> comp) {
         if (VolumeProtocol.Vhost.toString().equals(v.getProtocol())) {
-            activateVhostVolume(v.getInstallPath(), h, comp);
+            activateVhostVolume(v.getInstallPath(), h, shareable, comp);
             return;
         }
 
@@ -167,13 +167,14 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
         comp.fail(operr(ORG_ZSTACK_STORAGE_ZBS_10006, "not supported protocol[%s]", v.getProtocol()));
     }
 
-    private void activateVhostVolume(String installPath, HostInventory h, ReturnValueCompletion<ActiveVolumeTO> comp) {
+    private void activateVhostVolume(String installPath, HostInventory h, boolean shareable, ReturnValueCompletion<ActiveVolumeTO> comp) {
         CreateVhostBdevCmd cmd = new CreateVhostBdevCmd();
         cmd.hostIp = h.getManagementIp();
         String relativePath = stripScheme(installPath);
         cmd.logicalPool = ZbsHelper.getPoolFromVolumePath(installPath);
         cmd.volume = relativePath.substring(relativePath.indexOf('/') + 1);
         cmd.bdevName = buildVhostBdevName(installPath);
+        cmd.shareable = shareable;
 
         httpCall(CREATE_VHOST_BDEV_PATH, cmd, CreateVhostBdevRsp.class, new ReturnValueCompletion<CreateVhostBdevRsp>(comp) {
             @Override
@@ -2396,6 +2397,7 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
     }
 
     public static class CreateVhostBdevCmd extends VhostHostCmd {
+        public boolean shareable;
         public String logicalPool;
         public String volume;
         public String bdevName;
