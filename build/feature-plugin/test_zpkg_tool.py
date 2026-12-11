@@ -67,6 +67,11 @@ def module_package(tmp, files=None, slots=None, builds=(BUILD,), version='5.5.48
     return path
 
 
+def plugin_class(name, annotation, methods, base):
+    """A class file of the plugin with an annotation (or none), the methods given and a super class."""
+    return make_class(name, (), (base,), annotations=(annotation,) if annotation else (), methods=methods)
+
+
 REQUIRES_COMPUTE = {'sdk': '>=1.0 <2', 'plugins': [{'id': 'compute-module', 'version': '>=5.5.48.157.1'}]}
 
 
@@ -1025,6 +1030,34 @@ class TestContractList(CheckCase):
                   'org.zstack.tpm.APIQueryTpmKeyMsg': ['org.zstack.tpm.APIQueryTpmMsg']}
         self.platform_has('org.zstack.header.query.APIQueryMessage')
         self.assertEqual([], self.run_check(classes=classes, supers=supers, desc=CONTRACT_DESC))
+
+    def test_contract_mode_checks_the_valueof_methods_of_an_inventory(self):
+        # the load refuses an @Inventory class without the static valueOf(<entity>) and the static collection valueOf
+        inventory = 'Lorg/zstack/header/search/Inventory;'
+        one = (0x9, 'valueOf', '(Lorg/zstack/tpm/TpmVO;)Lorg/zstack/tpm/TpmInventory;')
+        many = (0x9, 'valueOf', '(Ljava/util/Collection;)Ljava/util/List;')
+
+        def problems(methods, base=None, desc=CONTRACT_DESC):
+            files = {'org.zstack.tpm.TpmInventory': plugin_class('org.zstack.tpm.TpmInventory', inventory, methods,
+                                                                    base or 'java.lang.Object')}
+            if base:
+                files[base] = plugin_class(base, None, [one, many], 'java.lang.Object')
+            return [p for p in self.run_check(class_files=files, desc=desc) if 'Inventory' in p]
+        self.assertEqual([], problems([one, many]))
+        missing_one = ('contract-inventory: class[org.zstack.tpm.TpmInventory] annotated by @Inventory but not having'
+                       ' a static method valueOf')
+        missing_many = ('contract-inventory: class[org.zstack.tpm.TpmInventory] annotated by @Inventory but not having'
+                        ' a static collection method valueOf')
+        self.assertEqual([missing_many], problems([one]))
+        self.assertEqual([missing_one], problems([many]))
+        self.assertEqual([missing_one, missing_many], problems([]))
+        # an instance method is not one, nor a collection method under the single one's name
+        self.assertEqual([missing_one], problems([(0x1, 'valueOf', one[2]), many]))
+        self.assertEqual([missing_many], problems([one, (0x9, 'valueOf', '(Ljava/util/Collection;)Ljava/lang/Object;')]))
+        # inherited from a class of the plugin, as the load finds them
+        self.assertEqual([], problems([], base='org.zstack.tpm.BaseInventory'))
+        # the earlier design keeps its checks
+        self.assertEqual([], [p for p in problems([], desc={}) if p.startswith('contract-inventory')])
 
     def test_contract_mode_refuses_query_annotations_it_does_not_carry(self):
         # jdeps reports an annotation on a class, a field or a method as a reference of the class (not one nested as

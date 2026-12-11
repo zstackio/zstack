@@ -64,6 +64,11 @@ ERROR_CODE = re.compile(r'^ORG_ZSTACK_[A-Z0-9_]+_\d{5}$')
 JAR_VERSION = re.compile(r'^(.*?)-\d[\w.]*\.jar$')
 ENTITY = 'Ljavax/persistence/Entity;'
 REST_REQUEST = 'Lorg/zstack/header/rest/RestRequest;'
+INVENTORY = 'Lorg/zstack/header/search/Inventory;'
+# the collections of java.util a collection valueOf of an inventory takes and gives
+COLLECTION_TYPES = frozenset('Ljava/util/%s;' % t for t in (
+    'Collection', 'List', 'Set', 'SortedSet', 'NavigableSet', 'Queue', 'Deque', 'ArrayList', 'LinkedList', 'Vector',
+    'HashSet', 'LinkedHashSet', 'TreeSet', 'ArrayDeque'))
 # the upgrade gate holds and the UI channel lets through only writes under /<plugin id>/
 WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
 # what the platform registers only when it starts, a plugin using it is laid into the war before a start (R):
@@ -745,6 +750,64 @@ def non_admin_permissions(stage):
     return sorted(found)
 
 
+def _descriptor_types(descriptor):
+    """The parameter types and the result type of a method descriptor, as field descriptors."""
+    types, at = [], 1
+    while descriptor[at] != ')':
+        start = at
+        while descriptor[at] == '[':
+            at += 1
+        at = descriptor.index(';', at) + 1 if descriptor[at] == 'L' else at + 1
+        types.append(descriptor[start:at])
+    return types, descriptor[at + 1:]
+
+
+def inventory_problems(stage):
+    """The @Inventory classes of a plugin without the static valueOf(<entity>) or the static collection valueOf the
+    load requires (ToInventory.InventoryMetadata), looked for as the load does: in the class, then in its super
+    classes; one that may inherit them from a class not of the plugin is not judged. Judged by the descriptors: the
+    single one takes an object that is not a collection and gives no collection, the collection one takes and gives a
+    collection of java.util."""
+    classes = {}
+    for jar in plugin_jars(stage):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        data = z.read(n)
+                        classes[class_info(data)[0]] = data
+        except zipfile.BadZipfile:
+            continue
+    problems = []
+    for name, data in sorted(classes.items()):
+        annotation = dict(class_annotations(data)).get(INVENTORY)
+        if annotation is None:
+            continue
+        collection_name = annotation.get('collectionValueOfMethod') or 'valueOf'
+        found, cls = set(), name
+        while cls in classes and len(found) < 2:
+            for flags, method, descriptor in _members(classes[cls])[2]:
+                params, result = _descriptor_types(descriptor)
+                if not flags & ACC_STATIC or len(params) != 1:
+                    continue
+                if method == 'valueOf' and params[0].startswith('L') and params[0] not in COLLECTION_TYPES \
+                        and result not in COLLECTION_TYPES:
+                    found.add('single')
+                elif method == collection_name and params[0] in COLLECTION_TYPES and result in COLLECTION_TYPES:
+                    found.add('collection')
+            supers = class_info(classes[cls])[2]
+            cls = supers[0] if supers else None
+        if cls not in (None, 'java.lang.Object') and len(found) < 2:
+            continue
+        if 'single' not in found:
+            problems.append('contract-inventory: class[%s] annotated by @Inventory but not having a static method'
+                            ' valueOf' % name)
+        if 'collection' not in found:
+            problems.append('contract-inventory: class[%s] annotated by @Inventory but not having a static collection'
+                            ' method %s' % (name, collection_name))
+    return problems
+
+
 def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     """platforms: platform build -> the root of its war, the plugin is checked against each and must declare
     exactly these as platform.builds (in contract mode none); with more than one, a problem of one build is prefixed
@@ -824,7 +887,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         if ENTITY in strings and name not in entities:
             problems.append('undeclared-entity: %s' % name)
     if contract_mode(desc):
-        problems += non_admin_permissions(stage)
+        problems += non_admin_permissions(stage) + inventory_problems(stage)
 
     for path in sorted(glob.glob(os.path.join(stage, 'classes', 'globalConfig', '*.xml'))):
         for e in ET.parse(path).iter():

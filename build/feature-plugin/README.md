@@ -196,8 +196,9 @@ and its inventories map its own entities: it neither extends nor expands into a 
 and the entity. Every inventory of a plugin has a query API of the plugin, whose permission a ZQL query of the
 inventory checks: an inventory that no query API of the plugin answers fails the load. An inventory class of a
 plugin is a top-level class with the static `valueOf(<entity>)` and `valueOf(Collection)` the platform's inventories
-have, by which a query turns the entities it reads into inventories; a load whose inventory lacks them fails, and so
-does a `static` nested one (the platform leaves out the `@APINoSee` fields of no static class). `@ExpandedQueries`,
+have, by which a query turns the entities it reads into inventories; a load whose inventory lacks them fails
+(`zpkg_tool.py` names the class and the method as `contract-inventory`), and so does a `static` nested one (the
+platform leaves out the `@APINoSee` fields of no static class). `@ExpandedQueries`,
 `@ExpandedQueryAliases` and `@Queryable` fields are not supported (the contract does not carry them, `zpkg_tool.py`
 refuses them as `contract-reference`). An inventory and a query API are the plugin's own: an inventory whose query
 name (its simple name without `Inventory`, compared ignoring case) or class name is taken by an inventory already
