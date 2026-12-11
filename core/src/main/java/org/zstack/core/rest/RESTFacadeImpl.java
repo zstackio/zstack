@@ -9,6 +9,7 @@ import org.apache.http.impl.nio.conn.PoolingNHttpClientConnectionManager;
 import org.apache.http.impl.nio.reactor.DefaultConnectingIOReactor;
 import org.apache.http.impl.nio.reactor.IOReactorConfig;
 import org.apache.http.nio.reactor.IOReactorException;
+import org.apache.logging.log4j.ThreadContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.http.client.HttpComponentsAsyncClientHttpRequestFactory;
@@ -80,13 +81,17 @@ public class RESTFacadeImpl implements RESTFacade {
     private final List<BeforeAsyncJsonPostInterceptor> interceptors = new ArrayList<BeforeAsyncJsonPostInterceptor>();
 
     private interface AsyncHttpWrapper {
-        void fail(ErrorCode err);
+        boolean fail(ErrorCode err);
 
         void success(HttpEntity<String> responseEntity);
 
         String getResourceUuid();
 
         long getSentAtMillis();
+
+        String getApiId();
+
+        String getPath();
     }
 
     private interface HttpCallHandlerWrapper {
@@ -361,6 +366,9 @@ public class RESTFacadeImpl implements RESTFacade {
 
         final long sentAtMillis = System.currentTimeMillis();
         final String resourceUuid = (headers == null) ? null : headers.get(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID);
+        final String apiId = ThreadContext.get(Constants.THREAD_CONTEXT_API);
+        final String requestPath = resourceUuid == null || apiId == null
+                ? null : UriComponentsBuilder.fromUriString(url).build().getPath();
 
         AsyncHttpWrapper wrapper = new AsyncHttpWrapper() {
             final AtomicBoolean called = new AtomicBoolean(false);
@@ -384,11 +392,6 @@ public class RESTFacadeImpl implements RESTFacade {
                 @Override
                 @AsyncThread
                 public void success(HttpEntity<String> responseEntity) {
-                    if (!called.compareAndSet(false, true)) {
-                        logger.warn(String.format("Success callback many times, taskId=%s, currentTimeMillis=%s", taskUuid, System.currentTimeMillis()));
-                        return;
-                    }
-
                     if (CoreGlobalProperty.PROFILER_HTTP_CALL) {
                         HttpCallStatistic stat = statistics.get(url);
                         stat.addStatistic(System.currentTimeMillis() - finalStime);
@@ -432,11 +435,6 @@ public class RESTFacadeImpl implements RESTFacade {
                 @Override
                 @AsyncThread
                 public void fail(ErrorCode err) {
-                    if (!called.compareAndSet(false, true)) {
-                        logger.warn(String.format("Failed callback many times, taskId=%s, currentTimeMillis=%s", taskUuid, System.currentTimeMillis()));
-                        return;
-                    }
-
                     wrappers.remove(taskUuid);
                     if (!SysErrors.TIMEOUT.toString().equals(err.getCode())) {
                         cancelTimeout();
@@ -448,12 +446,22 @@ public class RESTFacadeImpl implements RESTFacade {
             };
 
             @Override
-            public void fail(ErrorCode err) {
+            public boolean fail(ErrorCode err) {
+                // Claim the callback before scheduling it so a drain counts only requests it ends.
+                if (!called.compareAndSet(false, true)) {
+                    logger.warn(String.format("Failed callback many times, taskId=%s, currentTimeMillis=%s", taskUuid, System.currentTimeMillis()));
+                    return false;
+                }
                 completion.fail(err);
+                return true;
             }
 
             @Override
             public void success(HttpEntity<String> responseEntity) {
+                if (!called.compareAndSet(false, true)) {
+                    logger.warn(String.format("Success callback many times, taskId=%s, currentTimeMillis=%s", taskUuid, System.currentTimeMillis()));
+                    return;
+                }
                 completion.success(responseEntity);
             }
 
@@ -465,6 +473,16 @@ public class RESTFacadeImpl implements RESTFacade {
             @Override
             public long getSentAtMillis() {
                 return sentAtMillis;
+            }
+
+            @Override
+            public String getApiId() {
+                return apiId;
+            }
+
+            @Override
+            public String getPath() {
+                return requestPath;
             }
         };
 
@@ -502,6 +520,27 @@ public class RESTFacadeImpl implements RESTFacade {
     }
 
     @Override
+    public int failPendingCallsForResourceAndApi(String resourceUuid, String apiId, String path, ErrorCode err) {
+        if (resourceUuid == null || apiId == null || path == null) {
+            return 0;
+        }
+        int drained = 0;
+        for (AsyncHttpWrapper w : wrappers.values()) {
+            if (resourceUuid.equals(w.getResourceUuid()) && apiId.equals(w.getApiId()) && path.equals(w.getPath())) {
+                try {
+                    if (w.fail(err)) {
+                        drained++;
+                    }
+                } catch (Throwable t) {
+                    logger.warn(String.format("fail injection threw for resource[uuid:%s], api[id:%s], path[%s]: %s",
+                            resourceUuid, apiId, path, t.getMessage()), t);
+                }
+            }
+        }
+        return drained;
+    }
+
+    @Override
     public int failPendingCallsForResourceBefore(String resourceUuid, long cutoffMillis, ErrorCode err) {
         if (resourceUuid == null) {
             return 0;
@@ -515,8 +554,9 @@ public class RESTFacadeImpl implements RESTFacade {
                 continue;
             }
             try {
-                w.fail(err);
-                drained++;
+                if (w.fail(err)) {
+                    drained++;
+                }
             } catch (Throwable t) {
                 logger.warn(String.format("fail injection threw for resource[uuid:%s]: %s", resourceUuid, t.getMessage()), t);
             }

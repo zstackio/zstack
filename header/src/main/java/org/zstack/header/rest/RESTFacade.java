@@ -37,6 +37,8 @@ public interface RESTFacade {
     void asyncJsonDelete(String url, String body, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout);
     void asyncJsonGet(String url, String body, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout);
 
+    int failPendingCallsForResourceAndApi(String resourceUuid, String apiId, String path, ErrorCode err);
+
     int failPendingCallsForResourceBefore(String resourceUuid, long cutoffMillis, ErrorCode err);
 
     <T> T syncJsonPost(String url, Object body, Class<T> returnClass);

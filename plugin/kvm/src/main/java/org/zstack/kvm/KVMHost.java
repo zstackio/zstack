@@ -61,6 +61,7 @@ import org.zstack.header.image.ImageBootMode;
 import org.zstack.header.image.ImageInventory;
 import org.zstack.header.image.ImagePlatform;
 import org.zstack.header.image.ImageVO;
+import org.zstack.header.longjob.LongJobConstants;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
@@ -122,6 +123,7 @@ import static org.zstack.utils.CollectionDSL.map;
 public class KVMHost extends HostBase implements Host {
     private static final CLogger logger = Utils.getLogger(KVMHost.class);
     private static final ZTester tester = Utils.getTester();
+    private static final String PENDING_HTTP_CALL_DRAINED = "kvm.pendingHttpCallDrained";
     protected static OperationChecker allowedOperations = new OperationChecker(true);
     protected static OperationChecker skipOperations = new OperationChecker(true);
 
@@ -3150,7 +3152,39 @@ public class KVMHost extends HostBase implements Host {
 
                             @Override
                             public void fail(ErrorCode errorCode) {
-                                trigger.fail(errorCode);
+                                // Reconcile only calls drained after agent restart or a missing agent job.
+                                if (!Boolean.TRUE.equals(errorCode.getFromOpaque(PENDING_HTTP_CALL_DRAINED))) {
+                                    trigger.fail(errorCode);
+                                    return;
+                                }
+
+                                // The agent may have finished migrating before its callback was lost.
+                                CheckVmStateOnHypervisorMsg check = new CheckVmStateOnHypervisorMsg();
+                                check.setVmInstanceUuids(Collections.singletonList(vmUuid));
+                                check.setHostUuid(dstHostUuid);
+                                check.setTimeout(TimeUnit.SECONDS.toMillis(30));
+                                bus.makeTargetServiceIdByResourceUuid(check, HostConstant.SERVICE_ID, dstHostUuid);
+                                ErrorCode failure = err(HostErrors.FAILED_TO_MIGRATE_VM_ON_HYPERVISOR, errorCode,
+                                        "failed to migrate vm[uuid:%s] from kvm host[uuid:%s, ip:%s] to dest host[ip:%s], %s",
+                                        vmUuid, srcHostUuid, srcHostMigrateIp, dstHostMigrateIp, errorCode.getDetails());
+                                bus.send(check, new CloudBusCallBack(trigger) {
+                                    @Override
+                                    public void run(MessageReply reply) {
+                                        if (!reply.isSuccess()) {
+                                            trigger.fail(failure);
+                                            return;
+                                        }
+
+                                        CheckVmStateOnHypervisorReply rsp = reply.castReply();
+                                        String state = rsp.getStates() == null ? null : rsp.getStates().get(vmUuid);
+                                        if (VmInstanceState.Running.toString().equals(state)) {
+                                            reportProgress(stage.getEnd().toString());
+                                            trigger.next();
+                                        } else {
+                                            trigger.fail(failure);
+                                        }
+                                    }
+                                });
                             }
                         });
                     }
@@ -5093,7 +5127,8 @@ public class KVMHost extends HostBase implements Host {
                     long cutoffMillis = rsp.getAgentStartTimeMillis() - TimeUnit.SECONDS.toMillis(60);
                     int drained = restf.failPendingCallsForResourceBefore(self.getUuid(), cutoffMillis,
                             operr("kvmagent on host[uuid:%s] restarted at %s, pending HTTP call sent before %s aborted",
-                                    self.getUuid(), rsp.getAgentStartTimeMillis(), cutoffMillis));
+                                    self.getUuid(), rsp.getAgentStartTimeMillis(), cutoffMillis)
+                                    .withOpaque(PENDING_HTTP_CALL_DRAINED, true));
                     if (drained > 0) {
                         logger.info(String.format("kvmagent on host[uuid:%s] restarted at %d, drained %d pending HTTP call(s)",
                                 self.getUuid(), rsp.getAgentStartTimeMillis(), drained));
@@ -6346,8 +6381,16 @@ public class KVMHost extends HostBase implements Host {
             public void success(CancelRsp ret) {
                 if (ret.isSuccess()) {
                     completion.success();
+                    return;
+                }
+
+                ErrorCode error = operr("%s", ret.getError());
+                if (LongJobConstants.NO_JOB_TO_CANCEL.equals(ret.getError())
+                        && restf.failPendingCallsForResourceAndApi(self.getUuid(), msg.getCancellationApiId(),
+                        KVMConstant.KVM_MIGRATE_VM_PATH, error.copy().withOpaque(PENDING_HTTP_CALL_DRAINED, true)) > 0) {
+                    completion.success();
                 } else {
-                    completion.fail(Platform.operr("%s", ret.getError()));
+                    completion.fail(error);
                 }
             }
 

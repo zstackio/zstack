@@ -1,6 +1,8 @@
 package org.zstack.test.integration.kvm.host
 
+import org.apache.logging.log4j.ThreadContext
 import org.springframework.http.HttpEntity
+import org.zstack.core.Platform
 import org.zstack.header.Constants
 import org.zstack.header.errorcode.ErrorCode
 import org.zstack.header.errorcode.SysErrors
@@ -24,6 +26,7 @@ class HostAgentRestartDrainCase extends SubCase {
     RESTFacade restf
 
     static class StuckCall {
+        String path
         CountDownLatch entered = new CountDownLatch(1)
         CountDownLatch release = new CountDownLatch(1)
         CountDownLatch done = new CountDownLatch(1)
@@ -48,6 +51,7 @@ class HostAgentRestartDrainCase extends SubCase {
             testFirstConnectDrainsStaleCalls()
             testNoFirstConnectKeepsStaleCalls()
             testDifferentResourceUuidIsolated()
+            testDrainMatchesResourceApiAndPath()
         }
     }
 
@@ -59,6 +63,7 @@ class HostAgentRestartDrainCase extends SubCase {
     private StuckCall sendStuckCall(String resourceUuid) {
         StuckCall h = new StuckCall()
         def stuckPath = "/test/stuck/${UUID.randomUUID()}"
+        h.path = stuckPath
         env.simulator(stuckPath) {
             h.entered.countDown()
             h.release.await(120, TimeUnit.SECONDS)
@@ -66,13 +71,38 @@ class HostAgentRestartDrainCase extends SubCase {
         }
 
         Map<String, String> headers = [(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID): resourceUuid]
-        restf.asyncJsonPost(restf.makeUrl(stuckPath), "{}", headers, new JsonAsyncRESTCallback<String>(null) {
+        restf.asyncJsonPost(restf.makeUrl(stuckPath), "{}", headers, new JsonAsyncRESTCallback<KVMAgentCommands.AgentResponse>(null) {
             @Override void fail(ErrorCode err) { h.received.set(err); h.done.countDown() }
-            @Override void success(String ret) { h.done.countDown() }
-            @Override Class<String> getReturnClass() { return String.class }
+            @Override void success(KVMAgentCommands.AgentResponse ret) { h.done.countDown() }
+            @Override Class<KVMAgentCommands.AgentResponse> getReturnClass() { return KVMAgentCommands.AgentResponse.class }
         }, TimeUnit.MINUTES, 30)
         assert h.entered.await(5, TimeUnit.SECONDS)
         return h
+    }
+
+    void testDrainMatchesResourceApiAndPath() {
+        String previousApi = ThreadContext.get(Constants.THREAD_CONTEXT_API)
+        StuckCall call
+        try {
+            ThreadContext.put(Constants.THREAD_CONTEXT_API, "wanted")
+            call = sendStuckCall(host.uuid)
+            def error = Platform.operr("lost agent task")
+            assert restf.failPendingCallsForResourceAndApi(host.uuid, "other", call.path, error) == 0
+            assert restf.failPendingCallsForResourceAndApi("other-host", "wanted", call.path, error) == 0
+            assert restf.failPendingCallsForResourceAndApi(host.uuid, "wanted", "/other/path", error) == 0
+            assert call.done.count == 1
+            assert restf.failPendingCallsForResourceAndApi(host.uuid, "wanted", call.path, error) == 1
+            assert restf.failPendingCallsForResourceAndApi(host.uuid, "wanted", call.path, error) == 0
+            assert call.done.await(5, TimeUnit.SECONDS)
+            assert call.received.get() == error
+        } finally {
+            if (previousApi == null) {
+                ThreadContext.remove(Constants.THREAD_CONTEXT_API)
+            } else {
+                ThreadContext.put(Constants.THREAD_CONTEXT_API, previousApi)
+            }
+            call?.release?.countDown()
+        }
     }
 
     private void overrideConnectResponse(boolean firstConnect, long agentStartTimeMillis) {
@@ -103,6 +133,8 @@ class HostAgentRestartDrainCase extends SubCase {
         }
         assert !h.done.await(500, TimeUnit.MILLISECONDS)
         h.release.countDown()
+        assert h.done.await(5, TimeUnit.SECONDS)
+        assert h.received.get() == null
     }
 
     void testDifferentResourceUuidIsolated() {
@@ -113,5 +145,7 @@ class HostAgentRestartDrainCase extends SubCase {
         }
         assert !h.done.await(500, TimeUnit.MILLISECONDS)
         h.release.countDown()
+        assert h.done.await(5, TimeUnit.SECONDS)
+        assert h.received.get() == null
     }
 }
