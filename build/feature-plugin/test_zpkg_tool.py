@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
 import yaml
@@ -1442,6 +1443,62 @@ class TestStaging(unittest.TestCase):
     def test_project_jar_declared_as_driver_goes_to_drivers(self):
         desc = {'id': 'hsm-test', 'version': '1.0.0', 'drivers': ['drivers/hsm-test-1.0.0.jar']}
         self.assertEqual(['drivers/hsm-test-1.0.0.jar', 'plugin.yaml'], self.stage(desc))
+
+
+PLUGIN_EXTENSION = 'org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint'
+SPRING_FILES = os.path.join(REPO, 'conf', 'springConfigXml')
+PREMIUM_SPRING_FILES = os.path.join(REPO, 'premium', 'conf', 'springConfigXml')
+
+
+def plugin_extensions(path):
+    """Bean id -> the order of its FeaturePluginRuntimeExtensionPoint extension, in a spring file."""
+    found = {}
+    for bean in ET.parse(path).iter():
+        if bean.tag.split('}')[-1] == 'bean' and bean.get('id'):
+            for e in bean.iter():
+                if e.tag.split('}')[-1] == 'extension' and e.get('interface') == PLUGIN_EXTENSION:
+                    found[bean.get('id')] = e.get('order')
+    return found
+
+
+def extensions_premium_lacks(conf, premium):
+    """'<file>: <bean id> order <order>' of each plugin extension of a spring file of conf that the file of the same
+    name in premium, which the war takes instead (build/pom.xml), does not declare with that order."""
+    missing = []
+    for path in sorted(glob.glob(os.path.join(conf, '**', '*.xml'), recursive=True)):
+        name = os.path.relpath(path, conf)
+        other = os.path.join(premium, name)
+        if os.path.exists(other):
+            theirs = plugin_extensions(other)
+            missing += ['%s: %s order %s' % (name, bean, order) for bean, order in sorted(plugin_extensions(path).items())
+                        if theirs.get(bean) != order]
+    return missing
+
+
+class TestPremiumSpringFiles(unittest.TestCase):
+    """A plugin extension added to a spring file of zstack whose premium copy the war takes is dead in the war unless
+    premium's copy has it too (AccountManager.xml in stage 1, resourceConfig.xml in build 6)."""
+    def setUp(self):
+        if not os.path.isdir(PREMIUM_SPRING_FILES):
+            self.skipTest('premium is not checked out at %s' % PREMIUM_SPRING_FILES)
+
+    def test_premium_copies_keep_the_plugin_extensions(self):
+        self.assertEqual([], extensions_premium_lacks(SPRING_FILES, PREMIUM_SPRING_FILES))
+
+    def test_a_premium_copy_without_the_line_is_found(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        conf, premium = os.path.join(tmp, 'conf'), os.path.join(tmp, 'premium')
+        os.makedirs(conf)
+        os.makedirs(premium)
+        shutil.copy(os.path.join(SPRING_FILES, 'resourceConfig.xml'), conf)
+        with open(os.path.join(PREMIUM_SPRING_FILES, 'resourceConfig.xml')) as f:
+            lines = f.readlines()
+        kept = [l for l in lines if PLUGIN_EXTENSION not in l]
+        self.assertEqual(len(lines) - 1, len(kept))
+        with open(os.path.join(premium, 'resourceConfig.xml'), 'w') as f:
+            f.writelines(kept)
+        self.assertEqual(['resourceConfig.xml: ResourceConfigFacade order 45'], extensions_premium_lacks(conf, premium))
 
 
 if __name__ == '__main__':
