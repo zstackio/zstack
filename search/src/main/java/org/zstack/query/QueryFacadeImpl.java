@@ -630,7 +630,7 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
      * are dropped.
      */
     @Override
-    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+    public synchronized void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         ClassLoader loader = plugin.getClassLoader();
         List<Class<?>> inventories = plugin.classesAnnotatedWith(Inventory.class).stream()
                 .filter(c -> c.getClassLoader() == loader).collect(Collectors.toList());
@@ -654,26 +654,50 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
             }
             queries.put(at.inventoryClass(), msgClass);
         }
+        // the permission check of a ZQL query on an inventory is that of the query API answering from it
+        for (Class<?> inv : inventories) {
+            if (!queries.containsKey(inv)) {
+                throw new CloudRuntimeException(String.format("feature plugin %s declares the inventory %s, which no"
+                        + " query API of it answers", plugin.getId(), inv.getName()));
+            }
+        }
         if (inventories.isEmpty()) {
             return;
         }
 
         try {
-            ZQLMetadata.addInventories(inventories);
+            ZQLMetadata.checkInventories(inventories);
         } catch (Throwable t) {
             throw new CloudRuntimeException(String.format("feature plugin %s cannot add its inventories to the query"
                     + " metadata: %s", plugin.getId(), t.getMessage()), t);
         }
-        pluginInventories.put(loader, inventories);
+        // in place before ZQL finds the inventories, so that no query of them goes without
+        inventories.forEach(inv -> QueryHelper.inventoryQueryMessageMap.put(inv, queries.get(inv)));
         collectInventoryAPINoSee(inventories);
-        QueryHelper.inventoryQueryMessageMap.putAll(queries);
+        try {
+            ZQLMetadata.addInventories(inventories);
+        } catch (Throwable t) {
+            forget(inventories);
+            throw new CloudRuntimeException(String.format("feature plugin %s cannot add its inventories to the query"
+                    + " metadata: %s", plugin.getId(), t.getMessage()), t);
+        }
+        pluginInventories.put(loader, inventories);
+    }
+
+    // the permission and hidden field entries of the inventories, which checkInventories found to be the plugin's own
+    private void forget(List<Class<?>> inventories) {
+        inventories.forEach(c -> {
+            QueryHelper.inventoryQueryMessageMap.remove(c);
+            apiNoSeeFields.remove(c.getName());
+            inventoryFamilies.remove(c.getName());
+        });
     }
 
     /**
      * Removes what the plugin's load added, and what its queries left in the caches of this facade.
      */
     @Override
-    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+    public synchronized void featurePluginUnloading(LoadedFeaturePlugin plugin) {
         ClassLoader loader = plugin.getClassLoader();
         autoQueryMap.keySet().removeIf(c -> c.getClassLoader() == loader);
         replySetter.keySet().removeIf(c -> c.getClassLoader() == loader);
@@ -682,12 +706,9 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
             return;
         }
 
-        QueryHelper.inventoryQueryMessageMap.keySet().removeIf(c -> c.getClassLoader() == loader);
-        inventories.forEach(c -> {
-            apiNoSeeFields.remove(c.getName());
-            inventoryFamilies.remove(c.getName());
-        });
+        // ZQL no longer finds the inventories before their permission and hidden fields go
         ZQLMetadata.removeInventories(loader);
+        forget(inventories);
     }
 
     private void cleanSlowZQLCache() {

@@ -529,13 +529,12 @@ public class ZQLMetadata {
     }
 
     /**
-     * Adds the metadata of inventory classes loaded at runtime (a feature plugin's) as the start adds the platform's.
-     * Everything is checked and built apart before anything is added, so a refused call adds nothing: an inventory
-     * whose class name or query name (its simple name, by which ZQL finds it) is taken, whose entity another
-     * inventory maps, or which adds an expanded query, an alias or a child to an inventory not among the given ones
-     * is refused, naming both.
+     * Refuses inventory classes loaded at runtime that addInventories cannot add as their own, naming both classes:
+     * an inventory whose class name or query name (its simple name, by which ZQL finds it) is taken, whose entity
+     * another inventory maps, or which adds an expanded query, an alias or a child to an inventory not among the
+     * given ones.
      */
-    public static synchronized void addInventories(Collection<Class<?>> classes) {
+    public static synchronized void checkInventories(Collection<Class<?>> classes) {
         for (Class<?> clz : classes) {
             Inventory inventory = clz.getAnnotation(Inventory.class);
             if (inventory == null) {
@@ -572,6 +571,15 @@ public class ZQLMetadata {
                 }
             }
         }
+    }
+
+    /**
+     * Adds the metadata of inventory classes loaded at runtime (a feature plugin's) as the start adds the platform's.
+     * Everything is checked (checkInventories) and built apart before anything is added, so a refused call adds
+     * nothing.
+     */
+    public static synchronized void addInventories(Collection<Class<?>> classes) {
+        checkInventories(classes);
 
         Map<String, InventoryMetadata> added = new HashMap<>();
         Map<Class, Map<String, Class>> parents = new HashMap<>();

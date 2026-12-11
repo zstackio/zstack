@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -82,6 +83,10 @@ public class TestPluginInventories {
         @Inventory(mappingVOClass = ProbeThingVO.class)
         public static class PlatformThingInventory {
         }
+
+        @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = PlatformThingInventory.class)
+        public static class APIQueryClashMsg extends APIQueryMessage {
+        }
     }
 
     @Inventory(mappingVOClass = PlatformThingVO.class)
@@ -102,6 +107,20 @@ public class TestPluginInventories {
             inventoryClass = ExpandingInventory.class, foreignKey = "uuid", expandedInventoryKey = "uuid")})
     public static class ExpandingInventory {
         public String uuid;
+    }
+
+    @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = ExpandingInventory.class)
+    public static class APIQueryExpandingMsg extends APIQueryMessage {
+    }
+
+    // a plugin's inventory, its entity and its query API
+    private static final Class<?>[] PROBE = {ProbeThingInventory.class, ProbeThingVO.class,
+            APIQueryProbeThingMsg.class, APIQueryProbeThingReply.class};
+
+    private static Class<?>[] with(Class<?>[] base, Class<?>... more) {
+        List<Class<?>> all = new ArrayList<>(Arrays.asList(base));
+        all.addAll(Arrays.asList(more));
+        return all.toArray(new Class<?>[0]);
     }
 
     private final QueryFacadeImpl facade = new QueryFacadeImpl();
@@ -226,6 +245,42 @@ public class TestPluginInventories {
         assertFalse(found("ProbeThing"));
     }
 
+    @Test
+    public void thePermissionAndTheHiddenFieldsAreThereWhileTheMetadataIs() throws Exception {
+        List<Class<?>> classes = loadApart(PROBE);
+        Class<?> inv = classes.get(0);
+        Map<?, ?> apiNoSee = (Map<?, ?>) read(QueryFacadeImpl.class, facade, "apiNoSeeFields");
+        List<String> seen = new ArrayList<>();
+        Map<String, ZQLMetadata.InventoryMetadata> metadata = ZQLMetadata.inventoryMetadata;
+        Map<Class, Class> permissions = QueryHelper.inventoryQueryMessageMap;
+        // what a ZQL query would find at the moment the plugin's metadata appears, and when its permission goes
+        ZQLMetadata.inventoryMetadata = new ConcurrentHashMap<String, ZQLMetadata.InventoryMetadata>() {
+            @Override
+            public void putAll(Map<? extends String, ? extends ZQLMetadata.InventoryMetadata> m) {
+                seen.add("metadata appears, permission " + QueryHelper.inventoryQueryMessageMap.containsKey(inv) + ", hidden fields "
+                        + apiNoSee.containsKey(inv.getName()));
+                super.putAll(m);
+            }
+        };
+        QueryHelper.inventoryQueryMessageMap = new ConcurrentHashMap<Class, Class>() {
+            @Override
+            public Class remove(Object key) {
+                seen.add("permission goes, metadata " + found("ProbeThing"));
+                return super.remove(key);
+            }
+        };
+        try {
+            LoadedFeaturePlugin p = plugin("probe", classes);
+            facade.featurePluginLoaded(p);
+            facade.featurePluginUnloading(p);
+        } finally {
+            ZQLMetadata.inventoryMetadata = metadata;
+            QueryHelper.inventoryQueryMessageMap = permissions;
+        }
+        assertEquals(Arrays.asList("metadata appears, permission true, hidden fields true",
+                "permission goes, metadata false"), seen);
+    }
+
     // the load fails naming the plugin; nothing of it is added, neither after the failure nor after the loader's
     // undo, nor on a second attempt; returns the message
     private String refused(String id, Class<?>... cs) throws Exception {
@@ -252,12 +307,17 @@ public class TestPluginInventories {
         String prefix = "feature plugin probe cannot add its inventories to the query metadata: the inventory ";
         String platform = PlatformThingInventory.class.getName();
         assertEquals(prefix + platform + " has the name of the inventory " + platform,
-                refused("probe", PlatformThingInventory.class, PlatformThingVO.class));
+                refused("probe", PlatformThingInventory.class, PlatformThingVO.class,
+                        APIQueryPlatformThingMsg.class, APIQueryProbeThingReply.class));
         assertEquals(prefix + Clash.PlatformThingInventory.class.getName() + " has the name of the inventory "
-                + platform, refused("probe", ProbeThingInventory.class, Clash.PlatformThingInventory.class,
-                ProbeThingVO.class));
+                + platform, refused("probe", with(PROBE, Clash.PlatformThingInventory.class,
+                Clash.APIQueryClashMsg.class)));
         assertEquals(prefix + ExpandingInventory.class.getName() + " adds an expanded query to the inventory "
                 + platform + ", which is not one of its own", refused("probe", ExpandingInventory.class,
+                ProbeThingVO.class, APIQueryExpandingMsg.class, APIQueryProbeThingReply.class));
+        // every inventory of a plugin is answered by a query API of the plugin, which checks the permission
+        assertEquals("feature plugin probe declares the inventory " + ProbeThingInventory.class.getName()
+                + ", which no query API of it answers", refused("probe", ProbeThingInventory.class,
                 ProbeThingVO.class));
         // its inventories map its own entities only, whether an inventory maps the entity already or not
         assertEquals("feature plugin probe declares the inventory " + SameEntityInventory.class.getName()
@@ -277,11 +337,11 @@ public class TestPluginInventories {
         assertTrue(found("PlatformThing"));
 
         // nor may a second plugin take the first one's
-        LoadedFeaturePlugin first = plugin("first", loadApart(ProbeThingInventory.class, ProbeThingVO.class));
+        LoadedFeaturePlugin first = plugin("first", loadApart(PROBE));
         facade.featurePluginLoaded(first);
         assertEquals(prefix.replace("probe", "again") + ProbeThingInventory.class.getName()
                 + " has the name of the inventory " + ProbeThingInventory.class.getName(),
-                refused("again", ProbeThingInventory.class, ProbeThingVO.class));
+                refused("again", PROBE));
         facade.featurePluginUnloading(first);
         assertFalse(found("ProbeThing"));
     }
