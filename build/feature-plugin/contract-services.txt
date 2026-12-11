@@ -127,6 +127,12 @@ org.zstack.zwatch.alarm.system.SystemAlarmDefinitionExtensionPoint
 # KVMHost reads the list for each nic's clean traffic IPs; PluginRegistryImpl.addExtensions changes it in place
 org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint
 
+# extension interfaces admitted to contract 1.1, each with a hot-loaded implementation called
+# MessageDoneNotifier reads pluginRgty.getExtensionList(MessageDoneHook.class), the list the loader changes in place
+# (PluginRegistryImpl.addExtensions), at each delivery and publish of an API, through the one pair of bus
+# interceptors it installs at start
+org.zstack.header.plugin.contract.MessageDoneHook
+
 # callbacks a plugin installs on its own objects: GlobalConfig.installUpdateExtension() puts one on a single
 # config, no registry reads it (contract-extension-audit.csv row 96); installed only on global configs the plugin
 # itself declares

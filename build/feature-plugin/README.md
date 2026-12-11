@@ -62,10 +62,10 @@ beyond admin-only APIs (`contract-non-admin-permission`); a node refuses to load
 
 A minor version of the contract only adds to it: a plugin requiring `>=1.0` keeps loading on a 1.1 platform, and a
 plugin that uses something 1.1 adds requires `>=1.1`. Contract 1.1 adds hooks: interfaces of
-`org.zstack.header.plugin.contract` and functions of `kvmagent/kvmagent/sdk.py` by which a plugin is told of or takes
-part in platform operations. The kvmagent of a host provides the contract too: a host whose kvmagent is older than
-the platform's refuses an agent part requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a
-plugin's kvmagent part").
+`org.zstack.header.plugin.contract` and functions of `kvmagent/kvmagent/sdk.py` by which a plugin is told of or
+takes part in platform operations: `MessageDoneHook` (below). The kvmagent of a host provides the contract too: a
+host whose kvmagent is older than the platform's refuses an agent part requiring `>=1.1` until it is reconnected
+(see "Hosts that refuse or fail a plugin's kvmagent part").
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract;
 any other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -109,6 +109,18 @@ does not), for a moment after a policy is first set, and on a platform built bef
 platforms of that time do not write it: a plugin then has no retire time to show). The constant is a compile-time
 constant, so a plugin's package carries the name itself and the packer's reference check does not see this
 dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted at rest.
+
+### Told when an API is done
+
+A plugin bean declared with `<zstack:extension interface="org.zstack.header.plugin.contract.MessageDoneHook"/>` is
+told when an API it lists in `messages()` is done: `done(msg, evt)` gets the API message as its service received it
+(system tags included) and its event, for a success and for a failure (`evt.isSuccess()`), on the management node
+that published the event. Only APIs answered by an event are told, not the sync call APIs (`APISyncCallMessage`).
+The call comes after the platform decided the outcome, on a thread of the platform: a hook cannot fail, delay or
+change the API. What a hook throws is logged with its class and the plugin's id; a hook still running after 60
+seconds is logged and interrupted. The message is kept when its service receives it only if a loaded hook lists it;
+the hooks told are those loaded when its event is published. A node keeps at most 10,000 delivered messages waiting
+for their events and drops one waiting longer than 24 hours: a hook is not told of a dropped message.
 
 ### Plugins building on a module package
 

@@ -16,6 +16,12 @@
         </zstack:plugin>
     </bean>
 
+    <bean id="MessageDoneNotifier" class="org.zstack.core.plugin.MessageDoneNotifier">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.header.Component" />
+        </zstack:plugin>
+    </bean>
+
     <bean id="FeaturePluginCoordinator" class="org.zstack.core.plugin.FeaturePluginCoordinator">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint" />
