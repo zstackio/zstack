@@ -15,6 +15,7 @@ import org.zstack.core.db.Q;
 import org.zstack.core.plugin.FeaturePluginAgentExtensionPoint;
 import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.core.AsyncBackup;
 import org.zstack.header.core.WhileDoneCompletion;
 import org.zstack.header.core.workflow.Flow;
 import org.zstack.header.core.workflow.FlowTrigger;
@@ -56,7 +57,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -77,6 +80,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     // where the kvm playbook keeps the index of the feature plugins it deployed
     private static final String HOST_INDEX = "/var/lib/zstack/kvm/package/feature-plugins/index";
     private static final long APPLY_TIMEOUT = TimeUnit.SECONDS.toMillis(8);
+    // how long a change of the agent parts waits for the answers of the hosts it pushed to
+    private static final long PUSH_WAIT_SECONDS = 15;
     private static final String MARK_PREFIX = "featurePlugin::deploying::";
     // what a mark says of a host: it gets the agent part when it connects, it refused it, or it failed to load it
     static final String STATE_WAITING = "Waiting";
@@ -220,33 +225,73 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
 
         Map<String, String> archives = archives(changed, after);
         logger.info(String.format("push the kvmagent parts of feature plugins %s to %s hosts", changed, pushes.size() / changed.size()));
+        pushAndWait(pushes, after, archives, HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE.value(Integer.class),
+                TimeUnit.SECONDS.toMillis(PUSH_WAIT_SECONDS));
+    }
+
+    /**
+     * Pushes the agent parts and returns once every host answered and is marked by its answer, or at waitMillis: a
+     * host that has not answered then is marked waiting, as a connecting host is, until its answer marks it.
+     *
+     * @param pushes {host uuid, plugin id}
+     */
+    void pushAndWait(List<String[]> pushes, Map<String, String> index, Map<String, String> archives, int parallelism,
+                     long waitMillis) {
         List<String[]> answers = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch marked = new CountDownLatch(1);
         // a message holds a copy of the archive, only those in flight exist at once
-        new While<>(pushes).step((push, completion) -> {
-            ApplyFeaturePluginCmd cmd = applyCmd(push[1], after, archives);
-            KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
-            msg.setHostUuid(push[0]);
-            msg.setPath(KVMConstant.FEATURE_PLUGIN_APPLY_PATH);
-            msg.setCommand(cmd);
-            msg.setTimeout(APPLY_TIMEOUT);
-            bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, push[0]);
-            bus.send(msg, new CloudBusCallBack(completion) {
-                @Override
-                public void run(MessageReply reply) {
-                    String[] answer = answer(reply.isSuccess() ? ((KVMHostAsyncHttpCallReply) reply).toResponse(ApplyFeaturePluginRsp.class) : null,
-                            reply.isSuccess() ? null : reply.getError().toString());
-                    if (answer[0] != null) {
-                        logger.warn(String.format("host[uuid:%s] does not run the kvmagent part of feature plugin %s pushed to it (%s): %s",
-                                push[0], push[1], answer[0], answer[2]));
-                    }
-                    answers.add(new String[]{push[0], push[1], answer[0], answer[1], answer[2]});
-                    completion.done();
-                }
-            });
-        }, HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE.value(Integer.class)).run(new WhileDoneCompletion(null) {
+        new While<>(pushes).step((push, completion) -> push(push[0], applyCmd(push[1], index, archives), completion, answer -> {
+            if (answer[0] != null) {
+                logger.warn(String.format("host[uuid:%s] does not run the kvmagent part of feature plugin %s pushed to it (%s): %s",
+                        push[0], push[1], answer[0], answer[2]));
+            }
+            answers.add(new String[]{push[0], push[1], answer[0], answer[1], answer[2]});
+            completion.done();
+        }), parallelism).run(new WhileDoneCompletion(null) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
-                markAnswered(answers);
+                // after the waiting marks, if the wait wrote them
+                synchronized (answers) {
+                    markAnswered(answers);
+                    marked.countDown();
+                }
+            }
+        });
+
+        try {
+            if (marked.await(waitMillis, TimeUnit.MILLISECONDS)) {
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        synchronized (answers) {
+            if (marked.getCount() == 0) {
+                return;
+            }
+            Set<String> answered = answers.stream().map(a -> a[0] + " " + a[1]).collect(Collectors.toSet());
+            pushes.stream().filter(p -> !answered.contains(p[0] + " " + p[1])).forEach(p -> {
+                logger.info(String.format("host[uuid:%s] has not answered the push of feature plugin %s in %s ms, it is"
+                        + " marked waiting until it does", p[0], p[1], waitMillis));
+                mark(p[0], p[1], STATE_WAITING, null, null);
+            });
+        }
+    }
+
+    // the push of a plugin's agent part to a host, answered with {state, version, reason} as answer() gives them;
+    // package-private, unit tests replace it
+    void push(String hostUuid, ApplyFeaturePluginCmd cmd, AsyncBackup backup, Consumer<String[]> answered) {
+        KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
+        msg.setHostUuid(hostUuid);
+        msg.setPath(KVMConstant.FEATURE_PLUGIN_APPLY_PATH);
+        msg.setCommand(cmd);
+        msg.setTimeout(APPLY_TIMEOUT);
+        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
+        bus.send(msg, new CloudBusCallBack(backup) {
+            @Override
+            public void run(MessageReply reply) {
+                answered.accept(answer(reply.isSuccess() ? ((KVMHostAsyncHttpCallReply) reply).toResponse(ApplyFeaturePluginRsp.class) : null,
+                        reply.isSuccess() ? null : reply.getError().toString()));
             }
         });
     }

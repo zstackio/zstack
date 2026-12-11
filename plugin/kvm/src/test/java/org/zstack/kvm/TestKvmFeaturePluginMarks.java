@@ -2,14 +2,17 @@ package org.zstack.kvm;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.zstack.header.core.AsyncBackup;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginCmd;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -29,6 +32,9 @@ public class TestKvmFeaturePluginMarks {
         final Set<String> unwritable = new HashSet<>();
         final List<String> reconnected = new ArrayList<>();
         String index;
+        // host uuid -> its answer to a push {state, version, reason}; a host not here answers when the test says so
+        final Map<String, String[]> pushAnswers = new HashMap<>();
+        final Map<String, Consumer<String[]>> silent = new HashMap<>();
 
         @Override
         void writeTag(String hostUuid, boolean waiting, String tag) {
@@ -57,6 +63,15 @@ public class TestKvmFeaturePluginMarks {
         @Override
         String index() {
             return index;
+        }
+
+        @Override
+        void push(String hostUuid, ApplyFeaturePluginCmd cmd, AsyncBackup backup, Consumer<String[]> answered) {
+            if (pushAnswers.containsKey(hostUuid)) {
+                answered.accept(pushAnswers.get(hostUuid));
+            } else {
+                silent.put(hostUuid, answered);
+            }
         }
 
         Set<String> of(String host) {
@@ -103,6 +118,46 @@ public class TestKvmFeaturePluginMarks {
     public void aReasonTheColumnWouldRefuseIsStored() {
         deployer.markAnswered(Collections.singletonList(answer("h1", "Failed", "1.0.0", "boom 🙂")));
         assertEquals(Collections.singleton("featurePlugin::deploying::p::Failed::1.0.0::boom �"), deployer.of("h1"));
+    }
+
+    private static final String[] RUNS = new String[]{null, null, null};
+
+    private long pushAndWait(long waitMillis, String... hosts) {
+        List<String[]> pushes = new ArrayList<>();
+        for (String h : hosts) {
+            pushes.add(new String[]{h, "p"});
+        }
+        long start = System.currentTimeMillis();
+        deployer.pushAndWait(pushes, Collections.singletonMap("p", "aa"), Collections.emptyMap(), 10, waitMillis);
+        return System.currentTimeMillis() - start;
+    }
+
+    @Test
+    public void aPushReturnsOnceEveryHostHasAnswered() {
+        deployer.pushAnswers.put("h1", RUNS);
+        deployer.pushAnswers.put("h2", new String[]{"Failed", "1.0.0", "boom"});
+        assertTrue(pushAndWait(10000, "h1", "h2") < 5000);
+        assertTrue(deployer.of("h1").isEmpty());
+        assertEquals(Collections.singleton("featurePlugin::deploying::p::Failed::1.0.0::boom"), deployer.of("h2"));
+    }
+
+    @Test
+    public void aHostThatHasNotAnsweredAtTheBoundIsWaitingUntilItAnswers() {
+        deployer.pushAnswers.put("h1", RUNS);
+        assertTrue(pushAndWait(200, "h1", "h2") >= 200);
+        assertTrue(deployer.of("h1").isEmpty());
+        assertEquals(Collections.singleton("featurePlugin::deploying::p"), deployer.of("h2"));
+        assertTrue(deployer.reconnected.isEmpty());
+
+        // its late answer replaces the mark
+        deployer.silent.get("h2").accept(new String[]{"Failed", "1.0.0", "boom"});
+        assertEquals(Collections.singleton("featurePlugin::deploying::p::Failed::1.0.0::boom"), deployer.of("h2"));
+        assertTrue(deployer.of("h1").isEmpty());
+    }
+
+    @Test
+    public void nothingToPushWaitsForNothing() {
+        assertTrue(pushAndWait(10000) < 5000);
     }
 
     private static class Trigger implements FlowTrigger {
