@@ -88,6 +88,15 @@ public class TestPluginInventories {
     public static class SameEntityInventory {
     }
 
+    // an entity of the platform no inventory maps
+    public static class UnmappedVO {
+        public String uuid;
+    }
+
+    @Inventory(mappingVOClass = UnmappedVO.class)
+    public static class UnmappedEntityInventory {
+    }
+
     @Inventory(mappingVOClass = ProbeThingVO.class)
     @ExpandedQueries({@ExpandedQuery(target = PlatformThingInventory.class, expandedField = "probe",
             inventoryClass = ExpandingInventory.class, foreignKey = "uuid", expandedInventoryKey = "uuid")})
@@ -243,30 +252,36 @@ public class TestPluginInventories {
         String prefix = "feature plugin probe cannot add its inventories to the query metadata: the inventory ";
         String platform = PlatformThingInventory.class.getName();
         assertEquals(prefix + platform + " has the name of the inventory " + platform,
-                refused("probe", PlatformThingInventory.class));
+                refused("probe", PlatformThingInventory.class, PlatformThingVO.class));
         assertEquals(prefix + Clash.PlatformThingInventory.class.getName() + " has the name of the inventory "
-                + platform, refused("probe", ProbeThingInventory.class, Clash.PlatformThingInventory.class));
-        assertEquals(prefix + SameEntityInventory.class.getName() + " maps the entity "
-                + PlatformThingVO.class.getName() + ", which the inventory " + platform + " maps",
-                refused("probe", SameEntityInventory.class));
+                + platform, refused("probe", ProbeThingInventory.class, Clash.PlatformThingInventory.class,
+                ProbeThingVO.class));
         assertEquals(prefix + ExpandingInventory.class.getName() + " adds an expanded query to the inventory "
-                + platform + ", which is not one of its own", refused("probe", ExpandingInventory.class));
+                + platform + ", which is not one of its own", refused("probe", ExpandingInventory.class,
+                ProbeThingVO.class));
+        // its inventories map its own entities only, whether an inventory maps the entity already or not
+        assertEquals("feature plugin probe declares the inventory " + SameEntityInventory.class.getName()
+                + " over the entity " + PlatformThingVO.class.getName() + ", which is not one of its own",
+                refused("probe", SameEntityInventory.class));
+        assertEquals("feature plugin probe declares the inventory " + UnmappedEntityInventory.class.getName()
+                + " over the entity " + UnmappedVO.class.getName() + ", which is not one of its own",
+                refused("probe", UnmappedEntityInventory.class));
         // its query APIs answer from its own inventories only, also when it has inventories of its own
         assertEquals("feature plugin probe declares the query API " + APIQueryPlatformThingMsg.class.getName()
                 + " over the inventory " + platform + ", which is not one of its own",
                 refused("probe", ProbeThingInventory.class, APIQueryProbeThingReply.class,
-                        APIQueryPlatformThingMsg.class));
+                        APIQueryPlatformThingMsg.class, ProbeThingVO.class));
         assertEquals("feature plugin probe declares the query API " + APIQueryPlatformThingMsg.class.getName()
                 + " over the inventory " + platform + ", which is not one of its own",
                 refused("probe", APIQueryPlatformThingMsg.class));
         assertTrue(found("PlatformThing"));
 
         // nor may a second plugin take the first one's
-        LoadedFeaturePlugin first = plugin("first", loadApart(ProbeThingInventory.class));
+        LoadedFeaturePlugin first = plugin("first", loadApart(ProbeThingInventory.class, ProbeThingVO.class));
         facade.featurePluginLoaded(first);
         assertEquals(prefix.replace("probe", "again") + ProbeThingInventory.class.getName()
                 + " has the name of the inventory " + ProbeThingInventory.class.getName(),
-                refused("again", ProbeThingInventory.class));
+                refused("again", ProbeThingInventory.class, ProbeThingVO.class));
         facade.featurePluginUnloading(first);
         assertFalse(found("ProbeThing"));
     }

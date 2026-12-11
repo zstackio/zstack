@@ -185,20 +185,21 @@ them.
 
 A plugin's query API is a platform query over its own entity: an `@Entity` of the plugin (in `mn.entities`), an
 inventory class annotated `@Inventory(mappingVOClass = <the entity>.class)`, and an `APIQuery<X>Msg` extending
-`APIQueryMessage`, annotated `@AutoQuery(replyClass = ..., inventoryClass = ...)` and `@RestRequest(path =
-"/<plugin id>/<things>", method = HttpMethod.GET, responseClass = ...)`, admin only as all its APIs, its reply
-extending `APIQueryReply` with `setInventories(List)`. When the plugin loads, the platform adds the query metadata of
-its `@Inventory` classes (those of its own class loader), as it does at start for its own; while it is loaded, `GET
+`APIQueryMessage`, annotated `@AutoQuery(replyClass = ..., inventoryClass = ...)` and `@RestRequest(path = "/<plugin
+id>/<things>", method = HttpMethod.GET, responseClass = ...)`, admin only as all its APIs, its reply extending
+`APIQueryReply` with `setInventories(List)`. When the plugin loads, the platform adds the query metadata of its
+`@Inventory` classes (those of its own class loader), as it does at start for its own; while it is loaded, `GET
 /<plugin id>/<things>?q=<field>=<value>&limit=&start=&sortBy=&count=` answers as a platform query does, on every
-node, `@APINoSee` fields left out. In contract 1.1 a plugin's query stays within the plugin's own inventories: it
-cannot expand into a platform inventory. `@ExpandedQueries`, `@ExpandedQueryAliases` and `@Queryable` fields are
-not supported (the contract does not carry them, `zpkg_tool.py` refuses them as `contract-reference`). An inventory
-and a query API are the plugin's own: an inventory whose query name (its simple name without `Inventory`, compared
-ignoring case) or class name is taken by an inventory already there, the platform's or another plugin's, whose
-entity another inventory maps, or whose `@Parent` names an inventory not of the plugin, and a query API whose
-`@AutoQuery` names an inventory not of the plugin, fail the load, naming the plugin and both classes; nothing of the
-plugin is added then. When the plugin is unloaded, its route goes first, then its metadata and what its queries
-left in the platform's caches: the path then answers as an unknown one.
+node, `@APINoSee` fields left out. In contract 1.1 a plugin's query stays within the plugin's own inventories, and
+its inventories map its own entities: it cannot expand into a platform inventory, and an `@Inventory` whose
+`mappingVOClass` is not an entity of the plugin fails the load, naming the plugin, the inventory and the entity.
+`@ExpandedQueries`, `@ExpandedQueryAliases` and `@Queryable` fields are not supported (the contract does not carry
+them, `zpkg_tool.py` refuses them as `contract-reference`). An inventory and a query API are the plugin's own: an
+inventory whose query name (its simple name without `Inventory`, compared ignoring case) or class name is taken by
+an inventory already there, the platform's or another plugin's, or whose `@Parent` names an inventory not of the
+plugin, and a query API whose `@AutoQuery` names an inventory not of the plugin, fail the load, naming the plugin
+and both classes; nothing of the plugin is added then. When the plugin is unloaded, its route goes first, then its
+metadata and what its queries left in the platform's caches: the path then answers as an unknown one.
 
 ### Page slots
 

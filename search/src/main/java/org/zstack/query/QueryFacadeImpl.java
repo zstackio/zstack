@@ -624,9 +624,9 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
     /**
      * Adds the query metadata of a feature plugin loaded at runtime, on the loader's thread: its own @Inventory
      * classes (ZQLMetadata.addInventories, which refuses the load, adding nothing, when one is not its own), the
-     * fields they hide by @APINoSee, and its query APIs over them for the permission check of ZQL queries. A query
-     * API of the plugin answers from an inventory of the plugin only: one over another inventory fails the load
-     * before anything is added. Runs before the REST server adds the plugin's routes, and its unloading after they
+     * fields they hide by @APINoSee, and its query APIs over them for the permission check of ZQL queries. An
+     * inventory of the plugin maps an entity of the plugin only, and a query API of the plugin answers from an
+     * inventory of the plugin only: another fails the load before anything is added. Runs before the REST server adds the plugin's routes, and its unloading after they
      * are dropped.
      */
     @Override
@@ -634,6 +634,13 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         ClassLoader loader = plugin.getClassLoader();
         List<Class<?>> inventories = plugin.classesAnnotatedWith(Inventory.class).stream()
                 .filter(c -> c.getClassLoader() == loader).collect(Collectors.toList());
+        for (Class<?> inv : inventories) {
+            Class<?> entity = inv.getAnnotation(Inventory.class).mappingVOClass();
+            if (entity.getClassLoader() != loader) {
+                throw new CloudRuntimeException(String.format("feature plugin %s declares the inventory %s over the"
+                        + " entity %s, which is not one of its own", plugin.getId(), inv.getName(), entity.getName()));
+            }
+        }
         Map<Class, Class> queries = new HashMap<>();
         for (Class<?> msgClass : plugin.subTypesOf(APIQueryMessage.class)) {
             AutoQuery at = msgClass.getAnnotation(AutoQuery.class);
