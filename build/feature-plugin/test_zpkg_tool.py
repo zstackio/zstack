@@ -1026,6 +1026,16 @@ class TestContractList(CheckCase):
         self.platform_has('org.zstack.header.query.APIQueryMessage')
         self.assertEqual([], self.run_check(classes=classes, supers=supers, desc=CONTRACT_DESC))
 
+    def test_contract_mode_refuses_query_annotations_it_does_not_carry(self):
+        # jdeps reports an annotation on a class, a field or a method as a reference of the class (not one nested as
+        # the value of another annotation, nor a class given as a value): @ExpandedQueries on a class and @Queryable
+        # on a field are refused, the contract does not carry them
+        annotation = ((), (), 0x2601)
+        self.platform_classes({'org.zstack.header.query.ExpandedQueries': annotation,
+                               'org.zstack.header.query.Queryable': annotation})
+        refs = ['org.zstack.header.query.ExpandedQueries', 'org.zstack.header.query.Queryable']
+        self.assertEqual(['contract-reference: %s' % r for r in refs], self.run_check(refs=refs, desc=CONTRACT_DESC))
+
     def test_contract_mode_still_refuses_resources(self):
         # a plugin's own resource type is not part of contract 1.1
         self.platform_has('org.zstack.header.vo.ResourceVO')
