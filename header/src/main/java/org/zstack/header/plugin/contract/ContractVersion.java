@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
  * (plugin-contract.version) while the management node is stopped.
  */
 public final class ContractVersion {
-    public static final String CURRENT = "1.0";
+    public static final String CURRENT = "1.1";
 
     // the whole value, ASCII digits only, as zpkg_tool and zstack-ctl match it
     private static final Pattern SPEC = Pattern.compile(">=[0-9]+\\.[0-9]+");

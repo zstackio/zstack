@@ -60,6 +60,13 @@ least that minor (`GET /feature-plugins` shows it as `contractVersion`). `zpkg_t
 (`contract-platform-builds`), a required id ending with `-module` (`contract-module-requirement`) and RBAC uses
 beyond admin-only APIs (`contract-non-admin-permission`); a node refuses to load an API not in `adminOnlyAPIs`.
 
+A minor version of the contract only adds to it: a plugin requiring `>=1.0` keeps loading on a 1.1 platform, and a
+plugin that uses something 1.1 adds requires `>=1.1`. Contract 1.1 adds hooks: interfaces of
+`org.zstack.header.plugin.contract` and functions of `kvmagent/kvmagent/sdk.py` by which a plugin is told of or takes
+part in platform operations. The kvmagent of a host provides the contract too: a host whose kvmagent is older than
+the platform's refuses an agent part requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a
+plugin's kvmagent part").
+
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract;
 any other reference is refused (`contract-reference`), and so is a class the platform registers only at start
 (`contract-startup-registration`). The contract classes are generated from each checked war's `WEB-INF/lib` by
