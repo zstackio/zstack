@@ -2398,6 +2398,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "Невозможно подключить том к ВМ, нет доступного вычислительного кластера",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "том данных с UUID [%s] имеет формат [%s], который может быть подключён только к гипервизору типа [%s], но ВМ имеет гипервизор типа [%s]. Поэтому подключение невозможно.",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "у учётной записи нет доступа к ресурсу[uuid: %s]",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "Резервное копирование корневого тома запрещено, uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "Невозможно подключить том к ВМ, работающей на хосте[uuid: %s], который отключён от хранилища тома[uuid: %s]",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "том данных [UUID:%s] уже подключён к другой виртуальной машине и не может быть повторно подключён.",

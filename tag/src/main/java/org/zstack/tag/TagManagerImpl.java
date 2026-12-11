@@ -7,7 +7,10 @@ import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.MessageSafe;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigException;
+import org.zstack.core.config.GlobalConfigFacade;
+import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.db.*;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.defer.Defer;
@@ -69,6 +72,8 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     private PluginRegistry pluginRgty;
     @Autowired
     private ThreadFacade thdf;
+    @Autowired
+    private GlobalConfigFacade gcf;
 
     // feature plugins loaded at runtime add to and remove from these
     private List<SystemTag> systemTags = new CopyOnWriteArrayList<>();
@@ -1138,7 +1143,8 @@ public class TagManagerImpl extends AbstractService implements TagManager,
 
     @Override
     public List<Class> getMessageClassToIntercept() {
-        return list((Class) APICreateMessage.class);
+        // every API: any of them may hand its system tags to the tag manager (pluginConfigTagRefused)
+        return list((Class) APIMessage.class);
     }
 
     @Override
@@ -1170,6 +1176,14 @@ public class TagManagerImpl extends AbstractService implements TagManager,
 
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
+        if (!(msg instanceof APICreateMessage)) {
+            String refused = pluginConfigTagRefused(msg);
+            if (refused != null) {
+                throw new ApiMessageInterceptionException(checkPemission(refused, msg.getSession()));
+            }
+            return msg;
+        }
+
         APICreateMessage cmsg = (APICreateMessage) msg;
         if (isCheckSystemTags(msg)) {
             cmsg.setSystemTags(removeDuplicateFromList(cmsg.getSystemTags()));
@@ -1214,14 +1228,46 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     }
 
     private ErrorCode checkPemission(String tag, SessionInventory session){
-        if (session == null || session.getUuid() == null || AccountConstant.isAdminPermission(session.getAccountUuid())) {
-            return null;
-        }
-
-        if (adminOnlySystemTags.stream().anyMatch(it -> it.isMatch(tag))) {
+        if (isOnlyForAdmin(tag, session)) {
             return operr(ORG_ZSTACK_TAG_10008, "tag[%s] is only for admin", tag);
         }
         return null;
+    }
+
+    boolean isOnlyForAdmin(String tag, SessionInventory session) {
+        if (session == null || session.getUuid() == null || AccountConstant.isAdminPermission(session.getAccountUuid())) {
+            return false;
+        }
+
+        return adminOnlySystemTags.stream().anyMatch(it -> it.isMatch(tag)) || isPluginConfigTag(tag);
+    }
+
+    /**
+     * A resource config tag of a config a feature plugin declares: it sets the plugin's per-resource setting, which
+     * only the admin does, as through the resource config APIs.
+     */
+    private boolean isPluginConfigTag(String tag) {
+        if (!resourceConfigSystemTag.isMatch(tag)) {
+            return false;
+        }
+
+        Map<String, String> tokens = resourceConfigSystemTag.getTokensByTag(tag);
+        return ((GlobalConfigFacadeImpl) gcf).isPluginConfig(GlobalConfig.produceIdentity(
+                tokens.get(TagConstant.RESOURCE_CONFIG_CATEGORY_TOKEN), tokens.get(TagConstant.RESOURCE_CONFIG_NAME_TOKEN)));
+    }
+
+    /**
+     * The plugin's resource config tag a session that is not the admin's passes in the system tags of an API that is
+     * not a create API (whose tags intercept() checks one by one), null if none: such an API may hand its system tags
+     * to the tag manager (attaching an L3 network to a VM does), which then sets the value.
+     */
+    String pluginConfigTagRefused(APIMessage msg) {
+        if (msg instanceof APICreateMessage || msg.getSystemTags() == null) {
+            return null;
+        }
+
+        return msg.getSystemTags().stream().filter(t -> isPluginConfigTag(t) && isOnlyForAdmin(t, msg.getSession()))
+                .findFirst().orElse(null);
     }
 
     private boolean isTagMatch(SystemTagInventory t, SystemTag s) {

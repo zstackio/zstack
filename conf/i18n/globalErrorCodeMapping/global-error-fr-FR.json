@@ -2398,6 +2398,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "Impossible de joindre un volume à la VM, aucun cluster de calcul disponible",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "le volume de données avec UUID [%s] a un format [%s] qui ne peut être joint qu'à un hyperviseur de type [%s], mais la VM a un type d'hyperviseur de [%s]. Par conséquent, la jointure n'est pas possible.",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "le compte n'a pas accès à la ressource[uuid: %s]",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "Il n'est pas autorisé de sauvegarder le volume root, uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "Impossible de joindre un volume à la VM s'exécutant sur l'hôte[uuid: %s] qui est déconnecté du stockage du volume[uuid: %s]",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "le volume de données [UUID:%s] a été joint à une autre machine virtuelle et ne peut pas être joint à nouveau.",

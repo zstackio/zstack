@@ -2398,6 +2398,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "Tidak dapat melampirkan volume ke VM, tidak ada cluster komputasi yang tersedia",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "volume data dengan UUID [%s] memiliki format [%s] yang hanya dapat dipasang ke hypervisor jenis [%s], tetapi VM memiliki jenis hypervisor [%s]. Oleh karena itu, pemasangan tidak dimungkinkan.",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "akun tidak memiliki akses ke sumber daya[uuid: %s]",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "Tidak diizinkan untuk mencadangkan volume root, uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "Tidak dapat melampirkan volume ke VM yang berjalan di host[uuid: %s] yang terputus dari penyimpanan volume[uuid: %s]",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "volume data [UUID:%s] telah dipasang ke mesin virtual lain dan tidak dapat dipasang ulang.",

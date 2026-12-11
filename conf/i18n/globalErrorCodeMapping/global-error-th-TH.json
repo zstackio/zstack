@@ -2398,6 +2398,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "ไม่สามารถแนบโวลูมกับ VM ได้ ไม่มีคลัสเตอร์คอมพิวเตอร์ที่พร้อมใช้งาน",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "โวลูมข้อมูลที่มี UUID [%s] มีรูปแบบ [%s] ซึ่งสามารถแนบได้เฉพาะกับไฮเปอร์ไวเซอร์ประเภท [%s] แต่ VM มีไฮเปอร์ไวเซอร์ประเภท [%s] ดังนั้นจึงไม่สามารถแนบได้",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "บัญชีไม่มีสิทธิ์เข้าถึงทรัพยากร[uuid: %s]",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "ไม่อนุญาตให้สำรองข้อมูลโวลูมรูท uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "ไม่สามารถแนบโวลูมกับ VM ที่ทำงานบนโฮสต์[uuid: %s] ซึ่งถูกตัดการเชื่อมต่อจากที่จัดเก็บโวลูม[uuid: %s]",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "โวลูมข้อมูล [UUID:%s] ได้ถูกแนบกับเครื่องเสมือนอื่นแล้วและไม่สามารถแนบใหม่ได้",

@@ -1,10 +1,16 @@
 package org.zstack.tag;
 
 import org.junit.Test;
+import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.identity.AccountConstant;
+import org.zstack.header.identity.SessionInventory;
+import org.zstack.header.message.APIMessage;
 import org.zstack.header.tag.AdminOnlyTag;
 import org.zstack.header.tag.TagDefinition;
+import org.zstack.header.vm.APIAttachL3NetworkToVmMsg;
+import org.zstack.header.vm.APICreateVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.utils.FieldUtils;
 
@@ -12,14 +18,17 @@ import java.lang.reflect.Field;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -243,5 +252,76 @@ public class TestPluginSystemTags {
         mgr.featurePluginUnloading(plugin("ext", ext));
         assertEquals(platform, state());
         assertSame(shared, PlatformTags.SHARED);
+    }
+
+    private static final String PLUGIN_TAG = "resourceConfig::tpm::flag::true";
+    private static final String PLATFORM_TAG = "resourceConfig::vm::shared::true";
+
+    // the plugin tpm declares the config tpm.flag, as GlobalConfigFacadeImpl records it when it loads the plugin
+    private void declarePluginConfig() throws Exception {
+        GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+        Field d = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
+        d.setAccessible(true);
+        ((Map<String, Set<String>>) d.get(gcf)).put("tpm", Collections.singleton("tpm.flag"));
+        Field g = TagManagerImpl.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(mgr, gcf);
+        Field r = TagManagerImpl.class.getDeclaredField("resourceConfigSystemTag");
+        r.setAccessible(true);
+        r.set(mgr, new ResourceConfigSystemTag());
+    }
+
+    private static SessionInventory session(String accountUuid) {
+        SessionInventory session = new SessionInventory();
+        session.setUuid("5e55105e55105e55105e55105e551050");
+        session.setAccountUuid(accountUuid);
+        session.setUserUuid(accountUuid);
+        return session;
+    }
+
+    private static final SessionInventory ADMIN = session(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID);
+    private static final SessionInventory TENANT = session("1f2e3d4c5b6a49788796a5b4c3d2e1f0");
+
+    private static <T extends APIMessage> T by(SessionInventory session, T msg, String... systemTags) {
+        msg.setSession(session);
+        msg.setSystemTags(new ArrayList<>(Arrays.asList(systemTags)));
+        return msg;
+    }
+
+    @Test
+    public void aPluginConfigTagIsTheAdminsOnly() throws Exception {
+        declarePluginConfig();
+
+        // the check of a create API's tags and of the tag APIs
+        assertTrue(mgr.isOnlyForAdmin(PLUGIN_TAG, TENANT));
+        assertFalse(mgr.isOnlyForAdmin(PLUGIN_TAG, ADMIN));
+        assertFalse(mgr.isOnlyForAdmin(PLATFORM_TAG, TENANT));
+
+        // the system tags of any other API, which may reach the tag manager too
+        assertEquals(PLUGIN_TAG, mgr.pluginConfigTagRefused(
+                by(TENANT, new APIAttachL3NetworkToVmMsg(), "l3::other", PLUGIN_TAG)));
+        assertNull(mgr.pluginConfigTagRefused(by(ADMIN, new APIAttachL3NetworkToVmMsg(), PLUGIN_TAG)));
+        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APIAttachL3NetworkToVmMsg(), PLATFORM_TAG)));
+        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APIAttachL3NetworkToVmMsg())));
+        // a create API's tags take the create check, as before
+        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APICreateVmInstanceMsg(), PLUGIN_TAG)));
+    }
+
+    @Test
+    public void otherTagsKeepTheirRules() throws Exception {
+        declarePluginConfig();
+        mgr.featurePluginLoaded(plugin("tpm", loadApart(TpmTags.class)));
+
+        // an admin-only tag stays the admin's on the create and tag APIs, and is not checked on the other APIs
+        assertTrue(mgr.isOnlyForAdmin("tpm::option::on", TENANT));
+        assertFalse(mgr.isOnlyForAdmin("tpm::option::on", ADMIN));
+        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APIAttachL3NetworkToVmMsg(), "tpm::option::on")));
+        assertFalse(mgr.isOnlyForAdmin("other::level::1", TENANT));
+
+        // once the plugin's configs are gone its tag is an unknown resource config, which the existing checks refuse
+        Field g = TagManagerImpl.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        ((GlobalConfigFacadeImpl) g.get(mgr)).removePluginConfigs("tpm");
+        assertFalse(mgr.isOnlyForAdmin(PLUGIN_TAG, TENANT));
     }
 }

@@ -2308,6 +2308,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "VM에 볼륨을 연결할 수 없습니다, 사용 가능한 컴퓨트 클러스터가 없습니다",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "UUID [%s]인 데이터 볼륨이 [%s] 형식을 가지고 있어 [%s] 유형의 하이퍼바이저에만 연결할 수 있지만, VM의 하이퍼바이저 유형은 [%s]입니다. 따라서 연결이 불가능합니다.",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "계정이 리소스[uuid: %s]에 접근할 수 없습니다",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "루트 볼륨을 백업할 수 없습니다, uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "볼륨의 저장소[uuid: %s]와 연결이 끊긴 호스트[uuid: %s]에서 실행 중인 VM에 볼륨을 연결할 수 없습니다",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "데이터 볼륨 [UUID:%s]이(가) 다른 가상 머신에 연결되어 있으므로 다시 연결할 수 없습니다.",

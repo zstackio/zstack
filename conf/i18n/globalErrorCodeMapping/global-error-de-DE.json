@@ -2338,6 +2338,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "Volume kann nicht an VM angehängt werden, kein verfügbarer Compute-Cluster",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "Data-Volume mit UUID [%s] hat ein Format [%s], das nur an einen Hypervisor vom Typ [%s] angehängt werden kann, aber die VM hat einen Hypervisor-Typ von [%s]. Daher ist das Anhängen nicht möglich.",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "Konto hat keinen Zugriff auf die Ressource [uuid: %s]",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "Das Backup des Root-Volumes ist nicht erlaubt, uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "Volume kann nicht an VM angehängt werden, die auf Host [uuid: %s] läuft, der vom Storage des Volumes [uuid: %s] getrennt ist",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "Data-Volume [UUID:%s] ist bereits an eine andere virtuelle Maschine angehängt und kann nicht wieder angehängt werden.",

@@ -2398,6 +2398,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "無法将磁碟附加到虚拟機，没有合适的叢叢",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "數据卷[uuid:%s]具有格式[%s]，仅能附加到hypervisor[%s]類型上，但vm的hypervisor類型为[%s]。無法附加",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "帳戶無權访问資源[uuid: %s]",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "不允許备份根卷，uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "無法将磁碟附加到在[uuid: %s]主機上運行的vm，該主機与磁碟儲儲[uuid: %s]斷開連接",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "數据卷[uuid:%s]已附加到某些VM，無法再次附加",

@@ -2398,6 +2398,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "VMにボリュームを接続できません。利用可能なコンピュートクラスタがありません",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "UUID [%s]のデータボリュームは形式[%s]を持っており、タイプ[%s]のハイパーバイザーにのみ接続できますが、VMのハイパーバイザータイプは[%s]です。したがって、接続は不可能です。",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "アカウントはリソース[uuid: %s]にアクセスできません",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "ルートボリュームのバックアップは許可されていません、uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "VMをホスト[uuid: %s]に接続できません。ホストはボリュームのストレージ[uuid: %s]から切断されています",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "データボリューム[UUID:%s]は別の仮想マシンに接続されており、再接続できません。",
