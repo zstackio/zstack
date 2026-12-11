@@ -64,9 +64,10 @@ A minor version of the contract only adds to it: a plugin requiring `>=1.0` keep
 plugin that uses something 1.1 adds requires `>=1.1`. Contract 1.1 adds hooks: interfaces of
 `org.zstack.header.plugin.contract` and functions of `kvmagent/kvmagent/sdk.py` by which a plugin is told of or
 takes part in platform operations: `MessageDoneHook` ("Told when an API is done") and `sdk.register_before_command`
-/ `sdk.register_after_command` ("Agent command hooks"). The kvmagent of a host provides the contract too: a host
-whose kvmagent is older than the platform's refuses an agent part requiring `>=1.1` until it is reconnected (see
-"Hosts that refuse or fail a plugin's kvmagent part").
+/ `sdk.register_after_command` ("Agent command hooks"); and platform registries that take a plugin's own
+declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings"). The
+kvmagent of a host provides the contract too: a host whose kvmagent is older than the platform's refuses an agent
+part requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract;
 any other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -146,6 +147,17 @@ error naming the plugin, and the handler does not run; an after hook that does f
 fields with success false and that error. A hook's thread that runs past its timeout cannot be stopped and is left
 running. A plugin's hooks go with it when it is unloaded.
 
+### Per-resource settings
+
+A static `GlobalConfig` field of a plugin class annotated `@BindResourceConfig({VmInstanceVO.class, ...})`, its
+config declared in the plugin's `classes/globalConfig/*.xml` in the category of its id, is bound when the plugin
+loads: the resource config APIs list and set it per resource and `ResourceConfigFacade.getResourceConfigValue(gc,
+uuid, cls)` reads it, as for a platform config. A field whose config is bound already (by the platform or another
+plugin), or that is not a static global config, fails the load, naming the plugin. When the plugin is unloaded the
+binding goes, with its event callbacks: the APIs then refuse its identity as any unknown one. The values set per
+resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
+removes them (below).
+
 ### Plugins building on a module package
 
 A plugin may hook into what a module package adds to its module (an extension point, a page slot) before the
@@ -181,19 +193,19 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 ## Uninstall, upgrade and the plugin's data
 
 - Uninstalling a hot loaded (`H`) plugin deletes its data: the tables its schema files (`db/*.sql`) create, its
-  schema history table `plugin_<id>_schema_version`, and the values in `GlobalConfigVO` of the global configs its
-  `classes/globalConfig/*.xml` declare in the category of its id, and the API timeouts the platform generated for
-  its messages (`apiTimeout` rows named after the classes its `classes/serviceConfig/*.xml` declare and its own
-  `lib/` jars hold). A table of the platform or of another installed plugin, a config the platform's own
-  `globalConfig/*.xml` declares, and the timeout of a class the war holds or another installed plugin declares are
-  never dumped, dropped or deleted, whatever a package names. Values of configs declared only in Java stay, and so
-  do the `configurableTimeout` rows of messages that are not API messages and the `apiTimeout` rows of API classes
-  the serviceConfig does not list. The License page's confirmation and `zstack-ctl plugin uninstall <id>` say so
-  first (at a terminal zstack-ctl asks yes or no). While the plugin is installed, a management node that starts
-  keeps an API timeout an admin changed for one of its messages, and the plugin's load takes that value over.
-  While any plugin is installed, a starting node keeps every timeout row of a message it does not know that holds
-  a changed value, also one left by an obsolete API or by a plugin no longer installed; such rows are cleaned at a
-  start with no plugin installed.
+  schema history table `plugin_<id>_schema_version`, the values in `GlobalConfigVO` of the global configs its
+  `classes/globalConfig/*.xml` declare in the category of its id and their per-resource values (`ResourceConfigVO`
+  rows of the same configs), and the API timeouts the platform generated for its messages (`apiTimeout` rows named
+  after the classes its `classes/serviceConfig/*.xml` declare and its own `lib/` jars hold). A table of the platform
+  or of another installed plugin, a config the platform's own `globalConfig/*.xml` declares, and the timeout of a
+  class the war holds or another installed plugin declares are never dumped, dropped or deleted, whatever a package
+  names. Values of configs declared only in Java stay, and so do the `configurableTimeout` rows of messages that are
+  not API messages and the `apiTimeout` rows of API classes the serviceConfig does not list. The License page's
+  confirmation and `zstack-ctl plugin uninstall <id>` say so first (at a terminal zstack-ctl asks yes or no). While
+  the plugin is installed, a management node that starts keeps an API timeout an admin changed for one of its
+  messages, and the plugin's load takes that value over. While any plugin is installed, a starting node keeps every
+  timeout row of a message it does not know that holds a changed value, also one left by an obsolete API or by a
+  plugin no longer installed; such rows are cleaned at a start with no plugin installed.
 - In this version an `R` plugin (taking effect with a restart) keeps its tables and config values when it is
   uninstalled: only its `lifecycle.cleanup` runs, when its files leave the war; zstack-ctl and the management node
   log say so. A module package's data is the platform's: its uninstall runs its cleanup only.
@@ -201,14 +213,15 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   refuses the uninstall, nothing has changed) → the plugin leaves the desired state and every running management
   node unloads it → then, only when every one of them could, `zstack-ctl plugin remove-data <id> --sha256 <the
   installed package>`: a second backup of exactly what is left, `lifecycle.cleanup`, the tables (the last created
-  first), the config values and timeouts, the schema history table last. Both steps take what goes from the same
-  installed package, so the removal never goes beyond what the warning listed and the first backup holds, and the
-  uninstall refuses first, changing nothing, in every case the removal would refuse (its schema files cannot be
-  read exactly, another installed plugin's package is missing, the schema history does not match the package). A
-  node that was stopped does not load the plugin when it starts: it is no longer desired. A node that is starting
-  while the plugin is uninstalled may have laid out and loaded it before; it unloads it as soon as it is ready (it
-  applies the desired state again then). Until then it can run the plugin against tables already gone and its load
-  may create the plugin's config and timeout rows again; an uninstall again (below) removes those.
+  first), the config values and timeouts, their per-resource values, the schema history table last. Both steps take
+  what goes from the same installed package, so the removal never goes beyond what the warning listed and the first
+  backup holds, and the uninstall refuses first, changing nothing, in every case the removal would refuse (its
+  schema files cannot be read exactly, another installed plugin's package is missing, the schema history does not
+  match the package). A node that was stopped does not load the plugin when it starts: it is no longer desired. A
+  node that is starting while the plugin is uninstalled may have laid out and loaded it before; it unloads it as
+  soon as it is ready (it applies the desired state again then). Until then it can run the plugin against tables
+  already gone and its load may create the plugin's config and timeout rows again; an uninstall again (below)
+  removes those.
 - If a management node cannot unload the plugin (it does not answer, its reconcile fails), nothing is removed: the
   plugin is uninstalled and unloaded where it could be, its data and the first backup stay. The uninstall answers
   with an error saying so; uninstalling the plugin again (License page or API; it needs no install) unloads it on
@@ -262,10 +275,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   and the history with the failed row stay until repaired so.
 - The backups are files on the management node that carries out the uninstall, under
   `/var/lib/zstack/mysql-backup/feature-plugins/` (mode 600): `<id>-<version>-<time>.sql.gz` before the unload and
-  `<id>-<time>.sql.gz` of what the removal deleted, with the tables' structure and rows and the config values and
-  timeouts as `INSERT IGNORE`. The uninstall's API reply (`backupPath`), the License page and zstack-ctl name the
-  second (the first when nothing was left to remove); the management node log has it too. Backups are never
-  deleted automatically: they accumulate in that folder (`dump_mysql` leaves the subfolder alone).
+  `<id>-<time>.sql.gz` of what the removal deleted, with the tables' structure and rows and the config values, their
+  per-resource values and timeouts as `INSERT IGNORE`. The uninstall's API reply (`backupPath`), the License page
+  and zstack-ctl name the second (the first when nothing was left to remove); the management node log has it too.
+  Backups are never deleted automatically: they accumulate in that folder (`dump_mysql` leaves the subfolder alone).
 - Restore by hand while the plugin is not installed, then install the same version again; its migrations find
   the schema history and keep the data:
   `zcat /var/lib/zstack/mysql-backup/feature-plugins/<file>.sql.gz | mysql -u root -p zstack`

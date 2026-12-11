@@ -8,6 +8,8 @@ import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.db.*;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.AbstractService;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.message.APIMessage;
@@ -18,12 +20,14 @@ import org.zstack.utils.logging.CLogger;
 
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
-public class ResourceConfigFacadeImpl extends AbstractService implements ResourceConfigFacade {
+public class ResourceConfigFacadeImpl extends AbstractService implements ResourceConfigFacade,
+        FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(ResourceConfigFacadeImpl.class);
 
     @Autowired
@@ -35,7 +39,10 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
     @Autowired
     private GlobalConfigFacade gcf;
 
-    protected Map<String, ResourceConfig> resourceConfigs = new HashMap<>();
+    protected Map<String, ResourceConfig> resourceConfigs = new ConcurrentHashMap<>();
+    // identities of the resource configs feature plugins loaded at runtime bound, with the class loader of the class
+    // declaring each field
+    final Map<String, ClassLoader> pluginLoaders = new ConcurrentHashMap<>();
 
     @Override
     @MessageSafe
@@ -240,6 +247,87 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
         BindResourceConfig at = field.getAnnotation(BindResourceConfig.class);
         GlobalConfig gc = (GlobalConfig) field.get(null);
         resourceConfigs.putIfAbsent(gc.getIdentity(), ResourceConfig.valueOf(gc, at));
+    }
+
+    /**
+     * Binds the resource configs the static fields of a feature plugin loaded at runtime declare. Their global
+     * configs were added before (GlobalConfigFacadeImpl, a runtime extension of a higher order). Binds none of them
+     * when one of them is not a global config or its identity is bound already (by the platform or another plugin).
+     */
+    synchronized void bind(String pluginId, List<Field> fields) {
+        List<String> identities = new ArrayList<>();
+        for (Field field : fields) {
+            GlobalConfig gc;
+            try {
+                field.setAccessible(true);
+                gc = (GlobalConfig) field.get(null);
+            } catch (Throwable t) {
+                throw new CloudRuntimeException(String.format("feature plugin %s declares the resource config %s.%s,"
+                        + " which is not a static global config: %s", pluginId, field.getDeclaringClass().getName(),
+                        field.getName(), t), t);
+            }
+            if (gc == null) {
+                throw new CloudRuntimeException(String.format("feature plugin %s declares the resource config %s.%s,"
+                        + " which is null", pluginId, field.getDeclaringClass().getName(), field.getName()));
+            }
+            if (resourceConfigs.containsKey(gc.getIdentity()) || identities.contains(gc.getIdentity())) {
+                throw new CloudRuntimeException(String.format("resource config %s of feature plugin %s is bound already",
+                        gc.getIdentity(), pluginId));
+            }
+            identities.add(gc.getIdentity());
+        }
+
+        // what is bound before a failure is unbound when the loader undoes the load (featurePluginUnloading)
+        for (int i = 0; i < fields.size(); i++) {
+            String identity = identities.get(i);
+            pluginLoaders.put(identity, fields.get(i).getDeclaringClass().getClassLoader());
+            try {
+                buildResourceConfig(fields.get(i));
+                ResourceConfig config = resourceConfigs.get(identity);
+                config.wire(dbf, evtf);
+                config.init();
+            } catch (Throwable t) {
+                throw new CloudRuntimeException(String.format("cannot bind resource config %s of feature plugin %s: %s",
+                        identity, pluginId, t), t);
+            }
+        }
+    }
+
+    /**
+     * Unbinds the resource configs bound by fields of classes the loader defined: the APIs then refuse their
+     * identities, and the callbacks they installed are taken back.
+     */
+    synchronized void unbind(ClassLoader loader) {
+        pluginLoaders.entrySet().removeIf(e -> {
+            if (e.getValue() != loader) {
+                return false;
+            }
+            ResourceConfig config = resourceConfigs.remove(e.getKey());
+            if (config != null) {
+                config.uninstall();
+            }
+            return true;
+        });
+    }
+
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        List<Field> fields = new ArrayList<>();
+        for (Class<?> c : plugin.getClasses()) {
+            try {
+                Arrays.stream(c.getDeclaredFields()).filter(f -> f.isAnnotationPresent(BindResourceConfig.class))
+                        .forEach(fields::add);
+            } catch (Throwable t) {
+                throw new CloudRuntimeException(String.format("cannot read the fields of %s of feature plugin %s: %s",
+                        c.getName(), plugin.getId(), t), t);
+            }
+        }
+        bind(plugin.getId(), fields);
+    }
+
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        unbind(plugin.getClassLoader());
     }
 
     private void initResourceConfig() {

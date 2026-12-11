@@ -134,6 +134,11 @@ org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint
 # bus interceptors it installs at start looks the table up at each delivery and publish of an API
 org.zstack.header.plugin.contract.MessageDoneHook
 
+# per-resource settings: ResourceConfigFacadeImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint,
+# resourceConfig.xml order 45, after the plugin's global configs at 50) binds the plugin's static global config fields
+# annotated @BindResourceConfig, featurePluginUnloading unbinds them and takes back their event callbacks
+org.zstack.resourceconfig.BindResourceConfig
+
 # callbacks a plugin installs on its own objects: GlobalConfig.installUpdateExtension() puts one on a single
 # config, no registry reads it (contract-extension-audit.csv row 96); installed only on global configs the plugin
 # itself declares

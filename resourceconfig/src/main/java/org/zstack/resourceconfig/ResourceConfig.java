@@ -49,6 +49,9 @@ public class ResourceConfig {
     private List<ResourceConfigDeleteExtensionPoint> localDeleteExtensions = new ArrayList<>();
     private List<ResourceConfigDeleteExtensionPoint> deleteExtensions = new ArrayList<>();
     private List<ResourceConfigValidatorExtensionPoint> validatorExtensions = new ArrayList<>();
+    // what init() subscribed to the changes made on other management nodes
+    private EventCallback updateListener;
+    private EventCallback deleteListener;
 
     public static ResourceConfig valueOf(GlobalConfig globalConfig, BindResourceConfig bindInfo) {
         ResourceConfig result = new ResourceConfig();
@@ -127,11 +130,22 @@ public class ResourceConfig {
         initResourceConfigNodes();
     }
 
+    /**
+     * Takes back the callbacks init() installed, when a feature plugin that bound this config is unloaded.
+     */
+    void uninstall() {
+        if (updateListener != null) {
+            evtf.off(updateListener);
+            updateListener = null;
+        }
+        if (deleteListener != null) {
+            evtf.off(deleteListener);
+            deleteListener = null;
+        }
+    }
+
     private void installEventTrigger() {
-        evtf.on(s(ResourceConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
-                e("category", globalConfig.getCategory()),
-                e("name", globalConfig.getName())
-        )), new EventCallback() {
+        updateListener = new EventCallback() {
             @Override
             public void run(Map tokens, Object data) {
                 String nodeUuid = (String) tokens.get("nodeUuid");
@@ -151,12 +165,13 @@ public class ResourceConfig {
                                 " management node[uuid:%s], in line with that change, updated ours. %s --> %s",
                         evt.getResourceUuid(), globalConfig.getCategory(), globalConfig.getName(), nodeUuid, evt.getOldValue(), newValue));
             }
-        });
-
-        evtf.on(s(ResourceConfigCanonicalEvents.DELETE_EVENT_PATH).formatByMap(map(
+        };
+        evtf.on(s(ResourceConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
                 e("category", globalConfig.getCategory()),
                 e("name", globalConfig.getName())
-        )), new EventCallback() {
+        )), updateListener);
+
+        deleteListener = new EventCallback() {
             @Override
             public void run(Map tokens, Object data) {
                 String nodeUuid = (String) tokens.get("nodeUuid");
@@ -170,7 +185,11 @@ public class ResourceConfig {
                                 " other management node[uuid:%s], in line with that change, deleted ours.",
                         evt.getResourceUuid(), globalConfig.getCategory(), globalConfig.getName(), nodeUuid));
             }
-        });
+        };
+        evtf.on(s(ResourceConfigCanonicalEvents.DELETE_EVENT_PATH).formatByMap(map(
+                e("category", globalConfig.getCategory()),
+                e("name", globalConfig.getName())
+        )), deleteListener);
     }
 
     private void initResourceConfigNodes() {

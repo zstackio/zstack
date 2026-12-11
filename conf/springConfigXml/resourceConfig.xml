@@ -17,6 +17,7 @@
             <zstack:extension interface="org.zstack.header.Component" order="65535"/>
             <zstack:extension interface="org.zstack.header.Service" />
             <zstack:extension interface="org.zstack.resourceconfig.ResourceConfigFacade"/>
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" order="45"/>
         </zstack:plugin>
     </bean>
 
