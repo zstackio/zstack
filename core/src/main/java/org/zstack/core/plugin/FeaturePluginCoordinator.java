@@ -274,6 +274,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
     }
 
+    String managementNodeIp() {
+        return Platform.getManagementServerIp();
+    }
+
     List<ManagementNodeVO> runningPeers() {
         return Q.New(ManagementNodeVO.class)
                 .notEq(ManagementNodeVO_.uuid, Platform.getManagementServerId())
@@ -287,7 +291,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      */
     List<FeaturePluginInventory> installedOnAllNodes() {
         Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
-        nodes.put(Platform.getManagementServerIp(), FeaturePlugins.installed());
+        nodes.put(managementNodeIp(), FeaturePlugins.installed());
         for (ManagementNodeVO peer : runningPeers()) {
             GetFeaturePluginsOnNodeMsg msg = new GetFeaturePluginsOnNodeMsg();
             msg.setTimeout(TimeUnit.SECONDS.toMillis(PEER_QUERY_SECONDS));
@@ -331,7 +335,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         Map<String, String> here = applyAndPublish(agentChanged);
         String local = pluginId == null ? null : here.get(pluginId);
         if (local != null) {
-            failures.put(Platform.getManagementServerIp(), local);
+            failures.put(managementNodeIp(), local);
         }
         try {
             failures.putAll(peers.get());
@@ -519,8 +523,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      * removes what that install of package sha256 created (created, both as zstack-ctl install reported them), once
      * every running node has unloaded the plugin; the undo of an upgrade removes nothing.
      *
-     * @return what the caller's refusal adds: why what the install created is kept, or why the undo did not finish;
-     * null if nothing
+     * @return what the caller's refusal adds: that what the install created was removed and where its backup is, why
+     * it is kept, or why the undo did not finish; null if nothing
      */
     String undoInstall(String pluginId, FeaturePluginVO previous, String sha256, List<String> created) {
         boolean removes = previous == null && created != null && !created.isEmpty();
@@ -560,9 +564,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     + " plugin", failures.keySet());
         }
         try {
-            runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s", pluginId, sha256,
-                    String.join(",", created)));
-            return null;
+            String backup = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s",
+                    pluginId, sha256, String.join(",", created))).get("backup");
+            // no backup: nothing of it was left to remove
+            return backup == null ? null : String.format("the data the install created was removed, backed up to %s"
+                    + " on management node %s", backup, managementNodeIp());
         } catch (OperationFailureException e) {
             return String.format("the data the install created is kept: %s", e.getErrorCode().getDetails());
         }
