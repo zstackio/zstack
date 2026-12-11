@@ -148,6 +148,9 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   the serviceConfig does not list. The License page's confirmation and `zstack-ctl plugin uninstall <id>` say so
   first (at a terminal zstack-ctl asks yes or no). While the plugin is installed, a management node that starts
   keeps an API timeout an admin changed for one of its messages, and the plugin's load takes that value over.
+  While any plugin is installed, a starting node keeps every timeout row of a message it does not know that holds
+  a changed value, also one left by an obsolete API or by a plugin no longer installed; such rows are cleaned at a
+  start with no plugin installed.
 - In this version an `R` plugin (taking effect with a restart) keeps its tables and config values when it is
   uninstalled: only its `lifecycle.cleanup` runs, when its files leave the war; zstack-ctl and the management node
   log say so. A module package's data is the platform's: its uninstall runs its cleanup only.
@@ -177,8 +180,12 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   is no longer in the repository, the rerun is refused naming the plugin, the version and the checksum, and
   nothing is removed: add that package to the repository again (`zstack-ctl plugin add`), then uninstall again.
   zstack-ctl says whether the package of a rerun came from the record or was matched by content.
+  `remove-data` by hand with `--sha256` naming another package than the recorded one is refused and removes
+  nothing: finish with an uninstall again, or with the recorded checksum.
 - Data that no record names is found by content: what a by-hand `uninstall --rollback` kept, and what an undone
-  first install kept because its removal did not finish (below). Such a rerun takes the one package of the plugin
+  first install kept because its removal did not finish (below). Installing the plugin deletes the record of its
+  earlier, unfinished uninstall: if that install is then undone, what the earlier uninstall left stays without a
+  record and is found by content too. Such a rerun takes the one package of the plugin
   in the repository whose schema files have, by content, the checksums the schema history records (flyway's CRC32
   of each file) and no other files; packages with the same bytes count once. If none or several that would remove
   different things match, it removes nothing, names the first backup if this node has it, and says to install
