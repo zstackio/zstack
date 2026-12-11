@@ -114,19 +114,25 @@ dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted
 ### Told when an API is done
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.MessageDoneHook` is told when an API it
-lists in `messages()` is done: `done(msg, evt)` gets the API message as its service received it (system tags
-included) and its event, for a success and for a failure (`evt.isSuccess()`), on the management node that published
-the event; no extension declaration is needed, the plugin's beans are read when it loads. `messages()` is read once,
-when the plugin loads; a hook that throws there or returns null fails the load, naming the plugin and the hook. The
-call comes after the platform decided the outcome: the calls of one hook run one at a time, on a thread of the
-platform, in the order the node saw the outcomes. A hook cannot fail, delay or change the API, and must return
-quickly (long work is the plugin's own task): what it throws is logged with its class and the plugin's id; a call
-still running after 60 seconds is logged once, is not interrupted, and the later calls of that hook wait for it. At
-most 1,000 calls of a hook wait or run; a further one is dropped with a warning naming the plugin, the hook and the
-API. A call still waiting when its plugin is unloaded or upgraded is skipped. A hook is not told of an API refused
-before it reached its service (by an API interceptor or a parameter check), nor of the sync call APIs
-(`APISyncCallMessage`). A node keeps at most 10,000 delivered messages waiting for their events and drops one
-waiting longer than 24 hours: a hook is not told of a dropped message.
+lists in `messages()` is done, on the management node that published the event, for a success and for a failure
+(`evt.isSuccess()`); no extension declaration is needed, the plugin's beans are read when it loads. `messages()` is
+read once, then: it names exactly the classes the hook is told of (a subclass of a listed class is not), and a hook
+that throws there, returns null or lists a sync call API (`APISyncCallMessage`, answered by a reply, not an event)
+fails the load, naming the plugin and the hook. `done(msg, evt)` gets the API message its service handled and the
+event the platform publishes: both are the platform's own objects, shared with the publish and with the hooks of
+other plugins, and a hook must not change them. The call comes after the platform decided the outcome; the platform
+does not wait for a hook, and what a hook throws is logged with its class and the plugin's id and does not fail the
+API. The calls of one hook run one at a time, on a thread of the platform, in the order the node saw the outcomes; a
+hook must return quickly (long work is the plugin's own task): a call still running after 60 seconds is logged once,
+is not interrupted, and the later calls of that hook wait for it. At most 1,000 calls of a hook wait or run; a
+further one is dropped, with one warning naming the plugin, the hook and the API each time the bound is reached. A
+call still waiting when its plugin is unloaded or upgraded is skipped; a call still running then holds only its own
+queue, the next load of the plugin gets a queue of its own. A hook enters use before its plugin's services are
+registered and its components started, so it can be called before they start; at unload it leaves use before they
+are unregistered and stopped, and a call already running may still run while they stop. A hook is not told of an API
+refused before it reached its service (by an API interceptor or a parameter check). A node keeps at most 10,000
+delivered messages waiting for their events and drops one waiting longer than 24 hours (and the oldest beyond the
+bound, with one warning each time the bound is reached): a hook is not told of a dropped message.
 
 ### Agent command hooks
 

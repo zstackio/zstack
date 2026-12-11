@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Tells the MessageDoneHook extensions of feature plugins that an API they list is done. The hooks and the messages
@@ -63,16 +64,21 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
     static class Hook {
         final String pluginId;
         final MessageDoneHook hook;
+        // which load of the hook: a call left running by an earlier load of the plugin holds only its own queue
+        final long load;
         // its calls that wait or run
         final AtomicInteger calls = new AtomicInteger();
+        // a call was dropped and the count has not fallen below the bound since
+        final AtomicBoolean dropping = new AtomicBoolean();
 
-        Hook(String pluginId, MessageDoneHook hook) {
+        Hook(String pluginId, MessageDoneHook hook, long load) {
             this.pluginId = pluginId;
             this.hook = hook;
+            this.load = load;
         }
 
         String signature() {
-            return String.format("message-done-hook-%s-%s", pluginId, hook.getClass().getName());
+            return String.format("message-done-hook-%s-%s-%s", pluginId, hook.getClass().getName(), load);
         }
 
         @Override
@@ -81,12 +87,15 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
         }
     }
 
+    private final AtomicLong loads = new AtomicLong();
     // plugin id -> its hooks -> the messages each lists; changed only by the loader's thread
     private final Map<String, Map<Hook, List<Class<? extends APIMessage>>>> byPlugin = new HashMap<>();
     // message class -> the hooks listing it, rebuilt from byPlugin at each change
     private volatile Map<Class<?>, List<Hook>> byMessage = Collections.emptyMap();
     // message id -> the delivered message, oldest first
     final LinkedHashMap<String, Pending> pending = new LinkedHashMap<>();
+    // a pending message was dropped and their number has not fallen below the bound since; guarded by pending
+    private boolean pendingFull;
     // the ids the bus gives the API service of this node, whose deliveries are not kept
     private final Set<String> apiServiceIds = new HashSet<>(Collections.singletonList(ApiMediatorConstant.SERVICE_ID));
 
@@ -103,7 +112,7 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
     synchronized void add(String pluginId, Collection<MessageDoneHook> hooks) {
         Map<Hook, List<Class<? extends APIMessage>>> listed = new LinkedHashMap<>();
         for (MessageDoneHook h : hooks) {
-            Hook hook = new Hook(pluginId, h);
+            Hook hook = new Hook(pluginId, h, loads.incrementAndGet());
             List<Class<? extends APIMessage>> messages;
             try {
                 messages = h.messages();
@@ -112,6 +121,12 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
             }
             if (messages == null) {
                 throw new CloudRuntimeException(String.format("%s lists no messages (null)", hook));
+            }
+            for (Class<? extends APIMessage> c : messages) {
+                if (c != null && APISyncCallMessage.class.isAssignableFrom(c)) {
+                    throw new CloudRuntimeException(String.format("%s lists %s, an APISyncCallMessage: it is answered"
+                            + " by a reply, not an event, and never told", hook, c.getName()));
+                }
             }
             listed.put(hook, new ArrayList<>(messages));
         }
@@ -170,14 +185,20 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
                 it.remove();
             }
             pending.remove(msg.getId());
+            if (pending.size() < MAX_PENDING) {
+                pendingFull = false;
+            }
             pending.put(msg.getId(), new Pending((APIMessage) msg, now));
             if (pending.size() > MAX_PENDING) {
                 it = pending.entrySet().iterator();
                 Pending dropped = it.next().getValue();
                 it.remove();
-                warn(String.format("%s API messages wait for their events, %s[%s] is dropped: its"
-                        + " MessageDoneHook extensions are not told", MAX_PENDING,
-                        dropped.msg.getClass().getSimpleName(), dropped.msg.getId()));
+                if (!pendingFull) {
+                    pendingFull = true;
+                    warn(String.format("%s API messages wait for their events, %s[%s] is dropped: its MessageDoneHook"
+                            + " extensions are not told; further messages are dropped until the queue shortens",
+                            MAX_PENDING, dropped.msg.getClass().getSimpleName(), dropped.msg.getId()));
+                }
             }
         }
     }
@@ -196,17 +217,26 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
         for (Hook hook : hooksFor(p.msg.getClass())) {
             if (hook.calls.incrementAndGet() > MAX_QUEUED_CALLS) {
                 hook.calls.decrementAndGet();
-                warn(String.format("%s calls of %s wait already, it is not told of %s[%s]", MAX_QUEUED_CALLS, hook,
-                        p.msg.getClass().getSimpleName(), p.msg.getId()));
+                if (hook.dropping.compareAndSet(false, true)) {
+                    warn(String.format("%s calls of %s wait already, it is not told of %s[%s]; further calls are"
+                            + " dropped until the queue shortens", MAX_QUEUED_CALLS, hook,
+                            p.msg.getClass().getSimpleName(), p.msg.getId()));
+                }
                 continue;
             }
             try {
                 thdf.chainSubmit(call(hook, p.msg, (APIEvent) evt));
             } catch (Throwable t) {
-                hook.calls.decrementAndGet();
+                ended(hook);
                 logger.warn(String.format("cannot queue the call of %s for %s[%s]", hook,
                         p.msg.getClass().getSimpleName(), p.msg.getId()), t);
             }
+        }
+    }
+
+    private static void ended(Hook hook) {
+        if (hook.calls.decrementAndGet() < MAX_QUEUED_CALLS) {
+            hook.dropping.set(false);
         }
     }
 
@@ -238,7 +268,7 @@ public class MessageDoneNotifier implements Component, FeaturePluginRuntimeExten
                         }
                     }
                 } finally {
-                    hook.calls.decrementAndGet();
+                    ended(hook);
                     chain.next();
                 }
             }

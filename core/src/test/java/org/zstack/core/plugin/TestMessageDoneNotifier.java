@@ -2,6 +2,8 @@ package org.zstack.core.plugin;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.context.support.GenericApplicationContext;
+import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
 import org.zstack.core.thread.ThreadFacade;
@@ -12,6 +14,11 @@ import org.zstack.header.configuration.APIUpdateInstanceOfferingMsg;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.message.APIEvent;
 import org.zstack.header.message.APIMessage;
+import org.zstack.header.message.BeforeDeliveryMessageInterceptor;
+import org.zstack.header.message.BeforePublishEventInterceptor;
+import org.zstack.header.message.Event;
+import org.zstack.header.message.Message;
+import org.zstack.header.managementnode.APIGetVersionMsg;
 import org.zstack.header.plugin.contract.MessageDoneHook;
 
 import java.lang.reflect.Field;
@@ -296,13 +303,106 @@ public class TestMessageDoneNotifier {
         assertEquals(MessageDoneNotifier.MAX_QUEUED_CALLS, hook.calls.get());
         assertEquals(1, warnings.size());
         String dropped = "APIUpdateInstanceOfferingMsg[m" + MessageDoneNotifier.MAX_QUEUED_CALLS + "]";
-        assertTrue(warnings.get(0), warnings.get(0).contains("feature plugin p1") && warnings.get(0).contains(dropped));
+        assertTrue(warnings.get(0), warnings.get(0).contains("feature plugin p1") && warnings.get(0).contains(dropped)
+                && warnings.get(0).contains("further calls are dropped until the queue shortens"));
+        // a further drop is not logged again
+        notifier.delivered(msg("x1"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("x1"));
+        assertEquals(1, warnings.size());
+        // one call ends, the count falls below the bound: the next call is queued, the one after crosses it again
+        queued.get(0).run(CHAIN);
+        for (String id : Arrays.asList("x2", "x3")) {
+            notifier.delivered(msg(id));
+            notifier.published(new APIUpdateInstanceOfferingEvent(id));
+        }
+        assertEquals(MessageDoneNotifier.MAX_QUEUED_CALLS + 1, queued.size());
+        assertEquals(2, warnings.size());
+        assertTrue(warnings.get(1), warnings.get(1).contains("APIUpdateInstanceOfferingMsg[x3]"));
         // the calls end, the last one skipped as its plugin was unloaded meanwhile
-        queued.subList(0, queued.size() - 1).forEach(t -> t.run(CHAIN));
+        queued.subList(1, queued.size() - 1).forEach(t -> t.run(CHAIN));
         assertEquals(1, hook.calls.get());
         notifier.remove("p1");
         queued.get(queued.size() - 1).run(CHAIN);
         assertEquals(0, hook.calls.get());
+    }
+
+    @Test
+    public void aStuckCallDoesNotHoldTheHookOfTheNextLoad() {
+        inline = false;
+        notifier.add("p1", Collections.singletonList(new Recorder()));
+        notifier.delivered(msg("m1"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m1"));
+        // the call of m1 never returns; the plugin is unloaded and loaded again with the same hook class
+        notifier.remove("p1");
+        notifier.add("p1", Collections.singletonList(new Recorder()));
+        notifier.delivered(msg("m2"));
+        notifier.published(new APIUpdateInstanceOfferingEvent("m2"));
+        assertEquals(2, queued.size());
+        assertFalse(queued.get(0).getSyncSignature().equals(queued.get(1).getSyncSignature()));
+    }
+
+    @Test
+    public void aHookListingASyncCallMessageFailsTheLoad() {
+        try {
+            notifier.add("p1", Collections.singletonList(new Recorder() {
+                @Override
+                public List<Class<? extends APIMessage>> messages() {
+                    return Arrays.asList(APIUpdateInstanceOfferingMsg.class, APIGetVersionMsg.class);
+                }
+            }));
+            fail("the load goes on");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("feature plugin p1"));
+            assertTrue(e.getMessage(), e.getMessage().contains(TestMessageDoneNotifier.class.getName() + "$"));
+            assertTrue(e.getMessage(), e.getMessage().contains(APIGetVersionMsg.class.getName()));
+        }
+        assertTrue(notifier.hooksFor(APIUpdateInstanceOfferingMsg.class).isEmpty());
+    }
+
+    @Test
+    public void theInterceptorsNeverLetAnExceptionReachTheBus() throws Exception {
+        MessageDoneNotifier broken = new MessageDoneNotifier() {
+            @Override
+            void delivered(Message msg) {
+                throw new IllegalStateException("delivered");
+            }
+
+            @Override
+            void published(Event evt) {
+                throw new IllegalStateException("published");
+            }
+        };
+        List<Object> interceptors = new ArrayList<>();
+        Field f = MessageDoneNotifier.class.getDeclaredField("bus");
+        f.setAccessible(true);
+        f.set(broken, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
+                (proxy, method, args) -> {
+                    if (method.getName().startsWith("installBefore")) {
+                        interceptors.add(args[0]);
+                    }
+                    return method.getName().equals("makeLocalServiceId") ? "mn1:::" + args[0] : null;
+                }));
+        assertTrue(broken.start());
+        assertEquals(2, interceptors.size());
+        ((BeforeDeliveryMessageInterceptor) interceptors.get(0)).beforeDeliveryMessage(msg("m1"));
+        ((BeforePublishEventInterceptor) interceptors.get(1))
+                .beforePublishEvent(new APIUpdateInstanceOfferingEvent("m1"));
+    }
+
+    @Test
+    public void aPluginsHooksAreTheBeansOfItsOwnContext() {
+        GenericApplicationContext platform = new GenericApplicationContext();
+        platform.getBeanFactory().registerSingleton("platformHook", new Recorder());
+        platform.refresh();
+        GenericApplicationContext plugin = new GenericApplicationContext(platform);
+        Recorder own = new Recorder();
+        plugin.getBeanFactory().registerSingleton("pluginHook", own);
+        plugin.refresh();
+        notifier.featurePluginLoaded(new LoadedFeaturePlugin("p1", getClass().getClassLoader(), Collections.emptyList(),
+                Collections.emptyMap(), Collections.emptyList(), plugin));
+        List<MessageDoneNotifier.Hook> hooks = notifier.hooksFor(APIUpdateInstanceOfferingMsg.class);
+        assertEquals(1, hooks.size());
+        assertSame(own, hooks.get(0).hook);
     }
 
     @Test
