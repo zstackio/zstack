@@ -1,20 +1,19 @@
 package org.zstack.tag;
 
 import org.junit.Test;
+import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.exception.CloudRuntimeException;
-import org.zstack.header.identity.AccountConstant;
-import org.zstack.header.identity.SessionInventory;
-import org.zstack.header.message.APIMessage;
 import org.zstack.header.tag.AdminOnlyTag;
 import org.zstack.header.tag.TagDefinition;
-import org.zstack.header.vm.APIAttachL3NetworkToVmMsg;
-import org.zstack.header.vm.APICreateVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceVO;
+import org.zstack.resourceconfig.ResourceConfig;
+import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.utils.FieldUtils;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
@@ -28,7 +27,6 @@ import java.util.Set;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -254,74 +252,83 @@ public class TestPluginSystemTags {
         assertSame(shared, PlatformTags.SHARED);
     }
 
-    private static final String PLUGIN_TAG = "resourceConfig::tpm::flag::true";
-    private static final String PLATFORM_TAG = "resourceConfig::vm::shared::true";
+    // what the resource configs were asked: "validate <identity> <value>", "update <identity> <resource> <value>"
+    private final List<String> asked = new ArrayList<>();
 
-    // the plugin tpm declares the config tpm.flag, as GlobalConfigFacadeImpl records it when it loads the plugin
-    private void declarePluginConfig() throws Exception {
+    private class AskedConfig extends ResourceConfig {
+        AskedConfig(String category, String name) {
+            globalConfig = new GlobalConfig(category, name);
+        }
+
+        @Override
+        public void validateOnly(String newValue) {
+            asked.add("validate " + globalConfig.getIdentity() + " " + newValue);
+        }
+
+        @Override
+        public void updateValue(String resourceUuid, String newValue) {
+            asked.add("update " + globalConfig.getIdentity() + " " + resourceUuid + " " + newValue);
+        }
+    }
+
+    // the resource config tag with its facades: tpm.flag is bound and declared by the plugin tpm, vm.shared is the
+    // platform's, no.such is no config
+    private ResourceConfigSystemTag resourceConfigTag() throws Exception {
+        Map<String, ResourceConfig> bound = new HashMap<>();
+        bound.put("tpm.flag", new AskedConfig("tpm", "flag"));
+        bound.put("vm.shared", new AskedConfig("vm", "shared"));
+        ResourceConfigFacade rcf = (ResourceConfigFacade) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{ResourceConfigFacade.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getResourceConfig")) {
+                        return bound.get((String) args[0]);
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
         GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
         Field d = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
         d.setAccessible(true);
         ((Map<String, Set<String>>) d.get(gcf)).put("tpm", Collections.singleton("tpm.flag"));
-        Field g = TagManagerImpl.class.getDeclaredField("gcf");
-        g.setAccessible(true);
-        g.set(mgr, gcf);
-        Field r = TagManagerImpl.class.getDeclaredField("resourceConfigSystemTag");
-        r.setAccessible(true);
-        r.set(mgr, new ResourceConfigSystemTag());
-    }
 
-    private static SessionInventory session(String accountUuid) {
-        SessionInventory session = new SessionInventory();
-        session.setUuid("5e55105e55105e55105e55105e551050");
-        session.setAccountUuid(accountUuid);
-        session.setUserUuid(accountUuid);
-        return session;
-    }
-
-    private static final SessionInventory ADMIN = session(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID);
-    private static final SessionInventory TENANT = session("1f2e3d4c5b6a49788796a5b4c3d2e1f0");
-
-    private static <T extends APIMessage> T by(SessionInventory session, T msg, String... systemTags) {
-        msg.setSession(session);
-        msg.setSystemTags(new ArrayList<>(Arrays.asList(systemTags)));
-        return msg;
+        ResourceConfigSystemTag tag = new ResourceConfigSystemTag();
+        for (Object[] f : new Object[][]{{"rcf", rcf}, {"gcf", gcf}}) {
+            Field field = ResourceConfigSystemTag.class.getDeclaredField((String) f[0]);
+            field.setAccessible(true);
+            field.set(tag, f[1]);
+        }
+        return tag;
     }
 
     @Test
-    public void aPluginConfigTagIsTheAdminsOnly() throws Exception {
-        declarePluginConfig();
+    public void aPluginConfigHasNoTagForm() throws Exception {
+        ResourceConfigSystemTag tag = resourceConfigTag();
 
-        // the check of a create API's tags and of the tag APIs
-        assertTrue(mgr.isOnlyForAdmin(PLUGIN_TAG, TENANT));
-        assertFalse(mgr.isOnlyForAdmin(PLUGIN_TAG, ADMIN));
-        assertFalse(mgr.isOnlyForAdmin(PLATFORM_TAG, TENANT));
-
-        // the system tags of any other API, which may reach the tag manager too
-        assertEquals(PLUGIN_TAG, mgr.pluginConfigTagRefused(
-                by(TENANT, new APIAttachL3NetworkToVmMsg(), "l3::other", PLUGIN_TAG)));
-        assertNull(mgr.pluginConfigTagRefused(by(ADMIN, new APIAttachL3NetworkToVmMsg(), PLUGIN_TAG)));
-        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APIAttachL3NetworkToVmMsg(), PLATFORM_TAG)));
-        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APIAttachL3NetworkToVmMsg())));
-        // a create API's tags take the create check, as before
-        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APICreateVmInstanceMsg(), PLUGIN_TAG)));
+        // validation refuses it whoever sends it (the refusal is ORG_ZSTACK_RESOURCECONFIG_10010)
+        assertTrue(tag.isPluginConfigTag("resourceConfig::tpm::flag::true"));
+        // where a tag becomes a value, by any path, nothing is written
+        tag.newResourceConfig("vm1", "resourceConfig::tpm::flag::true");
+        assertTrue(asked.isEmpty());
     }
 
     @Test
-    public void otherTagsKeepTheirRules() throws Exception {
-        declarePluginConfig();
-        mgr.featurePluginLoaded(plugin("tpm", loadApart(TpmTags.class)));
+    public void otherResourceConfigTagsAreAsBefore() throws Exception {
+        ResourceConfigSystemTag tag = resourceConfigTag();
 
-        // an admin-only tag stays the admin's on the create and tag APIs, and is not checked on the other APIs
-        assertTrue(mgr.isOnlyForAdmin("tpm::option::on", TENANT));
-        assertFalse(mgr.isOnlyForAdmin("tpm::option::on", ADMIN));
-        assertNull(mgr.pluginConfigTagRefused(by(TENANT, new APIAttachL3NetworkToVmMsg(), "tpm::option::on")));
-        assertFalse(mgr.isOnlyForAdmin("other::level::1", TENANT));
+        assertFalse(tag.isPluginConfigTag("resourceConfig::vm::shared::true"));
+        tag.validateResourceConfig("resourceConfig::vm::shared::true");
+        tag.newResourceConfig("vm1", "resourceConfig::vm::shared::true");
+        assertEquals(Arrays.asList("validate vm.shared true", "update vm.shared vm1 true"), asked);
 
-        // once the plugin's configs are gone its tag is an unknown resource config, which the existing checks refuse
-        Field g = TagManagerImpl.class.getDeclaredField("gcf");
-        g.setAccessible(true);
-        ((GlobalConfigFacadeImpl) g.get(mgr)).removePluginConfigs("tpm");
-        assertFalse(mgr.isOnlyForAdmin(PLUGIN_TAG, TENANT));
+        // a config that does not exist: refused as before, by the missing binding
+        assertFalse(tag.isPluginConfigTag("resourceConfig::no::such::1"));
+        for (Runnable r : new Runnable[]{() -> tag.validateResourceConfig("resourceConfig::no::such::1"),
+                () -> tag.newResourceConfig("vm1", "resourceConfig::no::such::1")}) {
+            try {
+                r.run();
+                fail("no such config");
+            } catch (NullPointerException e) {
+                // as before
+            }
+        }
+        assertEquals(2, asked.size());
     }
 }
