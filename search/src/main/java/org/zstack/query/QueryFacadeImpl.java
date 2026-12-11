@@ -29,6 +29,7 @@ import org.zstack.header.rest.APINoSee;
 import org.zstack.header.search.Inventory;
 import org.zstack.header.search.Parent;
 import org.zstack.header.search.SearchConstant;
+import org.zstack.header.vo.ToInventory;
 import org.zstack.utils.*;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
@@ -692,7 +693,9 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         }
         try {
             // in place before ZQL finds the inventories, so that no query of them goes without; whatever fails after
-            // the checks takes them back
+            // the checks takes them back. First what turns the plugin's entities into its inventories in the replies,
+            // which checks them all before it adds any
+            ToInventory.InventoryMetadata.addInventories(inventories);
             inventories.forEach(inv -> QueryHelper.inventoryQueryMessageMap.put(inv, queries.get(inv)));
             collectInventoryAPINoSee(inventories);
             ZQLMetadata.addInventories(inventories);
@@ -704,8 +707,10 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         pluginInventories.put(loader, inventories);
     }
 
-    // the permission and hidden field entries of the inventories, which checkInventories found to be the plugin's own
+    // the permission, hidden field and conversion entries of the inventories, which checkInventories found to be the
+    // plugin's own
     private void forget(List<Class<?>> inventories) {
+        ToInventory.InventoryMetadata.removeInventories(inventories.get(0).getClassLoader());
         inventories.forEach(c -> {
             QueryHelper.inventoryQueryMessageMap.remove(c);
             apiNoSeeFields.remove(c.getName());

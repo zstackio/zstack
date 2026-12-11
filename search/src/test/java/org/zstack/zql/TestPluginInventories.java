@@ -11,6 +11,7 @@ import org.zstack.header.query.ExpandedQueries;
 import org.zstack.header.query.ExpandedQuery;
 import org.zstack.header.rest.APINoSee;
 import org.zstack.header.search.Inventory;
+import org.zstack.header.vo.ToInventory;
 import org.zstack.query.QueryFacadeImpl;
 import org.zstack.query.QueryHelper;
 import org.zstack.zql.ast.ZQLMetadata;
@@ -21,6 +22,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -28,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -58,13 +61,7 @@ public class TestPluginInventories {
     }
 
     // the plugin inventories here are not static, as a top-level class: the facade takes the @APINoSee fields of no
-    // static class
-    @Inventory(mappingVOClass = ProbeThingVO.class)
-    public class ProbeThingInventory {
-        public String uuid;
-        @APINoSee
-        public String secret;
-    }
+    // static class; one that a plugin loads is top level (below), as it needs static valueOf methods
 
     public static class APIQueryProbeThingReply extends APIQueryReply {
         public void setInventories(List<ProbeThingInventory> inventories) {
@@ -146,13 +143,12 @@ public class TestPluginInventories {
     public static class APIQueryStaticMsg extends APIQueryMessage {
     }
 
-    @Inventory(mappingVOClass = ProbeThingVO.class)
-    public class BrokenInventory {
-        public MissingFromPlugins missing;
-    }
-
     @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = BrokenInventory.class)
     public static class APIQueryBrokenMsg extends APIQueryMessage {
+    }
+
+    @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = NoValueOfInventory.class)
+    public static class APIQueryNoValueOfMsg extends APIQueryMessage {
     }
 
     // a plugin's inventory, its entity and its query API
@@ -235,6 +231,7 @@ public class TestPluginInventories {
         state.put("typeFieldToParentInventory", new HashMap<>(ZQLMetadata.typeFieldToParentInventory));
         state.put("inventoryTypeFields", new HashMap<>(ZQLMetadata.inventoryTypeFields));
         state.put("inventoryQueryMessageMap", new HashMap<>(QueryHelper.inventoryQueryMessageMap));
+        state.put("toInventory", new HashMap<>(ToInventory.inventoryMetadata));
         for (String name : new String[]{"apiNoSeeFields", "inventoryFamilies", "autoQueryMap", "replySetter"}) {
             state.put(name, new HashMap<>((Map<?, ?>) read(QueryFacadeImpl.class, facade, name)));
         }
@@ -279,9 +276,22 @@ public class TestPluginInventories {
         assertEquals(classes.get(2), QueryHelper.inventoryQueryMessageMap.get(classes.get(0)));
         assertEquals(Collections.singletonList("secret"),
                 ((Map<?, ?>) read(QueryFacadeImpl.class, facade, "apiNoSeeFields")).get(classes.get(0).getName()));
+        // ZQL turns the plugin's entities into its inventories
+        Object vo = classes.get(3).newInstance();
+        classes.get(3).getField("uuid").set(vo, "u1");
+        Object inv = ToInventory.toInventory(vo);
+        assertSame(classes.get(0), inv.getClass());
+        assertEquals("u1", read(classes.get(0), inv, "uuid"));
+
         facade.featurePluginUnloading(p);
         assertEquals(before, state());
         assertFalse(found("ProbeThing"));
+        try {
+            ToInventory.toInventory(vo);
+            fail("converted after the unload");
+        } catch (CloudRuntimeException e) {
+            assertEquals("no Inventory class for " + classes.get(3), e.getMessage());
+        }
     }
 
     // a query keeps the annotation and the reply setter of the platform's classes only: a plugin's query running
@@ -389,9 +399,15 @@ public class TestPluginInventories {
                 refused("probe", StaticInventory.class, ProbeThingVO.class, APIQueryStaticMsg.class,
                         APIQueryProbeThingReply.class));
         // a failure after the checks takes back what was put already
-        assertTrue(refused("probe", BrokenInventory.class, ProbeThingVO.class, APIQueryBrokenMsg.class,
-                APIQueryProbeThingReply.class).startsWith("feature plugin probe cannot add its inventories to the"
-                + " query metadata: "));
+        assertEquals("feature plugin probe cannot add its inventories to the query metadata:"
+                + " Lorg/zstack/zql/MissingFromPlugins;", refused("probe", BrokenInventory.class, ProbeThingVO.class,
+                APIQueryBrokenMsg.class, APIQueryProbeThingReply.class));
+        // its inventories convert from its entities as the platform's do
+        assertEquals("feature plugin probe cannot add its inventories to the query metadata: class["
+                + NoValueOfInventory.class + "] annotated by @Inventory but not having a static method valueOf\nclass["
+                + NoValueOfInventory.class + "] annotated by @Inventory but not having a static collection method"
+                + " valueOf", refused("probe", NoValueOfInventory.class, ProbeThingVO.class,
+                APIQueryNoValueOfMsg.class, APIQueryProbeThingReply.class));
         // every inventory of a plugin is answered by a query API of the plugin, which checks the permission
         assertEquals("feature plugin probe declares the inventory " + ProbeThingInventory.class.getName()
                 + ", which no query API of it answers", refused("probe", ProbeThingInventory.class,
@@ -427,4 +443,43 @@ public class TestPluginInventories {
 // a class no plugin's class loader finds: reading the fields of an inventory using it fails (not nested: reading
 // a nested class's enclosing class resolves all the classes nested in it)
 class MissingFromPlugins {
+}
+
+// a plugin's inventory, its entity and its query API: top level, as a plugin's inventory is
+@Inventory(mappingVOClass = TestPluginInventories.ProbeThingVO.class)
+class ProbeThingInventory {
+    public String uuid;
+    @APINoSee
+    public String secret;
+
+    public static ProbeThingInventory valueOf(TestPluginInventories.ProbeThingVO vo) {
+        ProbeThingInventory inv = new ProbeThingInventory();
+        inv.uuid = vo.uuid;
+        inv.secret = vo.secret;
+        return inv;
+    }
+
+    public static List<ProbeThingInventory> valueOf(Collection<TestPluginInventories.ProbeThingVO> vos) {
+        return vos.stream().map(ProbeThingInventory::valueOf).collect(Collectors.toList());
+    }
+}
+
+// an inventory that cannot be made from its entity
+@Inventory(mappingVOClass = TestPluginInventories.ProbeThingVO.class)
+class NoValueOfInventory {
+    public String uuid;
+}
+
+// an inventory whose fields cannot be read in a plugin (a field's class is missing)
+@Inventory(mappingVOClass = TestPluginInventories.ProbeThingVO.class)
+class BrokenInventory {
+    public MissingFromPlugins missing;
+
+    public static BrokenInventory valueOf(TestPluginInventories.ProbeThingVO vo) {
+        return new BrokenInventory();
+    }
+
+    public static List<BrokenInventory> valueOf(Collection<TestPluginInventories.ProbeThingVO> vos) {
+        return new ArrayList<>();
+    }
 }

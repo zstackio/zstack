@@ -25,61 +25,97 @@ public interface ToInventory {
             List<String> errors = new ArrayList<>();
 
             BeanUtils.reflections.getTypesAnnotatedWith(Inventory.class).stream().filter(i->i.isAnnotationPresent(Inventory.class)).forEach(clz-> {
-                String collectionMethodName = "valueOf";
-                Inventory at = clz.getAnnotation(Inventory.class);
-                if (!at.collectionValueOfMethod().equals("")) {
-                    collectionMethodName = at.collectionValueOfMethod();
-                }
-
-                InventoryMetadata m = new InventoryMetadata();
-                m.inventoryClass = clz;
-                Class tmp = clz;
-                while (tmp != Object.class) {
-                    for (Method method : tmp.getDeclaredMethods()) {
-                        if (m.valueOf == null && method.getName().equals("valueOf")
-                                && !Collection.class.isAssignableFrom(method.getReturnType())
-                                && Modifier.isStatic(method.getModifiers())
-                                && method.getParameterTypes().length == 1
-                                && method.getParameterTypes()[0].isAssignableFrom(at.mappingVOClass())) {
-                            m.valueOf = method;
-                        } else if (m.valueOfCollection == null && method.getName().equals(collectionMethodName)
-                                && Collection.class.isAssignableFrom(method.getReturnType())
-                                && method.getParameterTypes().length == 1
-                                && Collection.class.isAssignableFrom(method.getParameterTypes()[0])
-                                && Modifier.isStatic(method.getModifiers())) {
-                            m.valueOfCollection = method;
-                        }
-                    }
-
-                    if (m.valueOf != null && m.valueOfCollection != null) {
-                        break;
-                    }
-
-                    tmp = tmp.getSuperclass();
-                }
-
-                if (m.valueOf == null)  {
-                    errors.add(String.format("class[%s] annotated by @Inventory but not having a static method valueOf", clz));
-                } else {
-                    m.valueOf.setAccessible(true);
-                }
-
-                if (m.valueOfCollection == null) {
-                    errors.add(String.format("class[%s] annotated by @Inventory but not having a static collection method %s", clz, collectionMethodName));
-                } else {
-                    m.valueOfCollection.setAccessible(true);
-                }
-
-                inventoryMetadata.put(at.mappingVOClass(), m);
+                inventoryMetadata.put(clz.getAnnotation(Inventory.class).mappingVOClass(), build(clz, errors));
             });
 
             if (!errors.isEmpty()) {
                 throw new CloudRuntimeException(StringUtils.join(errors, "\n"));
             }
         }
+
+        // the metadata of an inventory class; what it lacks goes to errors
+        private static InventoryMetadata build(Class<?> clz, List<String> errors) {
+            String collectionMethodName = "valueOf";
+            Inventory at = clz.getAnnotation(Inventory.class);
+            if (!at.collectionValueOfMethod().equals("")) {
+                collectionMethodName = at.collectionValueOfMethod();
+            }
+
+            InventoryMetadata m = new InventoryMetadata();
+            m.inventoryClass = clz;
+            Class tmp = clz;
+            while (tmp != Object.class) {
+                for (Method method : tmp.getDeclaredMethods()) {
+                    if (m.valueOf == null && method.getName().equals("valueOf")
+                            && !Collection.class.isAssignableFrom(method.getReturnType())
+                            && Modifier.isStatic(method.getModifiers())
+                            && method.getParameterTypes().length == 1
+                            && method.getParameterTypes()[0].isAssignableFrom(at.mappingVOClass())) {
+                        m.valueOf = method;
+                    } else if (m.valueOfCollection == null && method.getName().equals(collectionMethodName)
+                            && Collection.class.isAssignableFrom(method.getReturnType())
+                            && method.getParameterTypes().length == 1
+                            && Collection.class.isAssignableFrom(method.getParameterTypes()[0])
+                            && Modifier.isStatic(method.getModifiers())) {
+                        m.valueOfCollection = method;
+                    }
+                }
+
+                if (m.valueOf != null && m.valueOfCollection != null) {
+                    break;
+                }
+
+                tmp = tmp.getSuperclass();
+            }
+
+            if (m.valueOf == null)  {
+                errors.add(String.format("class[%s] annotated by @Inventory but not having a static method valueOf", clz));
+            } else {
+                m.valueOf.setAccessible(true);
+            }
+
+            if (m.valueOfCollection == null) {
+                errors.add(String.format("class[%s] annotated by @Inventory but not having a static collection method %s", clz, collectionMethodName));
+            } else {
+                m.valueOfCollection.setAccessible(true);
+            }
+
+            return m;
+        }
+
+        /**
+         * Adds the inventory classes of a feature plugin loaded at runtime, as the start adds the platform's: all of
+         * them or, when one lacks its valueOf methods or maps an entity that has an inventory already, none.
+         */
+        public static synchronized void addInventories(Collection<Class<?>> classes) {
+            List<String> errors = new ArrayList<>();
+            Map<Class, InventoryMetadata> added = new HashMap<>();
+            for (Class<?> clz : classes) {
+                Class entity = clz.getAnnotation(Inventory.class).mappingVOClass();
+                InventoryMetadata other = inventoryMetadata.get(entity);
+                if (other != null) {
+                    errors.add(String.format("class[%s] maps the entity[%s] of the inventory[%s]", clz, entity,
+                            other.inventoryClass));
+                }
+                added.put(entity, build(clz, errors));
+            }
+
+            if (!errors.isEmpty()) {
+                throw new CloudRuntimeException(StringUtils.join(errors, "\n"));
+            }
+            inventoryMetadata.putAll(added);
+        }
+
+        /**
+         * Removes the inventory classes the class loader defined.
+         */
+        public static synchronized void removeInventories(ClassLoader loader) {
+            inventoryMetadata.values().removeIf(m -> m.inventoryClass.getClassLoader() == loader);
+        }
     }
 
-    Map<Class, InventoryMetadata> inventoryMetadata = new HashMap<>();
+    // changed at runtime by the feature plugins that load and unload, read by queries
+    Map<Class, InventoryMetadata> inventoryMetadata = new java.util.concurrent.ConcurrentHashMap<>();
 
     static Object toInventory(Object vo) {
         InventoryMetadata m = null;
