@@ -75,8 +75,10 @@ STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
                               'Lorg/zstack/header/longjob/LongJobFor;': 'long job',
                               'Lorg/zstack/header/tag/TagDefinition;': 'system tag'}
 # ... except, in contract mode, what a platform registry takes from a plugin when it loads (contract 1.1):
-# TagManagerImpl.featurePluginLoaded registers the system tags of its @TagDefinition classes
-LOAD_TIME_ANNOTATIONS = ('Lorg/zstack/header/tag/TagDefinition;',)
+# TagManagerImpl.featurePluginLoaded registers the system tags of its @TagDefinition classes, QueryFacadeImpl's adds
+# the query metadata of its @Inventory classes, which its query APIs are answered from
+LOAD_TIME_ANNOTATIONS = ('Lorg/zstack/header/tag/TagDefinition;', 'Lorg/zstack/header/search/Inventory;')
+LOAD_TIME_SUPERS = ('org.zstack.header.query.APIQueryMessage',)
 # the platform classes hot loading is verified with, a plugin referencing others starts with the platform (R)
 HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
 # every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
@@ -424,13 +426,13 @@ def platform_entity_names(platform_lib):
     return names
 
 
-def _unsupported_kind(name, hierarchy, seen=()):
+def _unsupported_kind(name, hierarchy, supers, seen=()):
     # through the plugin's own classes; extending a platform class off the hot list is a startup reference already
     for s in hierarchy.get(name, ()):
-        if s in STARTUP_ONLY_SUPERS:
-            return STARTUP_ONLY_SUPERS[s]
+        if s in supers:
+            return supers[s]
         if s in hierarchy and s not in seen:
-            kind = _unsupported_kind(s, hierarchy, seen + (name,))
+            kind = _unsupported_kind(s, hierarchy, supers, seen + (name,))
             if kind:
                 return kind
     return None
@@ -476,10 +478,12 @@ def activation_reasons(references, classes, hot, generated=frozenset(), exact_on
     """Why a plugin has to start with the platform (R); none means it can be hot loaded (H).
     hot: (allow, deny) of the hot load list; generated: classes listed besides its allow patterns (contract mode),
     the deny patterns take them off as well; exact_only: classes only an allow line without '*' admits; contract:
-    whether the plugin is in contract mode, whose LOAD_TIME_ANNOTATIONS the platform registers at load."""
+    whether the plugin is in contract mode, whose LOAD_TIME_ANNOTATIONS and LOAD_TIME_SUPERS the platform registers
+    at load."""
     allow, deny = hot
     startup_only = dict((a, k) for a, k in STARTUP_ONLY_ANNOTATIONS.items()
                         if not (contract and a in LOAD_TIME_ANNOTATIONS))
+    startup_supers = dict((s, k) for s, k in STARTUP_ONLY_SUPERS.items() if not (contract and s in LOAD_TIME_SUPERS))
 
     def listed(c):
         if any(fnmatch.fnmatchcase(c, p) for p in deny):
@@ -489,7 +493,7 @@ def activation_reasons(references, classes, hot, generated=frozenset(), exact_on
     hierarchy = dict((name, supers) for name, _, supers, _ in classes)
     for name, strings, _, _ in classes:
         kind = next((k for a, k in sorted(startup_only.items()) if a in strings), None) or \
-            _unsupported_kind(name, hierarchy)
+            _unsupported_kind(name, hierarchy, startup_supers)
         if kind:
             reasons.append('startup-registration: %s (%s)' % (name, kind))
     return reasons

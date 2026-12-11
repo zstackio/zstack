@@ -1017,6 +1017,23 @@ class TestContractList(CheckCase):
         self.assertEqual([], self.run_check(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)},
                                             desc=CONTRACT_DESC))
 
+    def test_contract_mode_admits_query_apis_and_inventories(self):
+        # QueryFacadeImpl takes a plugin's @Inventory classes and query APIs when it loads (contract 1.1)
+        classes = {'org.zstack.tpm.APIQueryTpmMsg': (), 'org.zstack.tpm.APIQueryTpmKeyMsg': (),
+                   'org.zstack.tpm.TpmInventory': ('Lorg/zstack/header/search/Inventory;',)}
+        supers = {'org.zstack.tpm.APIQueryTpmMsg': ['org.zstack.header.query.APIQueryMessage'],
+                  'org.zstack.tpm.APIQueryTpmKeyMsg': ['org.zstack.tpm.APIQueryTpmMsg']}
+        self.platform_has('org.zstack.header.query.APIQueryMessage')
+        self.assertEqual([], self.run_check(classes=classes, supers=supers, desc=CONTRACT_DESC))
+
+    def test_contract_mode_still_refuses_resources(self):
+        # a plugin's own resource type is not part of contract 1.1
+        self.platform_has('org.zstack.header.vo.ResourceVO')
+        self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmVO (resource)'],
+                         self.run_check(classes={'org.zstack.tpm.TpmVO': ()},
+                                        supers={'org.zstack.tpm.TpmVO': ['org.zstack.header.vo.ResourceVO']},
+                                        desc=CONTRACT_DESC))
+
     def test_earlier_design_still_restarts_for_tag_definitions(self):
         self.assertEqual(([], 'R', ['startup-registration: org.zstack.tpm.TpmTags (system tag)']),
                          self.run_full(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)}))

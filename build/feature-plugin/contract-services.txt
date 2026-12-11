@@ -144,6 +144,11 @@ org.zstack.resourceconfig.BindResourceConfig
 # featurePluginUnloading removes them; a create call checks its system tags against them, and @AdminOnlyTag ones
 # against the caller's account
 org.zstack.header.tag.AdminOnlyTag
+# query APIs: QueryFacadeImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, QueryFacade.xml order 45,
+# before the REST server adds the plugin's routes at 10) adds the query metadata of the plugin's @Inventory classes
+# (ZQLMetadata.addInventories), featurePluginUnloading removes it; APIQueryMessage, APIQueryReply and AutoQuery are
+# listed above
+org.zstack.header.search.Inventory
 
 # callbacks a plugin installs on its own objects: GlobalConfig.installUpdateExtension() puts one on a single
 # config, no registry reads it (contract-extension-audit.csv row 96); installed only on global configs the plugin

@@ -1,0 +1,261 @@
+package org.zstack.zql;
+
+import org.junit.After;
+import org.junit.Test;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.query.APIQueryMessage;
+import org.zstack.header.query.APIQueryReply;
+import org.zstack.header.query.AutoQuery;
+import org.zstack.header.query.ExpandedQueries;
+import org.zstack.header.query.ExpandedQuery;
+import org.zstack.header.rest.APINoSee;
+import org.zstack.header.search.Inventory;
+import org.zstack.query.QueryFacadeImpl;
+import org.zstack.query.QueryHelper;
+import org.zstack.zql.ast.ZQLMetadata;
+
+import java.lang.reflect.Field;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * The query metadata and QueryFacadeImpl, built without Spring, taking the inventories and query APIs of plugins as
+ * the loader has them do. A plugin's classes are defined by a throw-away class loader of their own; the classes this
+ * test's loader defines stand for the platform's.
+ */
+public class TestPluginInventories {
+    public static class PlatformThingVO {
+        public String uuid;
+        public String name;
+    }
+
+    @Inventory(mappingVOClass = PlatformThingVO.class)
+    public static class PlatformThingInventory {
+        public String uuid;
+        public String name;
+    }
+
+    public static class ProbeThingVO {
+        public String uuid;
+        public String secret;
+    }
+
+    // not static, as a top-level class of a plugin: the facade takes the @APINoSee fields of no static class
+    @Inventory(mappingVOClass = ProbeThingVO.class)
+    public class ProbeThingInventory {
+        public String uuid;
+        @APINoSee
+        public String secret;
+    }
+
+    public static class APIQueryProbeThingReply extends APIQueryReply {
+        public void setInventories(List<ProbeThingInventory> inventories) {
+        }
+    }
+
+    @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = ProbeThingInventory.class)
+    public static class APIQueryProbeThingMsg extends APIQueryMessage {
+    }
+
+    // defects a load refuses before it adds anything
+    public static class Clash {
+        // the query name of the platform's inventory, in another package of a plugin
+        @Inventory(mappingVOClass = ProbeThingVO.class)
+        public static class PlatformThingInventory {
+        }
+    }
+
+    @Inventory(mappingVOClass = PlatformThingVO.class)
+    public static class SameEntityInventory {
+    }
+
+    @Inventory(mappingVOClass = ProbeThingVO.class)
+    @ExpandedQueries({@ExpandedQuery(target = PlatformThingInventory.class, expandedField = "probe",
+            inventoryClass = ExpandingInventory.class, foreignKey = "uuid", expandedInventoryKey = "uuid")})
+    public static class ExpandingInventory {
+        public String uuid;
+    }
+
+    private final QueryFacadeImpl facade = new QueryFacadeImpl();
+
+    @After
+    public void forgetThePlatform() {
+        ZQLMetadata.removeInventories(TestPluginInventories.class.getClassLoader());
+    }
+
+    // the classes defined again by a loader of their own, as a plugin's are, with the classes enclosing them (a nested
+    // class names its enclosing one in its simple name); the classes they reference stay the platform's
+    private static List<Class<?>> loadApart(Class<?>... cs) throws Exception {
+        Set<String> names = new HashSet<>();
+        for (Class<?> c : cs) {
+            for (Class<?> e = c; e != null; e = e.getEnclosingClass()) {
+                names.add(e.getName());
+            }
+        }
+        URL where = TestPluginInventories.class.getProtectionDomain().getCodeSource().getLocation();
+        ClassLoader loader = new URLClassLoader(new URL[]{where}, TestPluginInventories.class.getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!names.contains(name)) {
+                    return super.loadClass(name, resolve);
+                }
+                synchronized (getClassLoadingLock(name)) {
+                    Class<?> loaded = findLoadedClass(name);
+                    return loaded != null ? loaded : findClass(name);
+                }
+            }
+        };
+        List<Class<?>> ret = new ArrayList<>();
+        for (Class<?> c : cs) {
+            ret.add(loader.loadClass(c.getName()));
+        }
+        return ret;
+    }
+
+    private static LoadedFeaturePlugin plugin(String id, List<Class<?>> classes) {
+        return new LoadedFeaturePlugin(id, classes.get(0).getClassLoader(), classes, Collections.emptyMap(),
+                Collections.emptyList(), null);
+    }
+
+    private static boolean found(String queryName) {
+        try {
+            ZQLMetadata.findInventoryMetadata(queryName);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void addPlatform() {
+        ZQLMetadata.addInventories(Collections.singletonList(PlatformThingInventory.class));
+    }
+
+    private static Object read(Class<?> c, Object o, String name) throws Exception {
+        Field f = c.getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(o);
+    }
+
+    // the metadata maps and the facade's caches as they are
+    private Map<String, Object> state() throws Exception {
+        Map<String, Object> state = new HashMap<>();
+        state.put("inventoryMetadata", new HashMap<>(ZQLMetadata.inventoryMetadata));
+        state.put("typeFieldToParentInventory", new HashMap<>(ZQLMetadata.typeFieldToParentInventory));
+        state.put("inventoryTypeFields", new HashMap<>(ZQLMetadata.inventoryTypeFields));
+        state.put("inventoryQueryMessageMap", new HashMap<>(QueryHelper.inventoryQueryMessageMap));
+        for (String name : new String[]{"apiNoSeeFields", "inventoryFamilies", "autoQueryMap", "replySetter"}) {
+            state.put(name, new HashMap<>((Map<?, ?>) read(QueryFacadeImpl.class, facade, name)));
+        }
+        return state;
+    }
+
+    @Test
+    public void aPluginInventoryIsFoundAfterAddAndGoneAfterRemove() throws Exception {
+        Class<?> inv = loadApart(ProbeThingInventory.class).get(0);
+        assertFalse(found("ProbeThing"));
+
+        ZQLMetadata.addInventories(Collections.singletonList(inv));
+        assertSame(inv, ZQLMetadata.findInventoryMetadata("ProbeThing").selfInventoryClass);
+
+        ZQLMetadata.removeInventories(inv.getClassLoader());
+        assertFalse(found("ProbeThing"));
+        assertFalse(ZQLMetadata.inventoryMetadata.containsKey(inv.getName()));
+    }
+
+    @Test
+    public void removeKeepsPlatformInventories() throws Exception {
+        addPlatform();
+        ZQLMetadata.InventoryMetadata platform = ZQLMetadata.findInventoryMetadata("PlatformThing");
+        Class<?> inv = loadApart(ProbeThingInventory.class).get(0);
+
+        ZQLMetadata.addInventories(Collections.singletonList(inv));
+        ZQLMetadata.removeInventories(inv.getClassLoader());
+        assertSame(platform, ZQLMetadata.findInventoryMetadata("PlatformThing"));
+        assertEquals(Collections.singleton(PlatformThingInventory.class.getName()), ZQLMetadata.inventoryMetadata.keySet());
+    }
+
+    @Test
+    public void unloadLeavesTheFacadeAsBefore() throws Exception {
+        addPlatform();
+        Map<String, Object> before = state();
+        List<Class<?>> classes = loadApart(ProbeThingInventory.class, APIQueryProbeThingReply.class,
+                APIQueryProbeThingMsg.class, ProbeThingVO.class);
+        LoadedFeaturePlugin p = plugin("probe", classes);
+
+        facade.featurePluginLoaded(p);
+        assertSame(classes.get(0), ZQLMetadata.findInventoryMetadata("ProbeThing").selfInventoryClass);
+        assertEquals(classes.get(2), QueryHelper.inventoryQueryMessageMap.get(classes.get(0)));
+        assertEquals(Collections.singletonList("secret"),
+                ((Map<?, ?>) read(QueryFacadeImpl.class, facade, "apiNoSeeFields")).get(classes.get(0).getName()));
+        // what a query of the plugin's API leaves in the facade's caches
+        ((Map<Class, Object>) read(QueryFacadeImpl.class, facade, "autoQueryMap"))
+                .put(classes.get(2), classes.get(2).getAnnotation(AutoQuery.class));
+        ((Map<Class, Object>) read(QueryFacadeImpl.class, facade, "replySetter"))
+                .put(classes.get(1), classes.get(1).getDeclaredMethod("setInventories", List.class));
+
+        facade.featurePluginUnloading(p);
+        assertEquals(before, state());
+        assertFalse(found("ProbeThing"));
+    }
+
+    // the load fails naming the plugin; nothing of it is added, neither after the failure nor after the loader's
+    // undo, nor on a second attempt; returns the message
+    private String refused(String id, Class<?>... cs) throws Exception {
+        Map<String, Object> before = state();
+        LoadedFeaturePlugin p = plugin(id, loadApart(cs));
+        String message = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                facade.featurePluginLoaded(p);
+                fail("loaded " + Arrays.toString(cs));
+            } catch (CloudRuntimeException e) {
+                message = e.getMessage();
+            }
+            assertEquals(before, state());
+            facade.featurePluginUnloading(p);
+            assertEquals(before, state());
+        }
+        return message;
+    }
+
+    @Test
+    public void aPluginInventoryMustBeItsOwn() throws Exception {
+        addPlatform();
+        String prefix = "feature plugin probe cannot add its inventories to the query metadata: the inventory ";
+        String platform = PlatformThingInventory.class.getName();
+        assertEquals(prefix + platform + " has the name of the inventory " + platform,
+                refused("probe", PlatformThingInventory.class));
+        assertEquals(prefix + Clash.PlatformThingInventory.class.getName() + " has the name of the inventory "
+                + platform, refused("probe", ProbeThingInventory.class, Clash.PlatformThingInventory.class));
+        assertEquals(prefix + SameEntityInventory.class.getName() + " maps the entity "
+                + PlatformThingVO.class.getName() + ", which the inventory " + platform + " maps",
+                refused("probe", SameEntityInventory.class));
+        assertEquals(prefix + ExpandingInventory.class.getName() + " adds an expanded query to the inventory "
+                + platform + ", which is not one of its own", refused("probe", ExpandingInventory.class));
+        assertTrue(found("PlatformThing"));
+
+        // nor may a second plugin take the first one's
+        LoadedFeaturePlugin first = plugin("first", loadApart(ProbeThingInventory.class));
+        facade.featurePluginLoaded(first);
+        assertEquals(prefix.replace("probe", "again") + ProbeThingInventory.class.getName()
+                + " has the name of the inventory " + ProbeThingInventory.class.getName(),
+                refused("again", ProbeThingInventory.class));
+        facade.featurePluginUnloading(first);
+        assertFalse(found("ProbeThing"));
+    }
+}

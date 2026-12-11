@@ -14,6 +14,7 @@ import org.zstack.utils.logging.CLogger;
 
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import static java.util.Arrays.asList;
@@ -131,19 +132,19 @@ public class ZQLMetadata {
      * key: the full class name of inventory, e.g. org.zstack.host.HostInventory
      * value: InventoryMetadata
      */
-    public static Map<String, InventoryMetadata> inventoryMetadata = new HashMap<>();
+    public static Map<String, InventoryMetadata> inventoryMetadata = new ConcurrentHashMap<>();
     /**
      * key: parent inventory class
      * value:
      *      key: type
      *      value: child inventory class
      */
-    public static Map<Class, Map<String, Class>> typeFieldToParentInventory = new HashMap<>();
+    public static Map<Class, Map<String, Class>> typeFieldToParentInventory = new ConcurrentHashMap<>();
     /**
      * key: inventory class
      * value: field annotated by @TypeField
      */
-    public static Map<Class, Field> inventoryTypeFields = new HashMap<>();
+    public static Map<Class, Field> inventoryTypeFields = new ConcurrentHashMap<>();
 
     public interface ChainQueryStruct {
         default void verify() {
@@ -347,7 +348,8 @@ public class ZQLMetadata {
         }
     }
 
-    private static void fillInventoryMetadata(Class clz,
+    private static void fillInventoryMetadata(Map<String, InventoryMetadata> inventoryMetadata,
+                                              Map<Class, Map<String, Class>> typeFieldToParentInventory, Class clz,
                                               List<ExpandedQuery> queries, List<ExpandedQueryAlias> aliases,
                                               List<ExpandedQuery> queryForOther, List<ExpandedQueryAlias> aliasForOther) {
         Inventory inventory = (Inventory) clz.getAnnotation(Inventory.class);
@@ -463,35 +465,9 @@ public class ZQLMetadata {
 
     @StaticInit(order = -999)
     static void staticInit() {
-        List<ExpandedQuery> queryForOther = new ArrayList<>();
-        List<ExpandedQueryAlias> aliasForOther = new ArrayList<>();
-
-        BeanUtils.reflections.getTypesAnnotatedWith(Inventory.class).stream().filter(i->i.isAnnotationPresent(Inventory.class))
-                .forEach(clz -> {
-                    List<ExpandedQuery> expandedQueries = new ArrayList<>();
-                    List<ExpandedQueryAlias> expandedQueryAliases = new ArrayList<>();
-                    if (clz.isAnnotationPresent(ExpandedQueries.class)) {
-                        Collections.addAll(expandedQueries, clz.getAnnotation(ExpandedQueries.class).value());
-                    }
-                    if (clz.isAnnotationPresent(ExpandedQueryAliases.class)) {
-                        Collections.addAll(expandedQueryAliases, clz.getAnnotation(ExpandedQueryAliases.class).value());
-                    }
-
-                    fillInventoryMetadata(clz,
-                            !expandedQueries.isEmpty() ? expandedQueries  : null,
-                            !expandedQueryAliases.isEmpty() ? expandedQueryAliases : null,
-                            queryForOther, aliasForOther);
-                });
-
-        queryForOther.forEach(it -> {
-            Class clz = it.target();
-            fillInventoryMetadata(clz, asList(it), null,  null, null);
-        });
-
-        aliasForOther.forEach(it -> {
-            Class clz = it.target();
-            fillInventoryMetadata(clz, null, asList(it),  null, null);
-        });
+        fill(BeanUtils.reflections.getTypesAnnotatedWith(Inventory.class).stream()
+                .filter(i->i.isAnnotationPresent(Inventory.class)).collect(Collectors.toList()),
+                inventoryMetadata, typeFieldToParentInventory);
 
         inventoryMetadata.values().forEach(m -> inventoryMetadata.values().forEach(pm -> {
             if (pm == m) {
@@ -517,6 +493,127 @@ public class ZQLMetadata {
                 metadata.constructFieldMapping();
             }
         });
+    }
+
+    // the metadata of the inventory classes into the maps given, with the expanded queries and aliases they declare
+    private static void fill(Collection<Class<?>> classes, Map<String, InventoryMetadata> inventoryMetadata,
+                             Map<Class, Map<String, Class>> typeFieldToParentInventory) {
+        List<ExpandedQuery> queryForOther = new ArrayList<>();
+        List<ExpandedQueryAlias> aliasForOther = new ArrayList<>();
+
+        classes.forEach(clz -> {
+                    List<ExpandedQuery> expandedQueries = new ArrayList<>();
+                    List<ExpandedQueryAlias> expandedQueryAliases = new ArrayList<>();
+                    if (clz.isAnnotationPresent(ExpandedQueries.class)) {
+                        Collections.addAll(expandedQueries, clz.getAnnotation(ExpandedQueries.class).value());
+                    }
+                    if (clz.isAnnotationPresent(ExpandedQueryAliases.class)) {
+                        Collections.addAll(expandedQueryAliases, clz.getAnnotation(ExpandedQueryAliases.class).value());
+                    }
+
+                    fillInventoryMetadata(inventoryMetadata, typeFieldToParentInventory, clz,
+                            !expandedQueries.isEmpty() ? expandedQueries  : null,
+                            !expandedQueryAliases.isEmpty() ? expandedQueryAliases : null,
+                            queryForOther, aliasForOther);
+                });
+
+        queryForOther.forEach(it -> {
+            Class clz = it.target();
+            fillInventoryMetadata(inventoryMetadata, typeFieldToParentInventory, clz, asList(it), null,  null, null);
+        });
+
+        aliasForOther.forEach(it -> {
+            Class clz = it.target();
+            fillInventoryMetadata(inventoryMetadata, typeFieldToParentInventory, clz, null, asList(it),  null, null);
+        });
+    }
+
+    /**
+     * Adds the metadata of inventory classes loaded at runtime (a feature plugin's) as the start adds the platform's.
+     * Everything is checked and built apart before anything is added, so a refused call adds nothing: an inventory
+     * whose class name or query name (its simple name, by which ZQL finds it) is taken, whose entity another
+     * inventory maps, or which adds an expanded query, an alias or a child to an inventory not among the given ones
+     * is refused, naming both.
+     */
+    public static synchronized void addInventories(Collection<Class<?>> classes) {
+        for (Class<?> clz : classes) {
+            Inventory inventory = clz.getAnnotation(Inventory.class);
+            if (inventory == null) {
+                throw new CloudRuntimeException(String.format("the class %s is not annotated by @Inventory", clz.getName()));
+            }
+            for (InventoryMetadata m : inventoryMetadata.values()) {
+                if (m.fullInventoryName().equals(clz.getName()) || m.isUs(clz.getSimpleName())) {
+                    throw new CloudRuntimeException(String.format("the inventory %s has the name of the inventory %s",
+                            clz.getName(), m.fullInventoryName()));
+                }
+                if (m.inventoryAnnotation.mappingVOClass() == inventory.mappingVOClass()) {
+                    throw new CloudRuntimeException(String.format("the inventory %s maps the entity %s, which the"
+                            + " inventory %s maps", clz.getName(), inventory.mappingVOClass().getName(), m.fullInventoryName()));
+                }
+            }
+
+            List<Class> others = new ArrayList<>();
+            if (clz.isAnnotationPresent(ExpandedQueries.class)) {
+                Arrays.stream(clz.getAnnotation(ExpandedQueries.class).value()).forEach(q -> others.add(q.target()));
+            }
+            if (clz.isAnnotationPresent(ExpandedQueryAliases.class)) {
+                Arrays.stream(clz.getAnnotation(ExpandedQueryAliases.class).value()).forEach(a -> others.add(a.target()));
+            }
+            for (Class target : others) {
+                if (target != Object.class && !classes.contains(target)) {
+                    throw new CloudRuntimeException(String.format("the inventory %s adds an expanded query to the"
+                            + " inventory %s, which is not one of its own", clz.getName(), target.getName()));
+                }
+            }
+            for (Parent parent : inventory.parent()) {
+                if (!classes.contains(parent.inventoryClass())) {
+                    throw new CloudRuntimeException(String.format("the inventory %s is a child of the inventory %s,"
+                            + " which is not one of its own", clz.getName(), parent.inventoryClass().getName()));
+                }
+            }
+        }
+
+        Map<String, InventoryMetadata> added = new HashMap<>();
+        Map<Class, Map<String, Class>> parents = new HashMap<>();
+        Map<Class, Field> typeFields = new HashMap<>();
+        fill(classes, added, parents);
+
+        List<InventoryMetadata> all = new ArrayList<>(inventoryMetadata.values());
+        all.addAll(added.values());
+        added.values().forEach(m -> all.forEach(pm -> {
+            if (pm != m && pm.selfInventoryClass.isAssignableFrom(m.selfInventoryClass)) {
+                m.expandQueries.putAll(pm.expandQueries);
+                m.expandQueryAliases.putAll(pm.expandQueryAliases);
+            }
+        }));
+
+        for (Class<?> clz : classes) {
+            for (Field tf : clz.getDeclaredFields()) {
+                if (!tf.isAnnotationPresent(TypeField.class)) {
+                    continue;
+                }
+                Field f = typeFields.get(clz);
+                if (f != null) {
+                    throw new CloudRuntimeException(String.format("inventory class[%s] has two fields[%s,%s] annotated by @TypeField",
+                            clz, tf.getName(), f.getName()));
+                }
+                typeFields.put(clz, tf);
+            }
+        }
+        added.values().forEach(InventoryMetadata::constructFieldMapping);
+
+        inventoryMetadata.putAll(added);
+        typeFieldToParentInventory.putAll(parents);
+        inventoryTypeFields.putAll(typeFields);
+    }
+
+    /**
+     * Removes what addInventories added for the classes the class loader defined.
+     */
+    public static synchronized void removeInventories(ClassLoader loader) {
+        inventoryMetadata.values().removeIf(m -> m.selfInventoryClass.getClassLoader() == loader);
+        typeFieldToParentInventory.keySet().removeIf(c -> c.getClassLoader() == loader);
+        inventoryTypeFields.keySet().removeIf(c -> c.getClassLoader() == loader);
     }
 
     public static Field getTypeFieldOfInventoryClass(Class invClass) {

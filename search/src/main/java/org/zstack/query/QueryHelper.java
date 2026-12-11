@@ -5,11 +5,12 @@ import org.zstack.header.query.APIQueryMessage;
 import org.zstack.header.query.AutoQuery;
 import org.zstack.utils.BeanUtils;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class QueryHelper {
-    public static Map<Class, Class> inventoryQueryMessageMap = new HashMap<Class, Class>();
+    // read by the permission check of ZQL queries; QueryFacadeImpl adds and removes the query APIs of feature plugins
+    public static Map<Class, Class> inventoryQueryMessageMap = new ConcurrentHashMap<>();
 
     @StaticInit
     static void staticInit() {

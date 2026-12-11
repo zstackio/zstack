@@ -65,16 +65,18 @@ plugin that uses something 1.1 adds requires `>=1.1`. Contract 1.1 adds hooks: i
 `org.zstack.header.plugin.contract` and functions of `kvmagent/kvmagent/sdk.py` by which a plugin is told of or
 takes part in platform operations: `MessageDoneHook` ("Told when an API is done") and `sdk.register_before_command`
 / `sdk.register_after_command` ("Agent command hooks"); and platform registries that take a plugin's own
-declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings") and
-`@TagDefinition` ("System tags on existing operations"). The kvmagent of a host provides the contract too: a host
-whose kvmagent is older than the platform's refuses an agent part requiring `>=1.1` until it is reconnected (see
-"Hosts that refuse or fail a plugin's kvmagent part").
+declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings"),
+`@TagDefinition` ("System tags on existing operations") and `@Inventory` with the query APIs over it ("Query APIs of
+a plugin"). The kvmagent of a host provides the contract too: a host whose kvmagent is older than the platform's
+refuses an agent part requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent
+part").
 
-A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract;
-any other reference is refused (`contract-reference`), and so is a class the platform registers only at start
-(`contract-startup-registration`; a `@TagDefinition` class is not one in contract mode: the platform takes it at
-load). The contract classes are generated from each checked war's `WEB-INF/lib` by
-category (`zpkg_tool.py gen-contract-list --platform-lib <war>/WEB-INF/lib [--out FILE]` prints them):
+A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
+other reference is refused (`contract-reference`), and so is a class the platform registers only at start
+(`contract-startup-registration`; a `@TagDefinition` class, an `@Inventory` class and a query API are not ones in
+contract mode: the platform takes them at load; a resource type of the plugin's own, a `ResourceVO`, still is). The
+contract classes are generated from each checked war's `WEB-INF/lib` by category (`zpkg_tool.py gen-contract-list
+--platform-lib <war>/WEB-INF/lib [--out FILE]` prints them):
 
 | category | classes |
 | --- | --- |
@@ -178,6 +180,22 @@ platform checks no system tags of calls that do not create a resource: on such a
 plugin checks its own option, its value and who may give it, in a `GlobalApiMessageInterceptor` of its own. Tags
 given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
 them.
+
+### Query APIs of a plugin
+
+A plugin's query API is a platform query over its own entity: an `@Entity` of the plugin (in `mn.entities`), an
+inventory class annotated `@Inventory(mappingVOClass = <the entity>.class)`, and an `APIQuery<X>Msg` extending
+`APIQueryMessage`, annotated `@AutoQuery(replyClass = ..., inventoryClass = ...)` and `@RestRequest(path =
+"/<plugin id>/<things>", method = HttpMethod.GET, responseClass = ...)`, admin only as all its APIs, its reply
+extending `APIQueryReply` with `setInventories(List)`. When the plugin loads, the platform adds the query metadata of
+its `@Inventory` classes (those of its own class loader), as it does at start for its own; while it is loaded, `GET
+/<plugin id>/<things>?q=<field>=<value>&limit=&start=&sortBy=&count=` answers as a platform query does, on every
+node, `@APINoSee` fields left out. An inventory is the plugin's own: an inventory whose query name (its simple name
+without `Inventory`, compared ignoring case) or class name is taken by an inventory already there, the platform's
+or another plugin's, or whose entity another inventory maps, or that adds an expanded query, an alias or a child
+(`@Parent`) to an inventory not of the plugin, fails the load, naming the plugin and both classes; nothing of the
+plugin is added then. When the plugin is unloaded, its route goes first, then its metadata and what its queries
+left in the platform's caches: the path then answers as an unknown one.
 
 ### Plugins building on a module package
 

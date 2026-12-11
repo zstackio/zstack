@@ -8,6 +8,8 @@ import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.MessageSafe;
 import org.zstack.core.cloudbus.MarshalReplyMessageExtensionPoint;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.PeriodicTask;
 import org.zstack.core.thread.SyncTask;
 import org.zstack.core.thread.ThreadFacade;
@@ -40,6 +42,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
@@ -48,15 +51,18 @@ import static org.zstack.core.Platform.argerr;
 import static org.zstack.core.Platform.inerr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
-public class QueryFacadeImpl extends AbstractService implements QueryFacade, GlobalApiMessageInterceptor, MarshalReplyMessageExtensionPoint {
+public class QueryFacadeImpl extends AbstractService implements QueryFacade, GlobalApiMessageInterceptor, MarshalReplyMessageExtensionPoint,
+        FeaturePluginRuntimeExtensionPoint {
     private static CLogger logger = Utils.getLogger(QueryFacadeImpl.class);
     private Map<String, QueryBuilderFactory> builerFactories = new HashMap<>();
     private Map<String, QueryBelongFilter> belongfilters = new HashMap<>();
     private String queryBuilderType = MysqlQueryBuilderFactory.type.toString();
     private List<Class> zqlFilterClasses = Lists.newArrayList();
 
-    private Map<String, List<String>> apiNoSeeFields = new HashMap<>();
-    private Map<String, List<Class>> inventoryFamilies = new HashMap<>();
+    private Map<String, List<String>> apiNoSeeFields = new ConcurrentHashMap<>();
+    private Map<String, List<Class>> inventoryFamilies = new ConcurrentHashMap<>();
+    // the inventory classes each loaded feature plugin added, by its class loader
+    private final Map<ClassLoader, List<Class<?>>> pluginInventories = new ConcurrentHashMap<>();
     private static int syncThreadNum = 10;
 
     @Autowired
@@ -174,7 +180,7 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         syncThreadNum = thdf.getSyncThreadNum(ThreadGlobalProperty.MAX_THREAD_NUM);
         checkBoxTypeInInventory();
         populateExtensions();
-        collectInventoryAPINoSee();
+        collectInventoryAPINoSee(BeanUtils.reflections.getTypesAnnotatedWith(Inventory.class));
         cleanSlowZQLCache();
         return true;
     }
@@ -321,14 +327,14 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         bus.publish(evt);
     }
 
-    private Map<Class, Method> replySetter = new HashMap<>();
-    private Map<Class, AutoQuery> autoQueryMap = new HashMap<>();
+    // filled by the queries on the query threads: setters by reply class, annotations by message class
+    private Map<Class, Method> replySetter = new ConcurrentHashMap<>();
+    private Map<Class, AutoQuery> autoQueryMap = new ConcurrentHashMap<>();
 
     private Method getReplySetter(AutoQuery at) {
         Class replyClass = at.replyClass();
-        Class inventoryClass = at.inventoryClass();
         try {
-            Method setter = replySetter.get(inventoryClass);
+            Method setter = replySetter.get(replyClass);
             if (setter == null) {
                 setter = replyClass.getDeclaredMethod("setInventories", List.class);
                 if (setter == null) {
@@ -337,7 +343,7 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
                     ));
                 }
                 setter.setAccessible(true);
-                replySetter.put(inventoryClass, setter);
+                replySetter.put(replyClass, setter);
             }
 
             return setter;
@@ -584,8 +590,8 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         return getBelongFilter(filterName);
     }
 
-    private void collectInventoryAPINoSee() {
-        BeanUtils.reflections.getTypesAnnotatedWith(Inventory.class).stream()
+    private void collectInventoryAPINoSee(Collection<Class<?>> inventoryClasses) {
+        inventoryClasses.stream()
                 .filter(clz -> !Modifier.isStatic(clz.getModifiers()))
                 .forEach(clz -> {
             Inventory inventory = clz.getAnnotation(Inventory.class);
@@ -612,6 +618,58 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
                 }
             }
         });
+    }
+
+    /**
+     * Adds the query metadata of a feature plugin loaded at runtime, on the loader's thread: its own @Inventory
+     * classes (ZQLMetadata.addInventories, which refuses the load, adding nothing, when one is not its own), the
+     * fields they hide by @APINoSee, and its query APIs over them for the permission check of ZQL queries. Runs
+     * before the REST server adds the plugin's routes, and its unloading after they are dropped.
+     */
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        ClassLoader loader = plugin.getClassLoader();
+        List<Class<?>> inventories = plugin.classesAnnotatedWith(Inventory.class).stream()
+                .filter(c -> c.getClassLoader() == loader).collect(Collectors.toList());
+        if (inventories.isEmpty()) {
+            return;
+        }
+
+        try {
+            ZQLMetadata.addInventories(inventories);
+        } catch (Throwable t) {
+            throw new CloudRuntimeException(String.format("feature plugin %s cannot add its inventories to the query"
+                    + " metadata: %s", plugin.getId(), t.getMessage()), t);
+        }
+        pluginInventories.put(loader, inventories);
+        collectInventoryAPINoSee(inventories);
+        for (Class<?> msgClass : plugin.subTypesOf(APIQueryMessage.class)) {
+            AutoQuery at = msgClass.getAnnotation(AutoQuery.class);
+            if (msgClass.getClassLoader() == loader && at != null && inventories.contains(at.inventoryClass())) {
+                QueryHelper.inventoryQueryMessageMap.put(at.inventoryClass(), msgClass);
+            }
+        }
+    }
+
+    /**
+     * Removes what the plugin's load added, and what its queries left in the caches of this facade.
+     */
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        ClassLoader loader = plugin.getClassLoader();
+        autoQueryMap.keySet().removeIf(c -> c.getClassLoader() == loader);
+        replySetter.keySet().removeIf(c -> c.getClassLoader() == loader);
+        List<Class<?>> inventories = pluginInventories.remove(loader);
+        if (inventories == null) {
+            return;
+        }
+
+        QueryHelper.inventoryQueryMessageMap.keySet().removeIf(c -> c.getClassLoader() == loader);
+        inventories.forEach(c -> {
+            apiNoSeeFields.remove(c.getName());
+            inventoryFamilies.remove(c.getName());
+        });
+        ZQLMetadata.removeInventories(loader);
     }
 
     private void cleanSlowZQLCache() {
