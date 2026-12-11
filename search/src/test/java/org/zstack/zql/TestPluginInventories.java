@@ -47,7 +47,7 @@ public class TestPluginInventories {
     }
 
     @Inventory(mappingVOClass = PlatformThingVO.class)
-    public static class PlatformThingInventory {
+    public class PlatformThingInventory {
         public String uuid;
         public String name;
     }
@@ -57,7 +57,8 @@ public class TestPluginInventories {
         public String secret;
     }
 
-    // not static, as a top-level class of a plugin: the facade takes the @APINoSee fields of no static class
+    // the plugin inventories here are not static, as a top-level class: the facade takes the @APINoSee fields of no
+    // static class
     @Inventory(mappingVOClass = ProbeThingVO.class)
     public class ProbeThingInventory {
         public String uuid;
@@ -82,7 +83,7 @@ public class TestPluginInventories {
     public static class Clash {
         // the query name of the platform's inventory, in another package of a plugin
         @Inventory(mappingVOClass = ProbeThingVO.class)
-        public static class PlatformThingInventory {
+        public class PlatformThingInventory {
         }
 
         @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = PlatformThingInventory.class)
@@ -106,7 +107,7 @@ public class TestPluginInventories {
     @Inventory(mappingVOClass = ProbeThingVO.class)
     @ExpandedQueries({@ExpandedQuery(target = PlatformThingInventory.class, expandedField = "probe",
             inventoryClass = ExpandingInventory.class, foreignKey = "uuid", expandedInventoryKey = "uuid")})
-    public static class ExpandingInventory {
+    public class ExpandingInventory {
         public String uuid;
     }
 
@@ -116,7 +117,7 @@ public class TestPluginInventories {
 
     // a plugin inventory extending the platform's would inherit its expanded queries
     @Inventory(mappingVOClass = ProbeThingVO.class)
-    public static class ExtendingInventory extends PlatformThingInventory {
+    public class ExtendingInventory extends PlatformThingInventory {
     }
 
     @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = ExtendingInventory.class)
@@ -126,12 +127,32 @@ public class TestPluginInventories {
     // two inventories of one plugin with one query name
     public static class Twin {
         @Inventory(mappingVOClass = ProbeThingVO.class)
-        public static class ProbeThingInventory {
+        public class ProbeThingInventory {
         }
 
         @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = ProbeThingInventory.class)
         public static class APIQueryTwinMsg extends APIQueryMessage {
         }
+    }
+
+    // a static class, whose @APINoSee fields the facade would not take
+    @Inventory(mappingVOClass = ProbeThingVO.class)
+    public static class StaticInventory {
+        @APINoSee
+        public String secret;
+    }
+
+    @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = StaticInventory.class)
+    public static class APIQueryStaticMsg extends APIQueryMessage {
+    }
+
+    @Inventory(mappingVOClass = ProbeThingVO.class)
+    public class BrokenInventory {
+        public MissingFromPlugins missing;
+    }
+
+    @AutoQuery(replyClass = APIQueryProbeThingReply.class, inventoryClass = BrokenInventory.class)
+    public static class APIQueryBrokenMsg extends APIQueryMessage {
     }
 
     // a plugin's inventory, its entity and its query API
@@ -164,6 +185,9 @@ public class TestPluginInventories {
         ClassLoader loader = new URLClassLoader(new URL[]{where}, TestPluginInventories.class.getClassLoader()) {
             @Override
             protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.equals(MissingFromPlugins.class.getName())) {
+                    throw new ClassNotFoundException(name);
+                }
                 if (!names.contains(name)) {
                     return super.loadClass(name, resolve);
                 }
@@ -360,6 +384,14 @@ public class TestPluginInventories {
         assertEquals(prefix + Twin.ProbeThingInventory.class.getName() + " has the name of the inventory "
                 + ProbeThingInventory.class.getName(), refused("probe", with(PROBE, Twin.ProbeThingInventory.class,
                 Twin.APIQueryTwinMsg.class)));
+        assertEquals("feature plugin probe declares the inventory " + StaticInventory.class.getName()
+                + ", a static class, whose @APINoSee fields its queries would not leave out",
+                refused("probe", StaticInventory.class, ProbeThingVO.class, APIQueryStaticMsg.class,
+                        APIQueryProbeThingReply.class));
+        // a failure after the checks takes back what was put already
+        assertTrue(refused("probe", BrokenInventory.class, ProbeThingVO.class, APIQueryBrokenMsg.class,
+                APIQueryProbeThingReply.class).startsWith("feature plugin probe cannot add its inventories to the"
+                + " query metadata: "));
         // every inventory of a plugin is answered by a query API of the plugin, which checks the permission
         assertEquals("feature plugin probe declares the inventory " + ProbeThingInventory.class.getName()
                 + ", which no query API of it answers", refused("probe", ProbeThingInventory.class,
@@ -390,4 +422,9 @@ public class TestPluginInventories {
         facade.featurePluginUnloading(first);
         assertFalse(found("ProbeThing"));
     }
+}
+
+// a class no plugin's class loader finds: reading the fields of an inventory using it fails (not nested: reading
+// a nested class's enclosing class resolves all the classes nested in it)
+class MissingFromPlugins {
 }

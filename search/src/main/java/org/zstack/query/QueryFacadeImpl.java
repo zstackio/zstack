@@ -674,6 +674,11 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
                 throw new CloudRuntimeException(String.format("feature plugin %s declares the inventory %s, which no"
                         + " query API of it answers", plugin.getId(), inv.getName()));
             }
+            // collectInventoryAPINoSee takes no static class
+            if (Modifier.isStatic(inv.getModifiers())) {
+                throw new CloudRuntimeException(String.format("feature plugin %s declares the inventory %s, a static"
+                        + " class, whose @APINoSee fields its queries would not leave out", plugin.getId(), inv.getName()));
+            }
         }
         if (inventories.isEmpty()) {
             return;
@@ -685,10 +690,11 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
             throw new CloudRuntimeException(String.format("feature plugin %s cannot add its inventories to the query"
                     + " metadata: %s", plugin.getId(), t.getMessage()), t);
         }
-        // in place before ZQL finds the inventories, so that no query of them goes without
-        inventories.forEach(inv -> QueryHelper.inventoryQueryMessageMap.put(inv, queries.get(inv)));
-        collectInventoryAPINoSee(inventories);
         try {
+            // in place before ZQL finds the inventories, so that no query of them goes without; whatever fails after
+            // the checks takes them back
+            inventories.forEach(inv -> QueryHelper.inventoryQueryMessageMap.put(inv, queries.get(inv)));
+            collectInventoryAPINoSee(inventories);
             ZQLMetadata.addInventories(inventories);
         } catch (Throwable t) {
             forget(inventories);

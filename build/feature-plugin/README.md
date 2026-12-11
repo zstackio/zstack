@@ -194,15 +194,17 @@ node, `@APINoSee` fields left out. In contract 1.1 a plugin's query stays within
 its inventories map its own entities: it neither extends nor expands into a platform inventory, and an `@Inventory`
 whose `mappingVOClass` is not an entity of the plugin fails the load, naming the plugin, the inventory and the
 entity. Every inventory of a plugin has a query API of the plugin, whose permission a ZQL query of the inventory
-checks: an inventory that no query API of the plugin answers fails the load. `@ExpandedQueries`,
-`@ExpandedQueryAliases` and `@Queryable` fields are not supported (the contract does not carry them, `zpkg_tool.py`
-refuses them as `contract-reference`). An inventory and a query API are the plugin's own: an inventory whose query
-name (its simple name without `Inventory`, compared ignoring case) or class name is taken by an inventory already
-there, the platform's or another plugin's, or by another of its inventories, whose super class is an inventory not
-of the plugin, or whose `@Parent` names an inventory not of the plugin, and a query API whose `@AutoQuery` names an
-inventory not of the plugin, fail the load, naming the plugin and both classes; nothing of the plugin is added then.
-When the plugin is unloaded, its route goes first, then its metadata, then its permission and hidden field entries
-(the platform caches nothing of a plugin's query): the path then answers as an unknown one.
+checks: an inventory that no query API of the plugin answers fails the load. An inventory class of a plugin is not
+`static` (a nested one is an inner class): the platform leaves out the `@APINoSee` fields of no static class, so a
+static one fails the load. `@ExpandedQueries`, `@ExpandedQueryAliases` and `@Queryable` fields are not supported
+(the contract does not carry them, `zpkg_tool.py` refuses them as `contract-reference`). An inventory and a query
+API are the plugin's own: an inventory whose query name (its simple name without `Inventory`, compared ignoring
+case) or class name is taken by an inventory already there, the platform's or another plugin's, or by another of its
+inventories, whose super class is an inventory not of the plugin, or whose `@Parent` names an inventory not of the
+plugin, and a query API whose `@AutoQuery` names an inventory not of the plugin, fail the load, naming the plugin
+and both classes; nothing of the plugin is added then. When the plugin is unloaded, its route goes first, then its
+metadata, then its permission and hidden field entries (the platform caches nothing of a plugin's query): the path
+then answers as an unknown one.
 
 ### Page slots
 
