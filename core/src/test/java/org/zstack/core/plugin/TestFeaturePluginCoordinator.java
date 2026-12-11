@@ -169,8 +169,15 @@ public class TestFeaturePluginCoordinator {
         final Map<String, Runnable> effects = new HashMap<>();
         // what the other node lists, null: it does not answer
         List<FeaturePluginInventory> peerPlugins = new ArrayList<>();
+        // what the other node's loader holds
+        List<String> peerLoaded = new ArrayList<>();
+        // what this node's loader holds
+        final StubLoader stubLoader = new StubLoader();
 
         ScriptedCoordinator() throws Exception {
+            Field loader = FeaturePluginCoordinator.class.getDeclaredField("loader");
+            loader.setAccessible(true);
+            loader.set(this, stubLoader);
             Field bus = FeaturePluginCoordinator.class.getDeclaredField("bus");
             bus.setAccessible(true);
             bus.set(this, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
@@ -183,6 +190,7 @@ public class TestFeaturePluginCoordinator {
                             reply.setError(new ErrorCode("SYS.1001", "timeout", "no reply in 10s"));
                         } else {
                             reply.setInventories(peerPlugins);
+                            reply.setLoadedIds(peerLoaded);
                         }
                         return reply;
                     }));
@@ -332,6 +340,75 @@ public class TestFeaturePluginCoordinator {
             assertTrue(e.getMessage(), e.getMessage().contains("Loaded"));
         }
         assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
+    }
+
+    @Test
+    public void aNodeWhoseLoaderStillHoldsThePluginKeepsTheData() throws Exception {
+        // its records no longer list the plugin, its unload has not run yet
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", REMOVAL);
+        c.stubLoader.loaded.put("net", FeaturePlugins.pluginDir("net", SHA_OLD));
+        try {
+            c.uninstall("net");
+            fail("the uninstall reports the data kept");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("[10.0.0.1] could not unload it"));
+            assertTrue(e.getMessage(), e.getMessage().contains("still has the plugin loaded"));
+        }
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
+
+        // the other node
+        c = new ScriptedCoordinator();
+        c.answers.put("uninstall net --json", REMOVAL);
+        c.peerLoaded = Collections.singletonList("net");
+        try {
+            c.uninstall("net");
+            fail("the uninstall reports the data kept");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("[10.0.0.2] could not unload it"));
+        }
+        assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
+    }
+
+    @Test
+    public void aReconcileThatFailsInAReRunIsNamedWithItsReason() throws Exception {
+        loaded("net");
+        try {
+            ScriptedCoordinator c = new ScriptedCoordinator();
+            c.answers.put("uninstall net --json", EARLIER);
+            c.refused.put("reconcile --json", "cannot lay out plugin net: No space left on device");
+            try {
+                c.uninstall("net");
+                fail("the uninstall reports the data kept");
+            } catch (CloudRuntimeException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("[10.0.0.1] could not unload it"));
+                assertTrue(e.getMessage(), e.getMessage().contains("its reconcile failed: cannot lay out plugin net:"
+                        + " No space left on device"));
+            }
+            assertEquals(Arrays.asList("uninstall net --json", "reconcile --json", "APPLY null"), c.calls);
+        } finally {
+            removeRecord("net");
+        }
+    }
+
+    @Test
+    public void theUndoOfAFirstInstallKeepsWhatItCreatedWhileANodeRunsThePlugin() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.stubLoader.loaded.put("net", FeaturePlugins.pluginDir("net", SHA_NEW));
+        String kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
+        assertTrue(kept, kept.contains("the data the install created is kept") && kept.contains("[10.0.0.1]")
+                && kept.contains("still has the plugin loaded") && kept.contains("uninstall the plugin again"));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+
+        // the other node still lists it
+        c = new ScriptedCoordinator();
+        FeaturePluginInventory inv = new FeaturePluginInventory();
+        inv.setId("net");
+        inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
+        c.peerPlugins = Collections.singletonList(inv);
+        kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
+        assertTrue(kept, kept.contains("kept") && kept.contains("[10.0.0.2]"));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
     }
 
     @Test

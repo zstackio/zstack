@@ -286,19 +286,19 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     /**
-     * The feature plugins of each running management node, this one included, by host name; a node that does not
-     * answer within PEER_QUERY_SECONDS is left out and put into silent with why.
+     * What each running management node, this one included, answers of its feature plugins, by host name; a node
+     * that does not answer within PEER_QUERY_SECONDS is left out and put into silent with why.
      */
-    Map<String, List<FeaturePluginInventory>> pluginsOnNodes(Map<String, String> silent) {
-        Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
-        nodes.put(managementNodeIp(), FeaturePlugins.installed());
+    Map<String, GetFeaturePluginsOnNodeReply> pluginsOnNodes(Map<String, String> silent) {
+        Map<String, GetFeaturePluginsOnNodeReply> nodes = new LinkedHashMap<>();
+        nodes.put(managementNodeIp(), onThisNode());
         for (ManagementNodeVO peer : runningPeers()) {
             GetFeaturePluginsOnNodeMsg msg = new GetFeaturePluginsOnNodeMsg();
             msg.setTimeout(TimeUnit.SECONDS.toMillis(PEER_QUERY_SECONDS));
             bus.makeServiceIdByManagementNodeId(msg, PluginManager.SERVICE_ID, peer.getUuid());
             MessageReply reply = bus.call(msg);
             if (reply.isSuccess()) {
-                nodes.put(peer.getHostName(), ((GetFeaturePluginsOnNodeReply) reply).getInventories());
+                nodes.put(peer.getHostName(), (GetFeaturePluginsOnNodeReply) reply);
             } else {
                 logger.warn(String.format("management node[%s] did not list its feature plugins: %s",
                         peer.getHostName(), reply.getError()));
@@ -313,24 +313,39 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      * not answer within PEER_QUERY_SECONDS is left out.
      */
     List<FeaturePluginInventory> installedOnAllNodes() {
-        return FeaturePlugins.acrossNodes(pluginsOnNodes(new LinkedHashMap<>()));
+        Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
+        pluginsOnNodes(new LinkedHashMap<>()).forEach((node, reply) -> nodes.put(node, reply.getInventories()));
+        return FeaturePlugins.acrossNodes(nodes);
     }
 
     /**
      * @return host name of each running management node that may still run the plugin -&gt; why: it still lists the
-     * plugin, or it did not answer
+     * plugin, its loader still holds it, or it did not answer
      */
     Map<String, String> nodesRunning(String pluginId) {
         Map<String, String> ret = new LinkedHashMap<>();
-        pluginsOnNodes(ret).forEach((node, plugins) -> plugins.stream().filter(p -> pluginId.equals(p.getId()))
-                .findFirst().ifPresent(p -> ret.put(node, String.format("it still lists the plugin as %s", p.getStatus()))));
+        pluginsOnNodes(ret).forEach((node, reply) -> {
+            FeaturePluginInventory listed = reply.getInventories() == null ? null : reply.getInventories().stream()
+                    .filter(p -> pluginId.equals(p.getId())).findFirst().orElse(null);
+            if (listed != null) {
+                ret.put(node, String.format("it still lists the plugin as %s", listed.getStatus()));
+            } else if (reply.getLoadedIds() != null && reply.getLoadedIds().contains(pluginId)) {
+                ret.put(node, "it still has the plugin loaded");
+            }
+        });
         return ret;
     }
 
-    void handle(GetFeaturePluginsOnNodeMsg msg) {
+    // its records as the plugin list shows them, and what its loader holds
+    GetFeaturePluginsOnNodeReply onThisNode() {
         GetFeaturePluginsOnNodeReply reply = new GetFeaturePluginsOnNodeReply();
         reply.setInventories(FeaturePlugins.installed());
-        bus.reply(msg, reply);
+        reply.setLoadedIds(new ArrayList<>(new TreeSet<>(loader.loadedIds())));
+        return reply;
+    }
+
+    void handle(GetFeaturePluginsOnNodeMsg msg) {
+        bus.reply(msg, onThisNode());
     }
 
     /**
@@ -506,6 +521,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         String backup = (String) ret.get("backup");
         String sha256 = (String) ret.get("sha256");
         boolean earlier = Boolean.TRUE.equals(ret.get("earlier"));
+        String reconcileError = null;
         if (earlier) {
             logger.info(String.format("feature plugin %s is not installed, this uninstall finishes its earlier one", pluginId));
             // the earlier one may have run on another node, whose records it changed: this node's are brought to the
@@ -514,6 +530,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 runCtlJson("reconcile --json");
             } catch (OperationFailureException e) {
                 logger.warn(String.format("failed to reconcile the feature plugins of this node: %s", e.getErrorCode()));
+                reconcileError = e.getErrorCode().getDetails();
             }
         }
         if (ret.get("dataKept") != null) {
@@ -538,6 +555,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         if (failures.isEmpty()) {
             // by state: no failure reported does not prove a node unloaded the plugin
             failures = nodesRunning(pluginId);
+        }
+        if (reconcileError != null && failures.containsKey(managementNodeIp())) {
+            failures = new LinkedHashMap<>(failures);
+            failures.put(managementNodeIp(), String.format("its reconcile failed: %s; %s", reconcileError,
+                    failures.get(managementNodeIp())));
         }
         if (!failures.isEmpty()) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but management nodes %s"
@@ -596,9 +618,14 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             return String.format("the data the install created is kept: zstack-ctl reported names that are not tables,"
                     + " configs or timeouts: %s", created);
         }
+        if (failures.isEmpty()) {
+            // by state, as an uninstall
+            failures = nodesRunning(pluginId);
+        }
         if (!failures.isEmpty()) {
             return String.format("the data the install created is kept: management nodes %s could not unload the"
-                    + " plugin", failures.keySet());
+                    + " plugin: %s; uninstall the plugin again to delete it once those nodes have unloaded it or are"
+                    + " stopped", failures.keySet(), failures);
         }
         try {
             String backup = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s",
