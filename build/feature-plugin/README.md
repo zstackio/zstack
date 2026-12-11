@@ -68,9 +68,10 @@ takes part in platform operations: `MessageDoneHook` ("Told when an API is done"
 declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings"),
 `@TagDefinition` ("System tags on existing operations") and `@Inventory` with the query APIs over it ("Query APIs of
 a plugin"); the page slots `list.column`, `detail.field` and `form.field` ("Page slots"); and the page channel's
-writes of the plugin's own per-resource settings ("Plugin pages call the management node"). The kvmagent of a host
-provides the contract too: a host whose kvmagent is older than the platform's refuses an agent part requiring
-`>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
+writes of the plugin's own per-resource settings ("Plugin pages call the management node"); and one question about the
+platform's license, `PlatformLicenseQuery` of `org.zstack.header.plugin.sdk` ("Licensed platform capabilities"). The
+kvmagent of a host provides the contract too: a host whose kvmagent is older than the platform's refuses an agent part
+requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -168,9 +169,12 @@ itself: a field on any other config (a platform config too), a field whose confi
 not a static global config fails the load, naming the plugin. When the plugin is unloaded the
 binding goes, with its event callbacks: the APIs then refuse its identity as any unknown one. The values set per
 resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
-removes them (below). Who may set a value is the platform's rule for its resource config APIs, which every account
-may call on the resources it may operate on: the resource's owner may set or reset the plugin's value on it, not
-only the admin.
+removes them (below). Only the admin sets a plugin's per-resource value: the resource config APIs refuse an update,
+a batch update or a delete of a setting a plugin declares unless the session is the admin account's
+(`ORG_ZSTACK_RESOURCECONFIG_10010`, "the resource config[category:..., name:...] belongs to a feature plugin, only
+the admin can set or delete its value"), and a batch holding one such setting is refused as a whole. Reading the
+values keeps the platform's rule (an account reads them on the resources it may access), and so does writing the
+platform's own settings, which the resource's owner may set.
 
 ### System tags on existing operations
 
@@ -259,9 +263,22 @@ any GET path, and writes only the APIs under `/<id>/` and, from contract 1.1, th
 default). Any other write is refused before it reaches the management node ("feature plugin <id> can only change
 APIs under /<id>/"), and so are these two on a 1.0 platform. A path is plain segments of letters, digits and `._~-`.
 The check keeps a page to its own paths by the id it passes; it is not a sandbox: the management node checks the
-session's permissions as for any call (see "Per-resource settings" for who may set a value). A known limit: the
-category is compared with the id only, so a plugin whose id equals a platform config category could write that
-category's per-resource settings this way.
+session's permissions as for any call, and refuses these two writes unless the session is the admin's (see
+"Per-resource settings"). A known limit: the category is compared with the id only, so a plugin whose id equals a
+platform config category could write that category's per-resource settings this way.
+
+### Licensed platform capabilities
+
+Some platform capabilities need an enterprise license, and the platform checks that in its API layer only: a plugin
+reaching the capability through the platform's internal messages is not checked. The one known case: running a
+command or script in a guest, or uploading a file to it, through the guest tools service (the APIs check the
+license; the internal guest command message does not). A plugin that uses such a capability asks first and does not
+use it when the answer is no: `org.zstack.header.plugin.sdk.PlatformLicenseQuery.isEnterprise()`, contract 1.1,
+answers whether the platform's license is an enterprise license at that moment; the answer can change while the
+platform runs, so ask each time. Nothing else of the license is given to a plugin (`LicenseManager` is not in the
+contract). A plugin gets it by autowiring the interface (`@Autowired PlatformLicenseQuery`): the platform's license
+module provides the bean `PlatformLicenseQuery`. A platform without that module has none, and a plugin autowiring it
+then fails to load unless it declares the field optional (`@Autowired(required = false)`).
 
 ### Plugins building on a module package
 
@@ -406,6 +423,14 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   `schema_version`) or of another installed plugin, or a table that exists and is not left by an earlier install
   of the same plugin (its schema history marks those). A schema file that alters a platform table is not refused;
   an uninstall does not undo it.
+- A plugin's table may carry a foreign key only onto the primary key of a platform resource table whose entity the
+  contract lists, with `ON DELETE CASCADE`, the platform's own way to remove dependent rows (as `security-group-hits`
+  does onto `SecurityGroupRuleVO` and `guest-partition-grow` onto `VmInstanceEO`): no foreign key onto another plugin's
+  table or onto any other column. The packer and the install do not check this. Two consequences for a plugin author: a
+  platform upgrade that changes such a table must deal with the plugin's constraint (a check of installed plugins before
+  an upgrade is planned, not built); and a restore of an uninstall backup cannot bring back rows whose resource is gone:
+  the resource stays deleted, and the dump, which mysqldump writes with foreign key checks off, puts such rows back
+  pointing at nothing, where no cascade removes them.
 - The tables of every installed plugin and module package are read from their packages in the plugin repository.
   While one of those packages is missing or cannot be read, an install or upgrade whose schema files create a
   table that exists already, and the uninstall or data removal of a plugin with tables or API timeouts, are
