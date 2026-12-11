@@ -1462,16 +1462,17 @@ def plugin_extensions(path):
 
 
 def extensions_premium_lacks(conf, premium):
-    """'<file>: <bean id> order <order>' of each plugin extension of a spring file of conf that the file of the same
-    name in premium, which the war takes instead (build/pom.xml), does not declare with that order."""
+    """'<file>: <bean id>[ order <order>]' of each plugin extension of a spring file of conf that the file of the same
+    name in premium, which the war takes instead (build/pom.xml), does not declare, or declares with another order."""
     missing = []
     for path in sorted(glob.glob(os.path.join(conf, '**', '*.xml'), recursive=True)):
         name = os.path.relpath(path, conf)
         other = os.path.join(premium, name)
         if os.path.exists(other):
             theirs = plugin_extensions(other)
-            missing += ['%s: %s order %s' % (name, bean, order) for bean, order in sorted(plugin_extensions(path).items())
-                        if theirs.get(bean) != order]
+            missing += ['%s: %s%s' % (name, bean, '' if order is None else ' order %s' % order)
+                        for bean, order in sorted(plugin_extensions(path).items())
+                        if bean not in theirs or theirs[bean] != order]
     return missing
 
 
@@ -1499,6 +1500,18 @@ class TestPremiumSpringFiles(unittest.TestCase):
         with open(os.path.join(premium, 'resourceConfig.xml'), 'w') as f:
             f.writelines(kept)
         self.assertEqual(['resourceConfig.xml: ResourceConfigFacade order 45'], extensions_premium_lacks(conf, premium))
+
+    def test_a_line_without_an_order_is_compared_too(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        spring = ('<beans xmlns="http://www.springframework.org/schema/beans" xmlns:zstack="http://zstack.org/schema/zstack">'
+                  '<bean id="Facade" class="org.zstack.Facade"><zstack:plugin>%s</zstack:plugin></bean></beans>')
+        for folder, extension in (('conf', '<zstack:extension interface="%s"/>' % PLUGIN_EXTENSION), ('premium', '')):
+            os.makedirs(os.path.join(tmp, folder))
+            with open(os.path.join(tmp, folder, 'facade.xml'), 'w') as f:
+                f.write(spring % extension)
+        self.assertEqual(['facade.xml: Facade'], extensions_premium_lacks(os.path.join(tmp, 'conf'),
+                                                                          os.path.join(tmp, 'premium')))
 
 
 if __name__ == '__main__':
