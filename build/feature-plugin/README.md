@@ -165,14 +165,19 @@ removes them (below).
 
 A plugin class annotated `@TagDefinition` declares system tags as the platform's do: static `SystemTag` or
 `PatternedSystemTag` fields with a format and a resource class (`new PatternedSystemTag("tpm::option::{value}",
-VmInstanceVO.class)`), `@AdminOnlyTag` on a field for a tag only an admin may give. They are registered when the
-plugin loads (the field then holds the registered tag) and removed when it is unloaded; a field holding null fails
-the load, naming the plugin. While the plugin is loaded, an API call that creates a resource accepts its tags as
-the platform's own (it refuses a tag that no loaded definition matches, and an admin-only tag from another account);
-after the unload it refuses them again. The platform checks no system tags of calls that do not create a resource:
-on such a call (a resize, an update) the plugin checks its own option, its value and who may give it, in a
-`GlobalApiMessageInterceptor` of its own. Tags given stay in `SystemTagVO` with their resources after an uninstall,
-unless the plugin's `lifecycle.cleanup` deletes them.
+VmInstanceVO.class)`), `@AdminOnlyTag` on a field for a tag only an admin may give. Only the fields the plugin's own
+classes declare count (not those inherited from a platform class). They are registered when the plugin loads (the
+field then holds the registered tag) and removed when it is unloaded. A plugin's tag is its own: its format begins
+with a literal token (not a `{...}` placeholder), and it matches no tag already registered, the platform's or
+another plugin's, nor does any of them match it. Every tag is checked before any is registered: a field holding
+null, a tag without a format or resource class, or one that breaks these rules fails the load, naming the plugin and
+the field (and the tag it collides with), and nothing of the plugin is registered. While the plugin is loaded, an
+API call that creates a resource accepts its tags as the platform's own (it refuses a tag that no loaded definition
+matches, and an admin-only tag from an account that is not an admin); after the unload it refuses them again. The
+platform checks no system tags of calls that do not create a resource: on such a call (a resize, an update) the
+plugin checks its own option, its value and who may give it, in a `GlobalApiMessageInterceptor` of its own. Tags
+given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
+them.
 
 ### Plugins building on a module package
 

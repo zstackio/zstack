@@ -163,23 +163,74 @@ public class TagManagerImpl extends AbstractService implements TagManager,
 
     /**
      * Registers the system tags of the @TagDefinition classes of a feature plugin loaded at runtime, on the loader's
-     * thread. What is registered before a failure is removed when the loader undoes the load.
+     * thread: only the fields its own classes declare (not those a class inherits from the platform). Every tag is
+     * checked before any is registered, so a refused load leaves nothing: it is not null, has a format and a resource
+     * class, and is the plugin's own: its format begins with a literal token, it matches no registered tag (the
+     * platform's or another plugin's) and none matches it, by the tags' own matching applied to the formats.
      */
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        List<Field> fields = new ArrayList<>();
+        for (Class<?> clz : plugin.classesAnnotatedWith(TagDefinition.class)) {
+            for (Field f : FieldUtils.getAllFields(clz)) {
+                if (f.getDeclaringClass().getClassLoader() == plugin.getClassLoader()
+                        && Modifier.isStatic(f.getModifiers()) && SystemTag.class.isAssignableFrom(f.getType())) {
+                    checkPluginTag(plugin.getId(), f);
+                    fields.add(f);
+                }
+            }
+        }
+        if (fields.isEmpty()) {
+            return;
+        }
+
         List<SystemTag> registered = pluginTags.computeIfAbsent(plugin.getClassLoader(),
                 k -> new CopyOnWriteArrayList<>());
-        for (Class<?> clz : plugin.classesAnnotatedWith(TagDefinition.class)) {
+        for (Field f : fields) {
             try {
-                for (Field f : FieldUtils.getAllFields(clz)) {
-                    SystemTag stag = registerTagField(f);
-                    if (stag != null) {
-                        registered.add(stag);
-                    }
-                }
+                registered.add(registerTagField(f));
             } catch (Throwable t) {
-                throw new CloudRuntimeException(String.format("cannot register the system tags of %s of feature plugin"
-                        + " %s: %s", clz.getName(), plugin.getId(), t), t);
+                throw new CloudRuntimeException(String.format("cannot register the system tag %s.%s of feature plugin"
+                        + " %s: %s", f.getDeclaringClass().getName(), f.getName(), plugin.getId(), t), t);
+            }
+        }
+    }
+
+    private void checkPluginTag(String pluginId, Field f) {
+        String name = String.format("feature plugin %s declares the system tag %s.%s", pluginId,
+                f.getDeclaringClass().getName(), f.getName());
+        SystemTag stag;
+        try {
+            f.setAccessible(true);
+            stag = (SystemTag) f.get(null);
+        } catch (Throwable t) {
+            throw new CloudRuntimeException(String.format("%s, which cannot be read: %s", name, t), t);
+        }
+        if (stag == null) {
+            throw new CloudRuntimeException(name + ", which is null");
+        }
+        String format = stag.getTagFormat();
+        if (format == null || format.isEmpty()) {
+            throw new CloudRuntimeException(name + " with no format");
+        }
+        if (stag.getResourceClass() == null) {
+            throw new CloudRuntimeException(name + " with no resource class");
+        }
+        if (format.charAt(0) == '{') {
+            throw new CloudRuntimeException(String.format("%s with the format %s, which does not begin with a literal"
+                    + " token", name, format));
+        }
+        for (SystemTag other : systemTags) {
+            boolean collides;
+            try {
+                collides = other.isMatch(format) || stag.isMatch(other.getTagFormat());
+            } catch (Throwable t) {
+                throw new CloudRuntimeException(String.format("%s with the format %s, which cannot be compared with"
+                        + " the system tag %s: %s", name, format, other.getTagFormat(), t), t);
+            }
+            if (collides) {
+                throw new CloudRuntimeException(String.format("%s with the format %s, which collides with the system"
+                        + " tag %s", name, format, other.getTagFormat()));
             }
         }
     }

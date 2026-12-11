@@ -2,6 +2,7 @@ package org.zstack.tag;
 
 import org.junit.Test;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.tag.AdminOnlyTag;
 import org.zstack.header.tag.TagDefinition;
 import org.zstack.header.vm.VmInstanceVO;
@@ -21,6 +22,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * TagManagerImpl built without Spring, taking the system tags of plugins as the loader has it do. A plugin's class is
@@ -33,9 +35,50 @@ public class TestPluginSystemTags {
         static PatternedSystemTag OPTION = new PatternedSystemTag("tpm::option::{value}", VmInstanceVO.class);
     }
 
+    // public: a plugin's class, defined by another loader, extends it
     @TagDefinition
-    static class PlatformTags {
-        static SystemTag SHARED = new SystemTag("platform::shared", VmInstanceVO.class);
+    public static class PlatformTags {
+        public static SystemTag SHARED = new SystemTag("platform::shared", VmInstanceVO.class);
+    }
+
+    @TagDefinition
+    static class OtherTags {
+        static PatternedSystemTag LEVEL = new PatternedSystemTag("other::level::{level}", VmInstanceVO.class);
+    }
+
+    // a plugin's tags class extending a platform one: only its own field is the plugin's
+    @TagDefinition
+    static class ExtendingTags extends PlatformTags {
+        static PatternedSystemTag OWN = new PatternedSystemTag("ext::own::{value}", VmInstanceVO.class);
+    }
+
+    // defects a load refuses before it registers anything; the first field of each is fine
+    @TagDefinition
+    static class NullTags {
+        static PatternedSystemTag GOOD = new PatternedSystemTag("good::{value}", VmInstanceVO.class);
+        static SystemTag NONE = null;
+    }
+
+    @TagDefinition
+    static class NoResourceClassTags {
+        static PatternedSystemTag GOOD = new PatternedSystemTag("good::{value}", VmInstanceVO.class);
+        static SystemTag NO_CLASS = new SystemTag("noclass::tag", null);
+    }
+
+    @TagDefinition
+    static class EmptyFormatTags {
+        static PatternedSystemTag GOOD = new PatternedSystemTag("good::{value}", VmInstanceVO.class);
+        static SystemTag EMPTY = new SystemTag("", VmInstanceVO.class);
+    }
+
+    @TagDefinition
+    static class LonePlaceholderTags {
+        static PatternedSystemTag ANY = new PatternedSystemTag("{anything}", VmInstanceVO.class);
+    }
+
+    @TagDefinition
+    static class PlatformFormatTags {
+        static SystemTag SAME = new SystemTag("platform::shared", VmInstanceVO.class);
     }
 
     private final TagManagerImpl mgr = new TagManagerImpl();
@@ -112,19 +155,93 @@ public class TestPluginSystemTags {
         }
         Map<String, Object> platform = state();
         Class<?> tpm = loadApart(TpmTags.class);
-        Class<?> other = loadApart(TpmTags.class);
+        Class<?> other = loadApart(OtherTags.class);
         mgr.featurePluginLoaded(plugin("other", other));
         Map<String, Object> withOther = state();
 
         mgr.featurePluginLoaded(plugin("tpm", tpm));
         mgr.featurePluginUnloading(plugin("tpm", tpm));
         assertEquals(withOther, state());
-        assertTrue(mgr.isMatchedSystemTag("tpm::option::on"));
+        assertFalse(mgr.isMatchedSystemTag("tpm::option::on"));
+        assertTrue(mgr.isMatchedSystemTag("other::level::high"));
         assertTrue(mgr.isMatchedSystemTag("platform::shared"));
 
         mgr.featurePluginUnloading(plugin("other", other));
         assertEquals(platform, state());
-        assertFalse(mgr.isMatchedSystemTag("tpm::option::on"));
+        assertFalse(mgr.isMatchedSystemTag("other::level::high"));
         assertTrue(mgr.isMatchedSystemTag("platform::shared"));
+    }
+
+    private void registerPlatformTags() throws Exception {
+        for (Field f : FieldUtils.getAllFields(PlatformTags.class)) {
+            mgr.registerTagField(f);
+        }
+    }
+
+    // the load fails with the message; nothing of the plugin is registered, neither after the failure nor after the
+    // loader's undo; returns the message
+    private String refused(String id, Class<?> c) throws Exception {
+        Map<String, Object> before = state();
+        LoadedFeaturePlugin p = plugin(id, loadApart(c));
+        String message = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                mgr.featurePluginLoaded(p);
+                fail("loaded " + c.getName());
+            } catch (CloudRuntimeException e) {
+                message = e.getMessage();
+            }
+            assertEquals(before, state());
+            mgr.featurePluginUnloading(p);
+            assertEquals(before, state());
+        }
+        return message;
+    }
+
+    @Test
+    public void aDefectiveTagFailsTheLoadBeforeAnythingIsRegistered() throws Exception {
+        registerPlatformTags();
+        String prefix = "feature plugin tpm declares the system tag org.zstack.tag.TestPluginSystemTags$";
+        assertEquals(prefix + "NullTags.NONE, which is null", refused("tpm", NullTags.class));
+        assertEquals(prefix + "NoResourceClassTags.NO_CLASS with no resource class",
+                refused("tpm", NoResourceClassTags.class));
+        assertEquals(prefix + "EmptyFormatTags.EMPTY with no format", refused("tpm", EmptyFormatTags.class));
+        assertFalse(mgr.isMatchedSystemTag("good::on"));
+    }
+
+    @Test
+    public void aPluginTagIsItsOwn() throws Exception {
+        registerPlatformTags();
+        String prefix = "feature plugin tpm declares the system tag org.zstack.tag.TestPluginSystemTags$";
+        assertEquals(prefix + "LonePlaceholderTags.ANY with the format {anything}, which does not begin with a literal"
+                + " token", refused("tpm", LonePlaceholderTags.class));
+        assertEquals(prefix + "PlatformFormatTags.SAME with the format platform::shared, which collides with the"
+                + " system tag platform::shared", refused("tpm", PlatformFormatTags.class));
+
+        Class<?> tpm = loadApart(TpmTags.class);
+        mgr.featurePluginLoaded(plugin("tpm", tpm));
+        assertTrue(mgr.isMatchedSystemTag("tpm::option::on"));
+        assertEquals("feature plugin again declares the system tag org.zstack.tag.TestPluginSystemTags$TpmTags.OPTION"
+                + " with the format tpm::option::{value}, which collides with the system tag tpm::option::{value}",
+                refused("again", TpmTags.class));
+        mgr.featurePluginUnloading(plugin("tpm", tpm));
+        assertFalse(mgr.isMatchedSystemTag("tpm::option::on"));
+    }
+
+    @Test
+    public void onlyThePluginsOwnFieldsRegister() throws Exception {
+        registerPlatformTags();
+        SystemTag shared = PlatformTags.SHARED;
+        Map<String, Object> platform = state();
+        Class<?> ext = loadApart(ExtendingTags.class);
+
+        mgr.featurePluginLoaded(plugin("ext", ext));
+        assertTrue(mgr.isMatchedSystemTag("ext::own::on"));
+        assertSame(shared, PlatformTags.SHARED);
+        assertEquals(1, ((List<?>) state().get("systemTags")).stream().filter(t -> t == shared).count());
+
+        mgr.featurePluginUnloading(plugin("ext", ext));
+        assertEquals(platform, state());
+        assertSame(shared, PlatformTags.SHARED);
     }
 }
