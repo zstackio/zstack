@@ -1008,9 +1008,18 @@ class TestContractList(CheckCase):
 
     def test_contract_mode_refuses_startup_registrations(self):
         # ruling 1: no contract plugin takes effect with a restart
-        self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmTags (system tag)'],
-                         self.run_check(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)},
+        self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmJob (long job)'],
+                         self.run_check(classes={'org.zstack.tpm.TpmJob': ('Lorg/zstack/header/longjob/LongJobFor;',)},
                                         desc=CONTRACT_DESC))
+
+    def test_contract_mode_admits_tag_definitions(self):
+        # TagManagerImpl takes a plugin's @TagDefinition classes when it loads (contract 1.1)
+        self.assertEqual([], self.run_check(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)},
+                                            desc=CONTRACT_DESC))
+
+    def test_earlier_design_still_restarts_for_tag_definitions(self):
+        self.assertEqual(([], 'R', ['startup-registration: org.zstack.tpm.TpmTags (system tag)']),
+                         self.run_full(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)}))
 
     def test_contract_mode_keeps_the_deny_lines(self):
         self.plain('org.zstack.header.vm.VmInstanceSpec')

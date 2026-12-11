@@ -74,6 +74,9 @@ STARTUP_ONLY_SUPERS = {'org.zstack.header.query.APIQueryMessage': 'query API',
 STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
                               'Lorg/zstack/header/longjob/LongJobFor;': 'long job',
                               'Lorg/zstack/header/tag/TagDefinition;': 'system tag'}
+# ... except, in contract mode, what a platform registry takes from a plugin when it loads (contract 1.1):
+# TagManagerImpl.featurePluginLoaded registers the system tags of its @TagDefinition classes
+LOAD_TIME_ANNOTATIONS = ('Lorg/zstack/header/tag/TagDefinition;',)
 # the platform classes hot loading is verified with, a plugin referencing others starts with the platform (R)
 HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
 # every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
@@ -469,11 +472,14 @@ def _agent_import_allowed(module):
     return any(module == m or module.startswith(m + '.') for m in AGENT_ALLOWED_MODULES)
 
 
-def activation_reasons(references, classes, hot, generated=frozenset(), exact_only=frozenset()):
+def activation_reasons(references, classes, hot, generated=frozenset(), exact_only=frozenset(), contract=False):
     """Why a plugin has to start with the platform (R); none means it can be hot loaded (H).
     hot: (allow, deny) of the hot load list; generated: classes listed besides its allow patterns (contract mode),
-    the deny patterns take them off as well; exact_only: classes only an allow line without '*' admits."""
+    the deny patterns take them off as well; exact_only: classes only an allow line without '*' admits; contract:
+    whether the plugin is in contract mode, whose LOAD_TIME_ANNOTATIONS the platform registers at load."""
     allow, deny = hot
+    startup_only = dict((a, k) for a, k in STARTUP_ONLY_ANNOTATIONS.items()
+                        if not (contract and a in LOAD_TIME_ANNOTATIONS))
 
     def listed(c):
         if any(fnmatch.fnmatchcase(c, p) for p in deny):
@@ -482,7 +488,7 @@ def activation_reasons(references, classes, hot, generated=frozenset(), exact_on
     reasons = ['startup-reference: %s' % c for c in sorted(references) if not listed(c)]
     hierarchy = dict((name, supers) for name, _, supers, _ in classes)
     for name, strings, _, _ in classes:
-        kind = next((k for a, k in sorted(STARTUP_ONLY_ANNOTATIONS.items()) if a in strings), None) or \
+        kind = next((k for a, k in sorted(startup_only.items()) if a in strings), None) or \
             _unsupported_kind(name, hierarchy)
         if kind:
             reasons.append('startup-registration: %s (%s)' % (name, kind))
@@ -782,7 +788,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 # ruling 2: an extension interface is in the contract only by a line of its own
                 generated, exact_only = set(contract_classes(platform_lib)), extension_interfaces(platform_lib,
                                                                                                     references)
-            reasons.update(activation_reasons(references, classes, hot, generated, exact_only))
+            reasons.update(activation_reasons(references, classes, hot, generated, exact_only, contract_mode(desc)))
             mark = '[%s] ' % build if len(platforms) > 1 else ''
             problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
     finally:

@@ -65,13 +65,15 @@ plugin that uses something 1.1 adds requires `>=1.1`. Contract 1.1 adds hooks: i
 `org.zstack.header.plugin.contract` and functions of `kvmagent/kvmagent/sdk.py` by which a plugin is told of or
 takes part in platform operations: `MessageDoneHook` ("Told when an API is done") and `sdk.register_before_command`
 / `sdk.register_after_command` ("Agent command hooks"); and platform registries that take a plugin's own
-declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings"). The
-kvmagent of a host provides the contract too: a host whose kvmagent is older than the platform's refuses an agent
-part requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
+declarations when it loads and drop them when it is unloaded: `@BindResourceConfig` ("Per-resource settings") and
+`@TagDefinition` ("System tags on existing operations"). The kvmagent of a host provides the contract too: a host
+whose kvmagent is older than the platform's refuses an agent part requiring `>=1.1` until it is reconnected (see
+"Hosts that refuse or fail a plugin's kvmagent part").
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract;
 any other reference is refused (`contract-reference`), and so is a class the platform registers only at start
-(`contract-startup-registration`). The contract classes are generated from each checked war's `WEB-INF/lib` by
+(`contract-startup-registration`; a `@TagDefinition` class is not one in contract mode: the platform takes it at
+load). The contract classes are generated from each checked war's `WEB-INF/lib` by
 category (`zpkg_tool.py gen-contract-list --platform-lib <war>/WEB-INF/lib [--out FILE]` prints them):
 
 | category | classes |
@@ -157,6 +159,19 @@ plugin), or that is not a static global config, fails the load, naming the plugi
 binding goes, with its event callbacks: the APIs then refuse its identity as any unknown one. The values set per
 resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
 removes them (below).
+
+### System tags on existing operations
+
+A plugin class annotated `@TagDefinition` declares system tags as the platform's do: static `SystemTag` or
+`PatternedSystemTag` fields with a format and a resource class (`new PatternedSystemTag("tpm::option::{value}",
+VmInstanceVO.class)`), `@AdminOnlyTag` on a field for a tag only an admin may give. They are registered when the
+plugin loads (the field then holds the registered tag) and removed when it is unloaded; a field holding null fails
+the load, naming the plugin. While the plugin is loaded, an API call that creates a resource accepts its tags as
+the platform's own (it refuses a tag that no loaded definition matches, and an admin-only tag from another account);
+after the unload it refuses them again. The platform checks no system tags of calls that do not create a resource:
+on such a call (a resize, an update) the plugin checks its own option, its value and who may give it, in a
+`GlobalApiMessageInterceptor` of its own. Tags given stay in `SystemTagVO` with their resources after an uninstall,
+unless the plugin's `lifecycle.cleanup` deletes them.
 
 ### Plugins building on a module package
 

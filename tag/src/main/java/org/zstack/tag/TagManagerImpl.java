@@ -14,6 +14,8 @@ import org.zstack.core.defer.Defer;
 import org.zstack.core.defer.Deferred;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.log.LogSafeGson;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
 import org.zstack.core.thread.ThreadFacade;
@@ -41,6 +43,8 @@ import javax.persistence.metamodel.EntityType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.*;
@@ -50,7 +54,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 public class TagManagerImpl extends AbstractService implements TagManager,
         SoftDeleteEntityExtensionPoint, GlobalApiMessageInterceptor, SystemTagLifeCycleExtension,
-        HardDeleteEntityExtensionPoint {
+        HardDeleteEntityExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(TagManagerImpl.class);
 
     @Autowired
@@ -66,11 +70,14 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     @Autowired
     private ThreadFacade thdf;
 
-    private List<SystemTag> systemTags = new ArrayList<>();
-    private List<SystemTag> adminOnlySystemTags = new ArrayList<>();
-    private List<PatternedSystemTag> sensitiveTags = new ArrayList<>();
-    private List<SystemTag> nonCloneableTags = new ArrayList<>();
-    private Map<String, List<SystemTag>> resourceTypeSystemTagMap = new HashMap<>();
+    // feature plugins loaded at runtime add to and remove from these
+    private List<SystemTag> systemTags = new CopyOnWriteArrayList<>();
+    private List<SystemTag> adminOnlySystemTags = new CopyOnWriteArrayList<>();
+    private List<PatternedSystemTag> sensitiveTags = new CopyOnWriteArrayList<>();
+    private List<SystemTag> nonCloneableTags = new CopyOnWriteArrayList<>();
+    private Map<String, List<SystemTag>> resourceTypeSystemTagMap = new ConcurrentHashMap<>();
+    // the system tags each feature plugin loaded at runtime registered, by its class loader
+    private final Map<ClassLoader, List<SystemTag>> pluginTags = new ConcurrentHashMap<>();
     private ResourceConfigSystemTag resourceConfigSystemTag;
     private Map<String, Class> resourceTypeClassMap = new HashMap<>();
     private Map<Class, Class> resourceTypeCreateMessageMap = new HashMap<>();
@@ -86,66 +93,116 @@ public class TagManagerImpl extends AbstractService implements TagManager,
         for (Class clz : classes) {
             List<Field> fields = FieldUtils.getAllFields(clz);
             for (Field f : fields) {
-                if (!Modifier.isStatic(f.getModifiers())) {
-                    continue;
-                }
-
-                if (!SystemTag.class.isAssignableFrom(f.getType())) {
-                    continue;
-                }
-
-                f.setAccessible(true);
-                SystemTag stag = (SystemTag) f.get(null);
-                if (stag == null) {
-                    throw new CloudRuntimeException(String.format("%s.%s defines a null system tag",
-                            f.getDeclaringClass(), f.getName()));
-                }
-
-                if (EphemeralPatternSystemTag.class.isAssignableFrom(f.getType())) {
-                    EphemeralPatternSystemTag ptag = new EphemeralPatternSystemTag(((EphemeralPatternSystemTag) stag).getTagFormatWithoutEphemeralPrefix(), stag.getResourceClass());
-                    ptag.setValidators(stag.getValidators());
-                    f.set(null, ptag);
-                    systemTags.add(ptag);
-                    stag = ptag;
-                } else if (PatternedSystemTag.class.isAssignableFrom(f.getType())) {
-                    PatternedSystemTag ptag = new PatternedSystemTag(stag.getTagFormat(), stag.getResourceClass());
-                    ptag.setValidators(stag.getValidators());
-                    f.set(null, ptag);
-                    systemTags.add(ptag);
-                    stag = ptag;
-                } else if (EphemeralSystemTag.class.isAssignableFrom(f.getType())) {
-                    // pass
-                    // ephemeral tag is not needed to inject and validate
-                    systemTags.add(stag);
-                } else {
-                    SystemTag sstag = new SystemTag(stag.getTagFormat(), stag.getResourceClass());
-                    sstag.setValidators(stag.getValidators());
-                    f.set(null, sstag);
-                    systemTags.add(sstag);
-                    stag = sstag;
-                }
-
-                if (f.isAnnotationPresent(AdminOnlyTag.class)) {
-                    adminOnlySystemTags.add(stag);
-                }
-
-                if (f.isAnnotationPresent(NonCloneable.class)) {
-                    nonCloneableTags.add(stag);
-                }
-
-                if (f.isAnnotationPresent(SensitiveTag.class) && stag instanceof PatternedSystemTag) {
-                    sensitiveTags.add((PatternedSystemTag) stag);
-                    ((PatternedSystemTag) stag).annotation = f.getAnnotation(SensitiveTag.class);
-                }
-
-                stag.setTagMgr(this);
-                List<SystemTag> lst = resourceTypeSystemTagMap.get(stag.getResourceClass().getSimpleName());
-                if (lst == null) {
-                    lst = new ArrayList<>();
-                    resourceTypeSystemTagMap.put(stag.getResourceClass().getSimpleName(), lst);
-                }
-                lst.add(stag);
+                registerTagField(f);
             }
+        }
+    }
+
+    /**
+     * Registers the system tag a static field of a @TagDefinition class declares: the field then holds the registered
+     * tag. Returns it, null when the field declares none.
+     */
+    SystemTag registerTagField(Field f) throws IllegalAccessException {
+        if (!Modifier.isStatic(f.getModifiers())) {
+            return null;
+        }
+
+        if (!SystemTag.class.isAssignableFrom(f.getType())) {
+            return null;
+        }
+
+        f.setAccessible(true);
+        SystemTag stag = (SystemTag) f.get(null);
+        if (stag == null) {
+            throw new CloudRuntimeException(String.format("%s.%s defines a null system tag",
+                    f.getDeclaringClass(), f.getName()));
+        }
+
+        if (EphemeralPatternSystemTag.class.isAssignableFrom(f.getType())) {
+            EphemeralPatternSystemTag ptag = new EphemeralPatternSystemTag(((EphemeralPatternSystemTag) stag).getTagFormatWithoutEphemeralPrefix(), stag.getResourceClass());
+            ptag.setValidators(stag.getValidators());
+            f.set(null, ptag);
+            systemTags.add(ptag);
+            stag = ptag;
+        } else if (PatternedSystemTag.class.isAssignableFrom(f.getType())) {
+            PatternedSystemTag ptag = new PatternedSystemTag(stag.getTagFormat(), stag.getResourceClass());
+            ptag.setValidators(stag.getValidators());
+            f.set(null, ptag);
+            systemTags.add(ptag);
+            stag = ptag;
+        } else if (EphemeralSystemTag.class.isAssignableFrom(f.getType())) {
+            // pass
+            // ephemeral tag is not needed to inject and validate
+            systemTags.add(stag);
+        } else {
+            SystemTag sstag = new SystemTag(stag.getTagFormat(), stag.getResourceClass());
+            sstag.setValidators(stag.getValidators());
+            f.set(null, sstag);
+            systemTags.add(sstag);
+            stag = sstag;
+        }
+
+        if (f.isAnnotationPresent(AdminOnlyTag.class)) {
+            adminOnlySystemTags.add(stag);
+        }
+
+        if (f.isAnnotationPresent(NonCloneable.class)) {
+            nonCloneableTags.add(stag);
+        }
+
+        if (f.isAnnotationPresent(SensitiveTag.class) && stag instanceof PatternedSystemTag) {
+            sensitiveTags.add((PatternedSystemTag) stag);
+            ((PatternedSystemTag) stag).annotation = f.getAnnotation(SensitiveTag.class);
+        }
+
+        stag.setTagMgr(this);
+        resourceTypeSystemTagMap.computeIfAbsent(stag.getResourceClass().getSimpleName(),
+                k -> new CopyOnWriteArrayList<>()).add(stag);
+        return stag;
+    }
+
+    /**
+     * Registers the system tags of the @TagDefinition classes of a feature plugin loaded at runtime, on the loader's
+     * thread. What is registered before a failure is removed when the loader undoes the load.
+     */
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        List<SystemTag> registered = pluginTags.computeIfAbsent(plugin.getClassLoader(),
+                k -> new CopyOnWriteArrayList<>());
+        for (Class<?> clz : plugin.classesAnnotatedWith(TagDefinition.class)) {
+            try {
+                for (Field f : FieldUtils.getAllFields(clz)) {
+                    SystemTag stag = registerTagField(f);
+                    if (stag != null) {
+                        registered.add(stag);
+                    }
+                }
+            } catch (Throwable t) {
+                throw new CloudRuntimeException(String.format("cannot register the system tags of %s of feature plugin"
+                        + " %s: %s", clz.getName(), plugin.getId(), t), t);
+            }
+        }
+    }
+
+    /**
+     * Removes the system tags the plugin's load registered: an API then refuses them as any unknown tag.
+     */
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        List<SystemTag> registered = pluginTags.remove(plugin.getClassLoader());
+        if (registered == null || registered.isEmpty()) {
+            return;
+        }
+
+        systemTags.removeAll(registered);
+        adminOnlySystemTags.removeAll(registered);
+        nonCloneableTags.removeAll(registered);
+        sensitiveTags.removeAll(registered);
+        for (SystemTag stag : registered) {
+            resourceTypeSystemTagMap.computeIfPresent(stag.getResourceClass().getSimpleName(), (k, lst) -> {
+                lst.remove(stag);
+                return lst.isEmpty() ? null : lst;
+            });
         }
     }
 
@@ -1056,7 +1113,7 @@ public class TagManagerImpl extends AbstractService implements TagManager,
         return false;
     }
 
-    private boolean isMatchedSystemTag(String tag) {
+    boolean isMatchedSystemTag(String tag) {
         return systemTags.parallelStream().anyMatch(stag -> stag.isMatch(tag));
     }
 

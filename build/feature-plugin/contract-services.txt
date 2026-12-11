@@ -139,6 +139,12 @@ org.zstack.header.plugin.contract.MessageDoneHook
 # annotated @BindResourceConfig, featurePluginUnloading unbinds them and takes back their event callbacks
 org.zstack.resourceconfig.BindResourceConfig
 
+# system tags: TagManagerImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, tag.xml order 45) registers
+# the tags of the plugin's @TagDefinition classes (TagDefinition, SystemTag and PatternedSystemTag are listed above),
+# featurePluginUnloading removes them; a create call checks its system tags against them, and @AdminOnlyTag ones
+# against the caller's account
+org.zstack.header.tag.AdminOnlyTag
+
 # callbacks a plugin installs on its own objects: GlobalConfig.installUpdateExtension() puts one on a single
 # config, no registry reads it (contract-extension-audit.csv row 96); installed only on global configs the plugin
 # itself declares
