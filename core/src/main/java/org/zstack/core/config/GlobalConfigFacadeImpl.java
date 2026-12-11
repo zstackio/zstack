@@ -916,6 +916,13 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         return Collections.unmodifiableSet(pluginConfigs.getOrDefault(pluginId, Collections.emptySet()));
     }
 
+    /**
+     * Whether a feature plugin loaded at runtime declares the global config of this identity.
+     */
+    public boolean isPluginConfig(String identity) {
+        return pluginConfigs.values().stream().anyMatch(identities -> identities.contains(identity));
+    }
+
     public synchronized void removePluginConfigs(String pluginId) {
         Set<String> identities = pluginConfigs.remove(pluginId);
         if (identities != null) {

@@ -6,6 +6,9 @@ import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.identity.AccountConstant;
+import org.zstack.header.identity.SessionInventory;
+import org.zstack.header.message.APIMessage;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.volume.VolumeVO;
 
@@ -102,10 +105,11 @@ public class TestPluginResourceConfigs {
         }
     };
 
+    private final GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+
     // the configs each plugin declares, as GlobalConfigFacadeImpl records them when it loads the plugin's configs
     @Before
     public void setUp() throws Exception {
-        GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
         Field f = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
         f.setAccessible(true);
         Map<String, Set<String>> declared = (Map<String, Set<String>>) f.get(gcf);
@@ -285,5 +289,100 @@ public class TestPluginResourceConfigs {
         List<String> twice = new ArrayList<>(once);
         twice.addAll(once);
         assertEquals(twice, callbacks);
+    }
+
+    // the API check of the resource config APIs, its facades set as Spring would
+    private ResourceConfigApiInterceptor interceptor() throws Exception {
+        gcf.getAllConfig().put("tpm.flag", value(TpmConfigs.class, "FLAG"));
+        gcf.getAllConfig().put("vm.shared", PlatformConfigs.SHARED);
+        ResourceConfigApiInterceptor interceptor = new ResourceConfigApiInterceptor();
+        Field g = ResourceConfigApiInterceptor.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(interceptor, gcf);
+        return interceptor;
+    }
+
+    private static <T extends APIMessage> T by(String accountUuid, T msg) {
+        SessionInventory session = new SessionInventory();
+        session.setAccountUuid(accountUuid);
+        session.setUserUuid(accountUuid);
+        msg.setSession(session);
+        return msg;
+    }
+
+    private static APIUpdateResourceConfigMsg update(String category, String name) {
+        APIUpdateResourceConfigMsg msg = new APIUpdateResourceConfigMsg();
+        msg.setCategory(category);
+        msg.setName(name);
+        msg.setResourceUuid("vm");
+        msg.setValue("true");
+        return msg;
+    }
+
+    private static APIDeleteResourceConfigMsg delete(String category, String name) {
+        APIDeleteResourceConfigMsg msg = new APIDeleteResourceConfigMsg();
+        msg.setCategory(category);
+        msg.setName(name);
+        msg.setResourceUuid("vm");
+        return msg;
+    }
+
+    // a batch of category.name items
+    private static APIUpdateResourceConfigsMsg updates(String... identities) {
+        List<APIUpdateResourceConfigsMsg.ResourceConfigAO> items = new ArrayList<>();
+        for (String identity : identities) {
+            APIUpdateResourceConfigsMsg.ResourceConfigAO ao = new APIUpdateResourceConfigsMsg.ResourceConfigAO();
+            ao.setCategory(identity.split("\\.")[0]);
+            ao.setName(identity.split("\\.")[1]);
+            ao.setValue("true");
+            items.add(ao);
+        }
+        APIUpdateResourceConfigsMsg msg = new APIUpdateResourceConfigsMsg();
+        msg.setResourceUuid("vm");
+        msg.setResourceConfigs(items);
+        return msg;
+    }
+
+    private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;
+    private static final String TENANT = "1f2e3d4c5b6a49788796a5b4c3d2e1f0";
+
+    @Test
+    public void onlyTheAdminWritesAPluginSetting() throws Exception {
+        ResourceConfigApiInterceptor check = interceptor();
+        GlobalConfig flag = value(TpmConfigs.class, "FLAG");
+
+        assertNull(check.pluginConfigRefused(by(ADMIN, update("tpm", "flag"))));
+        assertNull(check.pluginConfigRefused(by(ADMIN, delete("tpm", "flag"))));
+        assertNull(check.pluginConfigRefused(by(ADMIN, updates("tpm.flag", "vm.shared"))));
+
+        assertSame(flag, check.pluginConfigRefused(by(TENANT, update("tpm", "flag"))));
+        assertSame(flag, check.pluginConfigRefused(by(TENANT, delete("tpm", "flag"))));
+        assertSame(flag, check.pluginConfigRefused(by(TENANT, updates("tpm.flag"))));
+        // a batch with a plugin's setting is refused as a whole, wherever the setting stands in it
+        assertSame(flag, check.pluginConfigRefused(by(TENANT, updates("vm.shared", "tpm.flag"))));
+    }
+
+    @Test
+    public void readsAndPlatformSettingsKeepTheirRules() throws Exception {
+        ResourceConfigApiInterceptor check = interceptor();
+
+        APIGetResourceConfigMsg get = new APIGetResourceConfigMsg();
+        get.setCategory("tpm");
+        get.setName("flag");
+        get.setResourceUuid("vm");
+        assertNull(check.pluginConfigRefused(by(TENANT, get)));
+        APIGetResourceConfigsMsg gets = new APIGetResourceConfigsMsg();
+        gets.setCategory("tpm");
+        gets.setNames(Collections.singletonList("flag"));
+        gets.setResourceUuid("vm");
+        assertNull(check.pluginConfigRefused(by(TENANT, gets)));
+
+        assertNull(check.pluginConfigRefused(by(TENANT, update("vm", "shared"))));
+        assertNull(check.pluginConfigRefused(by(TENANT, delete("vm", "shared"))));
+        assertNull(check.pluginConfigRefused(by(TENANT, updates("vm.shared"))));
+        assertNull(check.pluginConfigRefused(by(ADMIN, update("vm", "shared"))));
+        // once the plugin is unloaded its identity is an unknown one, which the existing checks refuse
+        gcf.removePluginConfigs("tpm");
+        assertNull(check.pluginConfigRefused(by(TENANT, update("tpm", "flag"))));
     }
 }

@@ -2451,6 +2451,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10065": "Cannot attach volume to VM, no available compute cluster",
   "ORG_ZSTACK_STORAGE_VOLUME_10064": "data volume with UUID [%s] has a format [%s] that can only be attached to a hypervisor of type [%s], but the VM has a hypervisor type of [%s]. Therefore, attachment is not possible.",
   "ORG_ZSTACK_RESOURCECONFIG_10009": "account has no access to the resource[uuid: %s]",
+  "ORG_ZSTACK_RESOURCECONFIG_10010": "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can set or delete its value",
   "ORG_ZSTACK_STORAGE_VOLUME_10067": "It\u0027s not allowed to backup the root volume, uuid:%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10066": "Cannot attach volume to VM running on host[uuid: %s] that is disconnected from the volume\u0027s storage[uuid: %s]",
   "ORG_ZSTACK_STORAGE_VOLUME_10061": "data volume [UUID:%s] has been attached to another virtual machine and cannot be re-attached.",

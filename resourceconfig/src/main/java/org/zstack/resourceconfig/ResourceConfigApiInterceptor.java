@@ -5,9 +5,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacade;
+import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.apimediator.ApiMessageInterceptor;
 import org.zstack.header.errorcode.OperationFailureException;
+import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.tag.APIUpdateSystemTagEvent;
 import org.zstack.identity.AccountManager;
@@ -18,6 +20,7 @@ import org.zstack.utils.function.Function;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.argerr;
@@ -34,6 +37,13 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
 
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
+        GlobalConfig refused = pluginConfigRefused(msg);
+        if (refused != null) {
+            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10010,
+                    "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can" +
+                            " set or delete its value", refused.getCategory(), refused.getName()));
+        }
+
         if (msg instanceof ResourceConfigMessage) {
             validate((ResourceConfigMessage) msg);
         }
@@ -46,6 +56,30 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
             validate((APIUpdateResourceConfigsMsg)msg);
         }
         return msg;
+    }
+
+    /**
+     * The per-resource setting of a feature plugin that the message sets or deletes when its session is not the
+     * admin's, null otherwise: only the admin writes the settings a plugin declares; reads and the platform's own
+     * settings keep their rules. A batch with any such setting is refused as a whole.
+     */
+    GlobalConfig pluginConfigRefused(APIMessage msg) {
+        List<String> identities = new ArrayList<>();
+        if (msg instanceof APIUpdateResourceConfigMsg || msg instanceof APIDeleteResourceConfigMsg) {
+            identities.add(((ResourceConfigMessage) msg).getIdentity());
+        } else if (msg instanceof APIUpdateResourceConfigsMsg) {
+            for (APIUpdateResourceConfigsMsg.ResourceConfigAO ao : ((APIUpdateResourceConfigsMsg) msg).getResourceConfigs()) {
+                identities.add(GlobalConfig.produceIdentity(ao.getCategory(), ao.getName()));
+            }
+        }
+
+        if (identities.isEmpty() || AccountConstant.isAdminPermission(msg.getSession())) {
+            return null;
+        }
+
+        GlobalConfigFacadeImpl configs = (GlobalConfigFacadeImpl) gcf;
+        return identities.stream().filter(configs::isPluginConfig).map(gcf.getAllConfig()::get)
+                .filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     private void validate(APIUpdateResourceConfigsMsg msg) {
