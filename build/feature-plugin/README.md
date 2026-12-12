@@ -81,7 +81,8 @@ bounded (`HostConnectHook`, "Host connect check"); host candidates (`HostCandida
 migration check (`VmMigrationCheck`, "Migration check"); steps in VM operations (`VmOperationStep`, "Steps in VM
 operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
 `@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
-`detail.field` on `Cluster` ("Page slots"). With it comes one platform behaviour: a host whose kvmagent provides
+`detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes
+nested in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"). With it comes one platform behaviour: a host whose kvmagent provides
 contract 1.2 keeps packet-filter rule counters across the agent's own restores of its tables.
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
@@ -96,7 +97,7 @@ contract classes are generated from each checked war's `WEB-INF/lib` by category
 | agent command definitions | a top-level class named `*Commands` without a static method that is not private, and the classes nested in it |
 | messages | subclasses of `org.zstack.header.message.Message` |
 | constants and settings | classes annotated as global config, global property or system tag definitions; `*Constant`, `*Constants`, `*CanonicalEvents`; `org.zstack.utils.clouderrorcode`; enums named `*Errors` |
-| data structures | classes annotated as entities, metamodels, mapped super classes or inventories; `*Inventory`; enums; `*Struct`, `*Spec`, `*TO` |
+| data structures | classes annotated as entities, metamodels, mapped super classes or inventories; `*Inventory`; enums; `*Struct`, `*Spec`, `*TO`; the classes nested in a `*CanonicalEvents` class (the data its events carry) |
 
 Left out are the Java client SDK (`org.zstack.sdk`), implementation classes (a top-level class named `*Impl`,
 `*Base`, `*Factory`, `*Flow`, `*Manager` or `*Host` and the classes nested in it), the classes AspectJ weaving
@@ -151,6 +152,20 @@ are unregistered and stopped, and a call already running may still run while the
 refused before it reached its service (by an API interceptor or a parameter check). A node keeps at most 10,000
 delivered messages waiting for their events and drops one waiting longer than 24 hours (and the oldest beyond the
 bound, with one warning each time the bound is reached): a hook is not told of a dropped message.
+
+### Platform events
+
+A plugin hears the platform's events through `org.zstack.core.cloudbus.EventFacade`: the paths are the constants of
+the `*CanonicalEvents` classes (`VmCanonicalEvents.VM_FULL_STATE_CHANGED_PATH`), and the data an event carries is the
+class nested beside its path (`VmCanonicalEvents.VmStateChangedData`), both in the contract from 1.2 with the callback
+types `EventCallback`, `AutoOffEventCallback`, `EventRunnable` and `AbstractEventFacadeCallback`. `on(path, callback)`
+hears the events of every management node, this one included; `onLocal(path, callback)` only those fired on this
+node. A callback subscribed while the node runs is called from the next event on, and `off(callback)` takes it off
+(an event already being handed out may still reach it once). A plugin subscribes when it starts and must call `off`
+for each of its callbacks in its `stop()`: the platform does not take a plugin's callbacks off at unload, and one left
+subscribed keeps the plugin's classes loaded and is still called after the unload. Each call runs on a thread of the
+platform's pool, one per event, so calls can overlap; a callback must return quickly (long work is the plugin's own
+task).
 
 ### Agent command hooks
 

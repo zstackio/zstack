@@ -526,6 +526,9 @@ def contract_category(name, flags, strings, is_message, annotations=(), static=(
         return 'agent command definitions'
     if is_message:
         return 'messages'
+    if top.endswith('CanonicalEvents') and name != name.split('$')[0]:
+        # the data the platform's events carry, nested in the class naming their paths
+        return 'data structures'
     if any(a in annotations for a in CONSTANT_ANNOTATIONS) or \
             simple.endswith(('Constant', 'Constants', 'CanonicalEvents')) or \
             name.startswith('org.zstack.utils.clouderrorcode.') or (flags & ACC_ENUM and simple.endswith('Errors')):

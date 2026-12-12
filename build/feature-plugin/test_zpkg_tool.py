@@ -1121,7 +1121,16 @@ class TestContractReferences(unittest.TestCase):
             'org/zstack/kvm/KVMAgentCommands.java':
                 'package org.zstack.kvm; public class KVMAgentCommands { public static class PingCmd { } }',
             'org/zstack/compute/vm/VmQuotaUtil.java':
-                'package org.zstack.compute.vm; public class VmQuotaUtil { public static class VmQuotaStruct { } }'},
+                'package org.zstack.compute.vm; public class VmQuotaUtil { public static class VmQuotaStruct { } }',
+            'org/zstack/header/vm/VmCanonicalEvents.java':
+                'package org.zstack.header.vm; public class VmCanonicalEvents {'
+                ' public static final String VM_FULL_STATE_CHANGED_PATH = "/vm/state/change";'
+                ' public static class VmStateChangedData { } }',
+            'org/zstack/core/cloudbus/AbstractEventFacadeCallback.java':
+                'package org.zstack.core.cloudbus; public abstract class AbstractEventFacadeCallback { }',
+            'org/zstack/core/cloudbus/EventFacade.java':
+                'package org.zstack.core.cloudbus; public interface EventFacade {'
+                ' void off(AbstractEventFacadeCallback cb); }'},
             os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
 
     def tearDown(self):
@@ -1139,6 +1148,17 @@ class TestContractReferences(unittest.TestCase):
 
     def test_nested_class_of_a_listed_holder_passes(self):
         self.assertEqual(([], 'H', []), self.check('new org.zstack.kvm.KVMAgentCommands.PingCmd()'))
+
+    def test_a_plugin_hears_a_platform_event_with_its_data_and_unsubscribes(self):
+        # the data class nested in a *CanonicalEvents class, and EventFacade.off with its parameter type
+        self.assertEqual(([], 'H', []), self.check(
+            'new Object[]{new org.zstack.header.vm.VmCanonicalEvents.VmStateChangedData(), new Runnable() {'
+            ' public void run() { ((org.zstack.core.cloudbus.EventFacade) null).off(null); } }}'))
+        # a class nested in a platform class outside the contract is still refused
+        self.assertEqual(['contract-reference: org.zstack.compute.vm.VmQuotaUtil',
+                          'contract-reference: org.zstack.compute.vm.VmQuotaUtil$VmQuotaStruct'],
+                         self.check('new Object[]{new org.zstack.header.vm.VmCanonicalEvents.VmStateChangedData(),'
+                                    ' new org.zstack.compute.vm.VmQuotaUtil.VmQuotaStruct()}')[0])
 
     def test_nested_class_of_an_unlisted_outer_class_is_refused_with_the_outer_class(self):
         self.assertEqual(['contract-reference: org.zstack.compute.vm.VmQuotaUtil',

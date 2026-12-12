@@ -142,6 +142,15 @@ org.zstack.header.plugin.contract.MessageDoneHook
 # by the command's path
 org.zstack.header.plugin.contract.AgentCommandPayload
 
+# platform events, contract 1.2: the parameter types of EventFacade's on, onLocal and off besides EventCallback
+# (listed above). EventFacadeImpl.on/onLocal put a callback into its global/local table (EventFacadeImpl.java:174-207),
+# off removes it from both (:189-192); each event is matched against a copy of the table taken then (handleEvent
+# :266-279 for events of every node, this one included, fireLocal :249-258 for events fired on this node), so a
+# callback subscribed after the node started is called and one taken off is no longer called
+org.zstack.core.cloudbus.AbstractEventFacadeCallback
+org.zstack.core.cloudbus.AutoOffEventCallback
+org.zstack.core.cloudbus.EventRunnable
+
 # annotations admitted to contract 1.1, each read by a registry at load
 # per-resource settings: ResourceConfigFacadeImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint,
 # resourceConfig.xml order 45, after the plugin's global configs at 50) binds the plugin's static global config fields
