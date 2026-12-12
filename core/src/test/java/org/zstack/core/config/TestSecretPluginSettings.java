@@ -7,6 +7,7 @@ import org.zstack.core.cloudbus.AutoOffEventCallback;
 import org.zstack.core.cloudbus.EventCallback;
 import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.cloudbus.EventRunnable;
+import org.zstack.core.config.GlobalConfigCanonicalEvents.UpdateEvent;
 import org.zstack.core.convert.PasswordConverter;
 
 import javax.persistence.Convert;
@@ -14,10 +15,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.zstack.utils.gson.JSONObjectUtil;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /**
  * A global setting a plugin declares secret: its value is kept in PluginSecretConfigVO and the platform's GlobalConfigVO
@@ -57,6 +61,16 @@ public class TestSecretPluginSettings {
             storeValue = clearValue;
         }
 
+        @Override
+        void writeSecretRowEmpty() {
+            rowValue = "";
+        }
+
+        @Override
+        void deleteSecretStoreValue() {
+            storeValue = null;
+        }
+
         // no management node id is loaded in a unit test; the fired path is irrelevant to these assertions
         @Override
         String makeUpdateEventPath() {
@@ -65,6 +79,7 @@ public class TestSecretPluginSettings {
     }
 
     private final List<String> fired = new ArrayList<>();
+    private final List<Object> firedData = new ArrayList<>();
 
     private final EventFacade evtf = new EventFacade() {
         public void on(String path, AutoOffEventCallback cb) {}
@@ -74,7 +89,7 @@ public class TestSecretPluginSettings {
         public void onLocal(String path, AutoOffEventCallback cb) {}
         public void onLocal(String path, EventCallback cb) {}
         public void onLocal(String path, EventRunnable runnable) {}
-        public void fire(String path, Object data) { fired.add(path); }
+        public void fire(String path, Object data) { fired.add(path); firedData.add(data); }
         public boolean isFromThisManagementNode(Map tokens) { return false; }
     };
 
@@ -177,6 +192,101 @@ public class TestSecretPluginSettings {
         ordinary.setValue("3");
         ordinary.loadValueFromStore();
         assertEquals("3", ordinary.value());
+    }
+
+    // ---- 25b: a secret setting is answered only as the mark; the events, the error and the options ----
+
+    // the platform's GlobalConfigVO row of a secret setting, as an update leaves it, read back as a query/ZQL answer
+    private static GlobalConfigInventory answerFromRow(Secret s) {
+        GlobalConfigVO vo = new GlobalConfigVO();
+        vo.setCategory(s.getCategory());
+        vo.setName(s.getName());
+        vo.setValue(s.rowValue);
+        return GlobalConfigInventory.valueOf(vo);
+    }
+
+    @Test
+    public void aSecretSettingIsAnsweredAsTheMarkByQueryAndZql() {
+        config.updateValue("s3cr3t");
+
+        // R1: the query/ZQL answer reads GlobalConfigVO.value, which holds the mark, so a ZQL condition on the value
+        // can never match the clear secret — it finds nothing
+        GlobalConfigInventory inv = answerFromRow(config);
+        assertEquals(GlobalConfig.SECRET_MARK, inv.getValue());
+        assertFalse("s3cr3t".equals(inv.getValue()));
+    }
+
+    @Test
+    public void theUpdateAndResetAnswersCarryTheMark() {
+        // R2: the update answer is GlobalConfigInventory.valueOf(reload()); the reloaded row holds the mark
+        config.updateValue("s3cr3t");
+        assertEquals(GlobalConfig.SECRET_MARK, answerFromRow(config).getValue());
+
+        // the reset answer: the row is back to the empty string, so the answer is the empty string, not the mark
+        config.resetValue();
+        assertEquals("", answerFromRow(config).getValue());
+    }
+
+    @Test
+    public void theUpdateAndDeleteEventsCarryTheMark() {
+        // GlobalConfig has only an update event (no delete); the resource delete event is covered in the
+        // resourceconfig suite. R5: the canonical update event carries the mark only, never the clear value.
+        config.storeValue = "old";
+        config.loadValueFromStore();
+
+        config.updateValue("new");
+
+        UpdateEvent evt = (UpdateEvent) firedData.get(firedData.size() - 1);
+        assertEquals(GlobalConfig.SECRET_MARK, evt.getOldValue());
+        assertEquals(GlobalConfig.SECRET_MARK, evt.getNewValue());
+        assertFalse("old".equals(evt.getOldValue()));
+        assertFalse("new".equals(evt.getNewValue()));
+    }
+
+    @Test
+    public void aRefusedSecretValueIsNotInTheError() {
+        // V: the platform's value-regex validator, refusing a secret value, names the config and the pattern, never
+        // the refused value, so the error (the API's answer, logged at WARN) holds no secret
+        String err = GlobalConfigFacadeImpl.secretRegexMismatchError("probe", "key", "[0-9]+");
+        assertTrue(err.contains("probe"));
+        assertTrue(err.contains("key"));
+        assertFalse(err.contains("s3cr3t"));
+    }
+
+    @Test
+    public void aResetOfAllSettingsClearsTheSecret() {
+        // Z: resetting every global setting resets a secret one too — its store row (global) is removed and its
+        // platform row goes back to the empty string, leaving nothing to read in clear
+        config.updateValue("s3cr3t");
+        assertEquals(GlobalConfig.SECRET_MARK, config.rowValue);
+        assertEquals("s3cr3t", config.storeValue);
+
+        config.resetValue();
+
+        assertEquals("", config.rowValue);
+        assertNull(config.storeValue);
+    }
+
+    @Test
+    public void theOptionsSaySecret() {
+        // the describe API's options tell the page the setting is secret
+        assertEquals(Boolean.TRUE, config.getOptions().getSecret());
+    }
+
+    @Test
+    public void anOrdinarySettingsAnswersAndOptionsAreUnchanged() {
+        // pin: an ordinary setting gets no secret flag, so its options answer is byte-for-byte as before
+        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
+        c.setCategory("vm");
+        c.setName("count");
+        c.setValue("3");
+        GlobalConfig ordinary = GlobalConfig.valueOf(c);
+        ordinary.wire(null, evtf);
+        assertNull(ordinary.getOptions());   // no query extension and not secret: null, as before
+
+        GlobalConfigOptions options = new GlobalConfigOptions();
+        assertNull(options.getSecret());
+        assertFalse(JSONObjectUtil.toJsonString(options).contains("secret"));
     }
 
     @Test

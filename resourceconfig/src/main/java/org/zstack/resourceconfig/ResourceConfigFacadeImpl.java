@@ -154,7 +154,7 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
             ResourceConfigStruct struct = new ResourceConfigStruct();
             struct.setEffectiveConfigs(configs);
             struct.setName(rc.globalConfig.getName());
-            struct.setValue(configs.isEmpty() ? rc.defaultValue(String.class) : configs.get(0).getValue());
+            struct.setValue(configs.isEmpty() ? fallbackValue(rc) : configs.get(0).getValue());
 
             reply.getConfigs().add(struct);
         }
@@ -168,8 +168,22 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
         APIGetResourceConfigReply reply = new APIGetResourceConfigReply();
         List<ResourceConfigInventory> configs = rc.getEffectiveResourceConfigs(msg.getResourceUuid());
         reply.setEffectiveConfigs(configs);
-        reply.setValue(configs.isEmpty() ? rc.defaultValue(String.class) : configs.get(0).getValue());
+        reply.setValue(configs.isEmpty() ? fallbackValue(rc) : configs.get(0).getValue());
         bus.reply(msg, reply);
+    }
+
+    /**
+     * The get answer's value when a resource has none of its own and falls back to the global value. For an ordinary
+     * setting this is the clear global value, as before. For a secret setting it is the mark when a global value is
+     * set, and the empty string when not — never the clear global value, which would otherwise leak here (the effective
+     * configs already answer the mark, read from the row).
+     */
+    static String fallbackValue(ResourceConfig rc) {
+        if (rc.globalConfig.isSecret()) {
+            String global = rc.globalConfig.value();
+            return global == null || global.isEmpty() ? "" : GlobalConfig.SECRET_MARK;
+        }
+        return rc.defaultValue(String.class);
     }
 
     @Override

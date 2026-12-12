@@ -418,11 +418,18 @@ public class GlobalConfig {
                 .findValue();
     }
 
-    // the mark into the platform's GlobalConfigVO row and the clear value into the store, in one transaction
+    // the mark into the platform's GlobalConfigVO row and the clear value into the store, in one transaction; an empty
+    // new value (a reset of all settings, or an explicit clear) instead takes the row back to the empty string and
+    // removes the store row, so nothing secret is left to read in clear
     void persistSecretValue(final String clearValue) {
         inOneTransaction(() -> {
-            writeSecretRowMark();
-            writeSecretStoreValue(clearValue);
+            if (clearValue == null || clearValue.isEmpty()) {
+                writeSecretRowEmpty();
+                deleteSecretStoreValue();
+            } else {
+                writeSecretRowMark();
+                writeSecretStoreValue(clearValue);
+            }
         });
     }
 
@@ -441,6 +448,24 @@ public class GlobalConfig {
                 .eq(GlobalConfigVO_.name, name)
                 .set(GlobalConfigVO_.value, SECRET_MARK)
                 .update();
+    }
+
+    // takes the platform's GlobalConfigVO row back to the empty string, as a setting with no value set holds
+    void writeSecretRowEmpty() {
+        SQL.New(GlobalConfigVO.class)
+                .eq(GlobalConfigVO_.category, category)
+                .eq(GlobalConfigVO_.name, name)
+                .set(GlobalConfigVO_.value, "")
+                .update();
+    }
+
+    // removes the global store row (resourceUuid NULL) of this secret setting, when it is reset or cleared
+    void deleteSecretStoreValue() {
+        SQL.New(PluginSecretConfigVO.class)
+                .eq(PluginSecretConfigVO_.category, category)
+                .eq(PluginSecretConfigVO_.name, name)
+                .isNull(PluginSecretConfigVO_.resourceUuid)
+                .delete();
     }
 
     void writeSecretStoreValue(String clearValue) {
@@ -548,8 +573,10 @@ public class GlobalConfig {
 
         if (localUpdate) {
             UpdateEvent evt = new UpdateEvent();
-            evt.setOldValue(origin.value());
-            evt.setNewValue(newValue);
+            // a secret setting's canonical update event carries the mark only, never the clear value, on the bus and
+            // its web hooks; node 2 re-reads the clear value from the store, it never trusts the event's value
+            evt.setOldValue(isSecret() ? SECRET_MARK : origin.value());
+            evt.setNewValue(isSecret() ? SECRET_MARK : newValue);
             evtf.fire(makeUpdateEventPath(), evt);
         }
 
@@ -611,6 +638,14 @@ public class GlobalConfig {
         for  (GlobalConfigQueryExtensionPoint ext : queryExtensions) {
             configOptions = ext.getConfigOptions();
 
+        }
+        if (isSecret()) {
+            // tell the page the setting is secret so it shows "set / not set" and a password input; the flag is
+            // absent for every other setting, so their options are unchanged
+            if (configOptions == null) {
+                configOptions = new GlobalConfigOptions();
+            }
+            configOptions.setSecret(true);
         }
         return configOptions;
     }

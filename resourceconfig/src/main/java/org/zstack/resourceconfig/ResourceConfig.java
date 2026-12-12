@@ -216,7 +216,9 @@ public class ResourceConfig {
         if (localUpdate) {
             UpdateEvent evt = new UpdateEvent();
             evt.setResourceUuid(resourceUuid);
-            evt.setOldValue(oldValue);
+            // the canonical update event carries the mark for a secret setting, never the clear value; the listeners
+            // above still saw the clear old and new values, as for an ordinary setting
+            evt.setOldValue(eventValue(oldValue));
             evtf.fire(makeUpdateEventPath(), evt);
         }
 
@@ -239,7 +241,8 @@ public class ResourceConfig {
             DeleteEvent evt = new DeleteEvent();
             evt.setResourceUuid(resourceUuid);
             evt.setResourceType(resourceType);
-            evt.setOldValue(oldValue);
+            // the canonical delete event carries the mark for a secret setting, never the clear value
+            evt.setOldValue(eventValue(oldValue));
             evtf.fire(makeDeleteEventPath(), evt);
         }
 
@@ -480,7 +483,12 @@ public class ResourceConfig {
         return resourceType;
     }
 
-    private String makeUpdateEventPath() {
+    // the value a canonical update or delete event carries: the mark for a secret setting, never the clear value
+    private String eventValue(String clearValue) {
+        return globalConfig.isSecret() ? GlobalConfig.SECRET_MARK : clearValue;
+    }
+
+    String makeUpdateEventPath() {
         return s(ResourceConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
                 e("nodeUuid", Platform.getManagementServerId()),
                 e("category", globalConfig.getCategory()),
@@ -488,7 +496,7 @@ public class ResourceConfig {
         ));
     }
 
-    private String makeDeleteEventPath() {
+    String makeDeleteEventPath() {
         return s(ResourceConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
                 e("nodeUuid", Platform.getManagementServerId()),
                 e("category", globalConfig.getCategory()),

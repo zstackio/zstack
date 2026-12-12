@@ -30,4 +30,10 @@ doc {
 		type "List"
 		since "3.4.0"
 	}
+	field {
+		name "secret"
+		desc "是否为敏感设置：插件声明为 secret 的设置为 true，其余设置不返回该字段"
+		type "Boolean"
+		since "5.7.0"
+	}
 }

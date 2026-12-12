@@ -34,6 +34,9 @@ public class APIGetResourceBindableConfigReply extends APIReply {
         private String category;
         private String description;
         private List<String> bindResourceTypes;
+        // true only for a setting a plugin declared secret; null (absent) for every other setting, so no existing
+        // answer changes. The page reads it to show "set / not set" and a password input instead of the stored value.
+        private Boolean secret;
 
         public String getName() {
             return name;
@@ -67,12 +70,23 @@ public class APIGetResourceBindableConfigReply extends APIReply {
             this.bindResourceTypes = bindResourceTypes;
         }
 
+        public Boolean getSecret() {
+            return secret;
+        }
+
+        public void setSecret(Boolean secret) {
+            this.secret = secret;
+        }
+
         public static ResourceBindableConfigStruct valueOf(ResourceConfig resourceConfig) {
             ResourceBindableConfigStruct result = new ResourceBindableConfigStruct();
             result.setName(resourceConfig.globalConfig.getName());
             result.setCategory(resourceConfig.globalConfig.getCategory());
             result.setDescription(resourceConfig.globalConfig.getDescription());
             result.setBindResourceTypes(resourceConfig.getResourceClasses().stream().map(Class::getSimpleName).collect(Collectors.toList()));
+            if (resourceConfig.globalConfig.isSecret()) {
+                result.setSecret(true);
+            }
             return result;
         }
 

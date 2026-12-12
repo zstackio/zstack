@@ -36,4 +36,12 @@ public class ResourceBindableConfigStruct  {
         return this.bindResourceTypes;
     }
 
+    public java.lang.Boolean secret;
+    public void setSecret(java.lang.Boolean secret) {
+        this.secret = secret;
+    }
+    public java.lang.Boolean getSecret() {
+        return this.secret;
+    }
+
 }

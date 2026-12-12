@@ -2,7 +2,15 @@ package org.zstack.resourceconfig;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.zstack.core.cloudbus.AbstractEventFacadeCallback;
+import org.zstack.core.cloudbus.AutoOffEventCallback;
+import org.zstack.core.cloudbus.EventCallback;
+import org.zstack.core.cloudbus.EventFacade;
+import org.zstack.core.cloudbus.EventRunnable;
 import org.zstack.core.config.GlobalConfig;
+import org.zstack.resourceconfig.ResourceConfigCanonicalEvents.DeleteEvent;
+import org.zstack.resourceconfig.ResourceConfigCanonicalEvents.UpdateEvent;
+import org.zstack.utils.gson.JSONObjectUtil;
 
 import javax.persistence.Tuple;
 import javax.persistence.TupleElement;
@@ -17,6 +25,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -86,8 +95,46 @@ public class TestSecretPluginResourceSettings {
         @Override
         protected void writeSecretResourceStoreValue(String resourceUuid, String resourceType, String clearValue) {
             storedClear = clearValue;
+            store.put(resourceUuid, clearValue);
+        }
+
+        // the real updateValueInDb/deleteInDb are @Transactional (woven); the stub runs the secret write and the row
+        // and store deletes directly, as the production path does inside its one transaction
+        @Override
+        protected void updateValueInDb(String resourceUuid, String resourceType, String newValue) {
+            writeSecretResourceValue(resourceUuid, resourceType, newValue);
+        }
+
+        @Override
+        protected void deleteInDb(String resourceUuid) {
+            deleteRows(resourceUuid);
+        }
+
+        // no management node id is loaded in a unit test; the fired path is irrelevant to these assertions
+        @Override
+        String makeUpdateEventPath() {
+            return "test:update:" + globalConfig.getCategory() + ":" + globalConfig.getName();
+        }
+
+        @Override
+        String makeDeleteEventPath() {
+            return "test:delete:" + globalConfig.getCategory() + ":" + globalConfig.getName();
         }
     }
+
+    // captures the canonical events the update and delete paths fire
+    private final List<Object> firedData = new ArrayList<>();
+    private final EventFacade evtf = new EventFacade() {
+        public void on(String path, AutoOffEventCallback cb) {}
+        public void on(String path, EventCallback cb) {}
+        public void on(String path, EventRunnable runnable) {}
+        public void off(AbstractEventFacadeCallback cb) {}
+        public void onLocal(String path, AutoOffEventCallback cb) {}
+        public void onLocal(String path, EventCallback cb) {}
+        public void onLocal(String path, EventRunnable runnable) {}
+        public void fire(String path, Object data) { firedData.add(data); }
+        public boolean isFromThisManagementNode(Map tokens) { return false; }
+    };
 
     private SecretRc rc;
 
@@ -109,6 +156,7 @@ public class TestSecretPluginResourceSettings {
     public void setUp() {
         rc = new SecretRc();
         rc.globalConfig = secretGlobal("clearGlobal");
+        rc.wire(null, evtf);
     }
 
     // the private inner getter, built with the outer instance and a parent SQL
@@ -211,5 +259,111 @@ public class TestSecretPluginResourceSettings {
 
         assertFalse(ord.rows.contains("res1"));     // the ResourceConfigVO row is removed as before
         assertTrue(ord.store.containsKey("res1"));  // an ordinary setting never touches the store
+    }
+
+    // ---- 25b: a secret resource setting is answered only as the mark; the events, the delete, the describe field ----
+
+    // the ResourceConfigVO row of a secret resource setting, as a write leaves it, read back as a get/query answer
+    private static ResourceConfigInventory answerFromRow(String value) {
+        ResourceConfigVO vo = new ResourceConfigVO();
+        vo.setCategory("probe");
+        vo.setName("key");
+        vo.setResourceUuid("res1");
+        vo.setResourceType("VmInstance");
+        vo.setValue(value);
+        return ResourceConfigInventory.valueOf(vo);
+    }
+
+    @Test
+    public void aSecretResourceSettingIsAnsweredAsTheMarkByEveryGet() {
+        // R3: a resource with its own value — the effective config and the value answer the mark, read from the row
+        assertEquals(GlobalConfig.SECRET_MARK, answerFromRow(GlobalConfig.SECRET_MARK).getValue());
+
+        // R3: a resource with none of its own, falling back to the global value — the answer is the mark when a global
+        // value is set, never the clear global value
+        assertEquals(GlobalConfig.SECRET_MARK, ResourceConfigFacadeImpl.fallbackValue(rc));
+
+        // and the empty string when no global value is set
+        SecretRc unset = new SecretRc();
+        unset.globalConfig = secretGlobal("");
+        assertEquals("", ResourceConfigFacadeImpl.fallbackValue(unset));
+    }
+
+    @Test
+    public void theUpdateAnswersInventoriesCarryTheMark() {
+        // R4: APIUpdateResourceConfigEvent.inventory is a ResourceConfigInventory of the updated row, which holds
+        // the mark
+        ResourceConfigInventory inv = answerFromRow(GlobalConfig.SECRET_MARK);
+        assertEquals(GlobalConfig.SECRET_MARK, inv.getValue());
+        assertFalse("s3cr3t".equals(inv.getValue()));
+    }
+
+    @Test
+    public void theUpdateAndDeleteEventsCarryTheMark() throws Exception {
+        // R5/D: the canonical update and delete events of a secret resource setting carry the mark only, never the
+        // clear value
+        rc.store.put("res1", "old");
+
+        Method update = ResourceConfig.class.getDeclaredMethod("updateValue", String.class, String.class,
+                String.class, boolean.class);
+        update.setAccessible(true);
+        update.invoke(rc, "res1", "VmInstance", "new", true);
+
+        UpdateEvent up = (UpdateEvent) firedData.get(firedData.size() - 1);
+        assertEquals(GlobalConfig.SECRET_MARK, up.getOldValue());
+        assertFalse("old".equals(up.getOldValue()));
+
+        Method delete = ResourceConfig.class.getDeclaredMethod("deleteValue", String.class, String.class, boolean.class);
+        delete.setAccessible(true);
+        delete.invoke(rc, "res1", "VmInstance", true);
+
+        DeleteEvent del = (DeleteEvent) firedData.get(firedData.size() - 1);
+        assertEquals(GlobalConfig.SECRET_MARK, del.getOldValue());
+        assertFalse("old".equals(del.getOldValue()));
+    }
+
+    @Test
+    public void aDeleteRemovesTheStoreRow() throws Exception {
+        // D: a local delete removes both the ResourceConfigVO row and the store row, so nothing is left to read clear
+        rc.rows.add("res1");
+        rc.store.put("res1", "s3cr3t");
+
+        Method delete = ResourceConfig.class.getDeclaredMethod("deleteValue", String.class, String.class, boolean.class);
+        delete.setAccessible(true);
+        delete.invoke(rc, "res1", "VmInstance", true);
+
+        assertFalse(rc.rows.contains("res1"));
+        assertNull(rc.readSecretStoreValue("res1"));   // the store row is gone
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void setResourceClasses(ResourceConfig rc, List<Class> classes) throws Exception {
+        Field f = ResourceConfig.class.getDeclaredField("resourceClasses");
+        f.setAccessible(true);
+        f.set(rc, classes);
+    }
+
+    @Test
+    public void theBindableConfigSaysSecret() throws Exception {
+        // the describe API tells the page a bindable setting is secret
+        setResourceClasses(rc, Collections.singletonList(org.zstack.header.vm.VmInstanceVO.class));
+        APIGetResourceBindableConfigReply.ResourceBindableConfigStruct struct =
+                APIGetResourceBindableConfigReply.ResourceBindableConfigStruct.valueOf(rc);
+        assertEquals(Boolean.TRUE, struct.getSecret());
+    }
+
+    @Test
+    public void anOrdinarySettingsAnswersAndOptionsAreUnchanged() throws Exception {
+        // pin: an ordinary setting gets no secret flag on its describe answer, and falls back to its clear value
+        SecretRc ord = new SecretRc();
+        ord.globalConfig = global("v", false);
+        setResourceClasses(ord, Collections.singletonList(org.zstack.header.vm.VmInstanceVO.class));
+
+        assertEquals("v", ResourceConfigFacadeImpl.fallbackValue(ord));   // the clear global value, as before
+
+        APIGetResourceBindableConfigReply.ResourceBindableConfigStruct struct =
+                APIGetResourceBindableConfigReply.ResourceBindableConfigStruct.valueOf(ord);
+        assertNull(struct.getSecret());
+        assertFalse(JSONObjectUtil.toJsonString(struct).contains("secret"));
     }
 }

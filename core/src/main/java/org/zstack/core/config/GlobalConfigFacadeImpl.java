@@ -443,6 +443,13 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         private void validateConfigFromDatabase() {
             logger.debug("validating global config loaded from database");
             for (GlobalConfig g : configsFromDatabase.values()) {
+                GlobalConfig xml = configsFromXml.get(g.getIdentity());
+                if (xml != null && xml.isSecret()) {
+                    // the database row of a secret setting holds the mark, not a real value; validating the mark
+                    // against a value regex would wrongly refuse the load. The clear value is validated in
+                    // validateAll(), after loadSecretValues() reads it from the store.
+                    continue;
+                }
                 g.validate();
             }
         }
@@ -630,6 +637,17 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
                     if (regularExpression != null) {
                         Pattern p = Pattern.compile(regularExpression);
+                        if (g.isSecret()) {
+                            // a secret setting is checked only against a real value an administrator submits, never
+                            // against the row's mark or the empty unset placeholder (which are not its value), and its
+                            // error names the config, not the value
+                            if (newValue != null && !newValue.isEmpty() && !GlobalConfig.SECRET_MARK.equals(newValue)
+                                    && !p.matcher(newValue).matches()) {
+                                throw new GlobalConfigException(secretRegexMismatchError(g.getCategory(), g.getName(), regularExpression));
+                            }
+                            // a secret setting gives no default value, so there is no default to check
+                            return;
+                        }
                         if (newValue != null) {
                             Matcher mt = p.matcher(newValue);
                             if (!mt.matches()) {
@@ -936,6 +954,16 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
     private static boolean notBlank(String s) {
         return s != null && !s.trim().isEmpty();
+    }
+
+    /**
+     * The error a secret setting's value regex raises when the submitted value does not match. It names the config and
+     * the pattern, never the refused value, so neither the error (the API's answer) nor the WARN that logs it holds the
+     * secret.
+     */
+    static String secretRegexMismatchError(String category, String name, String regularExpression) {
+        return String.format("the value of the secret config %s.%s doesn't match its validatorRegularExpression[%s]",
+                category, name, regularExpression);
     }
 
     @Override
