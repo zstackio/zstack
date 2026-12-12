@@ -170,6 +170,26 @@ runs outside the handler's own locks: before hooks before the handler takes them
 them. At unload the plugin's `stop()` runs first and its uris and hooks are dropped after it, so its hooks can still
 run while `stop()` runs.
 
+### Data for the agent part
+
+A bean of the plugin that implements `org.zstack.header.plugin.contract.AgentCommandPayload` (contract 1.2; no
+extension declaration is needed, the plugin's beans are read when it loads) sends the plugin's data to its kvmagent
+part with an agent command of a KVM host. `paths()` names the agent paths the hook adds data to, exactly as the
+platform's constants name them (`KVMConstant.KVM_START_VM_PATH`, `/vm/start`); it is read once, at load, and a hook
+that throws there or returns null fails the load, naming the plugin and the hook. Before the management node posts a
+command to a listed path, it calls `payload(path, hostUuid, command)`: `hostUuid` is the host the command goes to and
+`command` a copy of the command's body (each hook gets a copy of its own; changing it changes nothing). What it
+returns, made of values JSON can carry, is placed at `kvmHostAddons.plugins.<plugin id>` of the command, where the
+agent part reads it with `sdk.get_payload(cmd, plugin_id)`; null adds nothing. The data of two plugins never meets;
+two hooks of one plugin on one path have their maps merged, the later bean's keys winning.
+
+A hook runs on a thread of the platform for at most 5 seconds. A hook that throws or does not return within that
+bound fails the agent call with `feature plugin[<id>] failed in AgentCommandPayload` and the cause (`did not finish
+in 5 s` for the bound), and so the operation the call belongs to: a VM start fails and is rolled back as for any
+failed start. A call past the bound is not interrupted; its late answer is ignored and logged. A hook runs on every
+call to a path it lists, for every VM and host: keep it quick, and send no secret (the data travels in the command's
+body, which the platform may log as it logs its commands). A plugin's hooks go with it when it is unloaded.
+
 ### Per-resource settings
 
 A static `GlobalConfig` field of a plugin class annotated `@BindResourceConfig({VmInstanceVO.class, ...})`, its

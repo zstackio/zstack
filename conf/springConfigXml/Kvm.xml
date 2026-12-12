@@ -31,6 +31,13 @@
         </zstack:plugin>
     </bean>
 
+    <bean id="KvmAgentCommandPayloadAdapter" class="org.zstack.kvm.KvmAgentCommandPayloadAdapter">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.kvm.KVMBeforeAsyncJsonPostExtensionPoint" />
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
+        </zstack:plugin>
+    </bean>
+
     <bean id="KvmFeaturePluginAgentDeployer" class="org.zstack.kvm.KvmFeaturePluginAgentDeployer">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.core.plugin.FeaturePluginAgentExtensionPoint" />

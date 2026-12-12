@@ -628,7 +628,12 @@ public class KVMHost extends HostBase implements Host {
 
             Map<String, String> header = new HashMap<>();
             header.put(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID, resourceUuid == null ? self.getUuid() : resourceUuid);
-            runBeforeAsyncJsonPostExts(header);
+            try {
+                runBeforeAsyncJsonPostExts(header);
+            } catch (OperationFailureException e) {
+                completion.fail(e.getErrorCode());
+                return;
+            }
             if (commandStr != null) {
                 long overall = timeoutManager.getTimeout();
                 long effectiveTimeout = timeout > 0 ? Math.min(timeout, overall) : overall;
@@ -700,8 +705,11 @@ public class KVMHost extends HostBase implements Host {
 
             LinkedHashMap commandMap = JSONObjectUtil.toObject(commandStr, LinkedHashMap.class);
             LinkedHashMap kvmHostAddon = new LinkedHashMap();
+            // the header names the call's resource, which is the host only when the call names no other
+            Map<String, String> extHeader = new HashMap<>(header);
+            extHeader.put(KVMConstant.PLUGIN_HOOK_HOST_UUID, self.getUuid());
             for (KVMBeforeAsyncJsonPostExtensionPoint extp : pluginRegistry.getExtensionList(KVMBeforeAsyncJsonPostExtensionPoint.class)) {
-                LinkedHashMap tmpHashMap = extp.kvmBeforeAsyncJsonPostExtensionPoint(path, commandMap, header);
+                LinkedHashMap tmpHashMap = extp.kvmBeforeAsyncJsonPostExtensionPoint(path, commandMap, extHeader);
 
                 if (tmpHashMap != null && !tmpHashMap.isEmpty()) {
                     tmpHashMap.keySet().stream().forEachOrdered((key -> {

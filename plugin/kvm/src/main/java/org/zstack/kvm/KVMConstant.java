@@ -196,6 +196,8 @@ public interface KVMConstant {
     String NETEASE_REPO = "163";
 
     String KVM_HOST_ADDONS = "kvmHostAddons";
+    // a key of the header KVMBeforeAsyncJsonPostExtensionPoint gets, not sent: the uuid of the host called
+    String PLUGIN_HOOK_HOST_UUID = "pluginHookHostUuid";
 
     String CPU_MODE_NONE = "none";
     String CPU_MODE_CUSTOM = "custom";

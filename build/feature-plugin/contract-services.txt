@@ -134,6 +134,14 @@ org.zstack.kvm.VmNicCleanTrafficIpExtensionPoint
 # bus interceptors it installs at start looks the table up at each delivery and publish of an API
 org.zstack.header.plugin.contract.MessageDoneHook
 
+# extension interfaces admitted to contract 1.2, each with a hot-loaded implementation called
+# KvmAgentCommandPayloadAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, Kvm.xml) reads the beans of
+# the plugin's own context that implement AgentCommandPayload and their paths() into its table,
+# featurePluginUnloading drops them; as the platform's KVMBeforeAsyncJsonPostExtensionPoint, which KVMHost's
+# Http.runBeforeAsyncJsonPostExts reads from the registry before each agent command it posts, it looks the table up
+# by the command's path
+org.zstack.header.plugin.contract.AgentCommandPayload
+
 # annotations admitted to contract 1.1, each read by a registry at load
 # per-resource settings: ResourceConfigFacadeImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint,
 # resourceConfig.xml order 45, after the plugin's global configs at 50) binds the plugin's static global config fields
