@@ -14,10 +14,13 @@ import org.zstack.core.errorcode.GlobalErrorCodeI18nService;
 import org.zstack.core.errorcode.GlobalErrorCodeI18nServiceImpl;
 import org.zstack.core.errorcode.LocaleUtils;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.header.core.trash.TrashCleanupResult;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.utils.gson.JSONObjectUtil;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -29,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -46,6 +50,12 @@ public class TestInventoryErrorLocalization {
         private String uuid;
         private String reason;
         private ErrorCode reasonError;
+    }
+
+    // an inventory keeping several errors
+    public static class ProbeAttemptsInventory {
+        private List<ErrorCode> attemptErrors;
+        private ErrorCode[] stepErrors;
     }
 
     // an inventory without errors
@@ -238,5 +248,80 @@ public class TestInventoryErrorLocalization {
             Configurator.setLevel(logger.getName(), level);
         }
         return warns;
+    }
+
+    @Test
+    public void aListOrAnArrayOfErrorsIsLocalizedEach() {
+        ProbeAttemptsInventory inv = new ProbeAttemptsInventory();
+        inv.attemptErrors = Arrays.asList(error(CODE, "first"), error(CODE, "second"));
+        inv.stepErrors = new ErrorCode[]{error(CODE, "third")};
+
+        InventoryErrors.localize(response("inventory", inv), i18n, locale("zh-CN"));
+        assertEquals("设置未完成：first", inv.attemptErrors.get(0).getMessage());
+        assertEquals("设置未完成：second", inv.attemptErrors.get(1).getMessage());
+        assertEquals("设置未完成：third", inv.stepErrors[0].getMessage());
+    }
+
+    // a platform answer type holding errors: the trash cleanup's results (APICleanUpTrashOnPrimaryStorageEvent)
+    @Test
+    public void aPlatformResultsErrorFollowsTheCallersLanguage() {
+        // the platform's texts of its error codes, from the files the management node reads
+        Map<String, File> files = new HashMap<>();
+        for (String locale : Arrays.asList("en_US", "zh_CN")) {
+            String name = String.format("global-error-%s.json", locale);
+            files.put("i18n/globalErrorCodeMapping/" + name, new File("../conf/i18n/globalErrorCodeMapping/" + name));
+        }
+        GlobalErrorCodeI18nServiceImpl platform = new GlobalErrorCodeI18nServiceImpl();
+        platform.featurePluginLoaded(new LoadedFeaturePlugin("platform", getClass().getClassLoader(),
+                Collections.emptyList(), files, Collections.emptyList(), null));
+        String english = "cannot stop vm[name:vm-1, uuid:vm-uuid]: hostUuid is null, cannot determine its current host";
+        ErrorCode error = new ErrorCode("SYS.1006", "Operation Error", english);
+        error.setGlobalErrorCode("ORG_ZSTACK_COMPUTE_VM_10349");
+        error.setFormatArgs(new String[]{"vm-1", "vm-uuid"});
+        error.setMessage("a message from elsewhere");
+        ApiResponse response = response("results", Collections.singletonList(new TrashCleanupResult("vm-uuid", 1, error)));
+
+        InventoryErrors.localize(response, platform, LocaleUtils.resolveLocale("zh-CN", platform.getAvailableLocales()));
+        assertEquals("无法停止云主机[名称:vm-1, uuid:vm-uuid]：hostUuid 为空，无法确定当前所在的物理机", error.getMessage());
+        InventoryErrors.localize(response, platform, LocaleUtils.resolveLocale("en-US", platform.getAvailableLocales()));
+        assertEquals(english, error.getMessage());
+        // a caller without Accept-Language gets en_US
+        error.setMessage("a message from elsewhere");
+        InventoryErrors.localize(response, platform, LocaleUtils.resolveLocale(null, platform.getAvailableLocales()));
+        assertEquals(english, error.getMessage());
+        assertEquals(english, error.getDetails());
+    }
+
+    // a class loader of a plugin: it defines its own copy of a class, as a plugin's jar does
+    static class PluginLoader extends ClassLoader {
+        PluginLoader() {
+            super(TestInventoryErrorLocalization.class.getClassLoader());
+        }
+
+        Object newInstanceOf(Class<?> clz) throws Exception {
+            try (InputStream in = getParent().getResourceAsStream(clz.getName().replace('.', '/') + ".class")) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, n);
+                }
+                byte[] bytes = out.toByteArray();
+                return defineClass(clz.getName(), bytes, 0, bytes.length).getDeclaredConstructor().newInstance();
+            }
+        }
+    }
+
+    @Test
+    public void aPluginsClassesAreNotKeptAfterItsUnload() throws Exception {
+        PluginLoader loader = new PluginLoader();
+        Object inv = loader.newInstanceOf(ProbeThingInventory.class);
+        InventoryErrors.localize(response("inventory", inv), i18n, locale("zh-CN"));
+        assertTrue(InventoryErrors.fieldsOfClass.keySet().stream().anyMatch(c -> c.getClassLoader() == loader));
+
+        InventoryErrors.localize(response("inventory", thing("thing-1", error(CODE, DETAILS))), i18n, locale("zh-CN"));
+        InventoryErrors.forget(loader);
+        assertFalse(InventoryErrors.fieldsOfClass.keySet().stream().anyMatch(c -> c.getClassLoader() == loader));
+        // the platform's own entries stay
+        assertTrue(InventoryErrors.fieldsOfClass.containsKey(ProbeThingInventory.class));
     }
 }

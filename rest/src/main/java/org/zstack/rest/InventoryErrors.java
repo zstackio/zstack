@@ -6,10 +6,12 @@ import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
@@ -26,8 +28,9 @@ import java.util.concurrent.ConcurrentHashMap;
 class InventoryErrors {
     private static final CLogger logger = Utils.getLogger(InventoryErrors.class);
 
-    // class -> its fields that hold an error, or an object or a collection of objects that may hold one
-    private static final Map<Class<?>, List<Field>> fieldsOfClass = new ConcurrentHashMap<>();
+    // class -> its fields that hold an error, errors, or an object or a collection of objects that may hold one; a
+    // plugin's classes leave it at the plugin's unload (forget)
+    static final Map<Class<?>, List<Field>> fieldsOfClass = new ConcurrentHashMap<>();
 
     private static class Failure extends RuntimeException {
         private final Class<?> inventoryClass;
@@ -55,6 +58,13 @@ class InventoryErrors {
         }
     }
 
+    /**
+     * Drops the classes of a class loader, a plugin's at its unload.
+     */
+    static void forget(ClassLoader loader) {
+        fieldsOfClass.keySet().removeIf(c -> c.getClassLoader() == loader);
+    }
+
     private static void localizeValue(Object value, GlobalErrorCodeI18nService i18n, String locale, Set<Object> seen) {
         if (value instanceof Collection) {
             for (Object element : (Collection<?>) value) {
@@ -75,16 +85,29 @@ class InventoryErrors {
 
             for (Field f : fields) {
                 Object v = f.get(value);
-                if (v instanceof ErrorCode) {
-                    i18n.localizeErrorCode((ErrorCode) v, locale);
+                if (v instanceof Object[]) {
+                    v = Arrays.asList((Object[]) v);
+                }
+                if (v instanceof Collection) {
+                    for (Object element : (Collection<?>) v) {
+                        localizeFieldValue(element, i18n, locale, seen);
+                    }
                 } else {
-                    localizeValue(v, i18n, locale, seen);
+                    localizeFieldValue(v, i18n, locale, seen);
                 }
             }
         } catch (Failure e) {
             throw e;
         } catch (Throwable t) {
             throw new Failure(value.getClass(), t);
+        }
+    }
+
+    private static void localizeFieldValue(Object v, GlobalErrorCodeI18nService i18n, String locale, Set<Object> seen) {
+        if (v instanceof ErrorCode) {
+            i18n.localizeErrorCode((ErrorCode) v, locale);
+        } else {
+            localizeValue(v, i18n, locale, seen);
         }
     }
 
@@ -122,8 +145,12 @@ class InventoryErrors {
         return fields;
     }
 
-    // judged by the declared types: an error, a collection of what may hold one, or a class with such a field
+    // judged by the declared types: an error, a collection or an array of what may hold one, or a class with such a
+    // field
     private static boolean mayHoldError(Type type, Set<Class<?>> seen) {
+        if (type instanceof GenericArrayType) {
+            return mayHoldError(((GenericArrayType) type).getGenericComponentType(), seen);
+        }
         if (type instanceof ParameterizedType) {
             ParameterizedType p = (ParameterizedType) type;
             Type raw = p.getRawType();
@@ -138,6 +165,9 @@ class InventoryErrors {
         }
 
         Class<?> clz = (Class<?>) type;
+        if (clz.isArray()) {
+            return mayHoldError(clz.getComponentType(), seen);
+        }
         if (ErrorCode.class.isAssignableFrom(clz)) {
             return true;
         }

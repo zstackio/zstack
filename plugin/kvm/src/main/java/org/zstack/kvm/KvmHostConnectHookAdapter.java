@@ -80,8 +80,8 @@ public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
                         context.getPluginFacts(), context.getFeaturePlugins());
                 List<HostConnectHook> hooks = new ArrayList<>(pluginRgty.getExtensionList(HostConnectHook.class));
                 hooks.sort(Comparator.comparing(h -> h.getClass().getName()));
-                new While<>(hooks).each((hook, com) -> calls.call(thdf, pluginIdOf(hook), keyOf(hook),
-                        String.format("for host[uuid:%s]", ctx.hostUuid()),
+                String forWhat = String.format("for host[uuid:%s]", ctx.hostUuid());
+                new While<>(hooks).each((hook, com) -> calls.call(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
                         // unloaded while the call waited for its turn
                         () -> pluginRgty.getExtensionList(HostConnectHook.class).stream().anyMatch(h -> h == hook),
                         TimeUnit.SECONDS.toMillis(boundSeconds), c -> {
@@ -91,7 +91,8 @@ public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
                             } catch (OperationFailureException e) {
                                 throw e;
                             } catch (Throwable t) {
-                                throw new OperationFailureException(calls.cause(t));
+                                throw new OperationFailureException(calls.cause(t, pluginIdOf(hook), keyOf(hook),
+                                        forWhat));
                             }
                         }, new Completion(com) {
                             @Override

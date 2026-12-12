@@ -107,8 +107,8 @@ public class VmMigrationCheckAdapter implements VmInstanceMigrateExtensionPoint,
             completion.success();
             return;
         }
-        new While<>(current).each((hook, com) -> calls.call(thdf, hook.pluginId, hook.key,
-                String.format("for vm[uuid:%s] to host[uuid:%s]", inv.getUuid(), destHostUuid),
+        String forWhat = String.format("for vm[uuid:%s] to host[uuid:%s]", inv.getUuid(), destHostUuid);
+        new While<>(current).each((hook, com) -> calls.call(thdf, hook.pluginId, hook.key, forWhat,
                 // unloaded while the call waited for its turn
                 () -> hooks.contains(hook),
                 boundMillis, c -> {
@@ -118,7 +118,7 @@ public class VmMigrationCheckAdapter implements VmInstanceMigrateExtensionPoint,
                     } catch (OperationFailureException e) {
                         throw e;
                     } catch (Throwable t) {
-                        throw new OperationFailureException(calls.cause(t));
+                        throw new OperationFailureException(calls.cause(t, hook.pluginId, hook.key, forWhat));
                     }
                 }, new Completion(com) {
                     @Override

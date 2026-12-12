@@ -570,52 +570,107 @@ def agent_imports(stage):
 
 def agent_paths(stage):
     """(file, path) of each HTTP path the kvmagent part registers or removes (AGENT_PATH_FUNCTIONS) where the path is
-    a constant: a string, a name bound at module or class level of any of its files to strings only (as a name, or an
-    attribute such as self.NAME), or such joined with +. Other paths, built at run time, are left to the agent, which
-    checks every path at load."""
-    sources = agent_sources(stage)
-    # name -> the strings bound to it; None when it is bound to anything else
-    constants = {}
-    for _, tree in sources:
-        for body in [tree.body] + [n.body for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
-            for stmt in body:
-                if isinstance(stmt, ast.Assign):
-                    targets, value = stmt.targets, stmt.value
-                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                    targets, value = [stmt.target], stmt.value
-                else:
-                    continue
-                for t in targets:
-                    if not isinstance(t, ast.Name):
-                        continue
-                    if isinstance(value, ast.Constant) and isinstance(value.value, str) and \
-                            constants.get(t.id, set()) is not None:
-                        constants.setdefault(t.id, set()).add(value.value)
-                    else:
-                        constants[t.id] = None
+    a constant, resolved where Python resolves it: a string; a name bound to one string in its module (or imported
+    from a module of the part: from .m import NAME, from . import m then m.NAME); self.NAME or cls.NAME bound to one
+    string in the class around the call (or a class it extends in the same file), Class.NAME in that class of the
+    file; or such joined with +. A name bound more than once, or to anything else, is not resolved. Other paths,
+    built at run time, are left to the agent, which checks every path at load."""
+    sources = dict(agent_sources(stage))
 
-    def values(node):
+    def bindings(body):
+        # name -> its one string; None when bound to anything else or more than once
+        found = {}
+        for stmt in body:
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    one = isinstance(value, ast.Constant) and isinstance(value.value, str) and t.id not in found
+                    found[t.id] = value.value if one else None
+        return found
+
+    modules = {}
+    for rel, tree in sources.items():
+        classes = dict((n.name, n) for n in tree.body if isinstance(n, ast.ClassDef))
+        imports = {}
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom) and node.level:
+                base = os.path.dirname(rel)
+                for _ in range(node.level - 1):
+                    base = os.path.dirname(base)
+                parts = [base] + (node.module.split('.') if node.module else [])
+                for a in node.names:
+                    if node.module:
+                        imports[a.asname or a.name] = ('/'.join(parts) + '.py', a.name)
+                    else:
+                        imports[a.asname or a.name] = ('/'.join(parts + [a.name]) + '.py', None)
+        modules[rel] = (bindings(tree.body), dict((c, bindings(n.body)) for c, n in classes.items()), classes, imports)
+
+    def module_name(rel, name, seen=()):
+        if rel not in modules or (rel, name) in seen:
+            return None
+        constants, _, _, imports = modules[rel]
+        if name in constants:
+            return constants[name]
+        target = imports.get(name)
+        return module_name(target[0], target[1], seen + ((rel, name),)) if target and target[1] else None
+
+    def class_name(rel, cls, name, seen=()):
+        _, class_constants, classes, _ = modules[rel]
+        if cls not in classes or cls in seen:
+            return None
+        if name in class_constants[cls]:
+            return class_constants[cls][name]
+        for base in classes[cls].bases:
+            if isinstance(base, ast.Name):
+                value = class_name(rel, base.id, name, seen + (cls,))
+                if value is not None:
+                    return value
+        return None
+
+    def value(rel, cls, node):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return {node.value}
-        if isinstance(node, (ast.Name, ast.Attribute)):
-            return constants.get(node.id if isinstance(node, ast.Name) else node.attr)
+            return node.value
+        if isinstance(node, ast.Name):
+            return module_name(rel, node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            owner = node.value.id
+            if owner in ('self', 'cls'):
+                return class_name(rel, cls, node.attr) if cls else None
+            if owner in modules[rel][2]:
+                return class_name(rel, owner, node.attr)
+            target = modules[rel][3].get(owner)
+            return module_name(target[0], node.attr) if target and target[1] is None else None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left, right = values(node.left), values(node.right)
-            return set(a + b for a in left for b in right) if left and right else None
+            left, right = value(rel, cls, node.left), value(rel, cls, node.right)
+            return left + right if left is not None and right is not None else None
         return None
 
     found = []
-    for rel, tree in sources:
+    for rel, tree in sorted(sources.items()):
         calls = []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', None)
-            if func not in AGENT_PATH_FUNCTIONS:
-                continue
-            uri = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == 'uri'), None)
-            calls.append(((node.lineno, node.col_offset), sorted(values(uri) or ()) if uri is not None else []))
-        found += [(rel, path) for _, paths in sorted(calls) for path in paths]
+
+        def visit(node, cls):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.ClassDef):
+                    # a class nested in another is not resolved by self.NAME
+                    visit(child, child.name if node is tree else None)
+                    continue
+                if isinstance(child, ast.Call):
+                    func = child.func.attr if isinstance(child.func, ast.Attribute) else getattr(child.func, 'id', None)
+                    if func in AGENT_PATH_FUNCTIONS:
+                        uri = child.args[0] if child.args else next((k.value for k in child.keywords if k.arg == 'uri'),
+                                                                    None)
+                        path = value(rel, cls, uri) if uri is not None else None
+                        if path is not None:
+                            calls.append(((child.lineno, child.col_offset), path))
+                visit(child, cls)
+        visit(tree, None)
+        found += [(rel, path) for _, path in sorted(calls)]
     return found
 
 
@@ -1048,10 +1103,18 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
             if e.tag.split('}')[-1] == 'category' and (e.text or '').strip() != desc['id']:
                 problems.append('config-category: %s: %s' % (os.path.basename(path), (e.text or '').strip()))
 
-    # an uninstall check's message is one text or the text in each page locale; zstack-ctl refuses the same
-    for query in (desc.get('lifecycle') or {}).get('inUseQueries') or []:
+    # an uninstall check's message is one text or the text in each page locale, as zstack-ctl takes it; a check
+    # without a message or not a map, and its statement, are zstack-ctl's to refuse at install
+    lifecycle = desc.get('lifecycle') or {}
+    queries = lifecycle.get('inUseQueries') or [] if isinstance(lifecycle, dict) else []
+    if not isinstance(lifecycle, dict):
+        problems.append('lifecycle must be a map: %s' % (lifecycle,))
+    elif not isinstance(queries, list):
+        problems.append('lifecycle.inUseQueries must be a list: %s' % (queries,))
+        queries = []
+    for query in queries:
         message = query.get('message') if isinstance(query, dict) else None
-        if message is not None and not isinstance(message, str) and not (
+        if message is not None and not (isinstance(message, str) and message) and not (
                 isinstance(message, dict) and all(isinstance(message.get(l), str) and message[l] for l in UI_LOCALES)):
             problems.append('lifecycle.inUseQueries message must be a text or give both zh-CN and en-US: %s'
                             % (message,))

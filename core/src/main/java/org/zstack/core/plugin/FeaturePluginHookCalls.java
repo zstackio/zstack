@@ -87,6 +87,17 @@ public class FeaturePluginHookCalls {
     }
 
     /**
+     * cause(t), the throw logged first with its stack trace as a call of the synchronous form logs it: for an
+     * adapter's call of a hook that takes a completion, which catches the throw itself
+     *
+     * @param key and forWhat: as given to the call
+     */
+    public ErrorCode cause(Throwable t, String pluginId, String key, String forWhat) {
+        logger.warn(String.format("%s failed", what(pluginId, key, forWhat)), t);
+        return cause(t);
+    }
+
+    /**
      * @return the error of a hook of the plugin that failed for the cause, rendered "feature plugin[&lt;id&gt;] failed
      * in &lt;hook interface&gt;: &lt;cause&gt;"; the hook's own error is kept as its cause
      */

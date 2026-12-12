@@ -1918,6 +1918,12 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
         RequestDataJSONObjectUtil.forgetTypes(plugin.getClassLoader());
     }
 
+    @Override
+    public void featurePluginDrained(LoadedFeaturePlugin plugin) {
+        // after the drain no answer of the plugin is written any more, so none puts its classes back
+        InventoryErrors.forget(plugin.getClassLoader());
+    }
+
     private void build() {
         Reflections reflections = Platform.getReflections();
         Set<Class<?>> classes = reflections.getTypesAnnotatedWith(RestRequest.class).stream()

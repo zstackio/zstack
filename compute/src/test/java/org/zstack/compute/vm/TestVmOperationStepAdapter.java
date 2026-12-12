@@ -352,6 +352,12 @@ public class TestVmOperationStepAdapter {
                             }
                             ((Completion) args[3]).success();
                             return null;
+                        case "rollback":
+                            if (!inRollback) {
+                                ((NoErrorCompletion) args[3]).done();
+                                return null;
+                            }
+                            throw e;
                         default:
                             throw e;
                     }
@@ -379,15 +385,26 @@ public class TestVmOperationStepAdapter {
 
     @Test
     public void aThrowNamesTheExceptionNotTheMethod() throws Exception {
-        adapter.add("p1", Collections.singletonList(throwing(new RuntimeException("no guest agent"), false)));
-        String text = operateWithAspect(spec(VmOperation.Start), null).outcome;
+        RuntimeException thrown = new RuntimeException("no guest agent");
+        adapter.add("p1", Collections.singletonList(throwing(thrown, false)));
+        String[] outcome = new String[1];
+        List<Object[]> logged = TestVmMigrationCheckAdapter.warnsOf(FeaturePluginHookCalls.class.getName(),
+                () -> outcome[0] = operateWithAspect(spec(VmOperation.Start), null).outcome);
+        // the throw is logged once, with its stack trace, as the synchronous hooks log theirs
+        assertEquals(1, logged.size());
+        String line = (String) logged.get(0)[0];
+        assertTrue(line, line.startsWith("VmOperationStep p1-") && line.endsWith(" of feature plugin p1 for Start of"
+                + " vm[uuid:vm1] on host[uuid:host1] failed"));
+        assertSame(thrown, logged.get(0)[1]);
+        String text = outcome[0];
         assertEquals("feature plugin[p1] failed in VmOperationStep: java.lang.RuntimeException: no guest agent; "
                 + "java.lang.RuntimeException: no guest agent; ", text);
         assertFalse(text, text.contains("lambda$"));
 
         // a rollback that throws is logged with the same text
         adapter.remove("p1");
-        adapter.add("p2", Collections.singletonList(throwing(new RuntimeException("no guest agent"), true)));
+        RuntimeException thrownInRollback = new RuntimeException("no guest agent");
+        adapter.add("p2", Collections.singletonList(throwing(thrownInRollback, true)));
         List<String> warns = Collections.synchronizedList(new ArrayList<>());
         String loggerName = VmOperationStepAdapter.class.getName();
         org.apache.logging.log4j.core.Logger logger = (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
@@ -404,7 +421,10 @@ public class TestVmOperationStepAdapter {
         logger.addAppender(appender);
         Configurator.setLevel(loggerName, Level.INFO);
         try {
-            assertEquals("later; ", operateWithAspect(spec(VmOperation.Start), new ErrorCode("X", "failed", "later")).outcome);
+            logged = TestVmMigrationCheckAdapter.warnsOf(FeaturePluginHookCalls.class.getName(), () -> {
+                assertEquals("later; ", operateWithAspect(spec(VmOperation.Start), new ErrorCode("X", "failed", "later")).outcome);
+                return null;
+            });
         } finally {
             logger.removeAppender(appender);
             Configurator.setLevel(loggerName, level);
@@ -412,6 +432,11 @@ public class TestVmOperationStepAdapter {
         assertEquals(warns.toString(), 1, warns.size());
         assertTrue(warns.get(0), warns.get(0).endsWith(
                 "failed, the operation's rollback goes on: java.lang.RuntimeException: no guest agent"));
+        assertEquals(1, logged.size());
+        line = (String) logged.get(0)[0];
+        assertTrue(line, line.startsWith("VmOperationStep p2-") && line.contains("-rollback of feature plugin p2 for Start")
+                && line.endsWith(" failed"));
+        assertSame(thrownInRollback, logged.get(0)[1]);
     }
 
     @Test

@@ -195,7 +195,7 @@ public class VmOperationStepAdapter implements VmOperationAdditionalFlowExtensio
                             } catch (OperationFailureException e) {
                                 throw e;
                             } catch (Throwable t) {
-                                throw new OperationFailureException(calls.cause(t));
+                                throw new OperationFailureException(calls.cause(t, hook.pluginId, hook.key, forWhat()));
                             }
                         }, new Completion(trigger) {
                             @Override
@@ -230,7 +230,8 @@ public class VmOperationStepAdapter implements VmOperationAdditionalFlowExtensio
                             } catch (OperationFailureException e) {
                                 throw e;
                             } catch (Throwable t) {
-                                throw new OperationFailureException(calls.cause(t));
+                                throw new OperationFailureException(calls.cause(t, hook.pluginId,
+                                        hook.key + "-rollback", forWhat()));
                             }
                         }, new Completion(trigger) {
                             @Override

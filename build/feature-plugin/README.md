@@ -494,9 +494,26 @@ error's JSON in a column of its entity and reads it back in its inventory's `val
 of them, or an object whose declared fields hold them, by declared type) for the caller's `Accept-Language`, as it
 localizes the reply's own error: the error's `message` is in the caller's locale, its `details` keep the text the
 plugin wrote; a code without a text in that locale falls back to `en_US`, then to the error's own text. A
-localization that fails leaves the answer as it is and logs one WARN naming the inventory class. The platform's own
-inventories get the same: `CloneVmInstanceInventory`'s error, until now in the node's default language, follows the
-caller's. A field declared `Object`, a raw collection or a map is not looked into.
+localization that fails leaves the answer as it is and logs one WARN naming the inventory class. A field may hold
+one error, a list or an array of them. A field declared `Object`, a raw collection or a map is not looked into, and
+an error that is itself a field of the reply or event (`APIValidateClusterSupportDRSReply.reason`) keeps its text as
+before. The class table this walk keeps drops a plugin's classes at its unload, after its calls are drained.
+
+The rule is the same for the platform's own answers, and it changes these: the error held by
+`CloneVmInstanceInventory` (`APICloneVmInstanceEvent`), `TrashCleanupResult` (`APICleanUpTrashOnPrimaryStorageEvent`,
+`APICleanUpTrashOnBackupStorageEvent`), `DeleteSnapshotGroupResult` (`APIDeleteVolumeSnapshotGroupEvent`),
+`RevertSnapshotGroupResult` (`APIRevertVmFromSnapshotGroupEvent`), `BatchDeleteVolumeSnapshotStruct`
+(`APIBatchDeleteVolumeSnapshotEvent`), the `Failure` of `APICreateRootVolumeTemplateFromVolumeSnapshotEvent` and of
+`APICreateDataVolumeTemplateFromVolumeSnapshotEvent`, `AddHostFromFileResult` (`APIAddHostFromConfigFileEvent`),
+`PowerOffHardwareResult` (`APIPowerOffHostEvent`), `AttachTagResult` (`APIAttachTagToResourcesEvent`),
+`RefreshPhysicalServerResourceAssignmentResult` (`APIRefreshPhysicalServerResourceAssignmentsFromProfileEvent`) and
+`APIBatchRequest.BatchOperationResult` (the AI module's batch events: `APIDeleteDatasetsEvent`,
+`APIDeleteModelEvaluationTasksEvent`, `APIDeleteModelServiceInstanceGroupsEvent`, `APIDeleteModelServicesEvent`,
+`APIDeleteModelsEvent`, `APIRestartModelServiceGroupsEvent`, `APIUpdateDatasetsEvent`) now has its `message` in the
+caller's `Accept-Language`, as the answer's own error has, where it was in the node's default language (`en_US`).
+A caller without `Accept-Language` gets the `en_US` text, which an error made by `Platform.operr` already carried; an
+error without a code gets its `details` as its `message`. `APIKvmRunShellEvent`'s `ShellResult` errors sit in a map
+and keep their text.
 
 ### Secrets
 
@@ -932,7 +949,15 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 - A plugin's `lifecycle` takes the same `inUseQueries` and `cleanup` as a module package's `uninstall.yaml`
   (below): the checks keep it installed while its data is in use, the cleanup deletes the data it made for itself
   when it is uninstalled (not upgraded): an `R` plugin's when its files leave the war at the restart, an `H`
-  plugin's when it is removed.
+  plugin's when it is removed. A plugin's check gives its `message` as one text or as the text in each page locale,
+  `message: {zh-CN: "…：{rows}", en-US: "…: {rows}"}` (other locales are let through). `zpkg_tool.py` and zstack-ctl
+  refuse every other message given (an empty text, a list, a number, a bool, a map without both locales or with an
+  empty or non-text value) with `lifecycle.inUseQueries message must be a text or give both zh-CN and en-US:
+  <message>`; a check without a message or a statement that is not one `SELECT` is zstack-ctl's to refuse, at
+  install, and a `lifecycle` or `inUseQueries` of another shape is a problem of `zpkg_tool.py` (`lifecycle must be a
+  map: …`, `lifecycle.inUseQueries must be a list: …`). The uninstall check answers such a check's `message` in
+  zh-CN and `messages` with both; the License page shows its locale's text. A module package's `uninstall.yaml`
+  (below) keeps its own check of a message: one text.
 - Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
   by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
   page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
@@ -995,10 +1020,7 @@ It always takes effect with a restart (`R`).
     - "DELETE FROM EventSubscriptionVO WHERE uuid IN ('…')"
   ```
   Each entry is one statement (`SELECT` or `DELETE`) without `; " ` $ \`, the mysql command line gets it inside a
-  double-quoted shell argument; packing and installing refuse others. A check's `message` is one text or the text in each page locale,
-  `message: {zh-CN: "…：{rows}", en-US: "…: {rows}"}`: both or neither, packing and installing refuse a map without
-  both (`lifecycle.inUseQueries message must be a text or give both zh-CN and en-US: <message>`). The uninstall check
-  answers such a check's `message` in zh-CN and `messages` with both; the License page shows its locale's text. The checks run when the uninstall is asked
+  double-quoted shell argument; packing and installing refuse others. The checks run when the uninstall is asked
   for (the License page's confirmation, `GET /feature-plugins/{id}/uninstall-check`,
   `zstack-ctl plugin uninstall <id> --check`) and again before a restart takes it: data found then keeps the package
   installed this time (`keptPlugins`), the other changes go ahead. The cleanup runs when a node restores the

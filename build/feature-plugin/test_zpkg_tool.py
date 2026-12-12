@@ -197,12 +197,34 @@ DROP PROCEDURE IF EXISTS addTpm;
         self.assertEqual([], self.run_check(desc={'lifecycle': lifecycle}))
 
     def test_a_map_without_both_locales_is_refused(self):
-        for message in ({'zh-CN': '请先清除：{rows}'}, {'en-US': 'clear these first: {rows}', 'zh-CN': ''},
-                        {'en_US': 'clear these first: {rows}', 'zh-CN': '请先清除：{rows}'}, ['clear these first']):
+        # zstack-ctl's rule, shape for shape: every message present that is neither a non-empty text nor a map giving
+        # both locales a non-empty text
+        for message in ('', ['clear these first'], 0, 3, True, False, {}, {'zh-CN': '请先清除：{rows}'},
+                        {'en-US': 'clear these first: {rows}', 'zh-CN': ''},
+                        {'en-US': 'clear these first: {rows}', 'zh-CN': 7},
+                        {'en_US': 'clear these first: {rows}', 'zh-CN': '请先清除：{rows}'}):
             # the descriptor is read back with its keys sorted
             lifecycle = {'inUseQueries': [{'sql': 'SELECT name FROM TpmVO', 'message': message}]}
             self.assertEqual(['lifecycle.inUseQueries message must be a text or give both zh-CN and en-US: %s'
                               % (message,)], self.run_check(desc={'lifecycle': lifecycle}), message)
+
+    def test_extra_locales_of_an_in_use_message_are_let_through(self):
+        lifecycle = {'inUseQueries': [{'sql': 'SELECT name FROM TpmVO', 'message': {
+            'en-US': 'clear these first: {rows}', 'ja-JP': '{rows}', 'zh-CN': '请先清除：{rows}'}}]}
+        self.assertEqual([], self.run_check(desc={'lifecycle': lifecycle}))
+
+    def test_what_zstack_ctl_refuses_otherwise_is_left_to_it(self):
+        # a check without a message, a check that is not a map, a statement that is not one SELECT
+        lifecycle = {'inUseQueries': [{'sql': 'SELECT name FROM TpmVO'}, {'sql': 'SELECT 1', 'message': None},
+                                      'SELECT name FROM TpmVO', {'sql': 'DELETE FROM TpmVO', 'message': 'x {rows}'}]}
+        self.assertEqual([], self.run_check(desc={'lifecycle': lifecycle}))
+
+    def test_a_malformed_lifecycle_is_a_problem(self):
+        for lifecycle, problem in ((['inUseQueries'], "lifecycle must be a map: ['inUseQueries']"),
+                                   ('cleanup', 'lifecycle must be a map: cleanup'),
+                                   ({'inUseQueries': 'SELECT 1'}, 'lifecycle.inUseQueries must be a list: SELECT 1'),
+                                   ({'inUseQueries': 3}, 'lifecycle.inUseQueries must be a list: 3')):
+            self.assertEqual([problem], self.run_check(desc={'lifecycle': lifecycle}), lifecycle)
 
     def test_hot_plugin_migrations_are_not_checked(self):
         self.assertEqual(([], 'H', []), self.run_full(migrations={'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
@@ -1344,6 +1366,41 @@ class TestAgentCheck(CheckCase):
         self.assertEqual(['agent-path: %s in agent/kvmagent/tpm.py' % p for p in
                           ('/host/echo', '/vm/start', '/plugin/tpm', '/vm/start-x', '/plugin/tpm-other/v1',
                            '/plugin/other/v1')], problems)
+
+    def test_a_name_is_resolved_in_its_own_class_and_module(self):
+        # another class's PATH, used only for a command hook, is not the PATH this class registers, nor is another
+        # module's
+        self.assertEqual([], self.agent_stage({
+            'tpm.py': 'from kvmagent import kvmagent, sdk\n'
+                      'PATH = "/plugin/tpm/module"\n'
+                      'class Watcher(object):\n'
+                      '    PATH = "/vm/start"\n'
+                      '    def start(self):\n'
+                      '        sdk.register_before_command(self.PATH, self.f)\n'
+                      'class TpmPlugin(kvmagent.KvmAgent):\n'
+                      '    PATH = "/plugin/tpm/v1"\n'
+                      '    def start(self):\n'
+                      '        kvmagent.get_http_server().register_async_uri(self.PATH, self.f)\n'
+                      '        kvmagent.get_http_server().register_async_uri(TpmPlugin.PATH, self.f)\n'
+                      '        kvmagent.get_http_server().register_async_uri(PATH, self.f)\n',
+            'other.py': 'PATH = "/host/echo"\n'}))
+
+    def test_a_platform_path_through_a_constant_of_its_own_module_is_still_refused(self):
+        self.assertEqual(['agent-path: /vm/start in agent/kvmagent/tpm.py',
+                          'agent-path: /host/echo in agent/kvmagent/tpm.py',
+                          'agent-path: /host/echo in agent/kvmagent/tpm.py'], self.agent_stage({
+            'tpm.py': 'from kvmagent import kvmagent\n'
+                      'from .other import PATH as ECHO\n'
+                      'from . import other\n'
+                      'PATH = "/plugin/tpm/module"\n'
+                      'class TpmPlugin(kvmagent.KvmAgent):\n'
+                      '    PATH = "/vm/start"\n'
+                      '    def start(self):\n'
+                      '        kvmagent.get_http_server().register_async_uri(self.PATH, self.f)\n'
+                      '        kvmagent.get_http_server().register_async_uri(ECHO, self.f)\n'
+                      '        kvmagent.get_http_server().register_async_uri(other.PATH, self.f)\n'
+                      '        kvmagent.get_http_server().register_async_uri(PATH, self.f)\n',
+            'other.py': 'PATH = "/host/echo"\n'}))
 
     def test_a_raw_stream_path_is_checked_too(self):
         self.assertEqual(['agent-path: /host/file/download in agent/kvmagent/tpm.py'], self.agent_stage({

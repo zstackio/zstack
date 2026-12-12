@@ -1,5 +1,12 @@
 package org.zstack.compute.vm;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.After;
 import org.junit.Test;
 import org.zstack.core.errorcode.ErrorFacade;
@@ -186,14 +193,49 @@ public class TestVmMigrationCheckAdapter {
         }
     }
 
+
+    // the WARN lines of a logger while run runs: the text and the throwable logged with it
+    static List<Object[]> warnsOf(String loggerName, Callable<?> run) throws Exception {
+        List<Object[]> warns = Collections.synchronizedList(new ArrayList<>());
+        org.apache.logging.log4j.core.Logger logger = (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel() == Level.WARN) {
+                    warns.add(new Object[]{event.getMessage().getFormattedMessage(), event.getThrown()});
+                }
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.INFO);
+        try {
+            run.call();
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+        return warns;
+    }
+
     @Test
     public void aThrowNamesTheExceptionNotTheMethod() throws Exception {
         VmMigrationCheckAdapter adapter = adapter(5000);
-        adapter.add("p1", Collections.singletonList(throwing(new RuntimeException("no baseline"))));
-        String text = (String) migrateWithAspect(adapter, true);
+        RuntimeException thrown = new RuntimeException("no baseline");
+        adapter.add("p1", Collections.singletonList(throwing(thrown)));
+        String[] text = new String[1];
+        List<Object[]> warns = warnsOf(FeaturePluginHookCalls.class.getName(),
+                () -> text[0] = (String) migrateWithAspect(adapter, true));
         assertEquals("feature plugin[p1] failed in VmMigrationCheck: java.lang.RuntimeException: no baseline; "
-                + "java.lang.RuntimeException: no baseline; ", text);
-        assertFalse(text, text.contains("lambda$"));
+                + "java.lang.RuntimeException: no baseline; ", text[0]);
+        assertFalse(text[0], text[0].contains("lambda$"));
+        // the throw is logged once, with its stack trace, as the synchronous hooks log theirs
+        assertEquals(1, warns.size());
+        String line = (String) warns.get(0)[0];
+        assertTrue(line, line.startsWith("VmMigrationCheck p1-") && line.endsWith(" of feature plugin p1 for vm[uuid:vm1]"
+                + " to host[uuid:host2] failed"));
+        assertSame(thrown, warns.get(0)[1]);
     }
 
     @Test
