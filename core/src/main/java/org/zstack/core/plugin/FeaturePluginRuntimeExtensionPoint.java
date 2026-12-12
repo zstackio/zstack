@@ -14,4 +14,11 @@ public interface FeaturePluginRuntimeExtensionPoint {
      * Must not throw: an unload goes on whatever a registry reports. Called in the reverse order of loading.
      */
     void featurePluginUnloading(LoadedFeaturePlugin plugin);
+
+    /**
+     * Called at the plugin's unload after the messages its services were handling are drained, before its components
+     * stop, in the reverse order of loading. Must not throw: an unload goes on whatever a registry reports.
+     */
+    default void featurePluginDrained(LoadedFeaturePlugin plugin) {
+    }
 }

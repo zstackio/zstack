@@ -480,7 +480,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
     }
 
     /**
-     * Undoes what activate registered, whatever fails on the way. REST routes and API dispatch go first.
+     * Undoes what activate registered, whatever fails on the way. REST routes and API dispatch go first; what the
+     * plugin's running operations still need (its host call handlers) goes after they are drained.
      */
     private void deactivate(Plugin p) {
         List<FeaturePluginRuntimeExtensionPoint> exts = new ArrayList<>(p.runtimeExtensions);
@@ -494,6 +495,9 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             quietly(String.format("unregister service %s", s.getId()), () -> bus.unregisterService(s));
         }
         drain(p);
+        for (FeaturePluginRuntimeExtensionPoint ext : exts) {
+            quietly(String.format("finish the unload of feature plugin %s in %s", p.id, ext.getClass().getName()), () -> ext.featurePluginDrained(p.view));
+        }
         stopComponents(p);
         p.services.clear();
 

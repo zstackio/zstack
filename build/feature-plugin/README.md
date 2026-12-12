@@ -275,9 +275,11 @@ for the command path[...]`, or `duplicate SyncHttpStatusBodyCallHandler for path
 (an uninstall, or an upgrade before the new version loads), the handlers its class loader defined are removed, so its
 next version registers the same path again without a restart of the management nodes; a handler of the plugin
 registered through a platform class (a platform adapter wrapping the plugin's callback) is not removed and keeps the
-path. The removal comes at the start of the unload, before the plugin's running operations are drained: an agent's
-call to the path that arrives while they drain, or before the next version registers it, is answered 404 (`no handler
-found for the command path`) and its body is logged at WARN. The platform's handlers and other plugins' stay.
+path. The removal comes after the plugin's running operations are drained, before its components stop: an agent's call
+to the path that arrives while they drain is still served by the plugin's handler (the operation waiting for its
+agent's report gets it); one that arrives after the drain, before the next version registers the path, is answered 404
+(`no handler found for the command path`) and its body is logged at WARN. The platform's handlers and other plugins'
+stay.
 
 ### Host candidates
 

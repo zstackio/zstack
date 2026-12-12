@@ -1294,12 +1294,17 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
         // a plugin registers its handlers itself
     }
 
-    /**
-     * Drops the synchronous HTTP call handlers the plugin's class loader defined, so that the plugin's next version
-     * registers its paths again.
-     */
     @Override
     public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        // the plugin's handlers still serve the agent's calls of its operations being drained
+    }
+
+    /**
+     * Drops the synchronous HTTP call handlers the plugin's class loader defined, once its running operations are
+     * drained, so that the plugin's next version registers its paths again.
+     */
+    @Override
+    public void featurePluginDrained(LoadedFeaturePlugin plugin) {
         httpCallhandlers.values().removeIf(w -> w.getHandler().getClass().getClassLoader() == plugin.getClassLoader());
     }
 

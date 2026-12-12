@@ -84,6 +84,28 @@ public class TestPluginSyncHttpCallHandlers {
         return (String) handle.invoke(wrapper, new HttpEntity<>("{}"));
     }
 
+    // an unload as the loader runs it: the unloading step, the drain of the plugin's operations, the drained step
+    private static void unload(RESTFacadeImpl facade, LoadedFeaturePlugin plugin) {
+        facade.featurePluginUnloading(plugin);
+        facade.featurePluginDrained(plugin);
+    }
+
+    @Test
+    public void aPluginsHandlerServesWhileThePluginDrains() throws Exception {
+        RESTFacadeImpl facade = new RESTFacadeImpl();
+        PluginLoader cl = new PluginLoader();
+        register(facade, PLUGIN_PATH, cl.newInstanceOf(Answer.class));
+        LoadedFeaturePlugin probe = plugin("probe-msg-add", cl);
+
+        // the unload began: an operation still draining gets its agent's report
+        facade.featurePluginUnloading(probe);
+        assertEquals("answer of " + cl.hashCode(), answer(facade, PLUGIN_PATH));
+
+        // drained: the path is free, a call gets the 404
+        facade.featurePluginDrained(probe);
+        assertNull(answer(facade, PLUGIN_PATH));
+    }
+
     @Test
     public void aPluginsHandlerGoesAtUnload() throws Exception {
         RESTFacadeImpl facade = new RESTFacadeImpl();
@@ -91,7 +113,7 @@ public class TestPluginSyncHttpCallHandlers {
         register(facade, PLUGIN_PATH, cl.newInstanceOf(Answer.class));
         assertEquals("answer of " + cl.hashCode(), answer(facade, PLUGIN_PATH));
 
-        facade.featurePluginUnloading(plugin("probe-msg-add", cl));
+        unload(facade, plugin("probe-msg-add", cl));
 
         assertNull(answer(facade, PLUGIN_PATH));
     }
@@ -101,7 +123,7 @@ public class TestPluginSyncHttpCallHandlers {
         RESTFacadeImpl facade = new RESTFacadeImpl();
         PluginLoader v1 = new PluginLoader();
         register(facade, PLUGIN_PATH, v1.newInstanceOf(Answer.class));
-        facade.featurePluginUnloading(plugin("probe-msg-add", v1));
+        unload(facade, plugin("probe-msg-add", v1));
 
         // the upgrade without a restart: version 2 loads in a loader of its own and takes the path
         PluginLoader v2 = new PluginLoader();
@@ -119,7 +141,7 @@ public class TestPluginSyncHttpCallHandlers {
         PluginLoader other = new PluginLoader();
         register(facade, "/plugin/other/report", other.newInstanceOf(Answer.class));
 
-        facade.featurePluginUnloading(plugin("probe-msg-add", cl));
+        unload(facade, plugin("probe-msg-add", cl));
 
         assertEquals("answer of " + getClass().getClassLoader().hashCode(), answer(facade, PLATFORM_PATH));
         assertEquals("answer of " + other.hashCode(), answer(facade, "/plugin/other/report"));
@@ -149,7 +171,7 @@ public class TestPluginSyncHttpCallHandlers {
                 (SyncHttpStatusBodyCallHandler<LinkedHashMap>) cl.newInstanceOf(StatusAnswer.class));
         assertEquals("status answer", answer(facade, PLUGIN_PATH));
 
-        facade.featurePluginUnloading(plugin("probe-msg-add", cl));
+        unload(facade, plugin("probe-msg-add", cl));
 
         assertNull(answer(facade, PLUGIN_PATH));
         facade.registerSyncHttpStatusBodyCallHandler(PLUGIN_PATH, LinkedHashMap.class,
