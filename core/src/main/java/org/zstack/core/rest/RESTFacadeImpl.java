@@ -27,6 +27,8 @@ import org.zstack.core.MessageCommandRecorder;
 import org.zstack.core.Platform;
 import org.zstack.core.debug.DebugManager;
 import org.zstack.core.log.LogSafeGson;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.retry.Retry;
 import org.zstack.core.retry.RetryCondition;
 import org.zstack.core.telemetry.MessageTracingHelper;
@@ -72,7 +74,7 @@ import java.util.function.Supplier;
 import static org.zstack.core.Platform.*;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
-public class RESTFacadeImpl implements RESTFacade {
+public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getSafeLogger(RESTFacadeImpl.class);
     private static final String HTTPS_SCHEME = "https";
     
@@ -1268,6 +1270,20 @@ public class RESTFacadeImpl implements RESTFacade {
                 return "RESTFacade echo";
             }
         });
+    }
+
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        // a plugin registers its handlers itself
+    }
+
+    /**
+     * Drops the synchronous HTTP call handlers the plugin's class loader defined, so that the plugin's next version
+     * registers its paths again.
+     */
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        httpCallhandlers.values().removeIf(w -> w.getHandler().getClass().getClassLoader() == plugin.getClassLoader());
     }
 
     @Override

@@ -266,6 +266,15 @@ whatever the number of commands. A hook runs on every call to a path it lists, f
 and send no secret (the data travels in the command's body, which the platform may log as it logs its commands). A
 plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still sent.
 
+The agent part answers the management node through a path of the plugin's own: a bean of the plugin registers it with
+`RESTFacade.registerSyncHttpCallHandler(path, type, handler)` (or `registerSyncHttpStatusBodyCallHandler`), and the
+agent posts to the node's command URL (`RESTFacade.getSendCommandUrl()`) with the path in the `commandpath` header. A
+path is registered once: a path the platform or another plugin holds is refused with `duplicate SyncHttpCallHandler`.
+When the plugin is unloaded (an uninstall, or an upgrade before the new version loads), the handlers its class loader
+defined are removed, so its next version registers the same path again without a restart of the management nodes; a
+call that arrives in between is answered 404 (`no handler found for the command path`). The platform's handlers and
+other plugins' stay.
+
 ### Host candidates
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.HostCandidateFilter` (contract 1.2; no
