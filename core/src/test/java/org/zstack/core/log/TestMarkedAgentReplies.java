@@ -18,6 +18,7 @@ import org.springframework.http.ResponseEntity;
 import org.zstack.core.rest.RESTFacadeImpl;
 import org.zstack.header.rest.RESTConstant;
 import org.zstack.header.rest.RestHttp;
+import org.zstack.utils.gson.JSONObjectUtil;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -52,6 +53,12 @@ public class TestMarkedAgentReplies {
     private static final String MARKED = "{\"success\": true, \"stdout\": \"" + OUT + "\\nsecond line\", \"stderr\": \""
             + ERR + "\", \"result\": {\"password\": \"" + NESTED + "\", \"user\": \"root\"}, \"exitCode\": 3,"
             + " \"SENSITIVE_FIELDS\": [\"stdout\", \"stderr\", \"result.password\"]}";
+    // two platform replies as the agent sends them: the @log.sensitive_fields of their constructors writes the member
+    // in the agent's own expression form (vm_plugin.py TakeVmConsoleScreenshotRsp, ReadVmHostFileContentResponse)
+    static final String SCREENSHOT = "{\"SENSITIVE_FIELDS\": [\"obj['imageData']\"], \"success\": true, \"error\": \"\","
+            + " \"imageData\": \"iVBORw0KGgoAAAANSUhEUg" + OUT + "\"}";
+    static final String HOST_FILES = "{\"SENSITIVE_FIELDS\": [\"obj['hostFiles']\"], \"success\": true, \"error\": \"\","
+            + " \"hostFiles\": [{\"path\": \"/etc/hosts\", \"contentBase64\": \"" + OUT + "\", \"fileFormat\": \"text\"}]}";
     private static final String UNMARKED = "{\"success\": true, \"stdout\": \"" + OUT + "\", \"stderr\": \"\","
             + " \"exitCode\": 0}";
 
@@ -205,7 +212,11 @@ public class TestMarkedAgentReplies {
 
     // a reply whose JSON nests deeper than the parser's recursion reaches: parsing it fails
     private static String unparsableMarked() {
-        StringBuilder sb = new StringBuilder("{\"stdout\": \"" + OUT + "\", \"SENSITIVE_FIELDS\": [\"stdout\"], \"deep\": ");
+        return unparsable("[\"stdout\"]");
+    }
+
+    private static String unparsable(String member) {
+        StringBuilder sb = new StringBuilder("{\"stdout\": \"" + OUT + "\", \"SENSITIVE_FIELDS\": " + member + ", \"deep\": ");
         int depth = 200000;
         for (int i = 0; i < depth; i++) {
             sb.append('[');
@@ -459,5 +470,152 @@ public class TestMarkedAgentReplies {
         assertEquals(failing, got.get().getBody());
         assertEquals(MARKED, gotMarked.get().getBody());
         assertEquals(java.util.Arrays.asList(200, 200), servlet.answered);
+    }
+
+    @Test
+    public void aReplyInTheAgentsOwnFormIsNoMark() throws Exception {
+        for (String body : new String[]{SCREENSHOT, HOST_FILES}) {
+            Logged logged = new Logged();
+            logged(Level.TRACE, logged, () -> {
+                assertSame(body, LogSafeGson.maskMarkedReply(body));
+                assertEquals(String.format("[http response(url: %s, taskUuid: %s)] %s", URL, "task-1", body),
+                        RESTFacadeImpl.asyncReplyTraceLine(URL, callback(body, "task-1")));
+                assertEquals(String.format("[http response(url: %s)] %s", URL, body),
+                        RESTFacadeImpl.asyncReplyTraceLine(URL, callback(body, null)));
+                assertEquals(String.format("error response that causes validation failure: %s", body),
+                        RESTFacadeImpl.validationFailureLine(body));
+                return null;
+            });
+            assertEquals(Collections.emptyList(), logged.warns);
+
+            Servlet servlet = new Servlet();
+            Logged callbacks = new Logged();
+            logged(Level.INFO, callbacks, () -> {
+                servlet.callback(body, null);
+                servlet.callback(body, "task-gone");
+                return null;
+            });
+            assertEquals(java.util.Arrays.asList(
+                    String.format("Received a callback request, but no 'taskUuid' found in headers. request body: %s",
+                            body),
+                    String.format("Received a callback request, but no 'callback found for taskUuid[%s]. request body: %s",
+                            "task-gone", body)), callbacks.warns);
+            assertEquals(body, servlet.kept().get("task-gone"));
+
+            AnsweringFacade facade = new AnsweringFacade(body);
+            Logged sync = new Logged();
+            logged(Level.TRACE, sync, () -> {
+                facade.syncJsonPost(URL, "{}", null, LinkedHashMap.class);
+                facade.syncJsonPost(URL, "{}", null, Void.class);
+                return facade.syncCall(URL);
+            });
+            String before = String.format("[http response(url: %s)] %s", URL, body);
+            assertEquals(java.util.Arrays.asList(before, before, before),
+                    sync.lines.stream().filter(l -> l.startsWith("[http response")).collect(
+                            java.util.stream.Collectors.toList()));
+            assertEquals(Collections.emptyList(), sync.warns);
+
+            // the reply's JSON form, as a bus masker gets it
+            JsonObject reply = JsonParser.parseString(body).getAsJsonObject();
+            JsonObject copy = reply.deepCopy();
+            Logged inPlace = new Logged();
+            logged(Level.INFO, inPlace, () -> {
+                LogSafeGson.maskMarkedReply(reply);
+                return null;
+            });
+            assertEquals(copy, reply);
+            assertEquals(Collections.emptyList(), inPlace.lines);
+            assertFalse(LogSafeGson.isReplyMark(JSONObjectUtil.toObject(body, LinkedHashMap.class)
+                    .get(LogSafeGson.SENSITIVE_FIELDS)));
+        }
+    }
+
+    @Test
+    public void aMemberInTheAgentsFormIsDecidedOnTheText() throws Exception {
+        // not parsed: a body the parser fails on (as aHelperThatFails... shows) comes back without a WARN
+        String deep = unparsable("[\"obj['imageData']\", \"obj['result']['password']\"]");
+        Logged logged = new Logged();
+        String printed = logged(Level.INFO, logged, () -> onSmallStack(() -> LogSafeGson.maskMarkedReply(deep)));
+        assertSame(deep, printed);
+        assertEquals(Collections.emptyList(), logged.lines);
+
+        // the member's name a second time deeper inside: the text decides nothing, the parsed top level does
+        String agentTop = "{\"SENSITIVE_FIELDS\": [\"obj['imageData']\"], \"imageData\": \"" + OUT + "\","
+                + " \"inner\": {\"SENSITIVE_FIELDS\": [\"x\"], \"x\": \"" + NESTED + "\"}}";
+        String pathsTop = "{\"stdout\": \"" + OUT + "\", \"inner\": {\"SENSITIVE_FIELDS\": [\"obj['x']\"]},"
+                + " \"SENSITIVE_FIELDS\": [\"stdout\"]}";
+        // a mixed member, which the agent never sends: its paths are masked, its expressions skipped quietly
+        String mixed = "{\"SENSITIVE_FIELDS\": [\"obj['imageData']\", \"stdout\"], \"imageData\": \"img\","
+                + " \"stdout\": \"" + OUT + "\"}";
+        Logged parsed = new Logged();
+        logged(Level.INFO, parsed, () -> {
+            assertSame(agentTop, LogSafeGson.maskMarkedReply(agentTop));
+            JsonObject masked = JsonParser.parseString(LogSafeGson.maskMarkedReply(pathsTop)).getAsJsonObject();
+            assertEquals("*****", masked.get("stdout").getAsString());
+            masked = JsonParser.parseString(LogSafeGson.maskMarkedReply(mixed)).getAsJsonObject();
+            assertEquals("*****", masked.get("stdout").getAsString());
+            assertEquals("img", masked.get("imageData").getAsString());
+            return null;
+        });
+        assertEquals(Collections.emptyList(), parsed.lines);
+
+        assertFalse(LogSafeGson.isReplyMark(null));
+        assertFalse(LogSafeGson.isReplyMark(java.util.Arrays.asList("obj['a']", "obj['b']['c']")));
+        assertTrue(LogSafeGson.isReplyMark(java.util.Arrays.asList("stdout")));
+        assertTrue(LogSafeGson.isReplyMark(java.util.Arrays.asList("obj['a']", "stdout")));
+        assertTrue(LogSafeGson.isReplyMark("stdout"));
+    }
+
+    public static class ProbeTestedReply extends org.zstack.header.message.MessageReply {
+        String value;
+        boolean marked;
+    }
+
+    public static class ProbeUntestedReply extends org.zstack.header.message.MessageReply {
+        String value;
+    }
+
+    @Test
+    public void aMaskerWhoseTestSaysNoIsNotRun() {
+        List<Object> asked = new ArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
+        LogSafeGson.addMessageMasker(ProbeTestedReply.class, r -> {
+            asked.add(r);
+            return r.marked;
+        }, json -> {
+            ran.incrementAndGet();
+            json.addProperty("value", "*****");
+        });
+
+        ProbeTestedReply plain = new ProbeTestedReply();
+        plain.value = OUT;
+        JsonObject printed = LogSafeGson.toJsonElement(plain).getAsJsonObject();
+        assertEquals(OUT, printed.get("value").getAsString());
+        assertEquals(1, asked.size());
+        assertSame(plain, asked.get(0));
+        assertEquals(0, ran.get());
+
+        ProbeTestedReply marked = new ProbeTestedReply();
+        marked.value = OUT;
+        marked.marked = true;
+        printed = LogSafeGson.toJsonElement(marked).getAsJsonObject();
+        assertEquals("*****", printed.get("value").getAsString());
+        assertEquals(1, ran.get());
+        assertEquals(OUT, marked.value);
+    }
+
+    @Test
+    public void anEntryWithoutATestStillCopiesAndMasks() {
+        java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
+        LogSafeGson.addMessageMasker(ProbeUntestedReply.class, json -> {
+            ran.incrementAndGet();
+            json.addProperty("value", "*****");
+        });
+        ProbeUntestedReply reply = new ProbeUntestedReply();
+        reply.value = OUT;
+        assertEquals("*****", LogSafeGson.toJsonElement(reply).getAsJsonObject().get("value").getAsString());
+        assertEquals("*****", LogSafeGson.toJsonElement(reply).getAsJsonObject().get("value").getAsString());
+        assertEquals(2, ran.get());
+        assertEquals(OUT, reply.value);
     }
 }

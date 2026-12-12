@@ -23,6 +23,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -66,7 +67,21 @@ public class LogSafeGson {
     private static final Gson logSafeGson;
     private static Function<String, String> tagInfoHider = s -> s;
     private static final List<String> TAG_FIELDS = Arrays.asList("systemTags", "userTags");
-    private static final List<Map.Entry<Class<?>, Consumer<JsonObject>>> messageMaskers = new CopyOnWriteArrayList<>();
+    private static final List<MessageMasker> messageMaskers = new CopyOnWriteArrayList<>();
+
+    private static class MessageMasker {
+        final Class<?> messageClass;
+        // asked with the object about to be printed before any copy is made; null: always masked
+        final java.util.function.Predicate<Object> needsMasking;
+        final Consumer<JsonObject> masker;
+
+        MessageMasker(Class<?> messageClass, java.util.function.Predicate<Object> needsMasking,
+                      Consumer<JsonObject> masker) {
+            this.messageClass = messageClass;
+            this.needsMasking = needsMasking;
+            this.masker = masker;
+        }
+    }
     private static class FieldNoLogging {
         Field field;
         NoLogging annotation;
@@ -248,7 +263,7 @@ public class LogSafeGson {
                 }
             });
 
-            applyMessageMaskers(o.getClass(), jObj);
+            applyMessageMaskers(o.getClass(), o, jObj);
             return jObj;
         };
     }
@@ -382,25 +397,52 @@ public class LogSafeGson {
      * leaves the object as printed without it and the log says so.
      */
     public static void addMessageMasker(Class<?> messageClass, Consumer<JsonObject> masker) {
-        messageMaskers.add(new AbstractMap.SimpleImmutableEntry<>(messageClass, masker));
+        messageMaskers.add(new MessageMasker(messageClass, null, masker));
     }
 
-    private static void applyMessageMaskers(Class<?> clz, JsonObject json) {
+    /**
+     * Adds a message masker as {@link #addMessageMasker(Class, Consumer)} does, with a cheap test of the message about
+     * to be printed: the JSON object is copied and the masker run only when the test answers true. A test that
+     * throws counts as true (the log says so). Where no message object is at hand (the REST request log's body), the
+     * masker runs without the test.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> void addMessageMasker(Class<T> messageClass, java.util.function.Predicate<? super T> needsMasking,
+                                            Consumer<JsonObject> masker) {
+        java.util.function.Predicate<Object> test = o -> needsMasking.test((T) o);
+        messageMaskers.add(new MessageMasker(messageClass, test, masker));
+    }
+
+    private static boolean needsMasking(MessageMasker m, Class<?> clz, Object o) {
+        if (m.needsMasking == null || o == null) {
+            return true;
+        }
+
+        try {
+            return m.needsMasking.test(o);
+        } catch (Throwable t) {
+            logger.warn(String.format("the test of the message masker %s failed on a message of %s, which is masked:"
+                    + " %s", m.masker.getClass().getName(), clz.getName(), t.getClass().getName()));
+            return true;
+        }
+    }
+
+    private static void applyMessageMaskers(Class<?> clz, Object o, JsonObject json) {
         if (NeedReplyMessage.class.isAssignableFrom(clz)) {
             maskTags(clz, json);
         }
 
-        for (Map.Entry<Class<?>, Consumer<JsonObject>> e : messageMaskers) {
-            if (!e.getKey().isAssignableFrom(clz)) {
+        for (MessageMasker e : messageMaskers) {
+            if (!e.messageClass.isAssignableFrom(clz) || !needsMasking(e, clz, o)) {
                 continue;
             }
 
             JsonObject masked = json.deepCopy();
             try {
-                e.getValue().accept(masked);
+                e.masker.accept(masked);
             } catch (Throwable t) {
                 logger.warn(String.format("the message masker %s failed on a message of %s, which is printed"
-                        + " without it: %s", e.getValue().getClass().getName(), clz.getName(), t.getClass().getName()));
+                        + " without it: %s", e.masker.getClass().getName(), clz.getName(), t.getClass().getName()));
                 continue;
             }
             new ArrayList<>(json.keySet()).forEach(json::remove);
@@ -471,7 +513,7 @@ public class LogSafeGson {
         }
 
         JsonObject before = asMessage.deepCopy();
-        applyMessageMaskers(apiClass, asMessage);
+        applyMessageMaskers(apiClass, null, asMessage);
         if (asMessage.equals(before)) {
             return body;
         }
@@ -629,6 +671,44 @@ public class LogSafeGson {
     public static final String SENSITIVE_FIELDS = "SENSITIVE_FIELDS";
     private static final String SENSITIVE_FIELDS_TEXT = "\"" + SENSITIVE_FIELDS + "\"";
     private static final Pattern REPLY_FIELD_PATH = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
+    // the agent's own expression form, which its @log.sensitive_fields writes into a platform reply (the console
+    // screenshot's and the host files' replies): obj['a']['b']; no mark for the management node
+    private static final String AGENT_FORM = "obj(\\['[^'\"\\\\]*'\\])+";
+    private static final Pattern AGENT_FORM_PATH = Pattern.compile(AGENT_FORM);
+    private static final Pattern AGENT_FORM_MEMBER = Pattern.compile(SENSITIVE_FIELDS_TEXT + "\\s*:\\s*\\[\\s*\"" + AGENT_FORM
+            + "\"(\\s*,\\s*\"" + AGENT_FORM + "\")*\\s*]");
+
+    /**
+     * Whether a reply's SENSITIVE_FIELDS member, as a reply map holds it, marks fields for the management node: false
+     * when it is null or a list of the agent's own expressions only, true otherwise (also when it is malformed, which
+     * the masking then reports).
+     */
+    public static boolean isReplyMark(Object member) {
+        if (member == null) {
+            return false;
+        }
+        if (!(member instanceof List) || ((List<?>) member).isEmpty()) {
+            return true;
+        }
+        for (Object p : (List<?>) member) {
+            if (!(p instanceof String) || !AGENT_FORM_PATH.matcher((String) p).matches()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // true when every occurrence of the member's name in the text starts a member of the agent's own form only
+    private static boolean onlyAgentForm(String body) {
+        Matcher m = AGENT_FORM_MEMBER.matcher(body);
+        for (int i = body.indexOf(SENSITIVE_FIELDS_TEXT); i >= 0; i = body.indexOf(SENSITIVE_FIELDS_TEXT, i + 1)) {
+            m.region(i, body.length());
+            if (!m.lookingAt()) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     /**
      * An agent's reply body as the logs print it: when it is a JSON object with a top-level SENSITIVE_FIELDS, the
@@ -638,6 +718,16 @@ public class LogSafeGson {
      */
     public static String maskMarkedReply(String body) {
         if (body == null || !body.contains(SENSITIVE_FIELDS_TEXT)) {
+            return body;
+        }
+
+        try {
+            if (onlyAgentForm(body)) {
+                return body;
+            }
+        } catch (Throwable t) {
+            logger.warn(String.format("cannot mask the %s of an agent reply, it is logged as given: %s",
+                    SENSITIVE_FIELDS, t.getClass().getName()));
             return body;
         }
 
@@ -684,8 +774,13 @@ public class LogSafeGson {
         List<String> paths = new ArrayList<>();
         if (member.isJsonArray()) {
             for (JsonElement p : member.getAsJsonArray()) {
-                if (!p.isJsonPrimitive() || !p.getAsJsonPrimitive().isString()
-                        || !REPLY_FIELD_PATH.matcher(p.getAsString()).matches()) {
+                if (!p.isJsonPrimitive() || !p.getAsJsonPrimitive().isString()) {
+                    paths = null;
+                    break;
+                } else if (AGENT_FORM_PATH.matcher(p.getAsString()).matches()) {
+                    // the agent's own form: no mark, skipped without a word
+                    continue;
+                } else if (!REPLY_FIELD_PATH.matcher(p.getAsString()).matches()) {
                     paths = null;
                     break;
                 }

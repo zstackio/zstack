@@ -553,8 +553,17 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
         }
     }
 
+    // the test asked before a host call's reply is copied for its masker: the agent's reply marks fields, its
+    // SENSITIVE_FIELDS neither missing nor in the agent's own form (the console screenshot's and the host files'
+    // replies carry one of that form, which marks nothing for the management node)
+    static boolean hasReplyMark(Object response) {
+        return response instanceof Map
+                && LogSafeGson.isReplyMark(((Map<?, ?>) response).get(LogSafeGson.SENSITIVE_FIELDS));
+    }
+
     // the bus logs print the agent's reply in a host call's reply with the fields it names in SENSITIVE_FIELDS
-    // masked; registered once at start, on the two platform reply classes (no API answers with either)
+    // masked; registered once at start, on the two platform reply classes (no API answers with either), each asking
+    // hasReplyMark before any copy
     static void addHostCallReplyMaskers() {
         Consumer<JsonObject> maskResponse = reply -> {
             JsonElement response = reply.get("response");
@@ -562,8 +571,8 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
                 LogSafeGson.maskMarkedReply(response.getAsJsonObject());
             }
         };
-        LogSafeGson.addMessageMasker(KVMHostAsyncHttpCallReply.class, maskResponse);
-        LogSafeGson.addMessageMasker(KVMHostSyncHttpCallReply.class, maskResponse);
+        LogSafeGson.addMessageMasker(KVMHostAsyncHttpCallReply.class, r -> hasReplyMark(r.getResponse()), maskResponse);
+        LogSafeGson.addMessageMasker(KVMHostSyncHttpCallReply.class, r -> hasReplyMark(r.getResponse()), maskResponse);
     }
 
     @Override

@@ -294,8 +294,8 @@ masked unless it is null, false, zero, empty text or an empty array or object. C
 call adds its paths (a path named twice counts once) and nothing marked is unmarked. A call without paths, a path
 outside that form, and a path whose first name is `success`, `error` or `SENSITIVE_FIELDS` are refused with
 `ValueError`, which fails the call as any raise of the handler. The values are sent unchanged: the plugin's
-management node part (`KVMHostAsyncHttpCallReply.getResponse()`, or the typed response it reads from it, which
-carries the one extra member) and its own after command hooks read them in clear and keep them out of their own logs
+management node part (`KVMHostAsyncHttpCallReply.getResponse()`, whose map carries `SENSITIVE_FIELDS` as one
+more entry, or a typed response read from it, which ignores that member) and its own after command hooks read them in clear and keep them out of their own logs
 and answers. The reply must be a JSON object: a reply of another shape, and the error reply of a handler that
 raised, are sent without the names, and the management node logs them in clear; a raw or stream reply is never
 marked. If the agent cannot add the names, the reply is sent without them (the management node logs it as any
@@ -306,12 +306,17 @@ an agent's reply (the TRACE `[http response(...)]` lines of async and sync calls
 task uuid or whose call is gone, and the body it keeps for the `DumpFailedRestTasks` signal; the WARN of a reply
 whose error code fails validation) and in the bus lines of `KVMHostAsyncHttpCallReply` and
 `KVMHostSyncHttpCallReply`, written compact with the `SENSITIVE_FIELDS` member kept; a reply without the member is
-printed exactly as before, without being read. It masks by the member whenever the reply holds one well-formed, so
-a handler that names a member of its own `SENSITIVE_FIELDS` without marking has those fields masked too; a member
-that is not a list of such paths masks nothing and is logged with one WARN, and a reply the node cannot read is
-printed as it came with one WARN; neither names a value. Not covered: the error texts that quote a reply answered
-with an HTTP error status (a marked reply is answered 200), the replies of other agents (virtual router, appliance
-VMs), and the plugin's own lines. An older agent or management node does not mask: both sides need contract 1.3.
+printed exactly as before, without being read, and so is a body that is not JSON. A member written in the agent's
+own expression form (`["obj['imageData']"]`, which the agent's `@log.sensitive_fields` puts into some platform replies
+for its own line: the console screenshot's and the host files') is no mark: such a reply is decided on its text,
+not read, and printed exactly as before, without a WARN, and its bus line is printed without a copy; the agent
+never mixes the two forms in one member (a plugin's mark replaces the member), and in a mixed one the node masks the
+paths and skips the expressions. It masks by the member whenever the reply holds one well-formed, so a handler that
+names a member of its own `SENSITIVE_FIELDS` without marking has those fields masked too; a member that is not a
+list of such paths masks nothing and is logged with one WARN, and a reply whose masking fails is printed as it came
+with one WARN; neither names a value. Not covered: the error texts that quote a reply answered with an HTTP error
+status (a marked reply is answered 200); the bus lines of the carrier replies of other agents (virtual router,
+appliance VMs), while the `RESTFacadeImpl` lines above mask any agent's marked reply; and the plugin's own lines. An older agent or management node does not mask: both sides need contract 1.3.
 
 ### Host candidates
 
