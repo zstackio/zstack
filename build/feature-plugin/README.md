@@ -1007,6 +1007,15 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   map: …`, `lifecycle.inUseQueries must be a list: …`). The uninstall check answers such a check's `message` in
   zh-CN and `messages` with both; the License page shows its locale's text. A module package's `uninstall.yaml`
   (below) keeps its own check of a message: one text.
+- A `lifecycle.cleanup` statement is `DELETE FROM <table>` or `DELETE FROM <table> WHERE <condition>`, one per
+  entry, without `WHERE` only on a table of the plugin (an `mn.entities` class's name), and without `SELECT`,
+  `USING`, `JOIN`, `ORDER BY`, `LIMIT` (outside `'…'` literals), `#`, `;`, `"`, `` ` ``, `$` or `\`: the rows it
+  deletes are fixed by its table and its condition, so the removal's backup can hold them before it runs.
+  `zpkg_tool.py`, in every mode, and zstack-ctl's `add`, `check` and `install` refuse another form, with `--` and
+  `/* */` comments taken out first, as zstack-ctl's `cleanup_reason` does, with the same text: ``lifecycle.cleanup
+  takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on a table of the plugin, and
+  without SELECT, USING, JOIN, ORDER BY, LIMIT, # ; " ` $ \: <statement>``; a `cleanup` that is not a list is a
+  problem of `zpkg_tool.py` (`lifecycle.cleanup must be a list: …`).
 - Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
   by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
   page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or

@@ -573,25 +573,60 @@ def agent_paths(stage):
     a constant, resolved where Python resolves it: a string; a name bound to one string in its module (or imported
     from a module of the part: from .m import NAME, from . import m then m.NAME); self.NAME or cls.NAME bound to one
     string in the class around the call (or a class it extends in the same file), Class.NAME in that class of the
-    file; or such joined with +. A name bound more than once, or to anything else, is not resolved. Other paths,
-    built at run time, are left to the agent, which checks every path at load."""
+    file; or such joined with +. A name bound more than once (an assignment, +=, an import), or to anything else, is
+    not resolved, nor is a bare name inside a function that binds it (a parameter, an assignment or a target, +=, an
+    import, in it or a function around it). Other paths, built at run time, are left to the agent, which checks every
+    path at load."""
     sources = dict(agent_sources(stage))
 
+    imported = object()
+
     def bindings(body):
-        # name -> its one string; None when bound to anything else or more than once
+        # name -> its one string, or imported; None when bound to anything else or more than once
         found = {}
+
+        def bind(name, value):
+            found[name] = value if name not in found else None
         for stmt in body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for a in stmt.names:
+                    bind(a.asname or a.name.split('.')[0], imported)
+                continue
             if isinstance(stmt, ast.Assign):
                 targets, value = stmt.targets, stmt.value
-            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                targets, value = [stmt.target], stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None or isinstance(stmt, ast.AugAssign):
+                targets, value = [stmt.target], None if isinstance(stmt, ast.AugAssign) else stmt.value
             else:
                 continue
             for t in targets:
-                if isinstance(t, ast.Name):
-                    one = isinstance(value, ast.Constant) and isinstance(value.value, str) and t.id not in found
-                    found[t.id] = value.value if one else None
+                for n in ast.walk(t):
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                        one = n is t and isinstance(value, ast.Constant) and isinstance(value.value, str)
+                        bind(n.id, value.value if one else None)
         return found
+
+    def function_bindings(func):
+        # the names a function binds: its parameters, what it assigns, imports, defines or declares global
+        a = func.args
+        names = set(x.arg for x in a.posonlyargs + a.args + a.kwonlyargs + [v for v in (a.vararg, a.kwarg) if v])
+        todo = list(func.body) if isinstance(func.body, list) else [func.body]
+        while todo:
+            n = todo.pop()
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(n.name)
+                continue
+            if isinstance(n, ast.Lambda):
+                continue
+            if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                names.add(n.id)
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                names.update(x.asname or x.name.split('.')[0] for x in n.names)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                names.add(n.name)
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                names.update(n.names)
+            todo.extend(ast.iter_child_nodes(n))
+        return names
 
     modules = {}
     for rel, tree in sources.items():
@@ -614,8 +649,8 @@ def agent_paths(stage):
         if rel not in modules or (rel, name) in seen:
             return None
         constants, _, _, imports = modules[rel]
-        if name in constants:
-            return constants[name]
+        if constants.get(name) is not imported:
+            return constants.get(name)
         target = imports.get(name)
         return module_name(target[0], target[1], seen + ((rel, name),)) if target and target[1] else None
 
@@ -624,7 +659,8 @@ def agent_paths(stage):
         if cls not in classes or cls in seen:
             return None
         if name in class_constants[cls]:
-            return class_constants[cls][name]
+            value = class_constants[cls][name]
+            return value if value is not imported else None
         for base in classes[cls].bases:
             if isinstance(base, ast.Name):
                 value = class_name(rel, base.id, name, seen + (cls,))
@@ -632,21 +668,25 @@ def agent_paths(stage):
                     return value
         return None
 
-    def value(rel, cls, node):
+    def value(rel, cls, local, node):
+        # local: the names the functions around the call bind
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
         if isinstance(node, ast.Name):
-            return module_name(rel, node.id)
+            return module_name(rel, node.id) if node.id not in local else None
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             owner = node.value.id
             if owner in ('self', 'cls'):
                 return class_name(rel, cls, node.attr) if cls else None
+            if owner in local:
+                return None
             if owner in modules[rel][2]:
                 return class_name(rel, owner, node.attr)
             target = modules[rel][3].get(owner)
-            return module_name(target[0], node.attr) if target and target[1] is None else None
+            return module_name(target[0], node.attr) if target and target[1] is None and \
+                modules[rel][0].get(owner) is imported else None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left, right = value(rel, cls, node.left), value(rel, cls, node.right)
+            left, right = value(rel, cls, local, node.left), value(rel, cls, local, node.right)
             return left + right if left is not None and right is not None else None
         return None
 
@@ -654,22 +694,25 @@ def agent_paths(stage):
     for rel, tree in sorted(sources.items()):
         calls = []
 
-        def visit(node, cls):
+        def visit(node, cls, local):
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, ast.ClassDef):
                     # a class nested in another is not resolved by self.NAME
-                    visit(child, child.name if node is tree else None)
+                    visit(child, child.name if node is tree else None, local)
+                    continue
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    visit(child, cls, local | function_bindings(child))
                     continue
                 if isinstance(child, ast.Call):
                     func = child.func.attr if isinstance(child.func, ast.Attribute) else getattr(child.func, 'id', None)
                     if func in AGENT_PATH_FUNCTIONS:
                         uri = child.args[0] if child.args else next((k.value for k in child.keywords if k.arg == 'uri'),
                                                                     None)
-                        path = value(rel, cls, uri) if uri is not None else None
+                        path = value(rel, cls, local, uri) if uri is not None else None
                         if path is not None:
                             calls.append(((child.lineno, child.col_offset), path))
-                visit(child, cls)
-        visit(tree, None)
+                visit(child, cls, local)
+        visit(tree, None, frozenset())
         found += [(rel, path) for _, path in sorted(calls)]
     return found
 
@@ -1118,6 +1161,14 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 isinstance(message, dict) and all(isinstance(message.get(l), str) and message[l] for l in UI_LOCALES)):
             problems.append('lifecycle.inUseQueries message must be a text or give both zh-CN and en-US: %s'
                             % (message,))
+    # zstack-ctl refuses at install a cleanup statement whose rows a backup cannot hold before it runs
+    cleanup = lifecycle.get('cleanup') or [] if isinstance(lifecycle, dict) else []
+    if not isinstance(cleanup, list):
+        problems.append('lifecycle.cleanup must be a list: %s' % (cleanup,))
+        cleanup = []
+    # a ZStack table is named after its entity class
+    own_tables = [str(e).split('.')[-1] for e in entities]
+    problems += [r for r in (cleanup_reason(sql, own_tables) for sql in cleanup) if r]
 
     for f, module in agent_imports(stage):
         if not _agent_import_allowed(module):
@@ -1131,6 +1182,28 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     for m in modules:
         slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
     return problems + ui_problems(stage, desc, slots), activation, reasons
+
+
+# zstack-ctl's rule for a lifecycle.cleanup statement (zstackctl feature_plugin.py statement(), cleanup_reason()), the
+# same patterns and text: its rows, fixed by its table and its condition, are backed up before it runs
+SQL_COMMENT = re.compile(r'--[^\n]*|/\*.*?\*/', re.S)
+TABLE_PATTERN = re.compile(r'^[A-Za-z][A-Za-z0-9_]*$')
+_CLEANUP_FORM = re.compile(r'^DELETE\s+FROM\s+(\S+)(?:\s+WHERE\b\s*(\S.*))?$', re.I | re.S)
+_SQL_LITERAL = re.compile(r"'(?:[^']|'')*'")
+_CLEANUP_WORDS = re.compile(r'\b(?:SELECT|USING|JOIN|ORDER\s+BY|LIMIT)\b', re.I)
+
+
+def cleanup_reason(sql, own_tables):
+    """Why a lifecycle.cleanup statement is not DELETE FROM <table> [WHERE <condition>], without WHERE only on a table
+    of the plugin (own_tables), None when it is."""
+    text = SQL_COMMENT.sub(' ', str(sql or '')).strip()
+    m = _CLEANUP_FORM.match(text)
+    words = _SQL_LITERAL.sub("''", m.group(2) or '') if m else ''
+    if not m or re.search(r'[#;"`$\\]', text) or not TABLE_PATTERN.match(m.group(1)) or "'" in words.replace("''", '') \
+            or _CLEANUP_WORDS.search(words) or not m.group(2) and m.group(1) not in own_tables:
+        return ('lifecycle.cleanup takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on '
+                'a table of the plugin, and without SELECT, USING, JOIN, ORDER BY, LIMIT, # ; " ` $ \\: %s' % sql)
+    return None
 
 
 def sql_statements(sql):

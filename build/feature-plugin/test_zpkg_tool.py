@@ -223,8 +223,66 @@ DROP PROCEDURE IF EXISTS addTpm;
         for lifecycle, problem in ((['inUseQueries'], "lifecycle must be a map: ['inUseQueries']"),
                                    ('cleanup', 'lifecycle must be a map: cleanup'),
                                    ({'inUseQueries': 'SELECT 1'}, 'lifecycle.inUseQueries must be a list: SELECT 1'),
-                                   ({'inUseQueries': 3}, 'lifecycle.inUseQueries must be a list: 3')):
+                                   ({'inUseQueries': 3}, 'lifecycle.inUseQueries must be a list: 3'),
+                                   ({'cleanup': 'DELETE FROM TpmVO'}, 'lifecycle.cleanup must be a list: DELETE FROM TpmVO'),
+                                   ({'cleanup': 3}, 'lifecycle.cleanup must be a list: 3')):
             self.assertEqual([problem], self.run_check(desc={'lifecycle': lifecycle}), lifecycle)
+
+    CLEANUP_FORM = ('lifecycle.cleanup takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on '
+                    'a table of the plugin, and without SELECT, USING, JOIN, ORDER BY, LIMIT, # ; " ` $ \\: %s')
+
+    def test_cleanup_takes_one_delete_from_one_table(self):
+        # zstack-ctl's rule (cleanup_reason) and text, on the statement without its comments, in every mode: the rows a
+        # statement deletes are fixed by its table and its condition, so a backup can hold them before it runs
+        refused = ["DELETE FROM SystemTagVO WHERE resourceUuid = 'a' # x", 'DELETE FROM zstack.SystemTagVO WHERE a = 1',
+                   'DELETE FROM SystemTagVO s WHERE s.a = 1', 'DELETE FROM SystemTagVO AS s WHERE s.a = 1',
+                   'DELETE LOW_PRIORITY FROM SystemTagVO WHERE a = 1', 'DELETE QUICK FROM SystemTagVO WHERE a = 1',
+                   'DELETE IGNORE FROM SystemTagVO WHERE a = 1', 'DELETE s FROM SystemTagVO s WHERE s.a = 1',
+                   'DELETE FROM SystemTagVO, TpmVO WHERE a = 1', 'DELETE FROM SystemTagVO USING SystemTagVO WHERE a = 1',
+                   'DELETE FROM SystemTagVO WHERE a IN (SELECT uuid FROM TpmVO)',
+                   'DELETE FROM SystemTagVO WHERE a = 1 AND b IN (x JOIN y)', 'DELETE FROM SystemTagVO WHERE a = 1 '
+                   'ORDER BY b', 'DELETE FROM SystemTagVO WHERE a = 1 limit 5', 'DELETE FROM SystemTagVO',
+                   'DELETE FROM TpmVO LIMIT 1', 'DELETE FROM _TpmVO', "DELETE FROM SystemTagVO WHERE a = 'x",
+                   'DELETE FROM SystemTagVO WHERE', 'DELETE FROM SystemTagVO WHERE a = 1; DELETE FROM TpmVO',
+                   'DELETE FROM SystemTagVO WHERE a = "x"', 'DELETE FROM SystemTagVO WHERE a = `x`',
+                   'DELETE FROM SystemTagVO WHERE a = $x', 'DELETE FROM SystemTagVO WHERE a = \'\\\'',
+                   'UPDATE SystemTagVO SET a = 1', 'DELETE FROM SystemTagVO WHERE a = 1\nOrDeR\n  By b',
+                   'DELETE FROM org.zstack.tpm.TpmVO']
+        # keywords in any case across lines, comments removed, a keyword inside a string literal, the plugin's own table
+        # (its entity's class name) without WHERE
+        accepted = ["DELETE FROM SystemTagVO WHERE name = 'LIMIT'", "delete\n  from SystemTagVO\twhere name = 'it''s select'",
+                    "/* tags */ DELETE FROM SystemTagVO WHERE resourceUuid = 'a' -- the preset", 'DELETE FROM TpmVO']
+        for mode in ({}, {'requires': {'sdk': '>=1.0 <2', 'contract': '>=1.0'}, 'platform': None}):
+            desc = dict(mode, mn={'entities': ['org.zstack.tpm.TpmVO']}, lifecycle={'cleanup': refused + accepted})
+            self.assertEqual([self.CLEANUP_FORM % s for s in refused], self.run_check(desc=desc), mode)
+
+    def test_every_existing_plugins_cleanup_passes(self):
+        # premium's trusted-ip, vm-lifetime-retire and project-retire-notice, the net-probe example, probe-registry
+        existing = {('org.zstack.plugin.trustedip.TrustedIpVO',): ['DELETE FROM TrustedIpVO'],
+                    ('org.zstack.plugin.vmlifetimeretire.VmLifetimeRetirePolicyVO',
+                     'org.zstack.plugin.vmlifetimeretire.VmLifetimeRetireVO'): [
+                        "DELETE FROM SystemTagVO WHERE resourceUuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
+                        "DELETE FROM AccountResourceRefVO WHERE resourceUuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
+                        "DELETE FROM EventSubscriptionVO WHERE uuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
+                        "DELETE FROM ResourceVO WHERE uuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
+                        'DELETE FROM VmLifetimeRetireVO'],
+                    ('org.zstack.plugin.projectretirenotice.ProjectRetireNoticeVO',): [
+                        "DELETE FROM SystemTagVO WHERE resourceUuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
+                        "DELETE FROM AccountResourceRefVO WHERE resourceUuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
+                        "DELETE FROM EventSubscriptionVO WHERE uuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
+                        "DELETE FROM ResourceVO WHERE uuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
+                        'DELETE FROM ProjectRetireNoticeVO'],
+                    ('org.zstack.plugin.netprobe.NetProbeTaskVO', 'org.zstack.plugin.netprobe.NetProbeResultVO'): [
+                        'DELETE FROM NetProbeResultVO', 'DELETE FROM NetProbeTaskVO'],
+                    ('org.zstack.plugin.proberegistry.ProbeRegistryRecordVO',
+                     'org.zstack.plugin.proberegistry.ProbeRegistrySecretVO'): [
+                        "DELETE FROM SystemTagVO WHERE resourceUuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'",
+                        "DELETE FROM AccountResourceRefVO WHERE resourceUuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'",
+                        "DELETE FROM EventSubscriptionVO WHERE uuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'",
+                        "DELETE FROM ResourceVO WHERE uuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'"]}
+        for entities, statements in existing.items():
+            self.assertEqual([], self.run_check(desc={'mn': {'entities': list(entities)},
+                                                      'lifecycle': {'cleanup': statements}}), entities)
 
     def test_hot_plugin_migrations_are_not_checked(self):
         self.assertEqual(([], 'H', []), self.run_full(migrations={'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
@@ -1401,6 +1459,48 @@ class TestAgentCheck(CheckCase):
                       '        kvmagent.get_http_server().register_async_uri(other.PATH, self.f)\n'
                       '        kvmagent.get_http_server().register_async_uri(PATH, self.f)\n',
             'other.py': 'PATH = "/host/echo"\n'}))
+
+    def test_a_name_a_function_binds_is_not_the_modules(self):
+        # inside a function that binds the name (an assignment, a parameter, a loop or with target, +=, an import) the
+        # module's constant is not what is registered; a module's name bound again (+=, an import) is not resolved. A
+        # function that does not bind the name still registers the module's
+        self.assertEqual(['agent-path: /vm/start in agent/kvmagent/plain.py'], self.agent_stage({
+            'tpm.py': 'from kvmagent import kvmagent, sdk\n'
+                      'PATH = "/vm/start"\n'
+                      'sdk.register_before_command(PATH, None)\n'
+                      'class TpmPlugin(kvmagent.KvmAgent):\n'
+                      '    def start(self):\n'
+                      '        PATH = "/plugin/tpm/x"\n'
+                      '        kvmagent.get_http_server().register_async_uri(PATH, self.f)\n'
+                      '    def reg(self, PATH, f):\n'
+                      '        kvmagent.get_http_server().register_async_uri(PATH, f)\n'
+                      '    def each(self, paths):\n'
+                      '        for PATH in paths:\n'
+                      '            kvmagent.get_http_server().register_async_uri(PATH, self.f)\n'
+                      '        def inner():\n'
+                      '            kvmagent.get_http_server().register_async_uri(PATH, self.f)\n'
+                      '    def opened(self):\n'
+                      '        with self.open() as PATH:\n'
+                      '            kvmagent.get_http_server().register_async_uri(PATH, self.f)\n'
+                      '    def grown(self):\n'
+                      '        kvmagent.get_http_server().register_async_uri(PATH, self.f)\n'
+                      '        PATH += "/x"\n'
+                      '    def imported(self):\n'
+                      '        from .paths import OWN as PATH\n'
+                      '        kvmagent.get_http_server().register_async_uri(PATH, self.f)\n',
+            'paths.py': 'OWN = "/plugin/tpm/own"\n',
+            'grown.py': 'from kvmagent import kvmagent\n'
+                        'BASE = "/plugin/tpm"\n'
+                        'BASE += "/x"\n'
+                        'kvmagent.get_http_server().register_async_uri(BASE, None)\n'
+                        'LATER = "/host/echo"\n'
+                        'from .paths import OWN as LATER\n'
+                        'kvmagent.get_http_server().register_async_uri(LATER, None)\n',
+            'plain.py': 'from kvmagent import kvmagent\n'
+                        'PATH = "/vm/start"\n'
+                        'def start(path):\n'
+                        '    other = path\n'
+                        '    kvmagent.get_http_server().register_async_uri(PATH, None)\n'}))
 
     def test_a_raw_stream_path_is_checked_too(self):
         self.assertEqual(['agent-path: /host/file/download in agent/kvmagent/tpm.py'], self.agent_stage({
