@@ -161,7 +161,8 @@ public class ResourceConfig {
                 updateValue(evt.getResourceUuid(), evt.getResourceType(), newValue, false);
                 logger.info(String.format("ResourceConfig [resourceUuid:%s, category:%s, name:%s] was updated in other" +
                                 " management node[uuid:%s], in line with that change, updated ours. %s --> %s",
-                        evt.getResourceUuid(), globalConfig.getCategory(), globalConfig.getName(), nodeUuid, evt.getOldValue(), newValue));
+                        evt.getResourceUuid(), globalConfig.getCategory(), globalConfig.getName(), nodeUuid,
+                        eventValue(evt.getOldValue()), eventValue(newValue)));
             }
         };
         evtf.on(s(ResourceConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
@@ -223,7 +224,8 @@ public class ResourceConfig {
         }
 
         logger.debug(String.format("updated resource config[resourceUuid:%s, resourceType:%s, category:%s, name:%s]: %s to %s",
-                resourceUuid, resourceType, globalConfig.getCategory(), globalConfig.getName(), oldValue, newValue));
+                resourceUuid, resourceType, globalConfig.getCategory(), globalConfig.getName(),
+                eventValue(oldValue), eventValue(newValue)));
     }
 
     private void deleteValue(String resourceUuid, String resourceType, boolean localDelete) {
@@ -483,7 +485,8 @@ public class ResourceConfig {
         return resourceType;
     }
 
-    // the value a canonical update or delete event carries: the mark for a secret setting, never the clear value
+    // the value a canonical update or delete event, or the config's own log line, carries: the mark for a secret
+    // setting, never the clear value
     private String eventValue(String clearValue) {
         return globalConfig.isSecret() ? GlobalConfig.SECRET_MARK : clearValue;
     }

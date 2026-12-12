@@ -280,6 +280,11 @@ public class GlobalConfig {
         return value;
     }
 
+    // the value the config's own log lines print: the mark for a secret setting, never the clear value
+    private String logValue(String clear) {
+        return isSecret() ? SECRET_MARK : clear;
+    }
+
     void setValue(String value) {
         this.value = value;
     }
@@ -375,7 +380,8 @@ public class GlobalConfig {
 
                 UpdateEvent evt = (UpdateEvent)data;
                 logger.info(String.format("GlobalConfig[category: %s, name: %s] was updated in other management node[uuid:%s]," +
-                        "in line with that change, updated ours. %s --> %s", category, name, nodeUuid, evt.getOldValue(), value));
+                        "in line with that change, updated ours. %s --> %s", category, name, nodeUuid,
+                        logValue(evt.getOldValue()), logValue(value)));
             }
         };
         evtf.on(s(GlobalConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
@@ -580,7 +586,8 @@ public class GlobalConfig {
             evtf.fire(makeUpdateEventPath(), evt);
         }
 
-        logger.debug(String.format("updated global config[category:%s, name:%s]: %s to %s", category, name, origin.value(), value));
+        logger.debug(String.format("updated global config[category:%s, name:%s]: %s to %s", category, name,
+                logValue(origin.value()), logValue(value)));
     }
 
     public void resetValue() {

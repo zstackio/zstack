@@ -260,6 +260,10 @@ public class TestPluginSystemTags {
             globalConfig = new GlobalConfig(category, name);
         }
 
+        AskedConfig(GlobalConfig gc) {
+            globalConfig = gc;
+        }
+
         @Override
         public void validateOnly(String newValue) {
             asked.add("validate " + globalConfig.getIdentity() + " " + newValue);
@@ -306,6 +310,51 @@ public class TestPluginSystemTags {
         assertTrue(tag.isPluginConfigTag("resourceConfig::tpm::flag::true"));
         // where a tag becomes a value, by any path, nothing is written
         tag.newResourceConfig("vm1", "resourceConfig::tpm::flag::true");
+        assertTrue(asked.isEmpty());
+    }
+
+    // a secret global config, as a hot-loaded plugin's XML declares it
+    private static GlobalConfig secretConfig(String category, String name) {
+        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
+        c.setCategory(category);
+        c.setName(name);
+        c.setType(String.class.getName());
+        c.setSecret(true);
+        return GlobalConfig.valueOf(c);
+    }
+
+    @Test
+    public void theTagFormIsRefusedForASecretSetting() throws Exception {
+        // L5, pinned: a plugin's setting declared secret has no system-tag form. A secret setting is a plugin config,
+        // which the tag path already refuses, so a value never reaches a stored setting through a tag and the clear
+        // value is never read from one. Here the bound config is secret.
+        Map<String, ResourceConfig> bound = new HashMap<>();
+        bound.put("probe.key", new AskedConfig(secretConfig("probe", "key")));
+        ResourceConfigFacade rcf = (ResourceConfigFacade) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{ResourceConfigFacade.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getResourceConfig")) {
+                        return bound.get((String) args[0]);
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+        GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+        Field d = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
+        d.setAccessible(true);
+        ((Map<String, Set<String>>) d.get(gcf)).put("probe", Collections.singleton("probe.key"));
+
+        ResourceConfigSystemTag tag = new ResourceConfigSystemTag();
+        for (Object[] f : new Object[][]{{"rcf", rcf}, {"gcf", gcf}}) {
+            Field field = ResourceConfigSystemTag.class.getDeclaredField((String) f[0]);
+            field.setAccessible(true);
+            field.set(tag, f[1]);
+        }
+
+        String secretTag = "resourceConfig::probe::key::made-up-secret-5e1";
+        // the tag names a plugin config, so it has no tag form (validation refuses it with
+        // ORG_ZSTACK_RESOURCECONFIG_10010, as aPluginConfigHasNoTagForm pins for any plugin config)
+        assertTrue(tag.isPluginConfigTag(secretTag));
+        // where a tag becomes a value, by any path, nothing is written: the clear value never reaches a setting
+        tag.newResourceConfig("vm1", secretTag);
         assertTrue(asked.isEmpty());
     }
 

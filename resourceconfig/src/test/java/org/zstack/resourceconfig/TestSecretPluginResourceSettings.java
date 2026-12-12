@@ -1,5 +1,12 @@
 package org.zstack.resourceconfig;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.Before;
 import org.junit.Test;
 import org.zstack.core.cloudbus.AbstractEventFacadeCallback;
@@ -8,6 +15,9 @@ import org.zstack.core.cloudbus.EventCallback;
 import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.cloudbus.EventRunnable;
 import org.zstack.core.config.GlobalConfig;
+import org.zstack.core.config.GlobalConfigFacadeImpl;
+import org.zstack.header.identity.AccountConstant;
+import org.zstack.header.identity.SessionInventory;
 import org.zstack.resourceconfig.ResourceConfigCanonicalEvents.DeleteEvent;
 import org.zstack.resourceconfig.ResourceConfigCanonicalEvents.UpdateEvent;
 import org.zstack.utils.gson.JSONObjectUtil;
@@ -430,5 +440,94 @@ public class TestSecretPluginResourceSettings {
         assertEquals(GlobalConfig.SECRET_MARK, valueByName.get("secretKey"));
         assertFalse("clearGlobal".equals(valueByName.get("secretKey")));
         assertEquals("plainValue", valueByName.get("plainKey"));   // pin: an ordinary item keeps its real value
+    }
+
+    // ---- 25c: L4, the config's own log lines print the mark; (5) admin only ----
+
+    // the messages ResourceConfig's logger prints while a call runs, at DEBUG and above
+    private static List<String> logsOf(Runnable call) {
+        List<String> logged = Collections.synchronizedList(new ArrayList<>());
+        String loggerName = ResourceConfig.class.getName();
+        org.apache.logging.log4j.core.Logger logger =
+                (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-logs-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                logged.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.DEBUG);
+        try {
+            call.run();
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+        return logged;
+    }
+
+    @Test
+    public void theConfigLogLinesPrintTheMark() throws Exception {
+        // L4: the update log line of a secret resource setting prints the mark, never the clear old or new value
+        rc.store.put("res1", "old");
+        Method update = ResourceConfig.class.getDeclaredMethod("updateValue", String.class, String.class,
+                String.class, boolean.class);
+        update.setAccessible(true);
+        List<String> logs = logsOf(() -> {
+            try {
+                update.invoke(rc, "res1", "VmInstance", "new", true);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+
+        String updated = logs.stream().filter(l -> l.contains("updated resource config")).findFirst()
+                .orElseThrow(() -> new AssertionError("no update log line: " + logs));
+        assertFalse(updated, updated.contains("old"));
+        assertFalse(updated, updated.contains("new"));
+        assertTrue(updated, updated.contains(GlobalConfig.SECRET_MARK + " to " + GlobalConfig.SECRET_MARK));
+    }
+
+    private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;
+    private static final String TENANT = "1f2e3d4c5b6a49788796a5b4c3d2e1f0";
+
+    private static APIUpdateResourceConfigMsg updateBy(String account, String category, String name) {
+        APIUpdateResourceConfigMsg msg = new APIUpdateResourceConfigMsg();
+        msg.setCategory(category);
+        msg.setName(name);
+        msg.setResourceUuid("res1");
+        msg.setValue("s3cr3t");
+        SessionInventory session = new SessionInventory();
+        session.setAccountUuid(account);
+        session.setUserUuid(account);
+        msg.setSession(session);
+        return msg;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aNonAdminCannotSetIt() throws Exception {
+        // point (5), pinned: a plugin's secret setting is set by the admin only; a non-admin update is refused by the
+        // same interceptor rule that guards every plugin setting (ResourceConfigApiInterceptor.pluginConfigRefused)
+        GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+        GlobalConfig secret = secretGlobal("");   // probe.key, declared secret
+        gcf.getAllConfig().put(secret.getIdentity(), secret);
+        Field pc = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
+        pc.setAccessible(true);
+        ((Map<String, java.util.Set<String>>) pc.get(gcf)).put("probe",
+                Collections.singleton(secret.getIdentity()));
+
+        ResourceConfigApiInterceptor check = new ResourceConfigApiInterceptor();
+        Field g = ResourceConfigApiInterceptor.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(check, gcf);
+
+        // a non-admin's update of the secret setting is refused (the config is returned, so intercept() throws)
+        assertNotNull(check.pluginConfigRefused(updateBy(TENANT, "probe", "key")));
+        // the admin may set it
+        assertNull(check.pluginConfigRefused(updateBy(ADMIN, "probe", "key")));
     }
 }

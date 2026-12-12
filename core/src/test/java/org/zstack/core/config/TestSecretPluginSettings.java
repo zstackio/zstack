@@ -1,5 +1,12 @@
 package org.zstack.core.config;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.Before;
 import org.junit.Test;
 import org.zstack.core.cloudbus.AbstractEventFacadeCallback;
@@ -12,6 +19,7 @@ import org.zstack.core.convert.PasswordConverter;
 
 import javax.persistence.Convert;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -287,6 +295,47 @@ public class TestSecretPluginSettings {
         GlobalConfigOptions options = new GlobalConfigOptions();
         assertNull(options.getSecret());
         assertFalse(JSONObjectUtil.toJsonString(options).contains("secret"));
+    }
+
+    // ---- 25c: L4, the config's own log lines print the mark ----
+
+    // the messages GlobalConfig's logger prints while a call runs, at DEBUG and above
+    private static List<String> logsOf(Runnable call) {
+        List<String> logged = Collections.synchronizedList(new ArrayList<>());
+        String loggerName = GlobalConfig.class.getName();
+        org.apache.logging.log4j.core.Logger logger =
+                (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-logs-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                logged.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.DEBUG);
+        try {
+            call.run();
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+        return logged;
+    }
+
+    @Test
+    public void theConfigLogLinesPrintTheMark() {
+        // L4: the update log line of a secret setting prints the mark, never the clear old or new value
+        config.storeValue = "old";
+        config.loadValueFromStore();
+        List<String> secretLogs = logsOf(() -> config.updateValue("s3cr3t"));
+        String updated = secretLogs.stream().filter(l -> l.contains("updated global config")).findFirst()
+                .orElseThrow(() -> new AssertionError("no update log line: " + secretLogs));
+        assertFalse(updated, updated.contains("s3cr3t"));
+        assertFalse(updated, updated.contains("old"));
+        // both the old and the new value show the mark
+        assertTrue(updated, updated.contains(GlobalConfig.SECRET_MARK + " to " + GlobalConfig.SECRET_MARK));
     }
 
     @Test

@@ -1,14 +1,18 @@
 package org.zstack.resourceconfig;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.cloudbus.MessageSafe;
+import org.zstack.core.config.APIUpdateGlobalConfigMsg;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.db.*;
+import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.AbstractService;
@@ -22,6 +26,7 @@ import org.zstack.utils.logging.CLogger;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.operr;
@@ -204,6 +209,8 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
 
     @Override
     public boolean start() {
+        registerSecretLogMaskers(this::isSecretSetting);
+
         BeanUtils.reflections.getFieldsAnnotatedWith(BindResourceConfig.class).forEach(field -> {
             try {
                 buildResourceConfig(field);
@@ -214,6 +221,63 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
 
         initResourceConfig();
         return true;
+    }
+
+    // whether the setting of this category and name is declared secret: a per-resource setting is a global setting
+    // bound with @BindResourceConfig, so the flag read here from the config registry covers both forms
+    private boolean isSecretSetting(String category, String name) {
+        GlobalConfig c = gcf.getAllConfig().get(GlobalConfig.produceIdentity(category, name));
+        return c != null && c.isSecret();
+    }
+
+    /**
+     * Registers on Task 2's LogSafeGson message-masker list and REST request-log masker list the maskers that print a
+     * secret setting's value as the mark in the logs of the three update APIs: the single global and resource updates
+     * (L1 takes category and name from the path), and the batch update, whose items are each masked by their own
+     * category and name. The test is "this body's or item's (category,name) is a secret setting": an ordinary update
+     * body is logged byte-for-byte as before, with no copy made (the three-argument overload's test runs before any
+     * copy of a message; the request-log body is guarded inside the masker, where no message object is at hand).
+     */
+    public static void registerSecretLogMaskers(BiPredicate<String, String> isSecret) {
+        LogSafeGson.addMessageMasker(APIUpdateGlobalConfigMsg.class,
+                m -> isSecret.test(m.getCategory(), m.getName()),
+                json -> maskSecretValue(json, isSecret));
+        LogSafeGson.addMessageMasker(APIUpdateResourceConfigMsg.class,
+                m -> isSecret.test(m.getCategory(), m.getName()),
+                json -> maskSecretValue(json, isSecret));
+        LogSafeGson.addMessageMasker(APIUpdateResourceConfigsMsg.class,
+                m -> m.getResourceConfigs() != null && m.getResourceConfigs().stream()
+                        .anyMatch(ao -> isSecret.test(ao.getCategory(), ao.getName())),
+                json -> maskSecretValues(json, isSecret));
+    }
+
+    // the single update body or message: its value is printed as the mark when its category and name are a secret
+    // setting, left as given otherwise
+    private static void maskSecretValue(JsonObject json, BiPredicate<String, String> isSecret) {
+        String category = stringMember(json, "category");
+        String name = stringMember(json, "name");
+        if (category != null && name != null && json.has("value") && isSecret.test(category, name)) {
+            json.addProperty("value", GlobalConfig.SECRET_MARK);
+        }
+    }
+
+    // the batch update body or message: each item whose category and name are a secret setting has its value masked,
+    // the other items left as given
+    private static void maskSecretValues(JsonObject json, BiPredicate<String, String> isSecret) {
+        JsonElement items = json.get("resourceConfigs");
+        if (items == null || !items.isJsonArray()) {
+            return;
+        }
+        items.getAsJsonArray().forEach(e -> {
+            if (e.isJsonObject()) {
+                maskSecretValue(e.getAsJsonObject(), isSecret);
+            }
+        });
+    }
+
+    private static String stringMember(JsonObject json, String name) {
+        JsonElement e = json.get(name);
+        return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isString() ? e.getAsString() : null;
     }
 
     @Override
