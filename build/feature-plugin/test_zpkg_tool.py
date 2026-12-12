@@ -889,13 +889,15 @@ class TestContractList(CheckCase):
             msg + '$1': ((), (), 0x20),
             msg + '$1Local': ((), (), 0x20),
             msg + '$Bridge': ((), (), 0x1020),
+            # not public: no plugin can name it
+            msg + '$Hidden': ((), (), 0x20),
             # nested in a class outside the contract, and in a message nested in an implementation class
             'org.zstack.compute.vm.VmQuotaUtil': ((), (), 0x21),
             'org.zstack.compute.vm.VmQuotaUtil$Item': ((), (), 0x21),
             'org.zstack.compute.vm.VmInstanceManagerImpl$InnerMsg': ((), (API_MESSAGE,), 0x21),
             'org.zstack.compute.vm.VmInstanceManagerImpl$InnerMsg$Item': ((), (), 0x21)})
         self.assert_category('data structures', [msg + '$ResourceConfigAO', msg + '$ResourceConfigAO$Value'],
-                             [msg + '$AjcClosure1', msg + '$1', msg + '$1Local', msg + '$Bridge',
+                             [msg + '$AjcClosure1', msg + '$1', msg + '$1Local', msg + '$Bridge', msg + '$Hidden',
                               'org.zstack.compute.vm.VmQuotaUtil$Item',
                               'org.zstack.compute.vm.VmInstanceManagerImpl$InnerMsg$Item'])
         self.assertEqual('messages', zpkg_tool.contract_classes(self.platform).get(msg))

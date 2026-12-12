@@ -116,8 +116,8 @@ CONTRACT_SERVICES = os.path.join(HERE, 'contract-services.txt')
 # in the order their rules are tried
 CONTRACT_CATEGORIES = ('agent command definitions', 'messages', 'constants and settings', 'data structures')
 MESSAGE = 'org.zstack.header.message.Message'
-ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_SYNTHETIC, ACC_ANNOTATION, ACC_ENUM = \
-    0x0002, 0x0008, 0x0200, 0x1000, 0x2000, 0x4000
+ACC_PUBLIC, ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_SYNTHETIC, ACC_ANNOTATION, ACC_ENUM = \
+    0x0001, 0x0002, 0x0008, 0x0200, 0x1000, 0x2000, 0x4000
 # what AspectJ weaving generates for an around advice; it calls into the woven implementation
 AROUND_CLOSURE = 'org/aspectj/runtime/internal/AroundClosure'
 # what would make a plugin R is a problem in contract mode
@@ -621,8 +621,9 @@ def contract_category(name, flags, strings, is_message, annotations=(), static=(
     if any(a in annotations for a in DATA_ANNOTATIONS) or flags & ACC_ENUM or \
             (not flags & (ACC_INTERFACE | ACC_ANNOTATION) and simple.endswith(('Inventory', 'Struct', 'Spec', 'TO'))):
         return 'data structures'
-    if in_message and not simple[:1].isdigit() and not flags & ACC_SYNTHETIC:
-        # the data a message carries, nested in the message class; not an anonymous, local or synthetic class
+    if in_message and flags & ACC_PUBLIC and not simple[:1].isdigit() and not flags & ACC_SYNTHETIC:
+        # the data a message carries, in a class whose outermost class is a message; a public one, not an anonymous,
+        # local or synthetic class
         return 'data structures'
     return None
 

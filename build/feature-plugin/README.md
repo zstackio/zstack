@@ -84,10 +84,10 @@ migration check (`VmMigrationCheck`, "Migration check"); steps in VM operations 
 operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
 `@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
 `detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes nested
-in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"); and the data classes
-nested in a message, so that a plugin guarding its own setting reads every API that writes it, a batch one too. With
-it comes one platform behaviour: a host whose kvmagent provides contract 1.2 keeps packet-filter rule counters across
-the agent's own restores of its tables.
+in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"); and the public data
+classes whose outermost class is a message, so that a plugin guarding its own setting reads every API that writes it, a
+batch one too. With it comes one platform behaviour: a host whose kvmagent provides contract 1.2 keeps packet-filter
+rule counters across the agent's own restores of its tables.
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -101,7 +101,7 @@ contract classes are generated from each checked war's `WEB-INF/lib` by category
 | agent command definitions | a top-level class named `*Commands` without a static method that is not private, and the classes nested in it |
 | messages | subclasses of `org.zstack.header.message.Message` |
 | constants and settings | classes annotated as global config, global property or system tag definitions; `*Constant`, `*Constants`, `*CanonicalEvents`; `org.zstack.utils.clouderrorcode`; enums named `*Errors` |
-| data structures | classes annotated as entities, metamodels, mapped super classes or inventories; `*Inventory`; enums; `*Struct`, `*Spec`, `*TO`; the classes nested in a `*CanonicalEvents` class (the data its events carry); the classes nested in a message (the data it carries, as `APIUpdateResourceConfigsMsg.ResourceConfigAO`), not anonymous, local or synthetic ones |
+| data structures | classes annotated as entities, metamodels, mapped super classes or inventories; `*Inventory`; enums; `*Struct`, `*Spec`, `*TO`; the classes nested in a `*CanonicalEvents` class (the data its events carry); the public classes whose outermost class is a message (the data it carries, as `APIUpdateResourceConfigsMsg.ResourceConfigAO`), not anonymous, local or synthetic ones |
 
 Left out are the Java client SDK (`org.zstack.sdk`), implementation classes (a top-level class named `*Impl`,
 `*Base`, `*Factory`, `*Flow`, `*Manager` or `*Host` and the classes nested in it), the classes AspectJ weaving
@@ -324,12 +324,12 @@ before the operation reports success (before a start records the VM Running, bef
 Paused); the operation waits for it, and so does the create or start API. A create asked to leave the VM stopped
 (strategy `CreateStopped`) defines the VM paused on its host, so its guest does not run while the step runs; the step
 runs, the create records the VM Paused and then stops it. A create that only records the VM (`JustCreate`) starts
-nothing and runs no step. `run(vm, operation, destHostUuid, completion)` gets a copy of the VM as the operation sees it,
-its host set to the destination (`vm.getHostUuid()` is `destHostUuid`), to be read only, the operation's name and the
-host the VM runs on. It does not get the operation's specification, data or flow chain: a step cannot change the
-operation's resources, only succeed, fail, or do its own work. A step is for work the operation must wait for; work that
-need not hold the operation up listens to the VM state event ("Platform events"). Steps of several plugins run one after
-another in plugin id order.
+nothing and runs no step; the VM's first start then takes the create's path and runs the `NewCreate` step, not a `Start`
+step. `run(vm, operation, destHostUuid, completion)` gets a copy of the VM as the operation sees it, its host set to the
+destination (`vm.getHostUuid()` is `destHostUuid`), to be read only, the operation's name and the host the VM runs on.
+It does not get the operation's specification, data or flow chain: a step cannot change the operation's resources, only
+succeed, fail, or do its own work. A step is for work the operation must wait for; work that need not hold the operation
+up listens to the VM state event ("Platform events"). Steps of several plugins run one after another in plugin id order.
 
 `operations()` and `timeoutSeconds()` are read once, when the plugin loads: a step that throws there, returns null,
 lists no operation or another one, or declares a bound outside 1 to 1800 seconds fails the load, naming the plugin and
