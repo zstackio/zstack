@@ -14,6 +14,8 @@ import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.config.GlobalConfigCanonicalEvents.UpdateEvent;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
+import org.zstack.core.db.SQL;
+import org.zstack.core.db.SQLBatch;
 import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.header.errorcode.OperationFailureException;
@@ -47,6 +49,10 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 public class GlobalConfig {
     private static final CLogger logger = Utils.getLogger(GlobalConfig.class);
 
+    // the mark the platform's own setting row of a secret setting holds in place of the value; the one mask text of
+    // the plan, as LogSafeGson and AuditDumpMasker print it
+    public static final String SECRET_MARK = "*****";
+
     private String name;
     private String category;
     private String description;
@@ -55,6 +61,9 @@ public class GlobalConfig {
     private String defaultValue;
     private volatile String value;
     private boolean linked;
+    // declared by a hot-loaded plugin's XML (<secret>true</secret>): the value is kept in PluginSecretConfigVO and the
+    // platform's GlobalConfigVO/ResourceConfigVO row holds only the mark. false for every platform and ordinary setting
+    private boolean secret;
     private transient List<GlobalConfigUpdateExtensionPoint> updateExtensions = new ArrayList<>();
     private transient List<GlobalConfigBeforeUpdateExtensionPoint> beforeUpdateExtensions = new ArrayList<>();
     private transient List<GlobalConfigBeforeResetExtensionPoint> beforeResetExtensions = new ArrayList<>();
@@ -141,6 +150,7 @@ public class GlobalConfig {
         setDefaultValue(g.getDefaultValue());
         setValue(g.value());
         setLinked(g.isLinked());
+        setSecret(g.isSecret());
 
         validators = new ArrayList<>();
         queryExtensions = new ArrayList<>();
@@ -159,7 +169,19 @@ public class GlobalConfig {
         return this;
     }
 
-    private String makeUpdateEventPath() {
+    /**
+     * Re-reads the new value a remote node wrote and applies it to the in-memory value, writing no database row. For a
+     * secret setting the clear value is re-read from the store, as the row holds only the mark; otherwise from the row.
+     */
+    void applyRemoteUpdate() {
+        String newValue = isSecret() ? loadSecretValue() : Q.New(GlobalConfigVO.class).select(GlobalConfigVO_.value)
+                .eq(GlobalConfigVO_.category, category)
+                .eq(GlobalConfigVO_.name, name)
+                .findValue();
+        update(newValue, false);
+    }
+
+    String makeUpdateEventPath() {
         return s(GlobalConfigCanonicalEvents.UPDATE_EVENT_PATH).formatByMap(map(
                 e("nodeUuid", Platform.getManagementServerId()),
                 e("category", category),
@@ -262,6 +284,14 @@ public class GlobalConfig {
         this.value = value;
     }
 
+    public boolean isSecret() {
+        return secret;
+    }
+
+    void setSecret(boolean secret) {
+        this.secret = secret;
+    }
+
     public <T> T value(Class<T> clz) {
         return TypeUtils.stringToValue(value(), clz);
     }
@@ -288,6 +318,7 @@ public class GlobalConfig {
         ng.setDescription(old.getDescription());
         ng.setDefaultValue(old.getDefaultValue());
         ng.setValidatorRegularExpression(old.getValidatorRegularExpression());
+        ng.setSecret(old.isSecret());
         return ng;
     }
 
@@ -309,6 +340,7 @@ public class GlobalConfig {
         conf.setDescription(c.getDescription());
         conf.setValue(c.getValue());
         conf.setType(c.getType());
+        conf.setSecret(c.isSecret());
         return conf;
     }
 
@@ -339,11 +371,7 @@ public class GlobalConfig {
                     return;
                 }
 
-                String newValue = Q.New(GlobalConfigVO.class).select(GlobalConfigVO_.value)
-                        .eq(GlobalConfigVO_.category, category)
-                        .eq(GlobalConfigVO_.name, name)
-                        .findValue();
-                update(newValue, false);
+                applyRemoteUpdate();
 
                 UpdateEvent evt = (UpdateEvent)data;
                 logger.info(String.format("GlobalConfig[category: %s, name: %s] was updated in other management node[uuid:%s]," +
@@ -367,9 +395,78 @@ public class GlobalConfig {
         }
     }
 
+    /**
+     * Sets the in-memory value of a secret setting to the clear value kept in the store, at the node's start and at the
+     * plugin's load. An ordinary setting does nothing; a secret one with no stored value keeps the merged default.
+     */
+    void loadValueFromStore() {
+        if (!isSecret()) {
+            return;
+        }
+        String stored = loadSecretValue();
+        if (stored != null) {
+            setValue(stored);
+        }
+    }
+
+    // the clear value of this global secret setting from the store (resourceUuid NULL), null when none is set
+    String loadSecretValue() {
+        return Q.New(PluginSecretConfigVO.class).select(PluginSecretConfigVO_.value)
+                .eq(PluginSecretConfigVO_.category, category)
+                .eq(PluginSecretConfigVO_.name, name)
+                .isNull(PluginSecretConfigVO_.resourceUuid)
+                .findValue();
+    }
+
+    // the mark into the platform's GlobalConfigVO row and the clear value into the store, in one transaction
+    void persistSecretValue(final String clearValue) {
+        inOneTransaction(() -> {
+            writeSecretRowMark();
+            writeSecretStoreValue(clearValue);
+        });
+    }
+
+    void inOneTransaction(final Runnable runnable) {
+        new SQLBatch() {
+            @Override
+            protected void scripts() {
+                runnable.run();
+            }
+        }.execute();
+    }
+
+    void writeSecretRowMark() {
+        SQL.New(GlobalConfigVO.class)
+                .eq(GlobalConfigVO_.category, category)
+                .eq(GlobalConfigVO_.name, name)
+                .set(GlobalConfigVO_.value, SECRET_MARK)
+                .update();
+    }
+
+    void writeSecretStoreValue(String clearValue) {
+        PluginSecretConfigVO vo = Q.New(PluginSecretConfigVO.class)
+                .eq(PluginSecretConfigVO_.category, category)
+                .eq(PluginSecretConfigVO_.name, name)
+                .isNull(PluginSecretConfigVO_.resourceUuid)
+                .find();
+        if (vo == null) {
+            vo = new PluginSecretConfigVO();
+            vo.setUuid(Platform.getUuid());
+            vo.setCategory(category);
+            vo.setName(name);
+            vo.setValue(clearValue);
+            dbf.persist(vo);
+        } else {
+            vo.setValue(clearValue);
+            dbf.update(vo);
+        }
+    }
+
     private void update(String newValue, boolean localUpdate) {
-        // substitute system properties in newValue
-        newValue = StringTemplate.substitute(newValue, propertiesMap);
+        if (!isSecret()) {
+            // a secret value is never passed through system-property substitution, so a ${ in it is kept as typed
+            newValue = StringTemplate.substitute(newValue, propertiesMap);
+        }
 
         validate(newValue);
 
@@ -377,19 +474,31 @@ public class GlobalConfig {
     }
 
     private void executeUpdate(String newValue, boolean localUpdate) {
-        SimpleQuery<GlobalConfigVO> q = dbf.createQuery(GlobalConfigVO.class);
-        q.add(GlobalConfigVO_.category, Op.EQ, category);
-        q.add(GlobalConfigVO_.name, Op.EQ, name);
-        GlobalConfigVO vo = q.find();
-        final GlobalConfig origin = valueOf(vo);
+        final GlobalConfig origin;
+        GlobalConfigVO vo = null;
+        if (isSecret()) {
+            // oldConfig carries the previous in-memory clear value, not the row's mark
+            origin = valueOf(this);
+        } else {
+            SimpleQuery<GlobalConfigVO> q = dbf.createQuery(GlobalConfigVO.class);
+            q.add(GlobalConfigVO_.category, Op.EQ, category);
+            q.add(GlobalConfigVO_.name, Op.EQ, name);
+            vo = q.find();
+            origin = valueOf(vo);
+        }
 
         notifyBeforeUpdate(origin, newValue, localUpdate);
 
         value = newValue;
 
         if (localUpdate) {
-            vo.setValue(newValue);
-            dbf.update(vo);
+            if (isSecret()) {
+                // one transaction: the mark into the platform's row, the clear value into the store
+                persistSecretValue(newValue);
+            } else {
+                vo.setValue(newValue);
+                dbf.update(vo);
+            }
         }
 
         notifyUpdate(origin, newValue, localUpdate);

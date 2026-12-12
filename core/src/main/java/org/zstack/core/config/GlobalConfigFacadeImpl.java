@@ -279,6 +279,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 validateConfigFromDatabase();
                 persistConfigInXmlButNotInDatabase();
                 mergeXmlDatabase();
+                loadSecretValues();
                 link();
                 initAllConfig(); // don't run before link()
                 allConfig.putAll(configsFromXml);
@@ -398,6 +399,17 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             for (GlobalConfig config : configsFromXml.values()) {
                 config.wire(dbf, evtf);
                 config.init();
+            }
+        }
+
+        /**
+         * Reads the clear value of each secret setting from PluginSecretConfigVO into its in-memory value, so the
+         * declaring plugin reads it in clear; the platform's own GlobalConfigVO row holds only the mark. Runs at the
+         * node's start and at a plugin's load, after the xml and database rows are merged.
+         */
+        private void loadSecretValues() {
+            for (GlobalConfig c : configsFromXml.values()) {
+                c.loadValueFromStore();
             }
         }
 
@@ -660,16 +672,27 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 String category = c.getCategory();
                 category = category == null ? OTHER_CATEGORY : category;
                 c.setCategory(category);
-                // substitute system properties in value and defaultValue
-                if (c.getDefaultValue() == null) {
+                if (c.isSecret()) {
+                    // a config declared secret: a hot-loaded plugin's only, of type java.lang.String, and the package
+                    // holds no default or value for it (its value lives only in PluginSecretConfigVO, set by the admin)
+                    String err = secretConfigLoadError(GlobalConfig.produceIdentity(c.getCategory(), c.getName()),
+                            c.getType(), c.getDefaultValue(), c.getValue(), pluginId != null);
+                    if (err != null) {
+                        throw new IllegalArgumentException(err);
+                    }
+                    // a secret value is never passed through system-property substitution
+                    c.setDefaultValue("");
+                    c.setValue("");
+                } else if (c.getDefaultValue() == null) {
+                    // substitute system properties in value and defaultValue
                     throw new IllegalArgumentException(String.format("GlobalConfig[category:%s, name:%s] must have a default value", c.getCategory(), c.getName()));
                 } else {
                     c.setDefaultValue(StringTemplate.substitute(c.getDefaultValue(), propertiesMap));
-                }
-                if (c.getValue() == null) {
-                    c.setValue(c.getDefaultValue());
-                } else {
-                    c.setValue(StringTemplate.substitute(c.getValue(), propertiesMap));
+                    if (c.getValue() == null) {
+                        c.setValue(c.getDefaultValue());
+                    } else {
+                        c.setValue(StringTemplate.substitute(c.getValue(), propertiesMap));
+                    }
                 }
                 GlobalConfig config = GlobalConfig.valueOf(c);
                 if (configsFromXml.containsKey(config.getIdentity())) {
@@ -889,6 +912,30 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                     category, name, type.getName()));
             return null;
         }
+    }
+
+    /**
+     * Why a config declared secret may not be loaded, null when it may. The same rules the packer's config-secret
+     * check applies, with the same texts: a secret config is a hot-loaded plugin's only (a platform XML or a
+     * restart-taking plugin's XML, both loaded at start, is refused), of type java.lang.String, and gives no default
+     * or value (the package would hold them in clear).
+     */
+    static String secretConfigLoadError(String identity, String type, String defaultValue, String value, boolean hotLoaded) {
+        if (!hotLoaded) {
+            return String.format("the config %s is declared secret; only a hot-loaded plugin's config may be", identity);
+        }
+        if (!String.class.getName().equals(type)) {
+            return String.format("the config %s is declared secret and must be of type java.lang.String", identity);
+        }
+        if (notBlank(defaultValue) || notBlank(value)) {
+            return String.format("the config %s is declared secret and may not give a default or a value:" +
+                    " the package holds them in clear", identity);
+        }
+        return null;
+    }
+
+    private static boolean notBlank(String s) {
+        return s != null && !s.trim().isEmpty();
     }
 
     @Override

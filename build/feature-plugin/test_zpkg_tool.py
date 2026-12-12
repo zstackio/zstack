@@ -379,6 +379,37 @@ DROP PROCEDURE IF EXISTS addTpm;
                '<config><category>vm</category></config></globalConfig>')
         self.assertEqual(['config-category: tpm.xml: vm'], self.run_check(global_configs={'tpm.xml': xml}))
 
+    def _secret_config(self, type='java.lang.String', default='', value='', secret='true', category='tpm'):
+        return ('<globalConfig xmlns="http://zstack.org/schema/zstack"><config><name>key</name>'
+                '<category>%s</category><type>%s</type><defaultValue>%s</defaultValue><value>%s</value>'
+                '<secret>%s</secret></config></globalConfig>' % (category, type, default, value, secret))
+
+    def test_config_secret_rules(self):
+        # a hot-loaded plugin may declare a String config secret with no default or value
+        self.assertEqual([], self.run_check(global_configs={'tpm.xml': self._secret_config()}))
+
+        # only a hot-loaded plugin's config may be secret; a restart-taking plugin's is refused
+        problems, activation, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'],
+                                                global_configs={'tpm.xml': self._secret_config()})
+        self.assertEqual('R', activation)
+        self.assertIn('config-secret: tpm.xml: the config tpm.key is declared secret;'
+                      " only a hot-loaded plugin's config may be", problems)
+
+        # a secret config must be of type java.lang.String
+        self.assertEqual(['config-secret: tpm.xml: the config tpm.key is declared secret'
+                          ' and must be of type java.lang.String'],
+                         self.run_check(global_configs={'tpm.xml': self._secret_config(type='java.lang.Integer')}))
+
+        # a secret config may not give a default or a value
+        msg = ('config-secret: tpm.xml: the config tpm.key is declared secret and may not give a default'
+               ' or a value: the package holds them in clear')
+        self.assertEqual([msg], self.run_check(global_configs={'tpm.xml': self._secret_config(default='x')}))
+        self.assertEqual([msg], self.run_check(global_configs={'tpm.xml': self._secret_config(value='x')}))
+
+        # a config not declared secret is unaffected by the rules
+        self.assertEqual([], self.run_check(global_configs={
+            'tpm.xml': self._secret_config(type='java.lang.Integer', default='3', value='5', secret='false')}))
+
     def test_undeclared_entity(self):
         classes = {'org.zstack.tpm.VmTpmVO': ('Ljavax/persistence/Entity;',),
                    'org.zstack.tpm.TpmKeyVO': ('Ljavax/persistence/Entity;',)}

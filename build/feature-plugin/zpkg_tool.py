@@ -1142,9 +1142,15 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         problems += non_admin_permissions(stage) + inventory_problems(stage)
 
     for path in sorted(glob.glob(os.path.join(stage, 'classes', 'globalConfig', '*.xml'))):
-        for e in ET.parse(path).iter():
-            if e.tag.split('}')[-1] == 'category' and (e.text or '').strip() != desc['id']:
-                problems.append('config-category: %s: %s' % (os.path.basename(path), (e.text or '').strip()))
+        for config in ET.parse(path).getroot():
+            if config.tag.split('}')[-1] != 'config':
+                continue
+            fields = {child.tag.split('}')[-1]: (child.text or '').strip() for child in config}
+            category = fields.get('category')
+            if category is not None and category != desc['id']:
+                problems.append('config-category: %s: %s' % (os.path.basename(path), category))
+            if fields.get('secret', '').lower() == 'true':
+                problems += config_secret_problems(os.path.basename(path), category, fields, activation)
 
     # an uninstall check's message is one text or the text in each page locale, as zstack-ctl takes it; a check
     # without a message or not a map, and its statement, are zstack-ctl's to refuse at install
@@ -1182,6 +1188,24 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     for m in modules:
         slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
     return problems + ui_problems(stage, desc, slots), activation, reasons
+
+
+# the same rules the management node applies to a config declared secret (GlobalConfigFacadeImpl's config loader): a
+# secret config is a hot-loaded plugin's only, of type java.lang.String, and gives no default or value (the package
+# would hold them in clear). identity is <category>.<name>.
+def config_secret_problems(filename, category, fields, activation):
+    identity = '%s.%s' % (category or '', fields.get('name', ''))
+    problems = []
+    if activation != 'H':
+        problems.append("config-secret: %s: the config %s is declared secret; only a hot-loaded plugin's config may be"
+                        % (filename, identity))
+    if fields.get('type') != 'java.lang.String':
+        problems.append('config-secret: %s: the config %s is declared secret and must be of type java.lang.String'
+                        % (filename, identity))
+    if fields.get('defaultValue') or fields.get('value'):
+        problems.append('config-secret: %s: the config %s is declared secret and may not give a default or a value:'
+                        ' the package holds them in clear' % (filename, identity))
+    return problems
 
 
 # zstack-ctl's rule for a lifecycle.cleanup statement (zstackctl feature_plugin.py statement(), cleanup_reason()), the

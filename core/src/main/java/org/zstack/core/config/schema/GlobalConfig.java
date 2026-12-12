@@ -127,7 +127,8 @@ public class GlobalConfig {
         "validatorRegularExpression",
         "defaultValue",
         "value",
-        "hidden"
+        "hidden",
+        "secret"
     })
     public static class Config {
 
@@ -146,6 +147,7 @@ public class GlobalConfig {
         @XmlElement(required = true)
         protected String value;
         protected boolean hidden;
+        protected boolean secret;
 
         /**
          * Gets the value of the name property.
@@ -329,6 +331,22 @@ public class GlobalConfig {
          */
         public void setHidden(boolean value) {
             this.hidden = value;
+        }
+
+        /**
+         * Gets the value of the secret property.
+         *
+         */
+        public boolean isSecret() {
+            return secret;
+        }
+
+        /**
+         * Sets the value of the secret property.
+         *
+         */
+        public void setSecret(boolean value) {
+            this.secret = value;
         }
 
     }

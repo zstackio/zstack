@@ -154,11 +154,9 @@ public class ResourceConfig {
                 }
 
                 UpdateEvent evt = (UpdateEvent) data;
-                String newValue = Q.New(ResourceConfigVO.class).select(ResourceConfigVO_.value)
-                        .eq(ResourceConfigVO_.resourceUuid, evt.getResourceUuid())
-                        .eq(ResourceConfigVO_.category, globalConfig.getCategory())
-                        .eq(ResourceConfigVO_.name, globalConfig.getName())
-                        .findValue();
+                // re-read the new value: from the store for a secret setting (the row holds only the mark), from the
+                // row otherwise, as loadConfigValue does for each
+                String newValue = loadConfigValue(evt.getResourceUuid());
 
                 updateValue(evt.getResourceUuid(), evt.getResourceType(), newValue, false);
                 logger.info(String.format("ResourceConfig [resourceUuid:%s, category:%s, name:%s] was updated in other" +
@@ -346,7 +344,7 @@ public class ResourceConfig {
             }
 
             for (String sql : parentTypeSql) {
-                String resUuid = SQL.New(String.format(sql, resourceUuid), String.class).find();
+                String resUuid = loadParentUuid(sql, resourceUuid);
                 if (resUuid == null) {
                     continue;
                 }
@@ -367,8 +365,7 @@ public class ResourceConfig {
             resourceUuids.removeAll(valuesByResourceUuids.keySet());
 
             for (String sql : parentResourceUuidPairsSql) {
-                List<Tuple> parentResourceUuidPairs =
-                        SQL.New(String.format(sql, "'" + String.join("','", resourceUuids) + "'"), Tuple.class).list();
+                List<Tuple> parentResourceUuidPairs = loadParentUuidPairs(sql, resourceUuids);
                 if (parentResourceUuidPairs.isEmpty()) {
                     continue;
                 }
@@ -425,6 +422,12 @@ public class ResourceConfig {
 
     @Transactional
     protected void updateValueInDb(String resourceUuid, String resourceType, String newValue) {
+        if (globalConfig.isSecret()) {
+            // mark into the ResourceConfigVO row, clear value into the store, in this one transaction
+            writeSecretResourceValue(resourceUuid, resourceType, newValue);
+            return;
+        }
+
         ResourceConfigVO vo = loadConfig(resourceUuid);
         if (vo != null) {
             vo.setValue(newValue);
@@ -448,6 +451,10 @@ public class ResourceConfig {
                 .eq(ResourceConfigVO_.name, globalConfig.getName())
                 .eq(ResourceConfigVO_.category, globalConfig.getCategory())
                 .delete();
+        if (globalConfig.isSecret()) {
+            // the store's row of the resource goes in the same transaction
+            deleteSecretResourceStore(resourceUuid);
+        }
     }
 
     private String getResourceType(String resourceUuid) {
@@ -496,6 +503,10 @@ public class ResourceConfig {
     }
 
     private String loadConfigValue(String resourceUuid) {
+        // for a secret setting the clear value lives in the store; the ResourceConfigVO row holds only the mark
+        if (globalConfig.isSecret()) {
+            return readSecretStoreValue(resourceUuid);
+        }
         return Q.New(ResourceConfigVO.class).select(ResourceConfigVO_.value)
                 .eq(ResourceConfigVO_.name, globalConfig.getName())
                 .eq(ResourceConfigVO_.category, globalConfig.getCategory())
@@ -504,6 +515,9 @@ public class ResourceConfig {
     }
 
     private List<Tuple> loadResourceUuidsAndValues(List<String> resourceUuids) {
+        if (globalConfig.isSecret()) {
+            return readSecretStoreValues(resourceUuids);
+        }
         return Q.New(ResourceConfigVO.class)
                 .select(ResourceConfigVO_.resourceUuid, ResourceConfigVO_.value)
                 .eq(ResourceConfigVO_.name, globalConfig.getName())
@@ -511,7 +525,88 @@ public class ResourceConfig {
                 .in(ResourceConfigVO_.resourceUuid, resourceUuids).listTuple();
     }
 
+    // the clear value of this per-resource secret setting from the store, null when none is set for the resource
+    protected String readSecretStoreValue(String resourceUuid) {
+        return Q.New(PluginSecretConfigVO.class).select(PluginSecretConfigVO_.value)
+                .eq(PluginSecretConfigVO_.name, globalConfig.getName())
+                .eq(PluginSecretConfigVO_.category, globalConfig.getCategory())
+                .eq(PluginSecretConfigVO_.resourceUuid, resourceUuid)
+                .findValue();
+    }
+
+    protected List<Tuple> readSecretStoreValues(List<String> resourceUuids) {
+        return Q.New(PluginSecretConfigVO.class)
+                .select(PluginSecretConfigVO_.resourceUuid, PluginSecretConfigVO_.value)
+                .eq(PluginSecretConfigVO_.name, globalConfig.getName())
+                .eq(PluginSecretConfigVO_.category, globalConfig.getCategory())
+                .in(PluginSecretConfigVO_.resourceUuid, resourceUuids).listTuple();
+    }
+
     List<Class> getResourceClasses() {
         return resourceClasses;
+    }
+
+    // the uuid of a parent resource that may carry this config, by the getter's parent SQL; null when none
+    String loadParentUuid(String sql, String resourceUuid) {
+        return SQL.New(String.format(sql, resourceUuid), String.class).find();
+    }
+
+    // (parentUuid, resourceUuid) pairs of the resources whose parent may carry this config, by the getter's batch SQL
+    List<Tuple> loadParentUuidPairs(String sql, List<String> resourceUuids) {
+        return SQL.New(String.format(sql, "'" + String.join("','", resourceUuids) + "'"), Tuple.class).list();
+    }
+
+    // the mark into the ResourceConfigVO row, the clear value into the store; called in updateValueInDb's transaction
+    protected void writeSecretResourceValue(String resourceUuid, String resourceType, String clearValue) {
+        writeSecretResourceRowMark(resourceUuid, resourceType);
+        writeSecretResourceStoreValue(resourceUuid, resourceType, clearValue);
+    }
+
+    protected void writeSecretResourceRowMark(String resourceUuid, String resourceType) {
+        ResourceConfigVO vo = loadConfig(resourceUuid);
+        if (vo != null) {
+            vo.setValue(GlobalConfig.SECRET_MARK);
+            dbf.getEntityManager().merge(vo);
+            return;
+        }
+
+        vo = new ResourceConfigVO();
+        vo.setUuid(Platform.getUuid());
+        vo.setCategory(globalConfig.getCategory());
+        vo.setName(globalConfig.getName());
+        vo.setValue(GlobalConfig.SECRET_MARK);
+        vo.setDescription(globalConfig.getDescription());
+        vo.setResourceUuid(resourceUuid);
+        vo.setResourceType(resourceType);
+        dbf.getEntityManager().persist(vo);
+    }
+
+    protected void writeSecretResourceStoreValue(String resourceUuid, String resourceType, String clearValue) {
+        PluginSecretConfigVO vo = Q.New(PluginSecretConfigVO.class)
+                .eq(PluginSecretConfigVO_.name, globalConfig.getName())
+                .eq(PluginSecretConfigVO_.category, globalConfig.getCategory())
+                .eq(PluginSecretConfigVO_.resourceUuid, resourceUuid)
+                .find();
+        if (vo != null) {
+            vo.setValue(clearValue);
+            dbf.getEntityManager().merge(vo);
+            return;
+        }
+
+        vo = new PluginSecretConfigVO();
+        vo.setUuid(Platform.getUuid());
+        vo.setCategory(globalConfig.getCategory());
+        vo.setName(globalConfig.getName());
+        vo.setResourceUuid(resourceUuid);
+        vo.setResourceType(resourceType);
+        vo.setValue(clearValue);
+        dbf.getEntityManager().persist(vo);
+    }
+
+    protected void deleteSecretResourceStore(String resourceUuid) {
+        SQL.New(PluginSecretConfigVO.class).eq(PluginSecretConfigVO_.resourceUuid, resourceUuid)
+                .eq(PluginSecretConfigVO_.name, globalConfig.getName())
+                .eq(PluginSecretConfigVO_.category, globalConfig.getCategory())
+                .delete();
     }
 }
