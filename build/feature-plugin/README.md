@@ -221,8 +221,10 @@ in the order of their class names. A hook that fails its completion or throws fa
 plugin[<id>] failed in HostConnectHook: <cause>`, and the hooks after it are not called: a new host is not added, a
 host already added stays disconnected. A hook that has not answered after 30 seconds fails the connect the same way,
 the cause `did not finish in 30 s`; its later answer is ignored and logged, and until it comes every further connect
-fails at once at that hook with the cause `an earlier call has not finished`. The connect runs in the host's queue, so
-a hook delays every operation on the host while it runs: answer quickly.
+fails at once at that hook with the cause `an earlier call has not finished`. A hook is called on a thread of the
+platform, at most four calls of one hook at a time (the connects of several hosts); a further call waits for its turn
+within its own bound, and one whose bound passes while it waits fails the same way and is not made. The connect runs
+in the host's queue, so a hook delays every operation on the host while it runs: answer quickly.
 
 ### Data for the agent part
 
@@ -241,14 +243,16 @@ own; changing it changes nothing). What it returns, made of values JSON can carr
 plugin_id)`; null adds nothing. The data of two plugins never meets; two hooks of one plugin on one path have their
 maps merged, the later bean's keys winning.
 
-A hook runs on a thread of the platform for at most 5 seconds. A hook that throws or does not return within that bound
-fails the agent call with `feature plugin[<id>] failed in AgentCommandPayload: <cause>` (the cause `did not finish in
-5 s` for the bound), and so the operation the call belongs to: a VM start fails and is rolled back as for any failed
-start; for the three secret commands the message asking for the command is answered with that error. A call past the
-bound is not interrupted; its late answer is ignored and logged, and until it ends every further call of that hook
-fails at once with the cause `an earlier call has not finished`, so a hook that hangs holds one thread of the
-platform, not one per command. A hook runs on every call to a path it lists, for every VM and host: keep it quick, and
-send no secret (the data travels in the command's body, which the platform may log as it logs its commands). A
+A hook runs on a thread of the platform for at most 5 seconds, counted from the agent call: at most four calls of one
+hook run at a time, and a further call waits for its turn within its own bound; one whose bound passes while it waits
+fails as below and the hook is not called for it. A hook that throws or does not return within that bound fails the
+agent call with `feature plugin[<id>] failed in AgentCommandPayload: <cause>` (the cause `did not finish in 5 s` for
+the bound), and so the operation the call belongs to: a VM start fails and is rolled back as for any failed start; for
+the three secret commands the message asking for the command is answered with that error. A call past the bound is not
+interrupted; its late answer is ignored and logged, and until it ends every further call of that hook fails at once
+with the cause `an earlier call has not finished`. So a hook that hangs holds at most four threads of the platform,
+whatever the number of commands. A hook runs on every call to a path it lists, for every VM and host: keep it quick,
+and send no secret (the data travels in the command's body, which the platform may log as it logs its commands). A
 plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still sent.
 
 ### Per-resource settings

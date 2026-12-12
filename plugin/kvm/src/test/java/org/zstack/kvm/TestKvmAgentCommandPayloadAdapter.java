@@ -39,7 +39,7 @@ public class TestKvmAgentCommandPayloadAdapter {
         Field f = KvmAgentCommandPayloadAdapter.class.getDeclaredField("thdf");
         f.setAccessible(true);
         f.set(adapter, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
-                (proxy, method, args) -> method.getName().equals("submit") ? pool.submit((Callable<?>) args[0]) : null));
+                (proxy, method, args) -> method.getName().equals("syncSubmit") ? pool.submit((Callable<?>) args[0]) : null));
         return adapter;
     }
 
@@ -230,6 +230,37 @@ public class TestKvmAgentCommandPayloadAdapter {
             }
         }
         assertEquals(2, calls.get());
+    }
+
+    @Test
+    public void aNewLoadOfThePluginIsNotHeldByTheOldLoadsCall() throws Exception {
+        KvmAgentCommandPayloadAdapter adapter = adapter(200);
+        CountDownLatch release = new CountDownLatch(1);
+        adapter.add("p1", Collections.singletonList(new Hook(KVMConstant.KVM_START_VM_PATH, null) {
+            @Override
+            public Map<String, Object> payload(String path, String hostUuid, Map<String, Object> command) {
+                try {
+                    release.await();
+                } catch (InterruptedException ignored) {
+                    // the pool is shut down at the end of the test
+                }
+                return null;
+            }
+        }));
+        try {
+            adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header());
+            fail("the call goes on");
+        } catch (OperationFailureException e) {
+            assertTrue(text(e.getErrorCode()), text(e.getErrorCode()).contains("did not finish in 0.2 s"));
+        }
+        // the plugin is upgraded while the old load's call still runs: the new hook answers
+        adapter.remove("p1");
+        adapter.add("p1", Collections.singletonList(new Hook(KVMConstant.KVM_START_VM_PATH,
+                Collections.singletonMap("k", "new"))));
+        assertEquals(Collections.singletonMap("plugins", Collections.singletonMap("p1",
+                Collections.singletonMap("k", "new"))),
+                adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header()));
+        release.countDown();
     }
 
     @Test

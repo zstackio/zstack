@@ -23,7 +23,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -39,6 +41,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestKvmHostConnectHookAdapter {
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService pool = Executors.newCachedThreadPool();
     private final List<HostConnectHook> hooks = new ArrayList<>();
     private final KvmHostConnectHookAdapter adapter = new KvmHostConnectHookAdapter();
     private final CountDownLatch decided = new CountDownLatch(1);
@@ -56,6 +59,9 @@ public class TestKvmHostConnectHookAdapter {
                 (proxy, method, args) -> method.getName().equals("getExtensionList") ? hooks : null));
         set("thdf", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
                 (proxy, method, args) -> {
+                    if (method.getName().equals("syncSubmit")) {
+                        return pool.submit((Callable<?>) args[0]);
+                    }
                     if (!method.getName().equals("submitTimeoutTask")) {
                         return null;
                     }
@@ -72,6 +78,7 @@ public class TestKvmHostConnectHookAdapter {
     public void tearDown() throws Exception {
         setClassLoaders(Collections.emptyMap());
         timer.shutdownNow();
+        pool.shutdownNow();
     }
 
     private void set(String field, Object value) throws Exception {

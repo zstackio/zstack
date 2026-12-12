@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Asks the AgentCommandPayload hooks of feature plugins for their data before an agent command of a KVM host is
@@ -41,12 +42,17 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
     static class Hook {
         final String pluginId;
         final AgentCommandPayload hook;
+        // names the hook's queue and marks: one per hook and per load of its plugin
+        final String key;
 
-        Hook(String pluginId, AgentCommandPayload hook) {
+        Hook(String pluginId, AgentCommandPayload hook, long load) {
             this.pluginId = pluginId;
             this.hook = hook;
+            this.key = String.format("%s-%s-%s", pluginId, hook.getClass().getName(), load);
         }
     }
+
+    private final AtomicLong loads = new AtomicLong();
 
     // plugin id -> its hooks -> the paths each lists; changed only by the loader's thread
     private final Map<String, Map<Hook, List<String>>> byPlugin = new TreeMap<>();
@@ -75,7 +81,7 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
                 throw new CloudRuntimeException(String.format("%s %s of feature plugin %s lists no paths (null)",
                         HOOK, h.getClass().getName(), pluginId));
             }
-            listed.put(new Hook(pluginId, h), new ArrayList<>(paths));
+            listed.put(new Hook(pluginId, h, loads.incrementAndGet()), new ArrayList<>(paths));
         }
         if (listed.isEmpty()) {
             return;
@@ -120,8 +126,11 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
         Map<String, Object> plugins = new LinkedHashMap<>();
         for (Hook hook : hooks) {
             Map<String, Object> command = JSONObjectUtil.toObject(commandStr, LinkedHashMap.class);
-            Map<String, Object> data = calls.call(thdf, hook.pluginId, hook.hook, boundMillis,
-                    () -> hook.hook.payload(agentPath, hostUuid, command));
+            Map<String, Object> data = calls.call(thdf, hook.pluginId, hook.key,
+                    String.format("for %s on host[uuid:%s]", agentPath, hostUuid),
+                    // unloaded while the call waited for its turn
+                    () -> byPath.getOrDefault(agentPath, Collections.emptyList()).contains(hook),
+                    boundMillis, () -> hook.hook.payload(agentPath, hostUuid, command));
             if (data == null) {
                 continue;
             }

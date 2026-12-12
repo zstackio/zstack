@@ -53,6 +53,12 @@ public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
         return id == null ? hook.getClass().getSimpleName() : id;
     }
 
+    // one per hook and per load of its plugin (each load makes new beans), without keeping the bean reachable
+    private static String keyOf(Object hook) {
+        return String.format("%s-%s-%s", pluginIdOf(hook), hook.getClass().getName(),
+                Integer.toHexString(System.identityHashCode(hook)));
+    }
+
     @Override
     public Flow createKvmHostConnectingFlow(KVMHostConnectedContext context) {
         return new NoRollbackFlow() {
@@ -73,7 +79,10 @@ public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
                         context.getPluginFacts(), context.getFeaturePlugins());
                 List<HostConnectHook> hooks = new ArrayList<>(pluginRgty.getExtensionList(HostConnectHook.class));
                 hooks.sort(Comparator.comparing(h -> h.getClass().getName()));
-                new While<>(hooks).each((hook, com) -> calls.call(thdf, pluginIdOf(hook), hook,
+                new While<>(hooks).each((hook, com) -> calls.call(thdf, pluginIdOf(hook), keyOf(hook),
+                        String.format("for host[uuid:%s]", ctx.hostUuid()),
+                        // unloaded while the call waited for its turn
+                        () -> pluginRgty.getExtensionList(HostConnectHook.class).stream().anyMatch(h -> h == hook),
                         TimeUnit.SECONDS.toMillis(boundSeconds), c -> hook.onConnecting(ctx, c), new Completion(com) {
                             @Override
                             public void success() {
