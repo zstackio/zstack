@@ -888,6 +888,20 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   fixed. Reconnecting a host that kept an older version (a management node restart reconnects its hosts) lets the
   kvm playbook lay the platform's version down again: the host then runs nothing of the plugin and is listed as
   refused or failed with the reason its kvmagent gave at start.
+- A plugin's agent part registers and removes HTTP paths only under `/plugin/<id>/` (async, sync, raw and raw
+  stream alike). The rule holds for every plugin, whatever its contract version or SDK range, and it is checked when
+  the agent part loads (at the agent's start and when a plugin is installed or upgraded on a connected host). A load
+  that registers or replaces any other path, a path of the platform's agent above all, fails with `the agent part
+  registers <path>, which is not under /plugin/<id>/`. A load that removes one fails with `the agent part removes
+  <path>, which is not under /plugin/<id>/`. The host reports the plugin `Failed` with that text, the plugin is
+  stopped, and every path the load registered, replaced or removed has its handler from before the load back, so the
+  platform's commands answer as before. A path a plugin registers or removes later (from a thread or a timer) is not
+  checked. `zpkg_tool.py` refuses the same when packing (`agent-path: <path> in <file>`): a path passed to
+  `register_async_uri`, `register_sync_uri`, `register_raw_uri`, `register_raw_stream_uri` or `unregister_uri` that
+  is a string, a name bound at module or class level of the agent part's files to strings only (`ECHO_PATH`,
+  `self.ECHO_PATH`, `MyPlugin.ECHO_PATH`), or such joined with `+`; a path built otherwise (formatted, computed, a
+  local variable) is left to the host's check at load. Command hooks (`register_before_command`,
+  `register_after_command`) on platform paths are unaffected.
 
 ## Plugins taking effect with a restart
 

@@ -1315,6 +1315,49 @@ class TestAgentCheck(CheckCase):
         self.assertEqual([], self.agent_stage({
             'tpm.py': 'from prometheus_client.core import GaugeMetricFamily\n'}))
 
+    def test_agent_path_outside_the_plugins_prefix_is_refused(self):
+        # what the agent refuses at load (an agent part registers paths only under /plugin/<id>/), where the path is
+        # a constant: as given, a module's or a class's name bound to one, or constants joined with +
+        problems = self.agent_stage({
+            'tpm.py': 'from kvmagent import kvmagent\n'
+                      'from .paths import SHARED\n'
+                      'ECHO = "/host/echo"\n'
+                      'OWN = "/plugin/tpm/own"\n'
+                      'class TpmPlugin(kvmagent.KvmAgent):\n'
+                      '    TAKE = "/vm/start"\n'
+                      '    MINE = "/plugin/tpm/v1"\n'
+                      '    def start(self):\n'
+                      '        server = kvmagent.get_http_server()\n'
+                      '        server.register_async_uri(ECHO, self.f)\n'
+                      '        server.register_sync_uri(self.TAKE, self.f)\n'
+                      '        server.register_raw_uri(uri="/plugin/tpm", func=self.f)\n'
+                      '        server.register_async_uri(TpmPlugin.TAKE + "-x", self.f)\n'
+                      '        server.register_async_uri("/plugin/" + "tpm-other/v1", self.f)\n'
+                      '        server.register_async_uri(SHARED, self.f)\n'
+                      '        server.register_async_uri(OWN, self.f)\n'
+                      '        server.register_sync_uri(self.MINE, self.f)\n'
+                      '        server.register_async_uri("/plugin/tpm/" + "v2", self.f)\n'
+                      '        # built at run time: left to the agent\n'
+                      '        server.register_async_uri("/%s/x" % self.name, self.f)\n'
+                      '        server.register_async_uri(self.path(), self.f)\n',
+            'paths.py': 'SHARED = "/plugin/other/v1"\n'})
+        self.assertEqual(['agent-path: %s in agent/kvmagent/tpm.py' % p for p in
+                          ('/host/echo', '/vm/start', '/plugin/tpm', '/vm/start-x', '/plugin/tpm-other/v1',
+                           '/plugin/other/v1')], problems)
+
+    def test_a_raw_stream_path_is_checked_too(self):
+        self.assertEqual(['agent-path: /host/file/download in agent/kvmagent/tpm.py'], self.agent_stage({
+            'tpm.py': 'from kvmagent import kvmagent\n'
+                      'kvmagent.get_http_server().register_raw_stream_uri("/host/file/download", None)\n'
+                      'kvmagent.get_http_server().register_raw_stream_uri("/plugin/tpm/download", None)\n'}))
+
+    def test_an_agent_path_removed_outside_the_prefix_is_refused(self):
+        # the agent fails a load that removes another path too
+        self.assertEqual(['agent-path: /host/echo in agent/kvmagent/tpm.py'], self.agent_stage({
+            'tpm.py': 'from kvmagent import kvmagent\n'
+                      'kvmagent.get_http_server().unregister_uri("/host/echo")\n'
+                      'kvmagent.get_http_server().unregister_uri("/plugin/tpm/v1")\n'}))
+
     def test_own_module_must_be_imported_relatively(self):
         # the loader gives each plugin a package of its own, absolute imports of its modules do not resolve
         self.assertEqual(['disallowed-agent-import: helpers in agent/kvmagent/tpm.py'],

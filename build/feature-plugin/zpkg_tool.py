@@ -61,6 +61,10 @@ AGENT_ALLOWED_MODULES = ('zstacklib.utils.jsonobject', 'zstacklib.utils.http', '
                          'kvmagent.kvmagent', 'kvmagent.sdk',
                          # what a collector registered with sdk.register_metric_collector returns
                          'prometheus_client.core')
+# the agent's HTTP server functions that register or remove a path; the agent fails a load that registers or removes a
+# path not under /plugin/<id>/ (kvmagent feature_plugins)
+AGENT_PATH_FUNCTIONS = ('register_async_uri', 'register_sync_uri', 'register_raw_uri', 'register_raw_stream_uri',
+                        'unregister_uri')
 ERROR_CODE = re.compile(r'^ORG_ZSTACK_[A-Z0-9_]+_\d{5}$')
 JAR_VERSION = re.compile(r'^(.*?)-\d[\w.]*\.jar$')
 ENTITY = 'Ljavax/persistence/Entity;'
@@ -538,9 +542,8 @@ def run_jdeps(stage, platform_lib):
     return '\n'.join(out)
 
 
-def agent_imports(stage):
-    """(file, module) of each absolute import in the kvmagent part; 'from a import b' gives a.b, relative imports
-    of the plugin's own modules are left out."""
+def agent_sources(stage):
+    """(file, syntax tree) of each Python file of the kvmagent part."""
     found = []
     for dirpath, _, names in sorted(os.walk(os.path.join(stage, 'agent', 'kvmagent'))):
         for n in sorted(names):
@@ -548,13 +551,71 @@ def agent_imports(stage):
                 continue
             path = os.path.join(dirpath, n)
             with open(path) as f:
-                tree = ast.parse(f.read(), path)
-            rel = os.path.relpath(path, stage).replace(os.sep, '/')
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    found += [(rel, a.name) for a in node.names]
-                elif isinstance(node, ast.ImportFrom) and not node.level:
-                    found += [(rel, '%s.%s' % (node.module, a.name)) for a in node.names]
+                found.append((os.path.relpath(path, stage).replace(os.sep, '/'), ast.parse(f.read(), path)))
+    return found
+
+
+def agent_imports(stage):
+    """(file, module) of each absolute import in the kvmagent part; 'from a import b' gives a.b, relative imports
+    of the plugin's own modules are left out."""
+    found = []
+    for rel, tree in agent_sources(stage):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                found += [(rel, a.name) for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                found += [(rel, '%s.%s' % (node.module, a.name)) for a in node.names]
+    return found
+
+
+def agent_paths(stage):
+    """(file, path) of each HTTP path the kvmagent part registers or removes (AGENT_PATH_FUNCTIONS) where the path is
+    a constant: a string, a name bound at module or class level of any of its files to strings only (as a name, or an
+    attribute such as self.NAME), or such joined with +. Other paths, built at run time, are left to the agent, which
+    checks every path at load."""
+    sources = agent_sources(stage)
+    # name -> the strings bound to it; None when it is bound to anything else
+    constants = {}
+    for _, tree in sources:
+        for body in [tree.body] + [n.body for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
+            for stmt in body:
+                if isinstance(stmt, ast.Assign):
+                    targets, value = stmt.targets, stmt.value
+                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                    targets, value = [stmt.target], stmt.value
+                else:
+                    continue
+                for t in targets:
+                    if not isinstance(t, ast.Name):
+                        continue
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str) and \
+                            constants.get(t.id, set()) is not None:
+                        constants.setdefault(t.id, set()).add(value.value)
+                    else:
+                        constants[t.id] = None
+
+    def values(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return {node.value}
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            return constants.get(node.id if isinstance(node, ast.Name) else node.attr)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = values(node.left), values(node.right)
+            return set(a + b for a in left for b in right) if left and right else None
+        return None
+
+    found = []
+    for rel, tree in sources:
+        calls = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', None)
+            if func not in AGENT_PATH_FUNCTIONS:
+                continue
+            uri = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == 'uri'), None)
+            calls.append(((node.lineno, node.col_offset), sorted(values(uri) or ()) if uri is not None else []))
+        found += [(rel, path) for _, paths in sorted(calls) for path in paths]
     return found
 
 
@@ -998,6 +1059,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     for f, module in agent_imports(stage):
         if not _agent_import_allowed(module):
             problems.append('disallowed-agent-import: %s in %s' % (module, f))
+    problems += ['agent-path: %s in %s' % (path, f) for f, path in agent_paths(stage)
+                 if not path.startswith('/plugin/%s/' % desc['id'])]
     size = agent_archive_size(stage)
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
