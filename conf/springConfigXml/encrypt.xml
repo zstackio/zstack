@@ -30,6 +30,8 @@
         </zstack:plugin>
     </bean>
 
+    <bean id="PlatformEncryptionQuery" class="org.zstack.core.encrypt.PlatformEncryptionQueryImpl" />
+
     <bean id="DefaultEncryptDriver" class="org.zstack.core.encrypt.DefaultEncryptDriver">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.core.encrypt.EncryptDriver"/>

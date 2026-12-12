@@ -449,7 +449,12 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    (`org.zstack.header.core.encrypt.EncryptColumn`, `org.zstack.core.convert.PasswordConverter`). The converter
    follows the global config `enable.password.encrypt` of category `encrypt`: with `LocalEncryption` or
    `SecurityResourceEncryption` it writes the value encrypted with the platform's key and reads it back in clear;
-   with `None`, the default, the column holds the value in clear, as the platform's own secrets are then held. When that
+   with `None`, the default, the column holds the value in clear, as the platform's own secrets are then held. A
+   plugin asks which holds with `org.zstack.header.plugin.sdk.PlatformEncryptionQuery.storesSecretsEncrypted()`
+   (contract 1.3; autowired, the platform's bean `PlatformEncryptionQuery`), which answers whether that setting is
+   other than `None` at that moment: the setting can change while the platform runs, so ask each time. Where its
+   administrator types a secret, a plugin tells them when the answer is no: the platform does not encrypt stored
+   passwords, and the secret is kept in clear in the database. When that
    setting is turned on or off, or the platform's key (`encrypt.algorithm`) changes, the platform converts the values of
    its own columns and then, after them, those of the plugins loaded on the node that runs the conversion: it encrypts
    them, decrypts them, or encrypts them again with the new key. Each column of a plugin is converted in a transaction

@@ -1047,6 +1047,15 @@ class TestContractList(CheckCase):
         self.assertEqual(['contract-reference: org.zstack.license.LicenseManager'],
                          self.run_check(refs=['org.zstack.license.LicenseManager'], desc=CONTRACT_DESC))
 
+    def test_contract_mode_admits_the_encryption_query(self):
+        # a plugin asks whether secrets are stored encrypted; the platform's setting itself stays out
+        self.platform_classes({'org.zstack.header.plugin.sdk.PlatformEncryptionQuery': ((), (), INTERFACE),
+                               'org.zstack.core.encrypt.EncryptGlobalConfig': ((), (), 0x21)})
+        self.assertEqual([], self.run_check(refs=['org.zstack.header.plugin.sdk.PlatformEncryptionQuery'],
+                                            desc=CONTRACT_DESC))
+        self.assertEqual(['contract-reference: org.zstack.core.encrypt.EncryptGlobalConfig'],
+                         self.run_check(refs=['org.zstack.core.encrypt.EncryptGlobalConfig'], desc=CONTRACT_DESC))
+
     def test_contract_mode_refuses_startup_registrations(self):
         # ruling 1: no contract plugin takes effect with a restart
         self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmJob (long job)'],
