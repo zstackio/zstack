@@ -465,14 +465,18 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    The conversion names the entity and the table by the class's simple name and finds the rows by `uuid`: it takes a
    column declared by the entity class itself (not by a mapped super class), annotated `@Entity` and `@Table` without
    another name, with a `uuid` field; any other encrypted column is left out, with a warning in the management node log
-   when the plugin loads. `@EncryptColumn` does nothing of its own for a plugin's column (the platform keeps no
-   integrity record of it); it is declared as on the platform's columns. Not converted: the values of a plugin that is
-   not loaded on that node when the conversion runs (installed but failed or not yet loaded there, or loading while the
-   conversion runs: it joins after it), and a value another node writes in the former form while the conversion runs,
-   after the conversion passed its row (the platform's own columns are exposed the same way). Such a value keeps the
-   form it was written in: one written in clear still reads back in clear after the setting is turned on, and stays in
-   clear until it is written again; one written encrypted reads back, without an error, as its ciphertext once the
-   setting is turned off or the key has changed.
+   when the plugin loads. On the platform's resources (`ResourceVO`), `@EncryptColumn` marks the columns over which
+   the platform keeps an integrity record (with `SecurityResourceEncryption`, a keyed hash of those columns written
+   when the resource is saved and when an update changes them, and checked by its integrity verification). A
+   plugin's entity is no resource: it declares `@EncryptColumn` as the contract says and is saved and updated with its
+   encrypted column, but without those steps, which are keyed on a resource: the platform keeps no integrity record
+   of its column and verifies none; the conversions above cover the column all the same. Not converted: the values
+   of a plugin that is not loaded on that node when the conversion runs (installed but failed or not yet loaded
+   there, or loading while the conversion runs: it joins after it), and a value another node writes in the former
+   form while the conversion runs, after the conversion passed its row (the platform's own columns are exposed the
+   same way). Such a value keeps the form it was written in: one written in clear still reads back in clear after the
+   setting is turned on, and stays in clear until it is written again; one written encrypted reads back, without an
+   error, as its ciphertext once the setting is turned off or the key has changed.
 2. Through a field of its own API only. A secret reaches the plugin in a field named `password` of the plugin's own
    API message, annotated `@NoLogging` (`org.zstack.header.log.NoLogging`), never in a system tag nor a per-resource
    or global setting, whose values are stored and shown in clear. On the management node such a field is masked

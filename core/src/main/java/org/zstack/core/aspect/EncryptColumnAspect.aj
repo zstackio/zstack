@@ -35,7 +35,7 @@ public aspect EncryptColumnAspect {
              }
          }
 
-         if (EntityMetadata.hasEncryptField(entity.getClass())) {
+         if (EntityMetadata.isResourceWithEncryptField(entity.getClass())) {
              ResourceVO resourceVO = (ResourceVO) entity;
              pluginRegistry.getExtensionList(EncryptAfterSaveDbRecordExtensionPoint.class).forEach(point -> point.encryptAfterSaveDbRecord(resourceVO));
          }
@@ -44,7 +44,7 @@ public aspect EncryptColumnAspect {
     after(EntityManager mgr, Object entity) returning(Object mergedEntity) : call(* EntityManager+.merge(Object))
             && target(mgr)
             && args(entity) {
-        boolean encryptedFieldChanged = EntityMetadata.hasEncryptField(entity.getClass())
+        boolean encryptedFieldChanged = EntityMetadata.isResourceWithEncryptField(entity.getClass())
                 && hasEncryptedFieldChanged(mgr, mergedEntity);
         for (IntegrityVerificationResourceFactory f : pluginRegistry.getExtensionList(IntegrityVerificationResourceFactory.class)) {
             if (entity.getClass().getSimpleName().equals(f.getResourceType())) {

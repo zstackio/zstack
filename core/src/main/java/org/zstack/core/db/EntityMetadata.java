@@ -3,6 +3,7 @@ package org.zstack.core.db;
 import org.zstack.header.core.StaticInit;
 import org.zstack.header.core.encrypt.EncryptColumn;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.vo.ResourceVO;
 import org.zstack.utils.BeanUtils;
 import org.zstack.utils.FieldUtils;
 
@@ -88,6 +89,15 @@ public class EntityMetadata {
     public static boolean hasEncryptField(Class clz) {
         Metadata m = getMetadata(clz);
         return !m.encryptColumns.isEmpty();
+    }
+
+    /**
+     * Whether a saved entity is a resource with an encrypted column, which EncryptColumnAspect hands to the extensions
+     * of such a resource after a persist and a merge. An entity that is no ResourceVO (a feature plugin's own) is saved
+     * with its encrypted column all the same, without them.
+     */
+    public static boolean isResourceWithEncryptField(Class clz) {
+        return ResourceVO.class.isAssignableFrom(clz) && hasEncryptField(clz);
     }
 
     public static Set<Class> getAllEncryptedClasses() {
