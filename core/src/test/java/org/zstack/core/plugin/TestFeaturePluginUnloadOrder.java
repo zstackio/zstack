@@ -1,12 +1,25 @@
 package org.zstack.core.plugin;
 
 import org.junit.Test;
+import org.apache.commons.io.FileUtils;
+import org.springframework.beans.factory.BeanClassLoaderAware;
+import org.springframework.beans.factory.InitializingBean;
+import org.springframework.http.HttpEntity;
 import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.rest.RESTFacadeImpl;
 import org.zstack.core.thread.SyncTaskStatistic;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.Component;
 import org.zstack.header.Service;
 import org.zstack.header.message.Message;
+import org.zstack.header.rest.SyncHttpCallHandler;
+
+import java.io.File;
+import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.LinkedHashMap;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -22,6 +35,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * FeaturePluginLoader.deactivate as an unload runs it: the unloading steps, the services unregistered, the drain of
@@ -79,9 +95,11 @@ public class TestFeaturePluginUnloadOrder {
         f.set(o, value);
     }
 
-    @SuppressWarnings("unchecked")
-    private void unload(boolean secondStepThrows) throws Exception {
+    // a loader without Spring: its bus records what is asked of it, its registry holds the runtime steps given
+    private FeaturePluginLoader loader(List<FeaturePluginRuntimeExtensionPoint> registry) throws Exception {
         FeaturePluginLoader loader = new FeaturePluginLoader();
+        set(loader, "pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> method.getName().equals("getExtensionList") ? registry : null));
         set(loader, "bus", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
                 (proxy, method, args) -> {
                     if (method.getName().equals("unregisterService")) {
@@ -90,7 +108,11 @@ public class TestFeaturePluginUnloadOrder {
                     return null;
                 }));
         set(loader, "thdf", new QuietThreadFacade());
+        return loader;
+    }
 
+    @SuppressWarnings("unchecked")
+    private void unload(boolean secondStepThrows) throws Exception {
         // a message of the plugin's service still being handled; it ends while the loader drains
         AtomicInteger handling;
         Service service = new Service() {
@@ -136,8 +158,10 @@ public class TestFeaturePluginUnloadOrder {
         set(p, "classLoader", cl);
         set(p, "view", new LoadedFeaturePlugin("probe", cl, Collections.emptyList(), Collections.emptyMap(),
                 Collections.emptyList(), null));
-        ((List<Object>) get(p, "runtimeExtensions")).addAll(Arrays.asList(new Step("first", handling, false),
-                new Step("second", handling, secondStepThrows)));
+        List<FeaturePluginRuntimeExtensionPoint> steps = Arrays.asList(new Step("first", handling, false),
+                new Step("second", handling, secondStepThrows));
+        FeaturePluginLoader loader = loader(steps);
+        ((List<Object>) get(p, "runtimeExtensions")).addAll(steps);
         ((List<Object>) get(p, "services")).add(counting);
         ((List<Object>) get(p, "components")).add(new Component() {
             @Override
@@ -172,6 +196,125 @@ public class TestFeaturePluginUnloadOrder {
         Field f = o.getClass().getDeclaredField(field);
         f.setAccessible(true);
         return f.get(o);
+    }
+
+    private static final String PATH = "/plugin/probe/report";
+
+    // a handler of the class loader given, as a plugin's bean registers it
+    @SuppressWarnings("unchecked")
+    static SyncHttpCallHandler<LinkedHashMap> handlerOf(ClassLoader cl) {
+        return (SyncHttpCallHandler<LinkedHashMap>) Proxy.newProxyInstance(cl, new Class[]{SyncHttpCallHandler.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "handleSyncHttpCall":
+                            return "answer";
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            return "probe handler";
+                    }
+                });
+    }
+
+    // a plugin bean registering a handler while the plugin's context is built
+    public static class RegisteringBean implements BeanClassLoaderAware, InitializingBean {
+        static RESTFacadeImpl facade;
+        private ClassLoader cl;
+
+        @Override
+        public void setBeanClassLoader(ClassLoader cl) {
+            this.cl = cl;
+        }
+
+        @Override
+        public void afterPropertiesSet() {
+            facade.registerSyncHttpCallHandler(PATH, LinkedHashMap.class, handlerOf(cl));
+        }
+    }
+
+    public static class FailingBean implements InitializingBean {
+        @Override
+        public void afterPropertiesSet() {
+            throw new IllegalStateException("made-up failure of a plugin bean");
+        }
+    }
+
+    private static File pluginDir(boolean failing) throws Exception {
+        File dir = Files.createTempDirectory("probe-plugin").toFile();
+        FileUtils.writeStringToFile(new File(dir, "plugin.yaml"), "id: probe\n", StandardCharsets.UTF_8);
+        String beans = "<bean id=\"registering\" class=\"" + RegisteringBean.class.getName() + "\"/>"
+                + (failing ? "<bean id=\"failing\" class=\"" + FailingBean.class.getName() + "\"/>" : "");
+        FileUtils.writeStringToFile(new File(dir, "classes/pluginSpringConfigXml/probe.xml"),
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><beans xmlns=\"http://www.springframework.org/schema/beans\""
+                        + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\""
+                        + "http://www.springframework.org/schema/beans"
+                        + " http://www.springframework.org/schema/beans/spring-beans-3.0.xsd\">" + beans + "</beans>",
+                StandardCharsets.UTF_8);
+        return dir;
+    }
+
+    private static String answer(RESTFacadeImpl facade) throws Exception {
+        Field f = RESTFacadeImpl.class.getDeclaredField("httpCallhandlers");
+        f.setAccessible(true);
+        Object wrapper = ((Map<?, ?>) f.get(facade)).get(PATH);
+        if (wrapper == null) {
+            return null;
+        }
+        Method handle = wrapper.getClass().getMethod("handle", HttpEntity.class);
+        handle.setAccessible(true);
+        return (String) handle.invoke(wrapper, new HttpEntity<>("{}"));
+    }
+
+    @Test
+    public void aFailedActivationLeavesNoHandlerOfThePlugin() throws Exception {
+        // an activation failing before the runtime steps (the entity check, the RBAC check): deactivate gets a
+        // plugin whose runtime extensions were never told of it
+        RESTFacadeImpl facade = new RESTFacadeImpl();
+        FeaturePluginLoader loader = loader(Collections.singletonList(facade));
+        URLClassLoader cl = new URLClassLoader(new URL[0], getClass().getClassLoader());
+        facade.registerSyncHttpCallHandler(PATH, LinkedHashMap.class, handlerOf(cl));
+        Class<?> pluginClass = Class.forName(FeaturePluginLoader.class.getName() + "$Plugin");
+        Constructor<?> c = pluginClass.getDeclaredConstructor();
+        c.setAccessible(true);
+        Object p = c.newInstance();
+        set(p, "id", "probe");
+        set(p, "classLoader", cl);
+        set(p, "view", new LoadedFeaturePlugin("probe", cl, Collections.emptyList(), Collections.emptyMap(),
+                Collections.emptyList(), null));
+
+        Method deactivate = FeaturePluginLoader.class.getDeclaredMethod("deactivate", pluginClass);
+        deactivate.setAccessible(true);
+        deactivate.invoke(loader, p);
+
+        assertNull(answer(facade));
+        // the corrected package registers the path at once
+        facade.registerSyncHttpCallHandler(PATH, LinkedHashMap.class,
+                handlerOf(new URLClassLoader(new URL[0], getClass().getClassLoader())));
+        assertEquals("answer", answer(facade));
+    }
+
+    @Test
+    public void aFailedPrepareLeavesNoHandlerOfThePlugin() throws Exception {
+        RESTFacadeImpl facade = new RESTFacadeImpl();
+        RegisteringBean.facade = facade;
+        FeaturePluginLoader loader = loader(Collections.singletonList(facade));
+        Method prepare = FeaturePluginLoader.class.getDeclaredMethod("prepare", String.class, File.class);
+        prepare.setAccessible(true);
+
+        // a bean registers the handler, the next bean fails: the context is not built
+        try {
+            prepare.invoke(loader, "probe", pluginDir(true));
+            fail("the plugin's context was built");
+        } catch (InvocationTargetException e) {
+            assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("made-up failure"));
+        }
+        assertNull(answer(facade));
+
+        // the corrected package registers the same path
+        prepare.invoke(loader, "probe", pluginDir(false));
+        assertEquals("answer", answer(facade));
     }
 
     @Test

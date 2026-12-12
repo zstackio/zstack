@@ -39,8 +39,9 @@ import java.util.function.Supplier;
 import static org.junit.Assert.*;
 
 /**
- * The TRACE line of an agent call as KVMHost.Http.call sends it: the command's text read back and printed by
- * LogSafeGson when its class has masked fields, built only when the line is logged, never failing the call.
+ * The TRACE line and the timeout's text of an agent call as KVMHost.Http.call sends it: the text as sent with the
+ * values of the command class's @NoLogging fields masked in place as the bus log masks their types, built only when
+ * the line is logged or the call times out, never failing the call.
  */
 public class TestKvmHostCommandLog {
     private static final String URL = "http://127.0.0.1:7070" + KVMConstant.KVM_START_VM_PATH;
@@ -256,7 +257,6 @@ public class TestKvmHostCommandLog {
         cmd.inners = Arrays.asList(inner("b"), inner("c"));
         cmd.plain = "plain-1";
         String text = sentText(cmd);
-        List<String> warns = new ArrayList<>();
 
         String printed = KVMHost.agentCallLogBody(cmd.getClass().getName(), text).get();
 
@@ -264,7 +264,49 @@ public class TestKvmHostCommandLog {
         // the text as sent, only the masked values replaced
         assertEquals(text.replace(SECRET + "-a", "*****").replace(SECRET + "-b", "*****")
                 .replace(SECRET + "-c", "*****"), printed);
-        assertEquals(Collections.emptyList(), warns);
+    }
+
+    // the field types of the platform's agent commands: the Ceph commands' monitor addresses (Uri, as
+    // CheckHostStorageConnectionCmd.monUrls and KvmSetupSelfFencerCmd.monUrls), a long text (as
+    // VmHostFileTO.contentBase64), the plain kind
+    public static class CephLikeStorageCmd extends KVMAgentCommands.AgentCommand implements Serializable {
+        @NoLogging(type = NoLogging.Type.Uri)
+        public List<String> monUrls;
+        @NoLogging(type = NoLogging.Type.Uri)
+        public String url;
+        @NoLogging(type = NoLogging.Type.LongText)
+        public String contentBase64;
+        @NoLogging
+        public String password;
+    }
+
+    @Test
+    public void eachFieldIsMaskedAsTheBusLogMasksItsType() throws Exception {
+        CephLikeStorageCmd cmd = new CephLikeStorageCmd();
+        cmd.monUrls = Arrays.asList("10.0.0.1:6789", "10.0.0.2:6789");
+        cmd.url = "ssh://root:" + SECRET + "@10.0.0.3:22/var/x";
+        cmd.contentBase64 = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" + SECRET + "MDEyMzQ1Njc4OQ==";
+        cmd.password = SECRET;
+        String text = sentText(cmd);
+
+        JsonObject printed = JsonParser.parseString(
+                KVMHost.agentCallLogBody(cmd.getClass().getName(), text).get()).getAsJsonObject();
+
+        assertFalse(printed.toString(), printed.toString().contains(SECRET));
+        // the monitor addresses carry no credential: shown as sent
+        assertEquals("[\"10.0.0.1:6789\",\"10.0.0.2:6789\"]", printed.get("monUrls").toString());
+        // a URL with a credential: only the credential hidden
+        assertEquals("ssh://root:*****@10.0.0.3:22/var/x", printed.get("url").getAsString());
+        // a long text: its first and last ten characters
+        assertEquals("QUJDREVGR0...Q1Njc4OQ==", printed.get("contentBase64").getAsString());
+        assertEquals("*****", printed.get("password").getAsString());
+
+        // each as the bus log prints it
+        LogSafeGson.addClasses(Collections.singletonList(CephLikeStorageCmd.class));
+        JsonObject bus = LogSafeGson.toJsonElement(cmd).getAsJsonObject();
+        for (String field : Arrays.asList("monUrls", "url", "contentBase64", "password")) {
+            assertEquals(field, bus.get(field), printed.get(field));
+        }
     }
 
     @Test

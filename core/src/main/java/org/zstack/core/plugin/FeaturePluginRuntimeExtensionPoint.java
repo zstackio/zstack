@@ -17,7 +17,9 @@ public interface FeaturePluginRuntimeExtensionPoint {
 
     /**
      * Called at the plugin's unload after the messages its services were handling are drained, before its components
-     * stop, in the reverse order of loading. Must not throw: an unload goes on whatever a registry reports.
+     * stop, in the reverse order of loading; also for a load that fails, at any point and whether or not
+     * featurePluginLoaded was called for the plugin: an implementer drops only what the plugin's class loader defined.
+     * Must not throw: an unload goes on whatever a registry reports.
      */
     default void featurePluginDrained(LoadedFeaturePlugin plugin) {
     }

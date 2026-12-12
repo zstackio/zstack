@@ -108,17 +108,22 @@ public class LogSafeGson {
         }
 
         String getMaskedValue(String raw) {
-            if (annotation.type().simple()) {
-                return "*****";
-            } else if (annotation.type().tag()) {
-                return tagInfoHider.call(raw);
-            } else if (annotation.type().longText()) {
-                if (raw == null)
-                    return null;
-                return (raw.length() < 20) ? raw : raw.substring(0, 10) + "..." + raw.substring(raw.length() - 10);
-            } else {
-                return Utils.getLogMaskWords().getOrDefault(raw, uriPattern.matcher(raw).replaceFirst(":*****@"));
-            }
+            return maskedValue(annotation.type(), raw);
+        }
+    }
+
+    // the masked form of a @NoLogging value of the type
+    private static String maskedValue(NoLogging.Type type, String raw) {
+        if (type.simple()) {
+            return "*****";
+        } else if (type.tag()) {
+            return tagInfoHider.call(raw);
+        } else if (type.longText()) {
+            if (raw == null)
+                return null;
+            return (raw.length() < 20) ? raw : raw.substring(0, 10) + "..." + raw.substring(raw.length() - 10);
+        } else {
+            return Utils.getLogMaskWords().getOrDefault(raw, FieldNoLogging.uriPattern.matcher(raw).replaceFirst(":*****@"));
         }
     }
 
@@ -501,7 +506,7 @@ public class LogSafeGson {
     private static class JsonMask {
         static final JsonMask NONE = new JsonMask();
 
-        final Set<String> masked = new HashSet<>();
+        final Map<String, NoLogging.Type> masked = new HashMap<>();
         final Map<String, JsonMask> nested = new HashMap<>();
 
         boolean isEmpty() {
@@ -528,7 +533,7 @@ public class LogSafeGson {
             String name = sn != null ? sn.value() : f.getName();
             NoLogging an = f.getAnnotation(NoLogging.class);
             if (an != null && !an.behavior().auto()) {
-                mask.masked.add(name);
+                mask.masked.put(name, an.type());
                 continue;
             }
 
@@ -550,20 +555,25 @@ public class LogSafeGson {
         return mask.isEmpty() ? JsonMask.NONE : mask;
     }
 
+    // the value as the bus log reads it before masking: a text or a number as such, anything else as its JSON
+    private static String textOf(JsonElement value) {
+        return value.isJsonPrimitive() ? value.getAsString() : value.toString();
+    }
+
     private static void maskJson(JsonObject json, JsonMask mask) {
-        for (String name : mask.masked) {
+        mask.masked.forEach((name, type) -> {
             JsonElement value = json.get(name);
             if (value == null || value.isJsonNull()) {
-                continue;
+                return;
             }
             if (value.isJsonArray()) {
                 JsonArray array = new JsonArray();
-                value.getAsJsonArray().forEach(v -> array.add("*****"));
+                value.getAsJsonArray().forEach(v -> array.add(maskedValue(type, textOf(v))));
                 json.add(name, array);
             } else {
-                json.addProperty(name, "*****");
+                json.addProperty(name, maskedValue(type, textOf(value)));
             }
-        }
+        });
 
         mask.nested.forEach((name, inner) -> {
             JsonElement value = json.get(name);
@@ -584,21 +594,26 @@ public class LogSafeGson {
 
     /**
      * The JSON text of an object of the class named, as it was sent, with the values of its @NoLogging fields (also
-     * in nested objects and lists of objects, by their declared types) replaced by *****; everything else of it as
-     * sent, in its order, written compact. The very text given when the class has no masked field or cannot be
+     * in nested objects and lists of objects, by their declared types) masked as the bus log masks their types;
+     * everything else of it as sent, in its order, written compact. Not entered: map values, object arrays; a
+     * recursive declared type at its first level only. The very text given when the class has no masked field or cannot be
      * resolved (it is not parsed then); which is known per class after its first call. Throws when the text of a
      * class with masked fields is not a JSON object.
      */
     public static String maskJson(String className, String json) {
-        JsonMask mask = jsonMasks.computeIfAbsent(className, name -> {
-            try {
-                return jsonMaskOf(org.zstack.utils.FeaturePluginClasses.forName(name), new HashSet<>());
-            } catch (ClassNotFoundException | LinkageError e) {
-                logger.warn(String.format("cannot find the class %s, its JSON texts are logged as given: %s",
-                        name, e.getClass().getName()));
-                return JsonMask.NONE;
-            }
-        });
+        // a get first: computeIfAbsent locks on JDK 8 even when the key is present
+        JsonMask mask = jsonMasks.get(className);
+        if (mask == null) {
+            mask = jsonMasks.computeIfAbsent(className, name -> {
+                try {
+                    return jsonMaskOf(org.zstack.utils.FeaturePluginClasses.forName(name), new HashSet<>());
+                } catch (ClassNotFoundException | LinkageError e) {
+                    logger.warn(String.format("cannot find the class %s, its JSON texts are logged as given: %s",
+                            name, e.getClass().getName()));
+                    return JsonMask.NONE;
+                }
+            });
+        }
         if (mask == JsonMask.NONE) {
             return json;
         }

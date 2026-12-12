@@ -305,8 +305,29 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             p.view = new LoadedFeaturePlugin(id, p.classLoader, p.classes, files, p.entities, p.context);
             return p;
         } catch (Throwable t) {
+            // the beans built before the failure may have registered things, e.g. a host call handler
+            drained(p);
             release(p);
             throw failure(id, t);
+        }
+    }
+
+    /**
+     * The drained step of every platform runtime extension, in the reverse order of loading: also those never told
+     * of the plugin, when its load failed before them or while its context was built, so that what its beans
+     * registered on the platform goes with it.
+     */
+    private void drained(Plugin p) {
+        if (p.classLoader == null) {
+            return;
+        }
+
+        LoadedFeaturePlugin view = p.view != null ? p.view : new LoadedFeaturePlugin(p.id, p.classLoader, p.classes,
+                Collections.emptyMap(), p.entities, p.context);
+        List<FeaturePluginRuntimeExtensionPoint> exts = new ArrayList<>(pluginRgty.getExtensionList(FeaturePluginRuntimeExtensionPoint.class));
+        Collections.reverse(exts);
+        for (FeaturePluginRuntimeExtensionPoint ext : exts) {
+            quietly(String.format("finish the unload of feature plugin %s in %s", p.id, ext.getClass().getName()), () -> ext.featurePluginDrained(view));
         }
     }
 
@@ -495,9 +516,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             quietly(String.format("unregister service %s", s.getId()), () -> bus.unregisterService(s));
         }
         drain(p);
-        for (FeaturePluginRuntimeExtensionPoint ext : exts) {
-            quietly(String.format("finish the unload of feature plugin %s in %s", p.id, ext.getClass().getName()), () -> ext.featurePluginDrained(p.view));
-        }
+        drained(p);
         stopComponents(p);
         p.services.clear();
 

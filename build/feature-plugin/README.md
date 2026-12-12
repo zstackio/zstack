@@ -275,11 +275,15 @@ for the command path[...]`, or `duplicate SyncHttpStatusBodyCallHandler for path
 (an uninstall, or an upgrade before the new version loads), the handlers its class loader defined are removed, so its
 next version registers the same path again without a restart of the management nodes; a handler of the plugin
 registered through a platform class (a platform adapter wrapping the plugin's callback) is not removed and keeps the
-path. The removal comes after the plugin's running operations are drained, before its components stop: an agent's call
-to the path that arrives while they drain is still served by the plugin's handler (the operation waiting for its
-agent's report gets it); one that arrives after the drain, before the next version registers the path, is answered 404
-(`no handler found for the command path`) and its body is logged at WARN. The platform's handlers and other plugins'
-stay.
+path. The removal comes after the drain of the plugin's running operations, before its components stop. The drain
+waits at most 5 seconds, and only for the messages its services are handling at that moment: an agent's call to the
+path that arrives during the drain is still served by the plugin's handler, but an operation that has returned from
+its handler and waits for its agent's report is not waited for, and a report that arrives after the drain, before the
+next version registers the path, is answered 404 (`no handler found for the command path`) and its body is logged at
+WARN. A plugin whose operations wait for their agent's reports longer than that refuses its unload while they run (its
+in-use checks are for this). A load that fails at any point, while its context is built included, leaves no handler
+its class loader defined, so a corrected package registers the same path at once. The platform's handlers and other
+plugins' stay.
 
 ### Host candidates
 
@@ -594,20 +598,23 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    The management node's TRACE line of a call to a KVM host's agent (`json POST [<url>], <body>`, logger
    `RESTFacadeImpl`, whose package ships at TRACE in `conf/log4j2.xml`, so the line is written by default) and the
    error text of such a call that times out (`[Async Http Timeout] ... command: <body>`, logged at WARN and carried
-   in the error) print the command as sent with the values of its class's `@NoLogging` fields replaced by `*****`:
-   the fields of the class and those of the objects and lists of objects it holds, by their declared types;
-   everything else of the text, the plugins' data included, in its order and as sent (compact JSON, as the platform
-   sends it). A command whose class has no such field is printed exactly as before, without being read. Before this
-   platform, the line was masked only by the logger's mask words: the values of the `@NoLogging` fields of the
-   message the thread handles, replaced where they appear verbatim in the line. They kept a one-line value carried by
-   that message out of it (a VM start's console password), but not a value whose JSON text differs from its raw text
-   (a multi-line script, a value with a quote or a backslash), a value the handled message does not carry, a line
-   written on a thread without the words, nor anything in the timeout's text, written on a timer thread. The mask
-   words still apply on top. This holds for every command posted through `KVMHost`'s HTTP call, the platform's own
-   included; building it costs about 0.1 ms for a VM start's command and a map lookup for a command without masked
-   fields. A command whose text cannot be read is printed as sent in the line, with a WARN naming the call, and its
-   timeout's text is `[protected request body omitted]`. Not covered: a masked field only a subclass of the declared
-   type holds; commands `KVMHost` posts outside its HTTP call (the secret commands `getSecret`, `ensureSecret`,
+   in the error) print the command as sent with the values of its class's `@NoLogging` fields masked as the bus log
+   masks each field's type (`*****` for the plain kind, a `Uri` with only its credential part hidden, so the Ceph
+   commands' monitor addresses show as sent, a `LongText` as its first and last ten characters, a `Tag` through the
+   tag masking): the fields of the class and those of the objects and lists of objects it holds, by their declared
+   types; everything else of the text, the plugins' data included, in its order and as sent (compact JSON, as the
+   platform sends it). A command whose class has no such field is printed exactly as before, without being read.
+   Before this platform, the line was masked only by the logger's mask words: the values of the `@NoLogging` fields
+   of the message the thread handles, replaced where they appear verbatim in the line. They kept a one-line value
+   carried by that message out of it (a VM start's console password), but not a value whose JSON text differs from
+   its raw text (a multi-line script, a value with a quote or a backslash), a value the handled message does not
+   carry, a line written on a thread without the words, nor anything in the timeout's text, written on a timer
+   thread. The mask words still apply on top. This holds for every command posted through `KVMHost`'s HTTP call, the
+   platform's own included; building it costs about 0.1 ms for a VM start's command and a map lookup for a command
+   without masked fields. A command whose text cannot be read is printed as sent in the line, with a WARN naming the
+   call, and its timeout's text is `[protected request body omitted]`. Not covered: a masked field only a subclass of
+   the declared type holds; map values and object arrays, which are not entered; a recursive declared type below its
+   first level; commands `KVMHost` posts outside its HTTP call (the secret commands `getSecret`, `ensureSecret`,
    `deleteSecret` and `executeSyncHttpCall`, none with a masked field today); commands posted another way (the SFTP
    backup storage's, the Ceph agents'). A plugin posting its own call keeps its log free of a secret with
    `RESTFacade.asyncJsonPost(url, body, logBody, headers, callback, unit, timeout)` (contract 1.3): `logBody` gives
