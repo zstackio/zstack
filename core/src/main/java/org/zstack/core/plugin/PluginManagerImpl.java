@@ -868,12 +868,18 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             }
             refusals.addAll((List<String>) ret.get("refusals"));
             reply.setRefusals(refusals);
-            reply.setChecks(JSONObjectUtil.toCollection(JSONObjectUtil.toJsonString(ret.get("checks")), ArrayList.class,
-                    FeaturePluginUninstallCheck.class));
+            reply.setChecks(uninstallChecks(ret.get("checks")));
         } catch (OperationFailureException e) {
             reply.setError(e.getErrorCode());
         }
         bus.reply(msg, reply);
+    }
+
+    // the checks of zstack-ctl uninstall --check --json as the API answers them
+    @SuppressWarnings("unchecked")
+    static List<FeaturePluginUninstallCheck> uninstallChecks(Object checks) {
+        return JSONObjectUtil.toCollection(JSONObjectUtil.toJsonString(checks), ArrayList.class,
+                FeaturePluginUninstallCheck.class);
     }
 
     private void handle(APIApplyFeaturePluginsMsg msg) {

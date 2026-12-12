@@ -987,6 +987,14 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
             if e.tag.split('}')[-1] == 'category' and (e.text or '').strip() != desc['id']:
                 problems.append('config-category: %s: %s' % (os.path.basename(path), (e.text or '').strip()))
 
+    # an uninstall check's message is one text or the text in each page locale; zstack-ctl refuses the same
+    for query in (desc.get('lifecycle') or {}).get('inUseQueries') or []:
+        message = query.get('message') if isinstance(query, dict) else None
+        if message is not None and not isinstance(message, str) and not (
+                isinstance(message, dict) and all(isinstance(message.get(l), str) and message[l] for l in UI_LOCALES)):
+            problems.append('lifecycle.inUseQueries message must be a text or give both zh-CN and en-US: %s'
+                            % (message,))
+
     for f, module in agent_imports(stage):
         if not _agent_import_allowed(module):
             problems.append('disallowed-agent-import: %s in %s' % (module, f))

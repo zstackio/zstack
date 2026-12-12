@@ -12,6 +12,14 @@ public class FeaturePluginUninstallCheck  {
         return this.message;
     }
 
+    public java.util.Map messages;
+    public void setMessages(java.util.Map messages) {
+        this.messages = messages;
+    }
+    public java.util.Map getMessages() {
+        return this.messages;
+    }
+
     public java.util.List rows;
     public void setRows(java.util.List rows) {
         this.rows = rows;

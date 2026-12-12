@@ -476,6 +476,19 @@ inventory not of the plugin, fail the load, naming the plugin and both classes; 
 When the plugin is unloaded, its route goes first, then its metadata, then its permission and hidden field entries
 (the platform caches nothing of a plugin's query): the path then answers as an unknown one.
 
+A reason a plugin stores (why a job of it failed, say) is kept as an error, so that each caller reads it in its own
+language (contract 1.3): the plugin makes it with a code of its own and format arguments (`Platform.operr(code,
+fmt, args)`, the code `ORG_ZSTACK_PLUGIN_<ID>_<n>`), its texts per locale in its
+`classes/i18n/globalErrorCodeMapping/global-error-<locale>.<plugin id>.json` (read when the plugin loads), stores the
+error's JSON in a column of its entity and reads it back in its inventory's `valueOf` into a field of type
+`ErrorCode`. The REST API localizes every `ErrorCode` held by a field of a reply's inventories (an inventory, a list
+of them, or an object whose declared fields hold them, by declared type) for the caller's `Accept-Language`, as it
+localizes the reply's own error: the error's `message` is in the caller's locale, its `details` keep the text the
+plugin wrote; a code without a text in that locale falls back to `en_US`, then to the error's own text. A
+localization that fails leaves the answer as it is and logs one WARN naming the inventory class. The platform's own
+inventories get the same: `CloneVmInstanceInventory`'s error, until now in the node's default language, follows the
+caller's. A field declared `Object`, a raw collection or a map is not looked into.
+
 ### Secrets
 
 A plugin that keeps a secret a user gives it (a password, a key) keeps it in three ways (contract 1.2):
@@ -948,7 +961,10 @@ It always takes effect with a restart (`R`).
     - "DELETE FROM EventSubscriptionVO WHERE uuid IN ('…')"
   ```
   Each entry is one statement (`SELECT` or `DELETE`) without `; " ` $ \`, the mysql command line gets it inside a
-  double-quoted shell argument; packing and installing refuse others. The checks run when the uninstall is asked
+  double-quoted shell argument; packing and installing refuse others. A check's `message` is one text or the text in each page locale,
+  `message: {zh-CN: "…：{rows}", en-US: "…: {rows}"}`: both or neither, packing and installing refuse a map without
+  both (`lifecycle.inUseQueries message must be a text or give both zh-CN and en-US: <message>`). The uninstall check
+  answers such a check's `message` in zh-CN and `messages` with both; the License page shows its locale's text. The checks run when the uninstall is asked
   for (the License page's confirmation, `GET /feature-plugins/{id}/uninstall-check`,
   `zstack-ctl plugin uninstall <id> --check`) and again before a restart takes it: data found then keeps the package
   installed this time (`keptPlugins`), the other changes go ahead. The cleanup runs when a node restores the

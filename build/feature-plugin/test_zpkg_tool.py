@@ -190,6 +190,20 @@ DROP PROCEDURE IF EXISTS addTpm;
                                        migrations={'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
         self.assertEqual(['restart-migration: V2__tpm.sql: %s' % s for s in bad], problems)
 
+    def test_in_use_message_may_be_a_map_of_both_locales(self):
+        lifecycle = {'inUseQueries': [
+            {'sql': 'SELECT name FROM TpmVO', 'message': {'zh-CN': '请先清除：{rows}', 'en-US': 'clear these first: {rows}'}},
+            {'sql': 'SELECT uuid FROM TpmVO', 'message': 'clear these first: {rows}'}]}
+        self.assertEqual([], self.run_check(desc={'lifecycle': lifecycle}))
+
+    def test_a_map_without_both_locales_is_refused(self):
+        for message in ({'zh-CN': '请先清除：{rows}'}, {'en-US': 'clear these first: {rows}', 'zh-CN': ''},
+                        {'en_US': 'clear these first: {rows}', 'zh-CN': '请先清除：{rows}'}, ['clear these first']):
+            # the descriptor is read back with its keys sorted
+            lifecycle = {'inUseQueries': [{'sql': 'SELECT name FROM TpmVO', 'message': message}]}
+            self.assertEqual(['lifecycle.inUseQueries message must be a text or give both zh-CN and en-US: %s'
+                              % (message,)], self.run_check(desc={'lifecycle': lifecycle}), message)
+
     def test_hot_plugin_migrations_are_not_checked(self):
         self.assertEqual(([], 'H', []), self.run_full(migrations={'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
 

@@ -13,6 +13,12 @@ doc {
 		since "5.5.48"
 	}
 	field {
+		name "messages"
+		desc "各页面语言（zh-CN、en-US）的事项，插件给出两种语言时才有"
+		type "Map"
+		since "5.7.0"
+	}
+	field {
 		name "rows"
 		desc "查到的数据，最多10行"
 		type "List"

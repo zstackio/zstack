@@ -1636,6 +1636,9 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
             }
         }
 
+        // the errors its inventories keep, in the caller's language as the reply's own error
+        InventoryErrors.localize(response, i18nService, resolveLocale());
+
         if (requestInfo.get().headers.containsKey(RestConstants.HEADER_JSON_SCHEMA)
                 // set schema anyway if it's a query API
                 || APIQueryReply.class.isAssignableFrom(w.apiResponseClass)) {

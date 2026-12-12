@@ -2,6 +2,8 @@ package org.zstack.core.plugin;
 
 import org.junit.Test;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.core.external.plugin.FeaturePluginUninstallCheck;
+import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -219,5 +221,26 @@ public class TestFeaturePlugins {
                 }
             }
         }
+    }
+
+    @Test
+    public void theUninstallCheckReplyCarriesBothMessages() {
+        // the last line of zstack-ctl uninstall --check --json, read as the coordinator reads it
+        Map<String, Object> ret = JSONObjectUtil.toObject("{\"refusals\": [], \"checks\": ["
+                + "{\"message\": \"以下云主机尚未结束：vm-1\", \"messages\": {\"zh-CN\": \"以下云主机尚未结束：vm-1\","
+                + " \"en-US\": \"these VMs have not ended: vm-1\"}, \"rows\": [\"vm-1\"]},"
+                + "{\"message\": \"change the policy first: p-1\", \"rows\": [\"p-1\"]}]}", LinkedHashMap.class);
+
+        List<FeaturePluginUninstallCheck> checks = PluginManagerImpl.uninstallChecks(ret.get("checks"));
+        assertEquals(2, checks.size());
+        assertEquals("以下云主机尚未结束：vm-1", checks.get(0).getMessage());
+        Map<String, String> messages = new LinkedHashMap<>();
+        messages.put("zh-CN", "以下云主机尚未结束：vm-1");
+        messages.put("en-US", "these VMs have not ended: vm-1");
+        assertEquals(messages, checks.get(0).getMessages());
+        assertEquals(Collections.singletonList("vm-1"), checks.get(0).getRows());
+        // a check whose message is one text has no map
+        assertEquals("change the policy first: p-1", checks.get(1).getMessage());
+        assertNull(checks.get(1).getMessages());
     }
 }
