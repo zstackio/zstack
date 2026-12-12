@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 public interface RESTFacade {
     void asyncJsonPost(String url, Object body, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout);
@@ -30,6 +31,13 @@ public interface RESTFacade {
     void asyncJsonPost(String url, String body, AsyncRESTCallback callback, TimeUnit unit, long timeout);
 
     void asyncJsonPost(String url, String body, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout);
+
+    /**
+     * Posts as {@link #asyncJsonPost(String, String, Map, AsyncRESTCallback, TimeUnit, long)} does; the call's TRACE
+     * line prints the text of logBody instead of the body. logBody is called only when that line is logged; if it
+     * throws, the line prints the body and a WARN says so. The call is sent the same either way.
+     */
+    void asyncJsonPost(String url, String body, Supplier<String> logBody, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout);
 
     void asyncJsonPost(String url, Object body, Map<String, String> headers, AsyncRESTCallback callback);
 

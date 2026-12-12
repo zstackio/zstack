@@ -1141,6 +1141,7 @@
   "ORG_ZSTACK_BAREMETAL2_GATEWAY_10049": "failed to delete provisioning configurations for baremetal instance[uuid:%s] in gateway[uuid:%s], because %s",
   "ORG_ZSTACK_IMAGEREPLICATOR_10000": "target backup storage[uuid:%s] became unavailable for use",
   "ORG_ZSTACK_GUESTTOOLS_10032": "cannot update guest tools state for vm [uuid:%s] as the vm has been deleted",
+  "ORG_ZSTACK_GUESTTOOLS_10033": "give either command or secretCommand",
   "ORG_ZSTACK_ALIYUN_OSS_10002": "AWS access key ID, secret access key, and region must be set simultaneously.",
   "ORG_ZSTACK_CONTAINER_10029": "API error: The source file was not found in the cloud storage system. Please check the file path and try again.",
   "ORG_ZSTACK_IMAGEREPLICATOR_10001": "One or more backup storages[uuids:%s] have been added to replication group[uuid:%s].",

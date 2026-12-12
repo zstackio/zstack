@@ -517,14 +517,33 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    built for a newer BFF than the one running (the BFF's refusal of the unknown `sensitive` field echoes the call,
    body included, into the error shown). A field named `password` is also masked by name where the option does not
    reach (the records of the response, a log printing a body).
-3. Never in clear in a guest command. The texts of guest commands are written in clear on the management node (its
-   logs of the API, of the request and of the messages carrying it), on the host (the kvmagent log) and in the
-   guest (the script's file and the output files of each run). A plugin that
-   must hand a secret to a guest first has the guest create a key pair and return its public key (the private key
-   never leaves the guest and is readable by its system account only), encrypts the secret on the management node
-   with that public key, sends only the ciphertext, and has the guest decrypt it where it is used, then destroy the
-   key and the script's own file. Neither the secret nor the private key is ever in a guest command, a system tag, or
-   a per-resource or global setting.
+3. A command a plugin runs inside a guest with a secret in its text: send `GuestToolsExecuteCommandMsg` with
+   `secretCommand` instead of `command` (exactly one of them; both or neither fails with
+   `ORG_ZSTACK_GUESTTOOLS_10033`). The platform runs it as it runs `command`; its text is in no log of the management
+   node or the host (it is masked as `*****`), and the script and the run's output files are deleted from the guest
+   after the run. What the platform cannot close: the script exists on the guest's disk while it runs, and deleting a
+   file does not overwrite its blocks; logging inside the guest (Windows PowerShell script block logging and
+   transcription when the guest's policy enables them, a shell's history if the script starts one, the qemu guest
+   agent's own log at a verbose level); what the command prints (its output returns in the reply and is the plugin's
+   to keep free of the secret); a crash between the upload and the deletion (the next marked command of the VM
+   overwrites the same file and deletes it). The platform's own API `APIExecuteGuestVmCommandMsg` is not changed: its
+   command text is still in the REST request log and its bus log (ZSTAC-93560). For a secret the guest must keep, or
+   that must not be on its disk even for the run, use the key exchange: the guest creates a key pair and returns its
+   public key (the private key never leaves the guest), the plugin encrypts the secret on the management node with
+   it and sends only the ciphertext, and the guest decrypts it where it is used, then destroys the key.
+
+   The management node's TRACE line of a call to a KVM host's agent (`json POST [<url>], <body>`, logger
+   `RESTFacadeImpl`) prints the command as the bus log does: a command whose class has `@NoLogging` fields (an
+   `org.zstack` class that is `Serializable`, as the platform's masked agent commands are) is printed with those fields
+   as `*****`, its other content, the plugins' data included, as sent; any other command is printed as sent. This
+   holds for every command posted through `KVMHost`'s HTTP call, the platform's own included (a VM start's
+   `consolePassword`); it is built only at TRACE, and a command that cannot be read back is printed as sent, with a
+   WARN naming its class. Not covered: a `@NoLogging` field in a nested object only, or in a class that is not
+   `Serializable`; the text of a call that times out (its error quotes the command as sent); commands posted another
+   way (the SFTP backup storage's, the Ceph agents'). A plugin posting its own call keeps its log free of a secret
+   with `RESTFacade.asyncJsonPost(url, body, logBody, headers, callback, unit, timeout)`: `logBody` gives the text the
+   TRACE line prints instead of the body, is called only when that line is logged, and one that throws leaves the
+   body in the line.
 
 ### Page slots
 

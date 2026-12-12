@@ -1,5 +1,7 @@
 package org.zstack.kvm;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import okhttp3.Response;
 
 import org.apache.commons.lang.StringUtils;
@@ -38,6 +40,7 @@ import org.zstack.core.db.SQLBatch;
 import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.jsonlabel.JsonLabel;
+import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.thread.*;
 import org.zstack.core.timeout.ApiTimeoutManager;
 import org.zstack.core.timeout.ApiTimeoutManagerImpl;
@@ -137,6 +140,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -588,6 +592,33 @@ public class KVMHost extends HostBase implements Host {
                 .addState(VmInstanceState.Recovering, AttachVolumeToVmOnHypervisorMsg.class.getName());
     }
 
+    /**
+     * The body the TRACE line of an agent call prints: the command read back from its text and printed by LogSafeGson
+     * when its class has masked fields, the text as sent otherwise. It is built only when that line is logged; if it
+     * cannot be built, the text as sent is printed and a WARN names the command class.
+     */
+    static Supplier<String> agentCallLogBody(String commandName, String commandStr) {
+        return () -> {
+            try {
+                Class<?> clz = FeaturePluginClasses.forName(commandName);
+                if (!LogSafeGson.needMaskLog(clz)) {
+                    return commandStr;
+                }
+
+                JsonObject printed = LogSafeGson.toJsonElement(JSONObjectUtil.toObject(commandStr, clz)).getAsJsonObject();
+                // what the command class does not hold, e.g. the plugins' data, is printed as sent
+                JsonParser.parseString(commandStr).getAsJsonObject().entrySet().stream()
+                        .filter(e -> !printed.has(e.getKey()))
+                        .forEach(e -> printed.add(e.getKey(), e.getValue()));
+                return printed.toString();
+            } catch (Throwable t) {
+                logger.warn(String.format("cannot mask the log of an agent call of %s, it is logged as sent: %s",
+                        commandName, t.getClass().getName()));
+                return commandStr;
+            }
+        };
+    }
+
     class Http<T> {
         String path;
         AgentCommand cmd;
@@ -649,7 +680,7 @@ public class KVMHost extends HostBase implements Host {
                         }
                     }
                 }
-                restf.asyncJsonPost(path, commandStr, header, new JsonAsyncRESTCallback<T>(completion) {
+                restf.asyncJsonPost(path, commandStr, agentCallLogBody(commandName, commandStr), header, new JsonAsyncRESTCallback<T>(completion) {
                     @Override
                     public void fail(ErrorCode err) {
                         completion.fail(err);

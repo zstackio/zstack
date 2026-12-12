@@ -67,6 +67,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.zstack.core.Platform.*;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
@@ -502,6 +503,11 @@ public class RESTFacadeImpl implements RESTFacade {
     }
 
     @Override
+    public void asyncJsonPost(String url, String body, Supplier<String> logBody, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout) {
+        asyncJson(url, body, headers, HttpMethod.POST, callback, unit, timeout, body, logBody, false);
+    }
+
+    @Override
     public void asyncJsonDelete(final String url, final String body, Map<String, String> headers, final AsyncRESTCallback callback, final TimeUnit unit, final long timeout) {
         asyncJson(url, body, headers, HttpMethod.DELETE, callback, unit, timeout);
     }
@@ -517,18 +523,25 @@ public class RESTFacadeImpl implements RESTFacade {
 
     protected void asyncJson(final String url, final String body, Map<String, String> headers, HttpMethod method,
                            final AsyncRESTCallback callback, final TimeUnit unit, final long timeout, String logBody, boolean safeLogging) {
+        asyncJson(url, body, headers, method, callback, unit, timeout, logBody, null, safeLogging);
+    }
+
+    // traceLogBody, when given, is what the call's TRACE line prints instead of logBody
+    protected void asyncJson(final String url, final String body, Map<String, String> headers, HttpMethod method,
+                           final AsyncRESTCallback callback, final TimeUnit unit, final long timeout, String logBody,
+                           Supplier<String> traceLogBody, boolean safeLogging) {
         if (!hasCallbackUrlHeader(headers) && !CoreGlobalProperty.UNIT_TEST_ON) {
             String host = extractRequestHost(url);
             if (host != null) {
                 if (NetworkUtils.isIpAddress(host)) {
-                    resolveEndpointAndDispatch(url, body, headers, method, callback, unit, timeout, host, logBody, safeLogging);
+                    resolveEndpointAndDispatch(url, body, headers, method, callback, unit, timeout, host, logBody, traceLogBody, safeLogging);
                     return;
                 }
                 Map<String, String> requestHeaders = headers == null ? null : new HashMap<>(headers);
                 thdf.submit(new Task<Void>() {
                     @Override
                     public Void call() {
-                        resolveEndpointAndDispatch(url, body, requestHeaders, method, callback, unit, timeout, host, logBody, safeLogging);
+                        resolveEndpointAndDispatch(url, body, requestHeaders, method, callback, unit, timeout, host, logBody, traceLogBody, safeLogging);
                         return null;
                     }
 
@@ -542,12 +555,13 @@ public class RESTFacadeImpl implements RESTFacade {
         }
 
         dispatchAsyncJsonRequest(url, url, body, headers, method, callback, unit, timeout,
-                callbackUrl, null, logBody, safeLogging);
+                callbackUrl, null, logBody, traceLogBody, safeLogging);
     }
 
     private void resolveEndpointAndDispatch(String url, String body, Map<String, String> headers,
                                             HttpMethod method, AsyncRESTCallback callback,
-                                            TimeUnit unit, long timeout, String host, String logBody, boolean safeLogging) {
+                                            TimeUnit unit, long timeout, String host, String logBody,
+                                            Supplier<String> traceLogBody, boolean safeLogging) {
         String selectedCallbackUrl = callbackUrl;
         String targetUrl = url;
         String originalHostHeader = null;
@@ -564,13 +578,14 @@ public class RESTFacadeImpl implements RESTFacade {
         }
 
         dispatchAsyncJsonRequest(url, targetUrl, body, headers, method, callback, unit, timeout,
-                selectedCallbackUrl, originalHostHeader, logBody, safeLogging);
+                selectedCallbackUrl, originalHostHeader, logBody, traceLogBody, safeLogging);
     }
 
     private void dispatchAsyncJsonRequest(String url, String targetUrl, String body,
                                           Map<String, String> headers, HttpMethod method,
                                           AsyncRESTCallback callback, TimeUnit unit, long timeout,
-                                          String selectedCallbackUrl, String originalHostHeader, String logBody, boolean safeLogging) {
+                                          String selectedCallbackUrl, String originalHostHeader, String logBody,
+                                          Supplier<String> traceLogBody, boolean safeLogging) {
         final String actualTargetUrl = targetUrl;
 
         synchronized (interceptors) {
@@ -811,9 +826,9 @@ public class RESTFacadeImpl implements RESTFacade {
         try {
             wrappers.put(taskUuid, wrapper);
 
-            if (logger.isTraceEnabled()) {
-                logger.trace(String.format("json %s [%s], %s", method.toString(), url,
-                        new HttpEntity<String>(logBody, requestHeaders)));
+            String traceLine = asyncCallTraceLine(method, url, logBody, traceLogBody, requestHeaders);
+            if (traceLine != null) {
+                logger.trace(traceLine);
             }
 
             ListenableFuture<ResponseEntity<String>> f = asyncRestTemplate.exchange(actualTargetUrl, method, req, String.class);
@@ -824,6 +839,33 @@ public class RESTFacadeImpl implements RESTFacade {
             logger.warn(String.format("Unable to %s to %s: %s", method.toString(), url, errorMessage));
             wrapper.fail(ExceptionDSL.isCausedBy(e, ResourceAccessException.class) ? err(ORG_ZSTACK_CORE_REST_10004, SysErrors.IO_ERROR, errorMessage) : inerr(ORG_ZSTACK_CORE_REST_10005, errorMessage));
         }
+    }
+
+    /**
+     * The TRACE line of an async call, null when TRACE is off: traceLogBody is called only here, and one that fails
+     * leaves logBody in the line.
+     */
+    public static String asyncCallTraceLine(HttpMethod method, String url, String logBody,
+                                            Supplier<String> traceLogBody, HttpHeaders requestHeaders) {
+        if (!logger.isTraceEnabled()) {
+            return null;
+        }
+
+        String printed = logBody;
+        if (traceLogBody != null) {
+            try {
+                String built = traceLogBody.get();
+                if (built != null) {
+                    printed = built;
+                }
+            } catch (Throwable t) {
+                logger.warn(String.format("cannot build the log body of a call to %s, the body is logged as given: %s",
+                        url, t.getClass().getName()));
+            }
+        }
+
+        return String.format("json %s [%s], %s", method.toString(), url,
+                new HttpEntity<String>(printed, requestHeaders));
     }
 
     private static String protectedRequestFailure(Throwable error) {

@@ -28,6 +28,8 @@ org.zstack.header.core.workflow.*
 org.zstack.header.vo.*
 org.zstack.header.rest.RestRequest
 org.zstack.header.rest.SyncHttpCallHandler
+# the whole interface, its overloads included: asyncJsonPost(url, body, logBody, headers, callback, unit, timeout)
+# (contract 1.3) prints logBody's text in the call's TRACE line instead of the body
 org.zstack.header.rest.RESTFacade
 org.zstack.header.identity.Action
 org.zstack.header.identity.rbac.RBACDescription
