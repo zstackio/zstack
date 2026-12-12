@@ -440,8 +440,20 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    follows the global config `enable.password.encrypt` of category `encrypt`: with `LocalEncryption` or
    `SecurityResourceEncryption` it writes the value encrypted with the platform's key and reads it back in clear;
    with `None`, the default, the column holds the value in clear, as the platform's own secrets are then held. When
-   that setting or the platform's key changes, the platform converts the values of its own columns, not those of a
-   plugin's: a plugin's values keep the form they were written in, and may then no longer read back as written.
+   that setting is turned on or off, or the platform's key (`encrypt.algorithm`) changes, the platform converts the
+   values of its own columns and, in the same pass, those of the plugins loaded on the node that runs the
+   conversion: it encrypts them, decrypts them, or encrypts them again with the new key. A plugin's columns join the
+   conversions when the plugin loads and leave them when it is unloaded; an unload that comes during a conversion
+   waits for it to end. The conversion finds a column by its converter and its rows by `uuid`: it takes a column
+   declared on an `@Entity` `@Table` class of the plugin that has a `uuid` field (a column of another entity is left
+   out, with a warning in the management node log). `@EncryptColumn` does nothing of its own for a plugin's column
+   (the platform keeps no integrity record of it); it is declared as on the platform's columns. Not converted: the
+   values of a plugin that is not loaded on that node when the conversion runs (installed but failed or not yet
+   loaded there, or loading while the conversion runs: it joins after it), and a value another node writes in the
+   former form while the conversion runs, after the conversion passed its row (the platform's own columns are
+   exposed the same way). Such a value keeps the form it was written in: one written in clear still reads back in
+   clear after the setting is turned on, and stays in clear until it is written again; one written encrypted reads
+   back, without an error, as its ciphertext once the setting is turned off or the key has changed.
 2. Through a field of its own API only. A secret reaches the plugin in a field named `password` of the plugin's own
    API message, annotated `@NoLogging` (`org.zstack.header.log.NoLogging`), never in a system tag nor a per-resource
    or global setting, whose values are stored and shown in clear. On the management node such a field is masked

@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.zstack.core.Platform;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.TransactionalCallback.Operation;
+import org.zstack.core.encrypt.EncryptFacadeImpl;
 import org.zstack.header.Component;
 import org.zstack.header.core.ExceptionSafe;
 import org.zstack.header.exception.CloudRuntimeException;
@@ -542,9 +543,11 @@ public class DatabaseFacadeImpl implements DatabaseFacade, Component {
     public void addPluginEntities(Collection<Class<?>> entities) {
         EntityMetadata.addEntities(entities);
         entities.forEach(clz -> entityInfoMap.put(clz, new EntityInfo(clz)));
+        EncryptFacadeImpl.addPluginEntities(entities);
     }
 
     public void removePluginEntities(Collection<Class<?>> entities) {
+        EncryptFacadeImpl.removePluginEntities(entities);
         entities.forEach(entityInfoMap::remove);
         EntityMetadata.removeEntities(entities);
     }
