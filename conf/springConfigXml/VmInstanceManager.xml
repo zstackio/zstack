@@ -365,4 +365,11 @@
             <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
         </zstack:plugin>
     </bean>
+
+    <bean id="VmOperationStepAdapter" class="org.zstack.compute.vm.VmOperationStepAdapter">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.header.vm.VmOperationAdditionalFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
+        </zstack:plugin>
+    </bean>
 </beans>

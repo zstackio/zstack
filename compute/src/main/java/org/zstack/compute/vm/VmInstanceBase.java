@@ -8573,6 +8573,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         extEmitter.beforeStartNewCreatedVm(VmInstanceInventory.valueOf(self));
         FlowChain chain = getCreateVmWorkFlowChain(getSelfInventory());
         setFlowMarshaller(chain);
+        setAdditionalFlow(chain, spec);
 
         chain.setName(String.format("create-vm-%s", self.getUuid()));
         chain.getData().put(VmInstanceConstant.Params.VmInstanceSpec.toString(), spec);
