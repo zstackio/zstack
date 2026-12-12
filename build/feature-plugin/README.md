@@ -185,6 +185,43 @@ runs outside the handler's own locks: before hooks before the handler takes them
 them. At unload the plugin's `stop()` runs first and its uris and hooks are dropped after it, so its hooks can still
 run while `stop()` runs.
 
+### VM definition and host facts
+
+A plugin's kvmagent part takes part in a VM's definition with `sdk.register_vm_xml_contributor(plugin_id, fn,
+timeout=10)`: `fn(stage, elements, cmd)` runs after each part of a started VM's definition (`stage` is the part's
+name, as `cpu`) and once more with `final`, before the user-defined XML hook. `elements['root']` is the root of the
+definition being built, a standard-library `xml.etree.ElementTree` element, not an lxml one: calls only lxml has, as
+`getparent()` or `xpath()`, are not there. `cmd` is the start command, to be read only; the management node's data
+for the plugin is `sdk.get_payload(cmd, plugin_id)` ("Data for the agent part"). Contributors run in the order they
+were registered, one at a time, each seeing the changes of the earlier ones. A contributor that raises, exits or runs
+past its bound fails the VM's start with `feature plugin <id>: vm_xml:<stage> failed: <cause>` (`did not finish in <n>
+s` for the bound); nothing is defined on the host.
+
+`sdk.register_host_fact_provider(plugin_id, fn, timeout=10)` reports `fn()`, a dict, at each connect of the host;
+the management node's connect check reads it as `HostConnectContext.pluginFacts(plugin_id)` ("Host connect check"). A
+provider that raises, exits, runs past its bound or returns something other than a dict JSON can carry reports
+`{"error": "<cause>"}` as its facts, and the connect goes on: what missing facts mean is the plugin's connect check's
+decision.
+
+For both, `timeout` is 1 to 60 seconds; another value is refused when registering (`ValueError`). A contributor or
+fact provider that runs past its bound cannot be stopped: its thread is left running while the start fails or the
+connect goes on without its facts. Contributors run one after another at each stage of a start, and fact providers
+one after another at a connect, so slow ones add up (a connect can take as long as the providers' bounds together):
+keep the bounds small.
+
+### Host connect check
+
+A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (contract 1.0, bounded from 1.2;
+the plugin declares the bean as an extension of that interface in its Spring file) is called at each connect of a
+KVM host, after the host's facts are collected: `onConnecting(ctx, completion)` gets the host (`ctx.inventory()`,
+`ctx.isNewAdded()`), the plugin's facts from the host (`ctx.pluginFacts(id)`, see "VM definition and host facts") and
+the status of its kvmagent part there (`ctx.agentPluginStatus(id)`). The hooks of all plugins run one after another, in the order of their class
+names. A hook that fails its completion or throws fails the connect with `feature plugin[<id>] failed in
+HostConnectHook` and the cause, and the hooks after it are not called: a new host is not added, a host already added
+stays disconnected. A hook that has not answered after 30 seconds fails the connect the same way with `did not finish
+in 30 s`; its later answer is ignored and logged. The connect runs in the host's queue, so a hook delays every
+operation on the host while it runs: answer quickly.
+
 ### Data for the agent part
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.AgentCommandPayload` (contract 1.2; no
