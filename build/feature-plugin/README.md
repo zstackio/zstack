@@ -82,9 +82,10 @@ migration check (`VmMigrationCheck`, "Migration check"); steps in VM operations 
 operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
 `@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
 `detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes nested
-in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"). With it comes one
-platform behaviour: a host whose kvmagent provides contract 1.2 keeps packet-filter rule counters across the agent's
-own restores of its tables.
+in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"); and the data classes
+nested in a message, so that a plugin guarding its own setting reads every API that writes it, a batch one too. With
+it comes one platform behaviour: a host whose kvmagent provides contract 1.2 keeps packet-filter rule counters across
+the agent's own restores of its tables.
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -98,7 +99,7 @@ contract classes are generated from each checked war's `WEB-INF/lib` by category
 | agent command definitions | a top-level class named `*Commands` without a static method that is not private, and the classes nested in it |
 | messages | subclasses of `org.zstack.header.message.Message` |
 | constants and settings | classes annotated as global config, global property or system tag definitions; `*Constant`, `*Constants`, `*CanonicalEvents`; `org.zstack.utils.clouderrorcode`; enums named `*Errors` |
-| data structures | classes annotated as entities, metamodels, mapped super classes or inventories; `*Inventory`; enums; `*Struct`, `*Spec`, `*TO`; the classes nested in a `*CanonicalEvents` class (the data its events carry) |
+| data structures | classes annotated as entities, metamodels, mapped super classes or inventories; `*Inventory`; enums; `*Struct`, `*Spec`, `*TO`; the classes nested in a `*CanonicalEvents` class (the data its events carry); the classes nested in a message (the data it carries, as `APIUpdateResourceConfigsMsg.ResourceConfigAO`), not anonymous, local or synthetic ones |
 
 Left out are the Java client SDK (`org.zstack.sdk`), implementation classes (a top-level class named `*Impl`,
 `*Base`, `*Factory`, `*Flow`, `*Manager` or `*Host` and the classes nested in it), the classes AspectJ weaving

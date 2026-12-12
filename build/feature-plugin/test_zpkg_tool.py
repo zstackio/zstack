@@ -876,6 +876,30 @@ class TestContractList(CheckCase):
                               'org.zstack.iam2.attribute.project.RetirePolicy',
                               'org.zstack.iam2.attribute.project.RetireWorker', 'org.zstack.header.vm.VmInstanceSpecTO'])
 
+    def test_classes_nested_in_a_message_are_data_structures(self):
+        # the data a message carries: a plugin reads the items of a batch API that writes its setting
+        msg = 'org.zstack.resourceconfig.APIUpdateResourceConfigsMsg'
+        self.platform_classes({
+            msg: ((), (API_MESSAGE,), 0x21),
+            msg + '$ResourceConfigAO': ((), (), 0x21),
+            msg + '$ResourceConfigAO$Value': ((), (), 0x21),
+            # woven, anonymous and synthetic classes of a message
+            msg + '$AjcClosure1': (('org/aspectj/runtime/internal/AroundClosure',),
+                                   ('org.aspectj.runtime.internal.AroundClosure',), 0x21),
+            msg + '$1': ((), (), 0x20),
+            msg + '$1Local': ((), (), 0x20),
+            msg + '$Bridge': ((), (), 0x1020),
+            # nested in a class outside the contract, and in a message nested in an implementation class
+            'org.zstack.compute.vm.VmQuotaUtil': ((), (), 0x21),
+            'org.zstack.compute.vm.VmQuotaUtil$Item': ((), (), 0x21),
+            'org.zstack.compute.vm.VmInstanceManagerImpl$InnerMsg': ((), (API_MESSAGE,), 0x21),
+            'org.zstack.compute.vm.VmInstanceManagerImpl$InnerMsg$Item': ((), (), 0x21)})
+        self.assert_category('data structures', [msg + '$ResourceConfigAO', msg + '$ResourceConfigAO$Value'],
+                             [msg + '$AjcClosure1', msg + '$1', msg + '$1Local', msg + '$Bridge',
+                              'org.zstack.compute.vm.VmQuotaUtil$Item',
+                              'org.zstack.compute.vm.VmInstanceManagerImpl$InnerMsg$Item'])
+        self.assertEqual('messages', zpkg_tool.contract_classes(self.platform).get(msg))
+
     def test_an_annotation_type_used_but_not_carried_lists_nothing(self):
         # a class reading @Inventory or a config definition has its descriptor in the pool, not on the class
         self.platform_classes({

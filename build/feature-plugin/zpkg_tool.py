@@ -116,7 +116,8 @@ CONTRACT_SERVICES = os.path.join(HERE, 'contract-services.txt')
 # in the order their rules are tried
 CONTRACT_CATEGORIES = ('agent command definitions', 'messages', 'constants and settings', 'data structures')
 MESSAGE = 'org.zstack.header.message.Message'
-ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_ANNOTATION, ACC_ENUM = 0x0002, 0x0008, 0x0200, 0x2000, 0x4000
+ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_SYNTHETIC, ACC_ANNOTATION, ACC_ENUM = \
+    0x0002, 0x0008, 0x0200, 0x1000, 0x2000, 0x4000
 # what AspectJ weaving generates for an around advice; it calls into the woven implementation
 AROUND_CLOSURE = 'org/aspectj/runtime/internal/AroundClosure'
 # what would make a plugin R is a problem in contract mode
@@ -507,10 +508,11 @@ def activation_reasons(references, classes, hot, generated=frozenset(), exact_on
     return reasons
 
 
-def contract_category(name, flags, strings, is_message, annotations=(), static=()):
+def contract_category(name, flags, strings, is_message, annotations=(), static=(), in_message=False):
     """The category of the contract a platform class is listed in, or None. strings: its constant pool's strings;
     is_message: whether org.zstack.header.message.Message is among its super classes and interfaces; annotations:
-    the descriptors of the annotations on the class; static: its static methods that are not private."""
+    the descriptors of the annotations on the class; static: its static methods that are not private; in_message:
+    whether its outermost class is a message."""
     top = name.split('$')[0].rsplit('.', 1)[-1]
     simple = name.rsplit('.', 1)[-1].rsplit('$', 1)[-1]
     if name.startswith('org.zstack.sdk.') or top.endswith(IMPLEMENTATION_SUFFIXES):
@@ -536,6 +538,9 @@ def contract_category(name, flags, strings, is_message, annotations=(), static=(
         return 'constants and settings'
     if any(a in annotations for a in DATA_ANNOTATIONS) or flags & ACC_ENUM or \
             (not flags & (ACC_INTERFACE | ACC_ANNOTATION) and simple.endswith(('Inventory', 'Struct', 'Spec', 'TO'))):
+        return 'data structures'
+    if in_message and not simple[:1].isdigit() and not flags & ACC_SYNTHETIC:
+        # the data a message carries, nested in the message class; not an anonymous, local or synthetic class
         return 'data structures'
     return None
 
@@ -564,9 +569,9 @@ def contract_classes(platform_lib, services=CONTRACT_SERVICES):
                     annotations = [a for a, _ in class_annotations(data)] \
                         if any(a in strings for a in CONSTANT_ANNOTATIONS + DATA_ANNOTATIONS) else ()
                     static = static_methods(data) if n.endswith('Commands.class') else ()
-                    # whether a class is a message is known when all are read
-                    both[name] = tuple(contract_category(name, flags, strings, m, annotations, static)
-                                       for m in (False, True))
+                    # whether a class is a message, or nested in one, is known when all are read
+                    both[name] = tuple(contract_category(name, flags, strings, m, annotations, static, n)
+                                       for m, n in ((False, False), (True, False), (False, True)))
         except zipfile.BadZipfile:
             continue
     messages = {}
@@ -578,7 +583,7 @@ def contract_classes(platform_lib, services=CONTRACT_SERVICES):
         return messages[name]
     classes = {}
     for name in supers:
-        category = both[name][1 if is_message(name) else 0]
+        category = both[name][1 if is_message(name) else 2 if '$' in name and is_message(name.split('$')[0]) else 0]
         if category:
             classes[name] = category
     allow, _ = load_allowlist(services)
