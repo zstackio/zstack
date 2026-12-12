@@ -18,7 +18,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
 
 /**
  * A global setting a plugin declares secret: its value is kept in PluginSecretConfigVO and the platform's GlobalConfigVO
@@ -199,6 +198,5 @@ public class TestSecretPluginSettings {
                 GlobalConfigFacadeImpl.secretConfigLoadError("probe.key", "java.lang.String", "", "v", true));
         // a hot-loaded String secret config with no default or value is accepted
         assertNull(GlobalConfigFacadeImpl.secretConfigLoadError("probe.key", "java.lang.String", "", "", true));
-        assertTrue(true);
     }
 }

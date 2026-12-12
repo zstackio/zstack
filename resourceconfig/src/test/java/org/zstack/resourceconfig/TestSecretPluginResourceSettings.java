@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /**
  * A per-resource setting a plugin declares secret: the two loaders read the clear value from PluginSecretConfigVO, the
@@ -41,8 +43,19 @@ public class TestSecretPluginResourceSettings {
     static class SecretRc extends ResourceConfig {
         final Map<String, String> store = new HashMap<>();   // the per-resource secret store (clear values)
         final Map<String, String> parents = new HashMap<>(); // a resource -> its parent resource
+        final java.util.Set<String> rows = new java.util.HashSet<>(); // ResourceConfigVO rows that exist
         String markedRow;      // the ResourceConfigVO row value the write set
         String storedClear;    // the store value the write set
+
+        @Override
+        protected void deleteResourceRow(String resourceUuid) {
+            rows.remove(resourceUuid);
+        }
+
+        @Override
+        protected void deleteSecretResourceStore(String resourceUuid) {
+            store.remove(resourceUuid);
+        }
 
         @Override
         protected String readSecretStoreValue(String resourceUuid) {
@@ -79,12 +92,16 @@ public class TestSecretPluginResourceSettings {
     private SecretRc rc;
 
     private static GlobalConfig secretGlobal(String clearGlobalValue) {
+        return global(clearGlobalValue, true);
+    }
+
+    private static GlobalConfig global(String value, boolean secret) {
         org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
         c.setCategory("probe");
         c.setName("key");
         c.setType(String.class.getName());
-        c.setSecret(true);
-        c.setValue(clearGlobalValue);
+        c.setSecret(secret);
+        c.setValue(value);
         return GlobalConfig.valueOf(c);
     }
 
@@ -167,5 +184,32 @@ public class TestSecretPluginResourceSettings {
         update.invoke(rc, "res1", "VmInstance", "new", false);
 
         assertEquals(Collections.singletonList("old->new"), seen);
+    }
+
+    @Test
+    public void aSecretResourceDeleteRemovesBothTheRowAndTheStore() {
+        rc.rows.add("res1");
+        rc.store.put("res1", "s3cr3t");
+
+        rc.deleteRows("res1");
+
+        // neither the ResourceConfigVO row nor the store row survives, so nothing is left to read in clear
+        assertFalse(rc.rows.contains("res1"));
+        assertFalse(rc.store.containsKey("res1"));
+        // deleteInDb is @Transactional so the two deletes also roll back together on a partial failure; that
+        // atomicity-on-failure is provable only live
+    }
+
+    @Test
+    public void anOrdinaryResourceDeleteDoesNotTouchTheStore() {
+        SecretRc ord = new SecretRc();
+        ord.globalConfig = global("v", false);
+        ord.rows.add("res1");
+        ord.store.put("res1", "leftover");
+
+        ord.deleteRows("res1");
+
+        assertFalse(ord.rows.contains("res1"));     // the ResourceConfigVO row is removed as before
+        assertTrue(ord.store.containsKey("res1"));  // an ordinary setting never touches the store
     }
 }

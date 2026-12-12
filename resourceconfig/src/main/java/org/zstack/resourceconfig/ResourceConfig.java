@@ -446,15 +446,25 @@ public class ResourceConfig {
         dbf.getEntityManager().persist(vo);
     }
 
+    @Transactional
     protected void deleteInDb(String resourceUuid) {
+        // the ResourceConfigVO row and, for a secret setting, the store row commit or roll back together: without one
+        // transaction a half-done delete could orphan the clear secret in the store for a later clear read
+        deleteRows(resourceUuid);
+    }
+
+    void deleteRows(String resourceUuid) {
+        deleteResourceRow(resourceUuid);
+        if (globalConfig.isSecret()) {
+            deleteSecretResourceStore(resourceUuid);
+        }
+    }
+
+    protected void deleteResourceRow(String resourceUuid) {
         SQL.New(ResourceConfigVO.class).eq(ResourceConfigVO_.resourceUuid, resourceUuid)
                 .eq(ResourceConfigVO_.name, globalConfig.getName())
                 .eq(ResourceConfigVO_.category, globalConfig.getCategory())
                 .delete();
-        if (globalConfig.isSecret()) {
-            // the store's row of the resource goes in the same transaction
-            deleteSecretResourceStore(resourceUuid);
-        }
     }
 
     private String getResourceType(String resourceUuid) {
