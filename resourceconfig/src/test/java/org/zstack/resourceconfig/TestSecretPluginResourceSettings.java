@@ -18,6 +18,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -25,6 +26,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -365,5 +367,68 @@ public class TestSecretPluginResourceSettings {
                 APIGetResourceBindableConfigReply.ResourceBindableConfigStruct.valueOf(ord);
         assertNull(struct.getSecret());
         assertFalse(JSONObjectUtil.toJsonString(struct).contains("secret"));
+    }
+
+    // ---- Fix round 1: R4 batch update event — the batch inventory masks a secret item too ----
+
+    private static GlobalConfig globalWith(String category, String name, String value, boolean secret) {
+        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
+        c.setCategory(category);
+        c.setName(name);
+        c.setType(String.class.getName());
+        c.setSecret(secret);
+        c.setValue(value);
+        return GlobalConfig.valueOf(c);
+    }
+
+    // a resource config that, driven by the batch handler, writes nothing to a database and has no effective config,
+    // so the batch inventory takes the fallback — the exact case the leak exposed
+    private static SecretRc batchStub(GlobalConfig gc) {
+        SecretRc rc = new SecretRc() {
+            @Override
+            public void updateValue(String resourceUuid, String newValue) { }
+
+            @Override
+            public List<ResourceConfigInventory> getEffectiveResourceConfigs(String resourceUuid) {
+                return Collections.emptyList();
+            }
+        };
+        rc.globalConfig = gc;
+        return rc;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void theBatchUpdateEventInventoryCarriesTheMark() throws Exception {
+        // R4 batch event: the batch update event's inventories are built by ResourceConfigFacadeImpl's
+        // batchUpdateInventories (which the APIUpdateResourceConfigsMsg handler calls). A secret item whose effective
+        // configs are empty — an item whose per-item update was swallowed by the batch try/catch, or a resource with
+        // no own value and no parent row — must answer the mark there, never the clear global value, in the API
+        // response, the audit response and the bus. An ordinary item still carries its real value.
+        // (The handler itself cannot be invoked whole in a unit test: it ends in bus.publish, and CloudBus references
+        // a servlet class absent from the test classpath, so neither a Proxy nor an implementation of it can be made.)
+        ResourceConfigFacadeImpl facade = new ResourceConfigFacadeImpl();
+
+        SecretRc secret = batchStub(globalWith("probe", "secretKey", "clearGlobal", true));
+        SecretRc ordinary = batchStub(globalWith("probe", "plainKey", "plainValue", false));
+
+        Field rcf = ResourceConfigFacadeImpl.class.getDeclaredField("resourceConfigs");
+        rcf.setAccessible(true);
+        Map<String, ResourceConfig> configs = (Map<String, ResourceConfig>) rcf.get(facade);
+        configs.put("probe.secretKey", secret);
+        configs.put("probe.plainKey", ordinary);
+
+        List<ResourceConfigStruct> inventories =
+                facade.batchUpdateInventories(Arrays.asList("probe.secretKey", "probe.plainKey"), "res1");
+
+        assertNotNull(inventories);
+        Map<String, String> valueByName = new HashMap<>();
+        for (ResourceConfigStruct s : inventories) {
+            valueByName.put(s.getName(), s.getValue());
+        }
+
+        assertEquals(GlobalConfig.SECRET_MARK, valueByName.get("secretKey"));
+        assertFalse("clearGlobal".equals(valueByName.get("secretKey")));
+        assertEquals("plainValue", valueByName.get("plainKey"));   // pin: an ordinary item keeps its real value
     }
 }

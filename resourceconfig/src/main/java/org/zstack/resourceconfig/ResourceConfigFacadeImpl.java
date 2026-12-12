@@ -114,19 +114,30 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
         }
 
         APIUpdateResourceConfigsEvent evt = new APIUpdateResourceConfigsEvent(msg.getId());
-        evt.setInventories(new ArrayList<>());
+        evt.setInventories(batchUpdateInventories(identities, msg.getResourceUuid()));
+
+        bus.publish(evt);
+    }
+
+    /**
+     * The inventories the batch update event answers, one per config updated. Each answers the effective configs and
+     * the value — the mark for a secret setting (read from the row), and, when a resource has no effective config of
+     * its own, the masking fallback ({@link #fallbackValue}: the mark or the empty string for a secret setting, never
+     * the clear global value). An ordinary setting answers its real value, as before.
+     */
+    List<ResourceConfigStruct> batchUpdateInventories(List<String> identities, String resourceUuid) {
+        List<ResourceConfigStruct> inventories = new ArrayList<>();
         for (String identity : identities) {
             ResourceConfig rc = getResourceConfig(identity);
-            List<ResourceConfigInventory> configs = rc.getEffectiveResourceConfigs(msg.getResourceUuid());
+            List<ResourceConfigInventory> configs = rc.getEffectiveResourceConfigs(resourceUuid);
             ResourceConfigStruct struct = new ResourceConfigStruct();
             struct.setEffectiveConfigs(configs);
             struct.setName(rc.globalConfig.getName());
-            struct.setValue(configs.isEmpty() ? rc.defaultValue(String.class) : configs.get(0).getValue());
+            struct.setValue(configs.isEmpty() ? fallbackValue(rc) : configs.get(0).getValue());
 
-            evt.getInventories().add(struct);
+            inventories.add(struct);
         }
-
-        bus.publish(evt);
+        return inventories;
     }
 
     private void handle(APIGetResourceBindableConfigMsg msg) {
