@@ -693,7 +693,7 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
                 public void run() {
                     self.fail(touterr(
                     ORG_ZSTACK_CORE_REST_10001,         "[Async Http Timeout] url: %s, timeout after %s[%s], command: %s",
-                            url, timeout, unit.toString(), logBody
+                            url, timeout, unit.toString(), asyncCallTimeoutBody(logBody, traceLogBody)
                     ));
                 }
             }, unit, timeout);
@@ -844,8 +844,8 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
     }
 
     /**
-     * The TRACE line of an async call, null when TRACE is off: traceLogBody is called only here, and one that fails
-     * leaves logBody in the line.
+     * The TRACE line of an async call, null when TRACE is off: traceLogBody is called only here and for a timeout's
+     * error, and one that fails leaves logBody in the line. Public as a test seam of the agent call's log.
      */
     public static String asyncCallTraceLine(HttpMethod method, String url, String logBody,
                                             Supplier<String> traceLogBody, HttpHeaders requestHeaders) {
@@ -868,6 +868,23 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
 
         return String.format("json %s [%s], %s", method.toString(), url,
                 new HttpEntity<String>(printed, requestHeaders));
+    }
+
+    /**
+     * The request body the error of a timed-out async call quotes: the log body a caller supplied, else logBody as
+     * before; a supplied one that cannot be built is replaced by a text naming no part of the body.
+     */
+    public static String asyncCallTimeoutBody(String logBody, Supplier<String> traceLogBody) {
+        if (traceLogBody == null) {
+            return logBody;
+        }
+
+        try {
+            String built = traceLogBody.get();
+            return built != null ? built : logBody;
+        } catch (Throwable t) {
+            return "[protected request body omitted]";
+        }
     }
 
     private static String protectedRequestFailure(Throwable error) {

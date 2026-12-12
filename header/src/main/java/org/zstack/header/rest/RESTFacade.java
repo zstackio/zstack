@@ -34,8 +34,10 @@ public interface RESTFacade {
 
     /**
      * Posts as {@link #asyncJsonPost(String, String, Map, AsyncRESTCallback, TimeUnit, long)} does; the call's TRACE
-     * line prints the text of logBody instead of the body. logBody is called only when that line is logged; if it
-     * throws, the line prints the body and a WARN says so. The call is sent the same either way.
+     * line and the error of its timeout print the text of logBody instead of the body. logBody is called only for
+     * them (the shipped log level of org.zstack.core.rest is TRACE: by default on every call); if it throws, the
+     * line prints the body with a WARN, and the timeout's error "[protected request body omitted]". The call is sent
+     * the same either way.
      */
     void asyncJsonPost(String url, String body, Supplier<String> logBody, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout);
 

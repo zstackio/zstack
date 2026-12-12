@@ -152,6 +152,7 @@ public class LogSafeGson {
      * The classes of a feature plugin loaded at runtime, which the scan at class initialization did not see.
      */
     public static void addClasses(Collection<Class<?>> classes) {
+        jsonMasks.clear();
         for (Class<?> clz : classes) {
             if (!clz.isInterface() && searchClasses.stream().anyMatch(it -> it.isAssignableFrom(clz))) {
                 cacheNoLoggingInfo(clz);
@@ -163,6 +164,7 @@ public class LogSafeGson {
      * Drops the classes of an unloaded feature plugin.
      */
     public static void removeClasses(ClassLoader cl) {
+        jsonMasks.clear();
         for (Map<Class, Set<FieldNoLogging>> m : Arrays.asList(maskFields, autoFields, potentialSensitiveFields)) {
             m.keySet().removeIf(clz -> clz.getClassLoader() == cl);
         }
@@ -490,6 +492,120 @@ public class LogSafeGson {
         } else {
             to.remove(name);
         }
+    }
+
+    /**
+     * Where the @NoLogging fields of a class are in its JSON text: the names of its own masked members, and the
+     * masks of the members holding an object or a list of objects with masked fields. Built from the declared types.
+     */
+    private static class JsonMask {
+        static final JsonMask NONE = new JsonMask();
+
+        final Set<String> masked = new HashSet<>();
+        final Map<String, JsonMask> nested = new HashMap<>();
+
+        boolean isEmpty() {
+            return masked.isEmpty() && nested.isEmpty();
+        }
+    }
+
+    // class name -> its mask, JsonMask.NONE when it has no masked field or cannot be resolved; it holds no class, so
+    // it keeps no plugin's class loader; a plugin's load or unload clears it
+    private static final Map<String, JsonMask> jsonMasks = new ConcurrentHashMap<>();
+
+    private static JsonMask jsonMaskOf(Class<?> clz, Set<Class<?>> visiting) {
+        if (!visiting.add(clz)) {
+            return JsonMask.NONE;
+        }
+
+        JsonMask mask = new JsonMask();
+        for (Field f : FieldUtils.getAllFields(clz)) {
+            if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                continue;
+            }
+
+            com.google.gson.annotations.SerializedName sn = f.getAnnotation(com.google.gson.annotations.SerializedName.class);
+            String name = sn != null ? sn.value() : f.getName();
+            NoLogging an = f.getAnnotation(NoLogging.class);
+            if (an != null && !an.behavior().auto()) {
+                mask.masked.add(name);
+                continue;
+            }
+
+            Class<?> type = f.getType();
+            if (Collection.class.isAssignableFrom(type)) {
+                type = FieldUtils.getGenericType(f);
+            }
+            if (type == null || type.isEnum() || type.isPrimitive() || type.getPackage() == null
+                    || !type.getPackage().getName().startsWith("org.zstack")) {
+                continue;
+            }
+
+            JsonMask inner = jsonMaskOf(type, visiting);
+            if (!inner.isEmpty()) {
+                mask.nested.put(name, inner);
+            }
+        }
+        visiting.remove(clz);
+        return mask.isEmpty() ? JsonMask.NONE : mask;
+    }
+
+    private static void maskJson(JsonObject json, JsonMask mask) {
+        for (String name : mask.masked) {
+            JsonElement value = json.get(name);
+            if (value == null || value.isJsonNull()) {
+                continue;
+            }
+            if (value.isJsonArray()) {
+                JsonArray array = new JsonArray();
+                value.getAsJsonArray().forEach(v -> array.add("*****"));
+                json.add(name, array);
+            } else {
+                json.addProperty(name, "*****");
+            }
+        }
+
+        mask.nested.forEach((name, inner) -> {
+            JsonElement value = json.get(name);
+            if (value == null) {
+                return;
+            }
+            if (value.isJsonObject()) {
+                maskJson(value.getAsJsonObject(), inner);
+            } else if (value.isJsonArray()) {
+                value.getAsJsonArray().forEach(v -> {
+                    if (v.isJsonObject()) {
+                        maskJson(v.getAsJsonObject(), inner);
+                    }
+                });
+            }
+        });
+    }
+
+    /**
+     * The JSON text of an object of the class named, as it was sent, with the values of its @NoLogging fields (also
+     * in nested objects and lists of objects, by their declared types) replaced by *****; everything else of it as
+     * sent, in its order, written compact. The very text given when the class has no masked field or cannot be
+     * resolved (it is not parsed then); which is known per class after its first call. Throws when the text of a
+     * class with masked fields is not a JSON object.
+     */
+    public static String maskJson(String className, String json) {
+        JsonMask mask = jsonMasks.computeIfAbsent(className, name -> {
+            try {
+                return jsonMaskOf(org.zstack.utils.FeaturePluginClasses.forName(name), new HashSet<>());
+            } catch (ClassNotFoundException | LinkageError e) {
+                logger.warn(String.format("cannot find the class %s, its JSON texts are logged as given: %s",
+                        name, e.getClass().getName()));
+                return JsonMask.NONE;
+            }
+        });
+        if (mask == JsonMask.NONE) {
+            return json;
+        }
+
+        JsonObject tree = JsonParser.parseString(json).getAsJsonObject();
+        maskJson(tree, mask);
+        return tree.toString();
     }
 
     public static void registryTagHider(Function<String, String> hider) {

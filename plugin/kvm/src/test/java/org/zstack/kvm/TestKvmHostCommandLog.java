@@ -13,11 +13,16 @@ import org.junit.Test;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.rest.RESTFacadeImpl;
+import org.zstack.header.log.NoLogging;
 import org.zstack.header.rest.AsyncRESTCallback;
 import org.zstack.kvm.KVMAgentCommands.SetVmConsolePasswordLiveCmd;
 import org.zstack.kvm.KVMAgentCommands.StartVmCmd;
+import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
+
+import java.io.Serializable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,6 +45,7 @@ import static org.junit.Assert.*;
 public class TestKvmHostCommandLog {
     private static final String URL = "http://127.0.0.1:7070" + KVMConstant.KVM_START_VM_PATH;
     private static final String SECRET = "made-up-secret-3c9e";
+    private static final String PLAIN_SECRET = "made-up-plain-secret-7a21";
 
     // a facade that records what each call would send instead of sending it
     static class RecordingFacade extends RESTFacadeImpl {
@@ -73,7 +79,9 @@ public class TestKvmHostCommandLog {
             throws Exception {
         return withLogger(RESTFacadeImpl.class.getName(), level, warns,
                 () -> withLogger(KVMHost.class.getName(), Level.INFO, warns,
-                        () -> RESTFacadeImpl.asyncCallTraceLine(HttpMethod.POST, URL, logBody, traceLogBody, headers())));
+                        () -> withLogger(LogSafeGson.class.getName(), Level.INFO, warns,
+                                () -> RESTFacadeImpl.asyncCallTraceLine(HttpMethod.POST, URL, logBody, traceLogBody,
+                                        headers()))));
     }
 
     private static <T> T withLogger(String loggerName, Level atLevel, List<String> warns, Callable<T> run)
@@ -194,13 +202,15 @@ public class TestKvmHostCommandLog {
         facade.asyncJsonPost(URL, text, logBody, null, null, TimeUnit.MILLISECONDS, 5000);
         assertSame(text, facade.sent.get(0).get(1));
 
-        // a command that cannot be read back: printed as sent, one WARN naming its class and not the text
+        // a command whose text cannot be read: printed as sent, one WARN naming the call and not the text; its
+        // timeout names no text
         List<String> warns = new ArrayList<>();
         String line = traceLine(Level.TRACE, text, logBody, warns);
         assertTrue(line, line.contains(text));
         assertEquals(warns.toString(), 1, warns.size());
-        assertTrue(warns.get(0), warns.get(0).contains(SetVmConsolePasswordLiveCmd.class.getName()));
+        assertTrue(warns.get(0), warns.get(0).contains(URL));
         assertFalse(warns.get(0), warns.get(0).contains(SECRET));
+        assertEquals("[protected request body omitted]", RESTFacadeImpl.asyncCallTimeoutBody(text, logBody));
 
         // a log body that throws: printed as sent, one WARN from the facade
         warns.clear();
@@ -211,6 +221,140 @@ public class TestKvmHostCommandLog {
         assertTrue(line, line.contains(text));
         assertEquals(warns.toString(), 1, warns.size());
         assertFalse(warns.get(0), warns.get(0).contains(SECRET));
+    }
+
+    // a command with a masked field in a nested object and in a list of objects
+    public static class Inner implements Serializable {
+        @NoLogging
+        public String password;
+        public String name;
+    }
+
+    public static class NestedSecretCmd extends KVMAgentCommands.AgentCommand implements Serializable {
+        public Inner inner;
+        public List<Inner> inners;
+        public String plain;
+    }
+
+    // a volume of a subclass the command declares as VolumeTO, as the Ceph volumes of a start are
+    public static class CephLikeVolumeTO extends VolumeTO {
+        public List<Map<String, String>> monInfo;
+        public String secretUuid;
+    }
+
+    private static Inner inner(String name) {
+        Inner i = new Inner();
+        i.name = name;
+        i.password = SECRET + "-" + name;
+        return i;
+    }
+
+    @Test
+    public void aMaskedFieldInANestedObjectAndAListIsMasked() throws Exception {
+        NestedSecretCmd cmd = new NestedSecretCmd();
+        cmd.inner = inner("a");
+        cmd.inners = Arrays.asList(inner("b"), inner("c"));
+        cmd.plain = "plain-1";
+        String text = sentText(cmd);
+        List<String> warns = new ArrayList<>();
+
+        String printed = KVMHost.agentCallLogBody(cmd.getClass().getName(), text).get();
+
+        assertFalse(printed, printed.contains(SECRET));
+        // the text as sent, only the masked values replaced
+        assertEquals(text.replace(SECRET + "-a", "*****").replace(SECRET + "-b", "*****")
+                .replace(SECRET + "-c", "*****"), printed);
+        assertEquals(Collections.emptyList(), warns);
+    }
+
+    @Test
+    public void theCephStartKeepsItsVolumesAndMasksTheConsolePassword() throws Exception {
+        StartVmCmd cmd = new StartVmCmd();
+        cmd.setVmInstanceUuid("vm-uuid-1");
+        cmd.setConsolePassword(SECRET);
+        CephLikeVolumeTO root = new CephLikeVolumeTO();
+        root.setVolumeUuid("root-uuid-1");
+        root.monInfo = Collections.singletonList(Collections.singletonMap("hostname", "mon-1"));
+        root.secretUuid = "secret-uuid-1";
+        cmd.setRootVolume(root);
+        String text = sentText(cmd);
+        List<String> warns = new ArrayList<>();
+
+        String line = traceLine(Level.TRACE, text, KVMHost.agentCallLogBody(cmd.getClass().getName(), text), warns);
+
+        assertFalse(line, line.contains(SECRET));
+        JsonObject rootVolume = printedBody(line).getAsJsonObject("rootVolume");
+        assertEquals("secret-uuid-1", rootVolume.get("secretUuid").getAsString());
+        assertEquals("mon-1", rootVolume.getAsJsonArray("monInfo").get(0).getAsJsonObject().get("hostname")
+                .getAsString());
+        assertEquals(text.replace(SECRET, "*****"), KVMHost.agentCallLogBody(cmd.getClass().getName(), text).get());
+        assertEquals(Collections.emptyList(), warns);
+    }
+
+    @Test
+    public void aCommandWithoutMaskedFieldsIsNotParsed() throws Exception {
+        // a text that cannot be parsed comes back as the same string: it is not read
+        String text = "{not json " + SECRET;
+        assertSame(text, KVMHost.agentCallLogBody(KVMAgentCommands.CheckVmStateCmd.class.getName(), text).get());
+
+        // a class that cannot be resolved: printed as sent, one WARN for it and not one per call
+        List<String> warns = new ArrayList<>();
+        String unknown = "org.zstack.kvm.NoSuchCommandClass" + System.nanoTime();
+        for (int i = 0; i < 3; i++) {
+            String line = traceLine(Level.TRACE, text, KVMHost.agentCallLogBody(unknown, text), warns);
+            assertTrue(line, line.contains(text));
+        }
+        assertEquals(warns.toString(), 1, warns.size());
+        assertTrue(warns.get(0), warns.get(0).contains(unknown));
+    }
+
+    @Test
+    public void theTimeoutTextNamesNoMaskedValue() {
+        SetVmConsolePasswordLiveCmd cmd = new SetVmConsolePasswordLiveCmd();
+        cmd.setVmUuid("vm-uuid-1");
+        cmd.setPassword(SECRET);
+        String text = sentText(cmd);
+        String timeout = RESTFacadeImpl.asyncCallTimeoutBody(text,
+                KVMHost.agentCallLogBody(cmd.getClass().getName(), text));
+        assertFalse(timeout, timeout.contains(SECRET));
+        assertTrue(timeout, timeout.contains("vm-uuid-1"));
+
+        // a command without masked fields, and a call without a log body: as before
+        KVMAgentCommands.CheckVmStateCmd plain = new KVMAgentCommands.CheckVmStateCmd();
+        plain.hostUuid = "host-uuid-1";
+        String plainText = sentText(plain);
+        assertSame(plainText, RESTFacadeImpl.asyncCallTimeoutBody(plainText,
+                KVMHost.agentCallLogBody(plain.getClass().getName(), plainText)));
+        assertSame(plainText, RESTFacadeImpl.asyncCallTimeoutBody(plainText, null));
+    }
+
+    @Test
+    public void aSecretTheMaskWordsMissIsMasked() throws Exception {
+        // the safe logger's mask words replace "<raw value>" in a line; a value with a newline or a quote is escaped
+        // in the JSON text, so the words do not find it
+        String secret = SECRET + "\nline \"two\"";
+        SetVmConsolePasswordLiveCmd cmd = new SetVmConsolePasswordLiveCmd();
+        cmd.setVmUuid("vm-uuid-1");
+        cmd.setPassword(secret);
+        String text = sentText(cmd);
+        SetVmConsolePasswordLiveCmd oneLine = new SetVmConsolePasswordLiveCmd();
+        oneLine.setPassword(PLAIN_SECRET);
+        String oneLineText = sentText(oneLine);
+        List<String> warns = new ArrayList<>();
+
+        Map<String, String> words = new HashMap<>();
+        words.put(secret, "*****");
+        words.put(PLAIN_SECRET, "*****");
+        try (Utils.MaskWords ignored = new Utils.MaskWords(words)) {
+            // a one-line value: the words already kept it out of the plain line
+            assertFalse(Utils.maskSensitiveInfo(traceLine(Level.TRACE, oneLineText, null, warns))
+                    .contains(PLAIN_SECRET));
+            // the escaped value: the plain line leaks it through the rewrite, the masked line does not
+            assertTrue(Utils.maskSensitiveInfo(traceLine(Level.TRACE, text, null, warns)).contains(SECRET));
+            assertFalse(Utils.maskSensitiveInfo(traceLine(Level.TRACE, text,
+                    KVMHost.agentCallLogBody(cmd.getClass().getName(), text), warns)).contains(SECRET));
+        }
+        assertEquals(Collections.emptyList(), warns);
     }
 
     @Test
