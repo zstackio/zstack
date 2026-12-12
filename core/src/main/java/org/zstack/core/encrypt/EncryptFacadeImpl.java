@@ -2,12 +2,15 @@ package org.zstack.core.encrypt;
 
 import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.Platform;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.*;
 import org.zstack.core.convert.PasswordConverter;
 import org.zstack.core.convert.SpecialDataConverter;
 import org.zstack.core.db.DatabaseFacade;
+import org.zstack.core.db.FeaturePluginPersistenceUnits;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.db.SQLBatch;
@@ -28,6 +31,7 @@ import javax.persistence.Query;
 import javax.persistence.Table;
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.operr;
@@ -48,11 +52,14 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
     @Autowired
     private PluginRegistry pluginRegistry;
 
-    // replaced, never changed in place: a walk over it goes on while a feature plugin loads or unloads
-    public static volatile Set<Field> encryptedFields = new HashSet<>();
+    public static Set<Field> encryptedFields = new HashSet<>();
 
-    // held by the conversions and by a feature plugin's columns joining or leaving them, so that a plugin unloaded
-    // during a conversion leaves when the conversion has ended
+    // the encrypted columns of the feature plugins loaded at runtime; replaced, never changed in place, so that a walk
+    // over it goes on while a plugin loads or unloads
+    static volatile Set<Field> pluginEncryptedFields = new HashSet<>();
+
+    // held by the conversion of the plugins' columns and by a plugin's columns joining or leaving it, so that a
+    // plugin unloaded during that conversion leaves when it has ended
     private static final Object conversionLock = new Object();
 
     public static List<CovertSubClass> covertSubClasses = new ArrayList<>();
@@ -95,17 +102,42 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
         return querySql;
     }
 
-    private void encryptAllPassword() {
+    /**
+     * One conversion: the pass over the platform's columns as it always was, then the feature plugins' columns, each
+     * in a pass and a transaction of its own, so that a plugin's column that fails cannot fail or roll back the
+     * platform's conversion; it keeps the form it had.
+     */
+    void convert(Consumer<Collection<Field>> pass) {
+        pass.accept(encryptedFields);
+
         synchronized (conversionLock) {
-            encryptAllPasswordInBatch();
+            for (Field field : pluginEncryptedFields) {
+                try {
+                    inTransactionOfItsOwn(() -> pass.accept(Collections.singleton(field)));
+                } catch (Throwable t) {
+                    String entity = field.getDeclaringClass().getSimpleName();
+                    logger.warn(String.format("the encrypted column %s.%s of feature plugin %s was not converted, its"
+                            + " values keep their former form: %s", entity, field.getName(),
+                            FeaturePluginPersistenceUnits.ownerOf(entity), t));
+                }
+            }
         }
     }
 
-    private void encryptAllPasswordInBatch() {
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    protected void inTransactionOfItsOwn(Runnable runnable) {
+        runnable.run();
+    }
+
+    private void encryptAllPassword() {
+        convert(this::encryptAllPasswordInBatch);
+    }
+
+    private void encryptAllPasswordInBatch(Collection<Field> fields) {
         new SQLBatch() {
             @Override
             protected void scripts() {
-                for (Field field : encryptedFields) {
+                for (Field field : fields) {
                     List<String> classNames = getClassName(field, covertSubClasses);
 
                     for (String className : classNames) {
@@ -163,16 +195,14 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
     }
 
     private void decryptAllPassword(Map<Field, List<String>> classnameFilter) {
-        synchronized (conversionLock) {
-            decryptAllPasswordInBatch(classnameFilter);
-        }
+        convert(fields -> decryptAllPasswordInBatch(fields, classnameFilter));
     }
 
-    private void decryptAllPasswordInBatch(Map<Field, List<String>> classnameFilter) {
+    private void decryptAllPasswordInBatch(Collection<Field> fields, Map<Field, List<String>> classnameFilter) {
         new SQLBatch() {
             @Override
             protected void scripts() {
-                for (Field field : encryptedFields) {
+                for (Field field : fields) {
                     List<CovertSubClass> covertSubClasses = new ArrayList<>();
                     List<String> classNames = classnameFilter.get(field);
 
@@ -213,16 +243,14 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
     }
 
     private void encryptAllPasswordWithNewKey(String key) {
-        synchronized (conversionLock) {
-            encryptAllPasswordWithNewKeyInBatch(key);
-        }
+        convert(fields -> encryptAllPasswordWithNewKeyInBatch(fields, key));
     }
 
-    private void encryptAllPasswordWithNewKeyInBatch(String key) {
+    private void encryptAllPasswordWithNewKeyInBatch(Collection<Field> fields, String key) {
         new SQLBatch() {
             @Override
             protected void scripts() {
-                for (Field field : encryptedFields) {
+                for (Field field : fields) {
                     List<String> classNames = getClassName(field, covertSubClasses);
 
                     for (String className : classNames) {
@@ -270,11 +298,9 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
     private void collectAllEncryptPassword() {
         Set<Field> fields = Platform.getReflections().getFieldsAnnotatedWith(Convert.class);
 
-        synchronized (conversionLock) {
-            encryptedFields = fields.stream()
-                    .filter(EncryptFacadeImpl::isEncryptedField)
-                    .collect(Collectors.toSet());
-        }
+        encryptedFields = fields.stream()
+                .filter(EncryptFacadeImpl::isEncryptedField)
+                .collect(Collectors.toSet());
         for (Field field : encryptedFields) {
             getCovertSubClassList(field);
         }
@@ -282,20 +308,24 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
 
     /**
      * The encrypted columns of a feature plugin's entities, which the conversions find as the platform's own: declared
-     * by the entity itself (@Entity, @Table), keyed by its uuid.
+     * by the entity itself, annotated @Entity and @Table without other names (the conversions name the entity and the
+     * table by its simple name), keyed by its uuid.
      */
-    private static Set<Field> pluginEncryptedFields(Collection<Class<?>> entities) {
+    private static Set<Field> pluginColumns(Collection<Class<?>> entities) {
         Set<Field> fields = new HashSet<>();
         for (Class<?> entity : entities) {
-            for (Field field : entity.getDeclaredFields()) {
+            Entity e = entity.getAnnotation(Entity.class);
+            Table t = entity.getAnnotation(Table.class);
+            boolean named = e != null && t != null && isDefaultName(e.name(), entity) && isDefaultName(t.name(), entity);
+            for (Field field : FieldUtils.getAllFields(entity)) {
                 if (!isEncryptedField(field)) {
                     continue;
                 }
-                if (entity.getAnnotation(Entity.class) == null || entity.getAnnotation(Table.class) == null
-                        || FieldUtils.getField("uuid", entity) == null) {
+                if (!named || field.getDeclaringClass() != entity || FieldUtils.getField("uuid", entity) == null) {
                     logger.warn(String.format("the encrypted column %s of %s is not converted when the encryption"
-                            + " setting or key changes: its entity has no @Entity, @Table or uuid field",
-                            field.getName(), entity.getName()));
+                            + " setting or key changes: it must be declared by the entity class itself, annotated"
+                            + " @Entity and @Table without another name, with a uuid field", field.getName(),
+                            entity.getName()));
                     continue;
                 }
                 fields.add(field);
@@ -304,18 +334,22 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
         return fields;
     }
 
+    private static boolean isDefaultName(String name, Class<?> entity) {
+        return name.isEmpty() || name.equals(entity.getSimpleName());
+    }
+
     /**
      * The encrypted columns of the entities of a feature plugin loaded at runtime join the conversions.
      */
     public static void addPluginEntities(Collection<Class<?>> entities) {
-        Set<Field> fields = pluginEncryptedFields(entities);
+        Set<Field> fields = pluginColumns(entities);
         if (fields.isEmpty()) {
             return;
         }
         synchronized (conversionLock) {
-            Set<Field> all = new HashSet<>(encryptedFields);
+            Set<Field> all = new HashSet<>(pluginEncryptedFields);
             all.addAll(fields);
-            encryptedFields = all;
+            pluginEncryptedFields = all;
         }
     }
 
@@ -323,14 +357,14 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
      * The encrypted columns of an unloaded feature plugin's entities leave the conversions, once a running one ends.
      */
     public static void removePluginEntities(Collection<Class<?>> entities) {
-        Set<Field> fields = pluginEncryptedFields(entities);
+        Set<Field> fields = pluginColumns(entities);
         if (fields.isEmpty()) {
             return;
         }
         synchronized (conversionLock) {
-            Set<Field> all = new HashSet<>(encryptedFields);
+            Set<Field> all = new HashSet<>(pluginEncryptedFields);
             all.removeAll(fields);
-            encryptedFields = all;
+            pluginEncryptedFields = all;
         }
     }
 
@@ -549,7 +583,9 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
     public List<EncryptedFieldBundle> getConfidentialityEncryptionBundle() {
         List<EncryptedFieldBundle> fieldBundles = new ArrayList<>();
 
-        encryptedFields.forEach(field -> {
+        Set<Field> fields = new HashSet<>(encryptedFields);
+        fields.addAll(pluginEncryptedFields);
+        fields.forEach(field -> {
             // all VO
             if (field.getDeclaringClass().getAnnotation(Entity.class) != null && field.getDeclaringClass().getAnnotation(Table.class) != null) {
                 fieldBundles.add(getSm4EncryptedFieldBundle(field.getDeclaringClass().getSimpleName(), field.getName()));
