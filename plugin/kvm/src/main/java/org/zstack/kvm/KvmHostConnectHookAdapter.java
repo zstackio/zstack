@@ -13,6 +13,7 @@ import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.core.workflow.NoRollbackFlow;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.plugin.sdk.HostConnectContext;
 import org.zstack.header.plugin.sdk.HostConnectHook;
 import org.zstack.utils.Utils;
@@ -83,7 +84,16 @@ public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
                         String.format("for host[uuid:%s]", ctx.hostUuid()),
                         // unloaded while the call waited for its turn
                         () -> pluginRgty.getExtensionList(HostConnectHook.class).stream().anyMatch(h -> h == hook),
-                        TimeUnit.SECONDS.toMillis(boundSeconds), c -> hook.onConnecting(ctx, c), new Completion(com) {
+                        TimeUnit.SECONDS.toMillis(boundSeconds), c -> {
+                            // a throw as the exception, not as this woven lambda (FeaturePluginHookCalls.cause)
+                            try {
+                                hook.onConnecting(ctx, c);
+                            } catch (OperationFailureException e) {
+                                throw e;
+                            } catch (Throwable t) {
+                                throw new OperationFailureException(calls.cause(t));
+                            }
+                        }, new Completion(com) {
                             @Override
                             public void success() {
                                 com.done();

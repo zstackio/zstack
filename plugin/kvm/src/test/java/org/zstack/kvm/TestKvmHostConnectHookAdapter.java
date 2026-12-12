@@ -5,15 +5,19 @@ import org.junit.Before;
 import org.junit.Test;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.errorcode.GlobalErrorCodeI18nServiceImpl;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.plugin.FeaturePlugins;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.plugin.sdk.HostConnectContext;
 import org.zstack.header.plugin.sdk.HostConnectHook;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -32,6 +36,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -216,6 +222,60 @@ public class TestKvmHostConnectHookAdapter {
         assertTrue(decided.await(3, TimeUnit.SECONDS));
         String text = text(outcomes.get(0));
         assertTrue(text, text.startsWith("feature plugin[p1] failed in HostConnectHook: ") && text.contains("no baseline"));
+    }
+
+    // a hook of p1 that throws; a proxy, as a plugin's class need not be woven
+    private static HostConnectHook throwing(RuntimeException e) {
+        return (HostConnectHook) Proxy.newProxyInstance(TestKvmHostConnectHookAdapter.class.getClassLoader(),
+                new Class[]{HostConnectHook.class}, (proxy, method, args) -> {
+                    throw e;
+                });
+    }
+
+    // the outcome of one connect, with the platform's async safe aspect able to make its errors
+    private ErrorCode connectWithAspect() throws Exception {
+        setAsyncSafeErrorFacade(Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ErrorFacade.class},
+                (proxy, method, args) -> new ErrorCode("SYS.1006", "internal error", (String) args[0])));
+        try {
+            return (ErrorCode) connectAndWait();
+        } finally {
+            setAsyncSafeErrorFacade(null);
+        }
+    }
+
+    @Test
+    public void aThrowNamesTheExceptionNotTheMethod() throws Exception {
+        hooks.add(throwing(new RuntimeException("no baseline")));
+        String text = text(connectWithAspect());
+        assertEquals("feature plugin[p1] failed in HostConnectHook: java.lang.RuntimeException: no baseline; "
+                + "java.lang.RuntimeException: no baseline; ", text);
+        assertFalse(text, text.contains("lambda$"));
+    }
+
+    @Test
+    public void aPlatformErrorKeepsItsText() throws Exception {
+        ErrorCode refusal = new ErrorCode("X", "refused", "the host has no baseline");
+        hooks.add(throwing(new OperationFailureException(refusal)));
+        ErrorCode error = connectWithAspect();
+        assertEquals("feature plugin[p1] failed in HostConnectHook: the host has no baseline", error.getDetails());
+        assertSame(refusal, error.getCause());
+    }
+
+    @Test
+    public void theCauseIsLocalizedAsItsText() throws Exception {
+        hooks.add(throwing(new RuntimeException("no baseline")));
+        ErrorCode error = connectWithAspect();
+        // the platform's texts of its error codes, from the files the management node reads
+        Map<String, File> files = new HashMap<>();
+        for (String locale : Arrays.asList("en_US", "zh_CN")) {
+            String name = String.format("global-error-%s.json", locale);
+            files.put("i18n/globalErrorCodeMapping/" + name, new File("../../conf/i18n/globalErrorCodeMapping/" + name));
+        }
+        GlobalErrorCodeI18nServiceImpl i18n = new GlobalErrorCodeI18nServiceImpl();
+        i18n.featurePluginLoaded(new LoadedFeaturePlugin("platform", getClass().getClassLoader(),
+                Collections.emptyList(), files, Collections.emptyList(), null));
+        i18n.localizeErrorCode(error, "zh_CN");
+        assertEquals("java.lang.RuntimeException: no baseline", error.getCause().getMessage());
     }
 
     @Test

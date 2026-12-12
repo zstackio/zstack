@@ -10,6 +10,7 @@ import org.zstack.header.core.Completion;
 import org.zstack.header.core.WhileDoneCompletion;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.plugin.contract.VmMigrationCheck;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.header.vm.VmInstanceMigrateExtensionPoint;
@@ -110,7 +111,16 @@ public class VmMigrationCheckAdapter implements VmInstanceMigrateExtensionPoint,
                 String.format("for vm[uuid:%s] to host[uuid:%s]", inv.getUuid(), destHostUuid),
                 // unloaded while the call waited for its turn
                 () -> hooks.contains(hook),
-                boundMillis, c -> hook.check.check(inv, destHostUuid, c), new Completion(com) {
+                boundMillis, c -> {
+                    // a throw as the exception, not as this woven lambda (FeaturePluginHookCalls.cause)
+                    try {
+                        hook.check.check(inv, destHostUuid, c);
+                    } catch (OperationFailureException e) {
+                        throw e;
+                    } catch (Throwable t) {
+                        throw new OperationFailureException(calls.cause(t));
+                    }
+                }, new Completion(com) {
                     @Override
                     public void success() {
                         com.done();

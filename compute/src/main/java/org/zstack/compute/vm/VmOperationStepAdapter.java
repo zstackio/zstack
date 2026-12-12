@@ -11,6 +11,7 @@ import org.zstack.header.core.workflow.Flow;
 import org.zstack.header.core.workflow.FlowRollback;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.host.HostInventory;
 import org.zstack.header.plugin.contract.VmOperationStep;
@@ -188,7 +189,14 @@ public class VmOperationStepAdapter implements VmOperationAdditionalFlowExtensio
                         // unloaded while the call waited for its turn
                         () -> hooks.contains(hook), hook.boundMillis, c -> {
                             ran = true;
-                            hook.step.run(VmInstanceInventory.copyFrom(vm), operation, destHostUuid, c);
+                            // a throw as the exception, not as this woven lambda (FeaturePluginHookCalls.cause)
+                            try {
+                                hook.step.run(VmInstanceInventory.copyFrom(vm), operation, destHostUuid, c);
+                            } catch (OperationFailureException e) {
+                                throw e;
+                            } catch (Throwable t) {
+                                throw new OperationFailureException(calls.cause(t));
+                            }
                         }, new Completion(trigger) {
                             @Override
                             public void success() {
@@ -210,13 +218,21 @@ public class VmOperationStepAdapter implements VmOperationAdditionalFlowExtensio
                 }
                 // still called when the plugin was unloaded meanwhile
                 calls.call(thdf, hook.pluginId, hook.key + "-rollback", forWhat(), () -> true, hook.boundMillis,
-                        c -> hook.step.rollback(VmInstanceInventory.copyFrom(vm), operation, destHostUuid,
-                                new NoErrorCompletion(c) {
-                                    @Override
-                                    public void done() {
-                                        c.success();
-                                    }
-                                }), new Completion(trigger) {
+                        c -> {
+                            try {
+                                hook.step.rollback(VmInstanceInventory.copyFrom(vm), operation, destHostUuid,
+                                        new NoErrorCompletion(c) {
+                                            @Override
+                                            public void done() {
+                                                c.success();
+                                            }
+                                        });
+                            } catch (OperationFailureException e) {
+                                throw e;
+                            } catch (Throwable t) {
+                                throw new OperationFailureException(calls.cause(t));
+                            }
+                        }, new Completion(trigger) {
                             @Override
                             public void success() {
                                 trigger.rollback();

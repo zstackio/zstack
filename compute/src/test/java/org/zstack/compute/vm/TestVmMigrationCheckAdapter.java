@@ -3,20 +3,26 @@ package org.zstack.compute.vm;
 import org.junit.After;
 import org.junit.Test;
 import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.errorcode.GlobalErrorCodeI18nServiceImpl;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.core.Completion;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.plugin.contract.VmMigrationCheck;
 import org.zstack.header.vm.VmInstanceInventory;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -26,6 +32,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -44,6 +51,15 @@ public class TestVmMigrationCheckAdapter {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
                 return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
+            }
+
+            @Override
+            protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+                // as Platform.operr makes it
+                ErrorCode error = new ErrorCode("SYS.1006", "operation error", String.format(fmt, args));
+                error.setGlobalErrorCode(globalErrorCode);
+                error.setFormatArgs(Arrays.stream(args).map(String::valueOf).toArray(String[]::new));
+                return error;
             }
         };
         Field f = VmMigrationCheckAdapter.class.getDeclaredField("thdf");
@@ -71,6 +87,19 @@ public class TestVmMigrationCheckAdapter {
 
     // the outcome of one pre-migrate call: "success" or the error's text with its causes
     private Object migrate(VmMigrationCheckAdapter adapter) throws InterruptedException {
+        Object outcome = migrateOutcome(adapter);
+        if (!(outcome instanceof ErrorCode)) {
+            return outcome;
+        }
+        StringBuilder b = new StringBuilder();
+        for (ErrorCode e = (ErrorCode) outcome; e != null; e = e.getCause()) {
+            b.append(e.getDetails()).append("; ");
+        }
+        return b.toString();
+    }
+
+    // "success" or the error
+    private Object migrateOutcome(VmMigrationCheckAdapter adapter) throws InterruptedException {
         CountDownLatch done = new CountDownLatch(1);
         Object[] outcome = new Object[1];
         adapter.preMigrateVm(vm, "host2", new Completion(null) {
@@ -82,11 +111,7 @@ public class TestVmMigrationCheckAdapter {
 
             @Override
             public void fail(ErrorCode errorCode) {
-                StringBuilder b = new StringBuilder();
-                for (ErrorCode e = errorCode; e != null; e = e.getCause()) {
-                    b.append(e.getDetails()).append("; ");
-                }
-                outcome[0] = b.toString();
+                outcome[0] = errorCode;
                 done.countDown();
             }
         });
@@ -141,6 +166,66 @@ public class TestVmMigrationCheckAdapter {
         } finally {
             setAsyncSafeErrorFacade(null);
         }
+    }
+
+    // a check of a plugin that throws; a proxy, as a plugin's class need not be woven
+    private static VmMigrationCheck throwing(RuntimeException e) {
+        return (VmMigrationCheck) Proxy.newProxyInstance(TestVmMigrationCheckAdapter.class.getClassLoader(),
+                new Class[]{VmMigrationCheck.class}, (proxy, method, args) -> {
+                    throw e;
+                });
+    }
+
+    private Object migrateWithAspect(VmMigrationCheckAdapter adapter, boolean text) throws Exception {
+        setAsyncSafeErrorFacade(Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ErrorFacade.class},
+                (proxy, method, args) -> new ErrorCode("SYS.1006", "internal error", (String) args[0])));
+        try {
+            return text ? migrate(adapter) : migrateOutcome(adapter);
+        } finally {
+            setAsyncSafeErrorFacade(null);
+        }
+    }
+
+    @Test
+    public void aThrowNamesTheExceptionNotTheMethod() throws Exception {
+        VmMigrationCheckAdapter adapter = adapter(5000);
+        adapter.add("p1", Collections.singletonList(throwing(new RuntimeException("no baseline"))));
+        String text = (String) migrateWithAspect(adapter, true);
+        assertEquals("feature plugin[p1] failed in VmMigrationCheck: java.lang.RuntimeException: no baseline; "
+                + "java.lang.RuntimeException: no baseline; ", text);
+        assertFalse(text, text.contains("lambda$"));
+    }
+
+    @Test
+    public void aPlatformErrorKeepsItsText() throws Exception {
+        VmMigrationCheckAdapter adapter = adapter(5000);
+        ErrorCode refusal = new ErrorCode("X", "refused", "host2 has no baseline");
+        adapter.add("p1", Collections.singletonList(throwing(new OperationFailureException(refusal))));
+        ErrorCode error = (ErrorCode) migrateWithAspect(adapter, false);
+        assertEquals("feature plugin[p1] failed in VmMigrationCheck: host2 has no baseline", error.getDetails());
+        assertSame(refusal, error.getCause());
+    }
+
+    // the platform's texts of its error codes, from the files the management node reads
+    static GlobalErrorCodeI18nServiceImpl platformTexts(String conf) {
+        Map<String, File> files = new HashMap<>();
+        for (String locale : Arrays.asList("en_US", "zh_CN")) {
+            String name = String.format("global-error-%s.json", locale);
+            files.put("i18n/globalErrorCodeMapping/" + name, new File(conf, "i18n/globalErrorCodeMapping/" + name));
+        }
+        GlobalErrorCodeI18nServiceImpl i18n = new GlobalErrorCodeI18nServiceImpl();
+        i18n.featurePluginLoaded(new LoadedFeaturePlugin("platform", TestVmMigrationCheckAdapter.class.getClassLoader(),
+                Collections.emptyList(), files, Collections.emptyList(), null));
+        return i18n;
+    }
+
+    @Test
+    public void theCauseIsLocalizedAsItsText() throws Exception {
+        VmMigrationCheckAdapter adapter = adapter(5000);
+        adapter.add("p1", Collections.singletonList(throwing(new RuntimeException("no baseline"))));
+        ErrorCode error = (ErrorCode) migrateWithAspect(adapter, false);
+        platformTexts("../conf").localizeErrorCode(error, "zh_CN");
+        assertEquals("java.lang.RuntimeException: no baseline", error.getCause().getMessage());
     }
 
     @Test

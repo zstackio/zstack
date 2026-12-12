@@ -19,6 +19,7 @@ import org.zstack.header.core.workflow.Flow;
 import org.zstack.header.core.workflow.FlowRollback;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.host.HostInventory;
 import org.zstack.header.plugin.contract.VmOperationStep;
 import org.zstack.header.vm.VmInstanceConstant.VmOperation;
@@ -44,6 +45,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -66,6 +69,15 @@ public class TestVmOperationStepAdapter {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
                 return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
+            }
+
+            @Override
+            protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+                // as Platform.operr makes it
+                ErrorCode error = new ErrorCode("SYS.1006", "operation error", String.format(fmt, args));
+                error.setGlobalErrorCode(globalErrorCode);
+                error.setFormatArgs(Arrays.stream(args).map(String::valueOf).toArray(String[]::new));
+                return error;
             }
         };
         Field f = VmOperationStepAdapter.class.getDeclaredField("thdf");
@@ -323,6 +335,101 @@ public class TestVmOperationStepAdapter {
         } finally {
             setAsyncSafeErrorFacade(null);
         }
+    }
+
+    // a step of a plugin listing Start whose run, or rollback, throws; a proxy, as a plugin's class need not be woven
+    private static VmOperationStep throwing(RuntimeException e, boolean inRollback) {
+        return (VmOperationStep) Proxy.newProxyInstance(TestVmOperationStepAdapter.class.getClassLoader(),
+                new Class[]{VmOperationStep.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "operations":
+                            return Collections.singletonList("Start");
+                        case "timeoutSeconds":
+                            return 300;
+                        case "run":
+                            if (!inRollback) {
+                                throw e;
+                            }
+                            ((Completion) args[3]).success();
+                            return null;
+                        default:
+                            throw e;
+                    }
+                });
+    }
+
+    // the chain of operate(spec), with the platform's async safe aspect able to make its errors
+    private Chain operateWithAspect(VmInstanceSpec spec, ErrorCode laterFailure) throws Exception {
+        setAsyncSafeErrorFacade(Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ErrorFacade.class},
+                (proxy, method, args) -> new ErrorCode("SYS.1006", "internal error", (String) args[0])));
+        try {
+            List<Flow> all = new ArrayList<>();
+            all.add(platformStep(events, null));
+            all.addAll(adapter.getAdditionalVmOperationFlows(spec));
+            if (laterFailure != null) {
+                all.add(platformStep(events, laterFailure));
+            }
+            Chain chain = new Chain(all);
+            chain.start();
+            return chain;
+        } finally {
+            setAsyncSafeErrorFacade(null);
+        }
+    }
+
+    @Test
+    public void aThrowNamesTheExceptionNotTheMethod() throws Exception {
+        adapter.add("p1", Collections.singletonList(throwing(new RuntimeException("no guest agent"), false)));
+        String text = operateWithAspect(spec(VmOperation.Start), null).outcome;
+        assertEquals("feature plugin[p1] failed in VmOperationStep: java.lang.RuntimeException: no guest agent; "
+                + "java.lang.RuntimeException: no guest agent; ", text);
+        assertFalse(text, text.contains("lambda$"));
+
+        // a rollback that throws is logged with the same text
+        adapter.remove("p1");
+        adapter.add("p2", Collections.singletonList(throwing(new RuntimeException("no guest agent"), true)));
+        List<String> warns = Collections.synchronizedList(new ArrayList<>());
+        String loggerName = VmOperationStepAdapter.class.getName();
+        org.apache.logging.log4j.core.Logger logger = (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel() == Level.WARN) {
+                    warns.add(event.getMessage().getFormattedMessage());
+                }
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.INFO);
+        try {
+            assertEquals("later; ", operateWithAspect(spec(VmOperation.Start), new ErrorCode("X", "failed", "later")).outcome);
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+        assertEquals(warns.toString(), 1, warns.size());
+        assertTrue(warns.get(0), warns.get(0).endsWith(
+                "failed, the operation's rollback goes on: java.lang.RuntimeException: no guest agent"));
+    }
+
+    @Test
+    public void aPlatformErrorKeepsItsText() throws Exception {
+        ErrorCode failure = new ErrorCode("X", "failed", "the guest is not ready");
+        adapter.add("p1", Collections.singletonList(throwing(new OperationFailureException(failure), false)));
+        Chain chain = operateWithAspect(spec(VmOperation.Start), null);
+        assertEquals("feature plugin[p1] failed in VmOperationStep: the guest is not ready",
+                chain.getErrorCode().getDetails());
+        assertSame(failure, chain.getErrorCode().getCause());
+    }
+
+    @Test
+    public void theCauseIsLocalizedAsItsText() throws Exception {
+        adapter.add("p1", Collections.singletonList(throwing(new RuntimeException("no guest agent"), false)));
+        ErrorCode error = operateWithAspect(spec(VmOperation.Start), null).getErrorCode();
+        TestVmMigrationCheckAdapter.platformTexts("../conf").localizeErrorCode(error, "zh_CN");
+        assertEquals("java.lang.RuntimeException: no guest agent", error.getCause().getMessage());
     }
 
     @Test

@@ -229,7 +229,8 @@ host, after the host's facts are collected: `onConnecting(ctx, completion)` gets
 `ctx.isNewAdded()`), the plugin's facts from the host (`ctx.pluginFacts(id)`, see "VM definition and host facts") and
 the status of its kvmagent part there (`ctx.agentPluginStatus(id)`). The hooks of all plugins run one after another,
 in the order of their class names. A hook that fails its completion or throws fails the connect with `feature
-plugin[<id>] failed in HostConnectHook: <cause>`, and the hooks after it are not called: a new host is not added, a
+plugin[<id>] failed in HostConnectHook: <cause>` (for a throw the exception as its `toString()` reads, as for every
+Java hook of the contract), and the hooks after it are not called: a new host is not added, a
 host already added stays disconnected. A hook that has not answered after 30 seconds fails the connect the same way,
 the cause `did not finish in 30 s`; its later answer is ignored and logged, and until it comes every further connect
 fails at once at that hook with the cause `an earlier call has not finished`. A hook is called on a thread of the
@@ -327,7 +328,9 @@ failed (`failedToMigrateVm`), and the VM keeps running on its source host.
 A check is called on a thread of the platform: at most four calls of one check run at a time (the migrations of
 several VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails
 as below and the check is not called for it. A check that throws or has not answered after 30 seconds refuses the
-migration the same way, the cause being the exception or `did not finish in 30 s`. A call past the bound is not
+migration the same way, the cause being the exception as its `toString()` reads (`java.lang.RuntimeException:
+<message>`; an `OperationFailureException` gives its error, as a refusal does) or `did not finish in 30 s`. A call
+past the bound is not
 interrupted; its later answer is ignored and logged, and until it comes every further migration is refused at once at
 that check with the cause `an earlier call has not finished`. A plugin's checks go with it when it is unloaded; a call
 that began before still runs, and its answer is still used.
@@ -352,7 +355,8 @@ up listens to the VM state event ("Platform events"). Steps of several plugins r
 lists no operation or another one, or declares a bound outside 1 to 1800 seconds fails the load, naming the plugin and
 the step. The bound (default 300 seconds) applies to `run` and to `rollback`. A step that fails its completion, throws
 or has not answered within its bound fails the operation with `feature plugin[<id>] failed in VmOperationStep: <cause>`
-(the cause `did not finish in <n> s` for the bound). The operation then rolls back as for a failure of its own steps:
+(the cause `did not finish in <n> s` for the bound; for a throw the exception as its `toString()` reads, in a
+rollback's log line too). The operation then rolls back as for a failure of its own steps:
 the steps already run are rolled back, the last first, this step's `rollback(vm, operation, destHostUuid, completion)`
 among them, and a start puts the VM back in its former state, a create fails as any failed create does. `rollback` is
 also called when the operation fails at a later step, and after a `run` that failed or ran past its bound; it is not

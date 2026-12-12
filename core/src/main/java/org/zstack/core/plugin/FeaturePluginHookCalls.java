@@ -21,6 +21,7 @@ import java.util.function.Consumer;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10003;
 
 /**
  * Runs the calls of one kind of feature plugin hook, the contract interface hookInterface names, with a time bound,
@@ -68,6 +69,21 @@ public class FeaturePluginHookCalls {
     // overridden by tests, which make errors without the platform's error facade
     protected ErrorCode error(String fmt, Object... args) {
         return operr(ORG_ZSTACK_PLUGIN_SDK_10002, fmt, args);
+    }
+
+    // overridden by tests, which make errors without the platform's error facade
+    protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+        return operr(globalErrorCode, fmt, args);
+    }
+
+    /**
+     * @return the error of a hook that threw t, its text t.toString() (e.g. "java.lang.RuntimeException: message").
+     * An adapter calling a hook that takes a completion throws it as an OperationFailureException from the body of
+     * its call: the platform's async safe aspect, woven into that call (any method with a completion parameter, a
+     * lambda's too), passes such an error on, where it would turn another throw into a text naming the call's method
+     */
+    public ErrorCode cause(Throwable t) {
+        return codedError(ORG_ZSTACK_PLUGIN_SDK_10003, "%s", t.toString());
     }
 
     /**

@@ -10,6 +10,7 @@ import org.zstack.header.plugin.contract.AgentCommandPayload;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -49,6 +50,15 @@ public class TestKvmAgentCommandPayloadAdapter {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
                 return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
+            }
+
+            @Override
+            protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+                // as Platform.operr makes it
+                ErrorCode error = new ErrorCode("SYS.1006", "operation error", String.format(fmt, args));
+                error.setGlobalErrorCode(globalErrorCode);
+                error.setFormatArgs(Arrays.stream(args).map(String::valueOf).toArray(String[]::new));
+                return error;
             }
         };
     }
