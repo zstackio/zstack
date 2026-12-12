@@ -44,7 +44,9 @@ python3 build/feature-plugin/zpkg_tool.py build \
 It runs `mvn clean package` and `pnpm run build`, checks the result against the SDK rules, decides `R` or `H`
 and prints why, then packs and signs it. A plugin is `R` when it references a platform class off
 `hotload-v2.txt` (`startup-reference`) or has a class the platform registers only at start
-(`startup-registration`). Without `--key` the package is unsigned.
+(`startup-registration`). A class its annotations name counts as a reference too: an annotation type, and a class
+or an enum given as an annotation's value, in nested annotations and arrays as well (`jdeps` reports only the types
+of the visible annotations). Without `--key` the package is unsigned.
 
 A package is bound to the platform builds it was checked against. `plugin.yaml` lists them as
 `platform.builds`, each `<version>@<the first 12 hex of the zstack commit>` as the war's `VERSION` and

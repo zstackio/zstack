@@ -268,9 +268,8 @@ def _class_names(data):
     return [utf8[i].lstrip('[').replace('/', '.') for i in classes.values()]
 
 
-def missing_members(stage, platform_lib):
-    """The zstack classes and the members of platform classes the plugin refers to that the platform lacks. A member
-    is looked up through the super classes and interfaces, those outside the platform (the JDK) are not checked."""
+def platform_class_index(platform_lib):
+    """class -> the jar of platform_lib that has it, the first in sorted order for a name in more than one."""
     index = {}
     for jar in sorted(glob.glob(os.path.join(platform_lib, '*.jar'))):
         try:
@@ -280,6 +279,13 @@ def missing_members(stage, platform_lib):
                         index.setdefault(n[:-len('.class')].replace('/', '.'), jar)
         except zipfile.BadZipfile:
             continue
+    return index
+
+
+def missing_members(stage, platform_lib):
+    """The zstack classes and the members of platform classes the plugin refers to that the platform lacks. A member
+    is looked up through the super classes and interfaces, those outside the platform (the JDK) are not checked."""
+    index = platform_class_index(platform_lib)
     parsed = {}
 
     def platform_class(name):
@@ -353,34 +359,92 @@ def platform_build_id(war_dir):
     return '%s@%s' % (version.split()[-1], commit[:12])
 
 
+def _u2(data, at):
+    return struct.unpack('>H', data[at:at + 2])[0]
+
+
+def _element_value(data, utf8, at, types=None):
+    """The value of the annotation element at `at` of a class file and where it ends: a string, an enum constant's
+    name, a list, an annotation as _annotation gives it, None for others. types, if given, gets the descriptors of the
+    classes, enums and annotations it names."""
+    tag = chr(data[at])
+    if tag == 'e':
+        if types is not None:
+            types.append(utf8[_u2(data, at + 1)])
+        return utf8[_u2(data, at + 3)], at + 5
+    if tag == '[':
+        values, count, at = [], _u2(data, at + 1), at + 3
+        for _ in range(count):
+            value, at = _element_value(data, utf8, at, types)
+            values.append(value)
+        return values, at
+    if tag == '@':
+        return _annotation(data, utf8, at + 1, types)
+    if tag == 'c' and types is not None:
+        types.append(utf8[_u2(data, at + 1)])
+    return (utf8[_u2(data, at + 1)] if tag == 's' else None), at + 3
+
+
+def _annotation(data, utf8, at, types=None):
+    """(type descriptor, {element: value}) of the annotation at `at` of a class file and where it ends; types, if
+    given, gets its type's descriptor and those its values name."""
+    type_name, count, values, at = utf8[_u2(data, at)], _u2(data, at + 2), {}, at + 4
+    if types is not None:
+        types.append(type_name)
+    for _ in range(count):
+        name = utf8[_u2(data, at)]
+        values[name], at = _element_value(data, utf8, at + 2, types)
+    return (type_name, values), at
+
+
+ANNOTATION_ATTRIBUTES = ('RuntimeVisibleAnnotations', 'RuntimeInvisibleAnnotations')
+PARAMETER_ANNOTATION_ATTRIBUTES = ('RuntimeVisibleParameterAnnotations', 'RuntimeInvisibleParameterAnnotations')
+
+
+def annotated_classes(data):
+    """The classes the annotations of a class file name, which jdeps does not all report (it reports the types of
+    the visible ones): the annotation types and the classes and enums of their values, in nested annotations and
+    arrays too; on the class, its fields, its methods and their parameters, visible and invisible; and in the default
+    values of an annotation type's elements."""
+    utf8, _, pos = _constant_pool(data)
+    types = []
+
+    def attributes(pos):
+        count, pos = _u2(data, pos), pos + 2
+        for _ in range(count):
+            name, end = utf8.get(_u2(data, pos)), pos + 6 + struct.unpack('>I', data[pos + 2:pos + 6])[0]
+            at = pos + 6
+            if name in ANNOTATION_ATTRIBUTES:
+                count_at, at = _u2(data, at), at + 2
+                for _ in range(count_at):
+                    _, at = _annotation(data, utf8, at, types)
+            elif name in PARAMETER_ANNOTATION_ATTRIBUTES:
+                parameters, at = data[at], at + 1
+                for _ in range(parameters):
+                    count_at, at = _u2(data, at), at + 2
+                    for _ in range(count_at):
+                        _, at = _annotation(data, utf8, at, types)
+            elif name == 'AnnotationDefault':
+                _element_value(data, utf8, at, types)
+            pos = end
+        return pos
+    pos += 8 + 2 * _u2(data, pos + 6)
+    for _ in ('fields', 'methods'):
+        count, pos = _u2(data, pos), pos + 2
+        for _ in range(count):
+            pos = attributes(pos + 6)
+    attributes(pos)
+    # arrays name their element type; primitives and void name no class
+    return set(t.lstrip('[')[1:-1].replace('/', '.') for t in types if t.lstrip('[').startswith('L'))
+
+
 def class_annotations(data):
     """(type descriptor, {element: value}) of the annotations on a class file, from its class-level
     RuntimeVisibleAnnotations."""
     utf8, _, _, pos = _members(data)
 
     def u2(at):
-        return struct.unpack('>H', data[at:at + 2])[0]
-
-    def element(at):
-        tag = chr(data[at])
-        if tag == 'e':
-            return utf8[u2(at + 3)], at + 5
-        if tag == '[':
-            values, count, at = [], u2(at + 1), at + 3
-            for _ in range(count):
-                value, at = element(at)
-                values.append(value)
-            return values, at
-        if tag == '@':
-            return annotation(at + 1)
-        return (utf8[u2(at + 1)] if tag == 's' else None), at + 3
-
-    def annotation(at):
-        type_name, count, values, at = utf8[u2(at)], u2(at + 2), {}, at + 4
-        for _ in range(count):
-            name = utf8[u2(at)]
-            values[name], at = element(at + 2)
-        return (type_name, values), at
+        return _u2(data, at)
 
     found = []
     count, pos = u2(pos), pos + 2
@@ -389,7 +453,7 @@ def class_annotations(data):
         if utf8.get(u2(pos)) == 'RuntimeVisibleAnnotations':
             at = pos + 8
             for _ in range(u2(pos + 6)):
-                a, at = annotation(at)
+                a, at = _annotation(data, utf8, at)
                 found.append(a)
         pos = end
     return found
@@ -445,6 +509,24 @@ def _unsupported_kind(name, hierarchy, supers, seen=()):
             if kind:
                 return kind
     return None
+
+
+def annotation_references(stage, platform_lib):
+    """The platform classes the annotations of the plugin's classes name (annotated_classes), to be checked as the
+    references jdeps reports are."""
+    own, named = set(), set()
+    for jar in plugin_jars(stage):
+        try:
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        data = z.read(n)
+                        own.add(class_info(data)[0])
+                        named.update(annotated_classes(data))
+        except zipfile.BadZipfile:
+            continue
+    index = platform_class_index(platform_lib)
+    return set(c for c in named if c not in own and c in index)
 
 
 def run_jdeps(stage, platform_lib):
@@ -860,7 +942,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                     output = f.read()
             else:
                 output = run_jdeps(stage, platform_lib)
-            references = jdeps_references(output, set(os.listdir(platform_lib)))
+            references = jdeps_references(output, set(os.listdir(platform_lib))) | \
+                annotation_references(stage, platform_lib)
             generated, exact_only = frozenset(), frozenset()
             if contract_mode(desc):
                 # ruling 2: an extension interface is in the contract only by a line of its own

@@ -1165,21 +1165,68 @@ class TestContractReferences(unittest.TestCase):
                 'package org.zstack.core.cloudbus; public abstract class AbstractEventFacadeCallback { }',
             'org/zstack/core/cloudbus/EventFacade.java':
                 'package org.zstack.core.cloudbus; public interface EventFacade {'
-                ' void off(AbstractEventFacadeCallback cb); }'},
+                ' void off(AbstractEventFacadeCallback cb); }',
+            # enums for annotation values: one of the client SDK, outside the contract, and one of the contract
+            'org/zstack/sdk/ImageStatus.java': 'package org.zstack.sdk; public enum ImageStatus { Ready }',
+            'org/zstack/header/vm/VmInstanceState.java':
+                'package org.zstack.header.vm; public enum VmInstanceState { Running }',
+            'org/zstack/header/message/Pick.java':
+                'package org.zstack.header.message; import java.lang.annotation.*;'
+                ' @Retention(RetentionPolicy.RUNTIME) public @interface Pick {'
+                ' org.zstack.sdk.ImageStatus status() default org.zstack.sdk.ImageStatus.Ready;'
+                ' org.zstack.header.vm.VmInstanceState state() default org.zstack.header.vm.VmInstanceState.Running; }'},
             os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar'))
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
     def check(self, body):
+        return self.check_sources({'org/zstack/plugin/tpm/Caller.java':
+                                   'package org.zstack.plugin.tpm; public class Caller { Object run() { return %s; } }'
+                                   % body})
+
+    def check_sources(self, sources):
         stage = tempfile.mkdtemp(dir=self.tmp)
         lib = os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar')
-        compile_jar(self.tmp, {'org/zstack/plugin/tpm/Caller.java':
-                               'package org.zstack.plugin.tpm; public class Caller { Object run() { return %s; } }' % body},
-                    os.path.join(stage, 'lib', 'tpm-1.0.0.jar'), lib)
+        compile_jar(self.tmp, sources, os.path.join(stage, 'lib', 'tpm-1.0.0.jar'), lib)
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
             yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.0'}, 'mn': {'entities': []}}, f)
         return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST)
+
+    def check_annotated(self, source):
+        """The plugin class Caller is source; Ref, a visible annotation of the plugin, takes classes; Outer, an
+        invisible one (class retention), takes a Ref."""
+        return self.check_sources({
+            'org/zstack/plugin/tpm/Ref.java': 'package org.zstack.plugin.tpm; import java.lang.annotation.*;'
+                                              ' @Retention(RetentionPolicy.RUNTIME) public @interface Ref {'
+                                              ' Class<?>[] value(); }',
+            'org/zstack/plugin/tpm/Outer.java': 'package org.zstack.plugin.tpm; public @interface Outer { Ref value(); }',
+            'org/zstack/plugin/tpm/Caller.java': 'package org.zstack.plugin.tpm; ' + source})
+
+    # a top-level class: jdeps sees a nested one already, through the InnerClasses entry javac writes for it
+    OUTSIDE = 'org.zstack.compute.vm.VmQuotaUtil.class'
+    INSIDE = 'org.zstack.kvm.KVMAgentCommands.PingCmd.class'
+    PLACES = {'field': 'public class Caller { @Ref(%s) String f; }',
+              'class': '@Ref(%s) public class Caller { }',
+              'nested annotation': 'public class Caller { @Outer(@Ref(%s)) void m() { } }',
+              'array': 'public class Caller { void m(@Ref({String.class, %s}) String p) { } }'}
+
+    def test_a_class_named_in_an_annotation_is_a_reference(self):
+        for place, source in self.PLACES.items():
+            self.assertEqual(['contract-reference: org.zstack.compute.vm.VmQuotaUtil'],
+                             self.check_annotated(source % self.OUTSIDE)[0], place)
+
+    def test_a_contract_class_named_in_an_annotation_passes(self):
+        for place, source in self.PLACES.items():
+            self.assertEqual(([], 'H', []), self.check_annotated(source % self.INSIDE), place)
+
+    def test_an_enum_value_outside_the_contract_is_refused(self):
+        self.assertEqual(['contract-reference: org.zstack.sdk.ImageStatus'], self.check_annotated(
+            'public class Caller { @org.zstack.header.message.Pick(status = org.zstack.sdk.ImageStatus.Ready)'
+            ' String f; }')[0])
+        self.assertEqual(([], 'H', []), self.check_annotated(
+            'public class Caller { @org.zstack.header.message.Pick(state = org.zstack.header.vm.VmInstanceState.Running)'
+            ' String f; }'))
 
     def test_nested_class_of_a_listed_holder_passes(self):
         self.assertEqual(([], 'H', []), self.check('new org.zstack.kvm.KVMAgentCommands.PingCmd()'))
