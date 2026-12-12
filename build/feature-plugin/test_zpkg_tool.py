@@ -249,40 +249,69 @@ DROP PROCEDURE IF EXISTS addTpm;
                    'UPDATE SystemTagVO SET a = 1', 'DELETE FROM SystemTagVO WHERE a = 1\nOrDeR\n  By b',
                    'DELETE FROM org.zstack.tpm.TpmVO']
         # keywords in any case across lines, comments removed, a keyword inside a string literal, the plugin's own table
-        # (its entity's class name) without WHERE
+        # (a table its schema files create) without WHERE
         accepted = ["DELETE FROM SystemTagVO WHERE name = 'LIMIT'", "delete\n  from SystemTagVO\twhere name = 'it''s select'",
                     "/* tags */ DELETE FROM SystemTagVO WHERE resourceUuid = 'a' -- the preset", 'DELETE FROM TpmVO']
+        schema = {'V1__tpm.sql': 'CREATE TABLE IF NOT EXISTS `zstack`.`TpmVO` (`uuid` varchar(32) NOT NULL);\n'}
         for mode in ({}, {'requires': {'sdk': '>=1.0 <2', 'contract': '>=1.0'}, 'platform': None}):
-            desc = dict(mode, mn={'entities': ['org.zstack.tpm.TpmVO']}, lifecycle={'cleanup': refused + accepted})
-            self.assertEqual([self.CLEANUP_FORM % s for s in refused], self.run_check(desc=desc), mode)
+            desc = dict(mode, lifecycle={'cleanup': refused + accepted})
+            self.assertEqual([self.CLEANUP_FORM % s for s in refused],
+                             self.run_check(desc=desc, migrations=schema), mode)
+
+    def test_cleanup_own_table_is_what_the_schema_creates(self):
+        # as zstack-ctl: a table a schema file creates (even a non-entity join or native-SQL table) may be deleted
+        # whole; a declared entity whose table the schema does not create (and an @Table(name=...) class) may not
+        schema = {'V1__tpm.sql': 'CREATE TABLE IF NOT EXISTS `zstack`.`TpmRefVO` (`id` bigint NOT NULL);\n'
+                                  'CREATE TABLE zstack.TpmActualVO (uuid varchar(32));\n'}
+        desc = {'mn': {'entities': ['org.zstack.tpm.TpmDeclaredVO', 'org.zstack.tpm.TpmVO']},
+                'lifecycle': {'cleanup': ['DELETE FROM TpmRefVO', 'DELETE FROM TpmActualVO']}}
+        # both tables are created by the schema: accepted, though TpmRefVO is no entity and TpmActualVO's entity
+        # class name (TpmVO, mapped by @Table(name="TpmActualVO")) differs
+        self.assertEqual([], self.run_check(desc=desc, migrations=schema))
+        # a declared entity the schema does not create, and the mapped entity's own class name, are not own tables
+        refused = {'mn': {'entities': ['org.zstack.tpm.TpmDeclaredVO', 'org.zstack.tpm.TpmVO']},
+                   'lifecycle': {'cleanup': ['DELETE FROM TpmDeclaredVO', 'DELETE FROM TpmVO']}}
+        self.assertEqual([self.CLEANUP_FORM % s for s in ('DELETE FROM TpmDeclaredVO', 'DELETE FROM TpmVO')],
+                         self.run_check(desc=refused, migrations=schema))
+        # a table another database qualifies, and a temporary table, are not the plugin's
+        other = {'lifecycle': {'cleanup': ['DELETE FROM OtherVO', 'DELETE FROM TmpVO']}}
+        self.assertEqual([self.CLEANUP_FORM % s for s in ('DELETE FROM OtherVO', 'DELETE FROM TmpVO')],
+                         self.run_check(desc=other, migrations={
+                             'V1.sql': 'CREATE TABLE `other`.`OtherVO` (`id` bigint);\n'
+                                       'CREATE TEMPORARY TABLE zstack.TmpVO (id bigint);\n'}))
 
     def test_every_existing_plugins_cleanup_passes(self):
-        # premium's trusted-ip, vm-lifetime-retire and project-retire-notice, the net-probe example, probe-registry
-        existing = {('org.zstack.plugin.trustedip.TrustedIpVO',): ['DELETE FROM TrustedIpVO'],
-                    ('org.zstack.plugin.vmlifetimeretire.VmLifetimeRetirePolicyVO',
-                     'org.zstack.plugin.vmlifetimeretire.VmLifetimeRetireVO'): [
+        # premium's trusted-ip, vm-lifetime-retire and project-retire-notice, the net-probe example, probe-registry;
+        # each own table read from its schema files' CREATE TABLE, as zstack-ctl does
+        existing = {'trusted-ip': (['DELETE FROM TrustedIpVO'],
+                                   ['CREATE TABLE `zstack`.`TrustedIpVO` (`uuid` varchar(32));']),
+                    'vm-lifetime-retire': ([
                         "DELETE FROM SystemTagVO WHERE resourceUuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
                         "DELETE FROM AccountResourceRefVO WHERE resourceUuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
                         "DELETE FROM EventSubscriptionVO WHERE uuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
                         "DELETE FROM ResourceVO WHERE uuid = 'f66eaeea6d73423cb72b11c4ad58937b'",
                         'DELETE FROM VmLifetimeRetireVO'],
-                    ('org.zstack.plugin.projectretirenotice.ProjectRetireNoticeVO',): [
+                        ['CREATE TABLE `zstack`.`VmLifetimeRetirePolicyVO` (`uuid` varchar(32));',
+                         'CREATE TABLE `zstack`.`VmLifetimeRetireVO` (`uuid` varchar(32));']),
+                    'project-retire-notice': ([
                         "DELETE FROM SystemTagVO WHERE resourceUuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
                         "DELETE FROM AccountResourceRefVO WHERE resourceUuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
                         "DELETE FROM EventSubscriptionVO WHERE uuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
                         "DELETE FROM ResourceVO WHERE uuid = 'e273a3ae25bd450a97bd2842c6101cf6'",
                         'DELETE FROM ProjectRetireNoticeVO'],
-                    ('org.zstack.plugin.netprobe.NetProbeTaskVO', 'org.zstack.plugin.netprobe.NetProbeResultVO'): [
-                        'DELETE FROM NetProbeResultVO', 'DELETE FROM NetProbeTaskVO'],
-                    ('org.zstack.plugin.proberegistry.ProbeRegistryRecordVO',
-                     'org.zstack.plugin.proberegistry.ProbeRegistrySecretVO'): [
+                        ['CREATE TABLE `zstack`.`ProjectRetireNoticeVO` (`uuid` varchar(32));']),
+                    'net-probe': (['DELETE FROM NetProbeResultVO', 'DELETE FROM NetProbeTaskVO'],
+                                  ['CREATE TABLE IF NOT EXISTS `zstack`.`NetProbeTaskVO` (`uuid` varchar(32));',
+                                   'CREATE TABLE IF NOT EXISTS `zstack`.`NetProbeResultVO` (`uuid` varchar(32));']),
+                    'probe-registry': ([
                         "DELETE FROM SystemTagVO WHERE resourceUuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'",
                         "DELETE FROM AccountResourceRefVO WHERE resourceUuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'",
                         "DELETE FROM EventSubscriptionVO WHERE uuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'",
-                        "DELETE FROM ResourceVO WHERE uuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'"]}
-        for entities, statements in existing.items():
-            self.assertEqual([], self.run_check(desc={'mn': {'entities': list(entities)},
-                                                      'lifecycle': {'cleanup': statements}}), entities)
+                        "DELETE FROM ResourceVO WHERE uuid = '5f0b1e7c2a8d4c3e9b6a1d2f3e4c5b6a'"],
+                        ['CREATE TABLE `zstack`.`ProbeRegistryRecordVO` (`uuid` varchar(32));'])}
+        for key, (statements, creates) in existing.items():
+            self.assertEqual([], self.run_check(desc={'lifecycle': {'cleanup': statements}},
+                             migrations={'V1.sql': '\n'.join(creates)}), key)
 
     def test_hot_plugin_migrations_are_not_checked(self):
         self.assertEqual(([], 'H', []), self.run_full(migrations={'V2__tpm.sql': 'DROP TABLE TpmVO;'}))

@@ -1166,8 +1166,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     if not isinstance(cleanup, list):
         problems.append('lifecycle.cleanup must be a list: %s' % (cleanup,))
         cleanup = []
-    # a ZStack table is named after its entity class
-    own_tables = [str(e).split('.')[-1] for e in entities]
+    # a table of the plugin is one its schema files create, as zstack-ctl establishes a plugin's own tables
+    own_tables = schema_tables(stage)
     problems += [r for r in (cleanup_reason(sql, own_tables) for sql in cleanup) if r]
 
     for f, module in agent_imports(stage):
@@ -1285,6 +1285,28 @@ def restart_migration_problems(stage):
         problems += ['restart-migration: %s: %s' % (os.path.basename(path), text) for text, plain in statements
                      if changes_existing_schema(plain)]
     return problems
+
+
+# a plugin's own table: one its schema files CREATE in the zstack database, case kept (zstack-ctl schema_tables)
+_CREATE_TABLE = re.compile(r'^CREATE\s+(?:OR\s+REPLACE\s+)?(TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
+                           r'(?:([A-Za-z0-9_]+)\s*\.\s*)?([A-Za-z0-9_]+)', re.I)
+
+
+def schema_tables(stage):
+    """The tables the plugin's schema files (db/*.sql) create in the zstack database, in creation order, case kept:
+    the plugin's own tables, as zstack-ctl's schema_tables establishes them, read with the same sql_statements the
+    restart migration check uses. A temporary table and a table qualified by another database are not the plugin's."""
+    names = []
+    for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
+        with open(path) as f:
+            statements = sql_statements(f.read())
+        for text, _ in statements:
+            m = _CREATE_TABLE.match(text.replace('`', ''))
+            if not m or m.group(1) or m.group(2) and m.group(2) != 'zstack':
+                continue
+            if m.group(3) not in names:
+                names.append(m.group(3))
+    return names
 
 
 def stamp_activation(stage, activation):

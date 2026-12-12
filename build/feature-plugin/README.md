@@ -1013,9 +1013,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   zh-CN and `messages` with both; the License page shows its locale's text. A module package's `uninstall.yaml`
   (below) keeps its own check of a message: one text.
 - A `lifecycle.cleanup` statement is `DELETE FROM <table>` or `DELETE FROM <table> WHERE <condition>`, one per
-  entry, without `WHERE` only on a table of the plugin (an `mn.entities` class's name), and without `SELECT`,
+  entry, without `WHERE` only on a table the plugin's schema files create, and without `SELECT`,
   `USING`, `JOIN`, `ORDER BY`, `LIMIT` (outside `'…'` literals), `#`, `;`, `"`, `` ` ``, `$` or `\`: the rows it
-  deletes are fixed by its table and its condition, so the removal's backup can hold them before it runs.
+  deletes are fixed by its table and its condition, so the removal's backup can hold them before it runs. Not
+  covered: a non-deterministic condition (`NOW()` and the like, `RAND()`, `UUID()`, a user variable), whose rows the
+  dump and the delete may differ on.
   `zpkg_tool.py`, in every mode, and zstack-ctl's `add`, `check` and `install` refuse another form, with `--` and
   `/* */` comments taken out first, as zstack-ctl's `cleanup_reason` does, with the same text: ``lifecycle.cleanup
   takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on a table of the plugin, and
