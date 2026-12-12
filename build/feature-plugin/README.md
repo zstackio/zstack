@@ -474,23 +474,36 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource}` (the row) | appends one column per slot, headed `title` |
 | `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
+| `detail.field` | `Cluster` | cluster detail, basic information (KVM, xdragon and other clusters) | `{resourceUuid, resource}` | the same |
 | `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
 | `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
+| `form.field` | `CreateVmInstance` | the create-VM wizard, its standard tab, at the end of the base configuration step | `{resourceUuids: [], resources: [], values: {imageUuid, platform, count}, onChange(systemTags)}` | renders the field after the step's own fields; adds the tags it reports to the `systemTags` of the create call |
 
 A `list.column` is appended after the list's own columns and is always shown: in contract 1.1 it is not part of the
 user's column chooser nor of an export of the list. A cell's module gets its own row only, not the page nor the
-other rows. A `detail.field` appears where the page's layout places plugin fields: on the VM page at the end of the
-basic information; with no plugin field the page shows nothing there. A `form.field`'s resource is the operation the
+other rows. A `detail.field` appears where the page's layout places plugin fields: on the VM page and on the
+cluster page (each of its three layouts) at the end of the basic information; with no plugin field the page shows
+nothing there. A `detail.field` module may render its own buttons and dialogs inside its item (there is no slot for
+a page action); it stays mounted while the page refreshes its detail. A `form.field`'s resource is the operation the
 dialog calls, so one plugin field serves every dialog of that operation that offers the slot (those in the table);
-an operation started elsewhere carries no plugin option. In a `form.field`, `resourceUuids` are the uuids of the
-volumes being resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes or
-block volumes in the others; read `resourceUuids`. A `form.field` brings its own label: its `title` is not shown (it
-heads a `list.column` and labels a `detail.field` or a `detail.tab`), the module renders the label with the field.
-The field calls `onChange` with the system tags it wants on the calls (a field that never reports adds none, and
-with no plugin field the dialog sends no `systemTags`); the platform does not check system tags on these calls, the
-plugin checks its own (see "System tags on existing operations"). A field's tags are dropped when it leaves the page
-(its dialog closed, or the field replaced by its error boundary), so a field reports when it appears and at every
-change, not only on a change; reporting the same tags again is ignored, so a field may report at every render.
+an operation started elsewhere carries no plugin option. In a resize `form.field`, `resourceUuids` are the uuids of
+the volumes being resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes
+or block volumes in the others; read `resourceUuids`. A `form.field` brings its own label: its `title` is not shown
+(it heads a `list.column` and labels a `detail.field` or a `detail.tab`), the module renders the label with the
+field. The field calls `onChange` with the system tags it wants on the calls (a field that never reports adds none,
+and with no plugin field a resize dialog sends no `systemTags`); the platform does not check system tags on the
+resize calls, the plugin checks its own (see "System tags on existing operations"). A field's tags are dropped when
+it leaves the page (its dialog closed, the wizard left, or the field replaced by its error boundary), so a field
+reports when it appears and at every change, not only on a change; reporting the same tags again is ignored, so a
+field may report at every render.
+
+On `CreateVmInstance` the field gets empty `resourceUuids` and `resources` (the VM does not exist yet) and `values`,
+which follow the wizard's form as the user changes it: `imageUuid` and `platform` of the image chosen (absent until
+one is), and `count`, the number of VMs to create. The tags it reports are added after the platform's own
+`systemTags` of the create call, once for the whole call: a count of three creates three VMs with the same tags.
+The confirmation step does not show them. Only the wizard's standard tab offers the slot: the fast-create and OVF
+import tabs do not, and a create from them carries no plugin tag. A create call's system tags are checked by the
+platform against the loaded tag definitions (see "System tags on existing operations").
 `zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or resource.
 
 ### Plugin pages call the management node

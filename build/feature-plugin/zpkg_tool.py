@@ -48,7 +48,8 @@ UI_LOCALES = ('zh-CN', 'en-US')
 # the page slots of the platform itself; a module package adds those its module declares (provides.uiSlots)
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('detail.field', 'VmInstance'),
-            ('form.field', 'ResizeRootVolume'), ('form.field', 'ResizeDataVolume'))
+            ('form.field', 'ResizeRootVolume'), ('form.field', 'ResizeDataVolume'),
+            ('form.field', 'CreateVmInstance'), ('detail.field', 'Cluster'))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field')
 # where a module package carries the jars it puts in place of the platform's
 MODULE_LIB = 'mn/WEB-INF/lib/'

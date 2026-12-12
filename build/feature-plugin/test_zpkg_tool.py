@@ -1291,6 +1291,14 @@ class TestUiCheck(CheckCase):
         self.assertEqual(['ui-slot: list.column VmInstance'], self.ui_stage(files={
             'ui/slots.json': '[{"slot": "list.column", "resource": "VmInstance", "module": "./T", "title": "tpm.tab"}]'}))
 
+    def test_stage_3_slots_are_platform_slots(self):
+        slots = [('form.field', 'CreateVmInstance'), ('detail.field', 'Cluster')]
+        self.assertEqual([], self.ui_stage(files={'ui/slots.json': '[%s]' % ', '.join(
+            '{"slot": "%s", "resource": "%s", "module": "./T", "title": "tpm.tab"}' % s for s in slots)}))
+        # another resource of these kinds is still refused
+        self.assertEqual(['ui-slot: form.field CreateCluster'], self.ui_stage(files={
+            'ui/slots.json': '[{"slot": "form.field", "resource": "CreateCluster", "module": "./T", "title": "tpm.tab"}]'}))
+
     def test_plugin_may_use_a_slot_of_a_module_package_it_is_checked_with(self):
         l3_tab = {'ui/slots.json': '[{"slot": "detail.tab", "resource": "L3Network", "module": "./Tab", "title": "tpm.tab"}]'}
         pkg = module_package(self.tmp, slots=[{'slot': 'detail.tab', 'resource': 'L3Network'}])
