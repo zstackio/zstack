@@ -642,10 +642,11 @@ public class TestFeaturePluginCoordinator {
         c.answers.put("uninstall net --json --rollback", "{\"id\": \"net\", \"dataKept\": \"" + KEPT + "\"}");
         c.refused.put(CLEANUP_ONLY, "the cascade of the cleanup statement DELETE FROM ResourceVO WHERE uuid = 'p' reaches"
                 + " table T deeper than 8 levels: the backup cannot hold it, nothing is removed");
+        // the removal ran and failed: its own error stands, with no rollback suffix (which would say nothing was
+        // backed up or deleted, false after a failure that follows the cleanup)
         assertEquals("the data the plugin made in platform tables is kept: the cascade of the cleanup statement DELETE"
                 + " FROM ResourceVO WHERE uuid = 'p' reaches table T deeper than 8 levels: the backup cannot hold it,"
-                + " nothing is removed; zstack-ctl's rollback: " + KEPT,
-                c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+                + " nothing is removed", c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null", CLEANUP_ONLY),
                 c.calls);
 
@@ -674,6 +675,38 @@ public class TestFeaturePluginCoordinator {
             assertNull(descriptor, c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
             assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
         }
+    }
+
+    @Test
+    public void theCreatedPathWithoutCleanupKeepsTodaysAnswer() throws Exception {
+        // a hot plugin without cleanup that created something gives exactly the answer it gave before this task, even
+        // with a zstack-ctl whose rollback now reports dataKept: no "; zstack-ctl's rollback: …" suffix
+        String noCleanup = "{\"id\": \"net\", \"activation\": \"H\"}";
+        // a node did not unload
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.descriptor = noCleanup;
+        c.answers.put("uninstall net --json --rollback", "{\"id\": \"net\", \"dataKept\": \"" + KEPT + "\"}");
+        c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
+        assertEquals("the data the install created is kept: management nodes [10.0.0.2] could not unload the plugin:"
+                + " {10.0.0.2=timeout}; uninstall the plugin again to delete it once those nodes have unloaded it or"
+                + " are stopped", c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
+
+        // the removal threw
+        c = new ScriptedCoordinator();
+        c.descriptor = noCleanup;
+        c.answers.put("uninstall net --json --rollback", "{\"id\": \"net\", \"dataKept\": \"" + KEPT + "\"}");
+        String names = "remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO";
+        c.refused.put(names, "the backup of plugin net is incomplete, nothing is removed");
+        assertEquals("the data the install created is kept: the backup of plugin net is incomplete, nothing is"
+                + " removed", c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
+
+        // a bad checksum
+        c = new ScriptedCoordinator();
+        c.descriptor = noCleanup;
+        c.answers.put("uninstall net --json --rollback", "{\"id\": \"net\", \"dataKept\": \"" + KEPT + "\"}");
+        assertEquals("the data the install created is kept: zstack-ctl reported names that are not tables, configs or"
+                + " timeouts: [table:NetTaskVO]", c.undoInstall("net", null, "x;reboot",
+                Collections.singletonList("table:NetTaskVO")));
     }
 
     @Test

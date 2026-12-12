@@ -653,23 +653,26 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         if (!removes) {
             return null;
         }
-        // how to remove what is kept, in zstack-ctl's words
-        String how = kept == null ? "" : String.format("; zstack-ctl's rollback: %s", kept);
-        if (createdData && (sha256 == null || !SHA256.matcher(sha256).matches()
-                || !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches()))) {
-            return String.format("%s is kept: zstack-ctl reported names that are not tables, configs or timeouts: %s%s",
-                    what, created, how);
+        // a plugin without cleanup statements gets exactly today's created-path answers; a name or checksum zstack-ctl
+        // did not report is never put on the command line, and nothing was backed up or deleted yet
+        if (createdData && !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches())) {
+            return String.format("%s is kept: zstack-ctl reported names that are not tables, configs or timeouts: %s",
+                    what, created);
         }
         if (sha256 == null || !SHA256.matcher(sha256).matches()) {
-            return String.format("%s is kept: zstack-ctl did not name the package of the install%s", what, how);
+            return createdData
+                    ? String.format("%s is kept: zstack-ctl reported names that are not tables, configs or timeouts: %s",
+                            what, created)
+                    : String.format("%s is kept: zstack-ctl did not name the package of the install", what);
         }
         if (failures.isEmpty()) {
             // by state, as an uninstall
             failures = nodesRunning(pluginId);
         }
         if (!failures.isEmpty()) {
+            // nothing was backed up or deleted; for a cleanup plugin zstack-ctl's rollback names how to remove it
             return String.format("%s is kept: management nodes %s could not unload the plugin: %s; %s", what,
-                    failures.keySet(), failures, kept != null ? String.format("zstack-ctl's rollback: %s", kept)
+                    failures.keySet(), failures, cleanup && kept != null ? String.format("zstack-ctl's rollback: %s", kept)
                             : "uninstall the plugin again to delete it once those nodes have unloaded it or are stopped");
         }
         try {
@@ -680,7 +683,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             return backup == null ? null : String.format("%s was removed, backed up to %s on management node %s",
                     what, backup, managementNodeIp());
         } catch (OperationFailureException e) {
-            return String.format("%s is kept: %s%s", what, e.getErrorCode().getDetails(), how);
+            // the removal ran and failed: its own error says what state the data is in, no rollback suffix (which
+            // would say nothing was backed up or deleted)
+            return String.format("%s is kept: %s", what, e.getErrorCode().getDetails());
         }
     }
 
