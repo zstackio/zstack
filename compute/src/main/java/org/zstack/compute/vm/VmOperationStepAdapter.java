@@ -91,7 +91,11 @@ public class VmOperationStepAdapter implements VmOperationAdditionalFlowExtensio
             } catch (Throwable t) {
                 throw new CloudRuntimeException(String.format("%s failed to declare its operations or bound: %s", what, t), t);
             }
-            if (operations == null || !OPERATIONS.containsAll(operations)) {
+            if (operations == null || operations.isEmpty()) {
+                throw new CloudRuntimeException(String.format("%s lists no operation (%s); it would never run",
+                        what, operations));
+            }
+            if (!OPERATIONS.containsAll(operations)) {
                 throw new CloudRuntimeException(String.format("%s lists the operations %s; it may list only %s",
                         what, operations, OPERATIONS));
             }

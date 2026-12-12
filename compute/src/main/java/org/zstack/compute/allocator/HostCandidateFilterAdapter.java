@@ -23,10 +23,11 @@ import java.util.stream.Collectors;
 
 /**
  * Asks the HostCandidateFilters of feature plugins, in plugin id order, which of the candidates of a host allocation
- * the VM must not use, and removes them. The filters are read when a plugin loads and dropped when it unloads. A
- * filter runs on a thread of the platform for at most the bound; one that throws or runs past it fails the allocation
- * with an error naming the plugin (FeaturePluginHookCalls), and so does one that refuses every candidate left: this
- * adapter never returns an empty list, as FilterFlow would go on to the next filter after failing.
+ * the VM must not use, and removes them. Declared with an order lower than every platform filter's, it runs after
+ * them. The filters are read when a plugin loads and dropped when it unloads. A filter runs on a thread of the platform
+ * for at most the bound; one that throws or runs past it fails the allocation with an error naming the plugin
+ * (FeaturePluginHookCalls), and so does one that refuses every candidate left: the adapter throws with the plugin's
+ * reasons rather than return an empty list, which FilterFlow would answer with a generic error naming no plugin.
  */
 public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     static final long HOOK_BOUND_SECONDS = 5;

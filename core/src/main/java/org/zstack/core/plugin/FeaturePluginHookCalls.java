@@ -146,6 +146,8 @@ public class FeaturePluginHookCalls {
             try {
                 if (loaded.getAsBoolean()) {
                     result[0] = fn.call();
+                } else {
+                    logger.info(String.format("%s is not called: its hook was unloaded while the call waited for its turn", what));
                 }
             } catch (Throwable t) {
                 thrown[0] = t;
@@ -255,6 +257,7 @@ public class FeaturePluginHookCalls {
             }
             try {
                 if (!loaded.getAsBoolean()) {
+                    logger.info(String.format("%s is not called: its hook was unloaded while the call waited for its turn", what));
                     if (decide.getAsBoolean()) {
                         done.success();
                     }

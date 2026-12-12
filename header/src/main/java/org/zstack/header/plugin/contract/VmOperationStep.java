@@ -19,7 +19,8 @@ import java.util.List;
 public interface VmOperationStep {
     /**
      * @return the operations the step is added to, VmInstanceConstant.VmOperation names: NewCreate, Start; read once,
-     * when the plugin loads: a step that throws here, returns null or lists another name fails the load
+     * when the plugin loads: a step that throws here, returns null or an empty list, or lists another name fails the
+     * load
      */
     List<String> operations();
 

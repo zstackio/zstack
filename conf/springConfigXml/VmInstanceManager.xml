@@ -351,10 +351,11 @@
     <bean id="DummyEncryptedResourceKeyManager" class="org.zstack.compute.vm.devices.DummyEncryptedResourceKeyManager"/>
     <bean id="DummyVmHostFileManager" class="org.zstack.compute.vm.devices.DummyVmHostFileManager"/>
 
-    <!-- declared here, not in HostAllocatorManager.xml: a premium build replaces that file with its own -->
+    <!-- declared here, not in HostAllocatorManager.xml: a premium build replaces that file with its own; the order,
+         lower than every platform filter's (-100 the lowest), makes the plugins' filters run after the platform's -->
     <bean id="HostCandidateFilterAdapter" class="org.zstack.compute.allocator.HostCandidateFilterAdapter">
         <zstack:plugin>
-            <zstack:extension interface="org.zstack.header.allocator.HostAllocatorFilterExtensionPoint" />
+            <zstack:extension interface="org.zstack.header.allocator.HostAllocatorFilterExtensionPoint" order="-10000" />
             <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
         </zstack:plugin>
     </bean>

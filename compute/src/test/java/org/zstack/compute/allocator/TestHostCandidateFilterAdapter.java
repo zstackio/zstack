@@ -4,13 +4,18 @@ import org.junit.After;
 import org.junit.Test;
 import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.allocator.HostAllocatorFilterExtensionPoint;
 import org.zstack.header.allocator.HostAllocatorSpec;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.plugin.contract.HostCandidateFilter;
 import org.zstack.header.vm.VmInstanceInventory;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -167,6 +172,45 @@ public class TestHostCandidateFilterAdapter {
         } finally {
             never.countDown();
         }
+    }
+
+    // the order of each declaration of a host filter in the spring files of a folder, by "<file>:<bean id>"
+    private static Map<String, Integer> filterOrders(File folder) throws Exception {
+        Map<String, Integer> orders = new LinkedHashMap<>();
+        File[] files = folder.listFiles((d, n) -> n.endsWith(".xml"));
+        if (files == null) {
+            return orders;
+        }
+        DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+        f.setNamespaceAware(true);
+        for (File file : files) {
+            NodeList extensions = f.newDocumentBuilder().parse(file)
+                    .getElementsByTagNameNS("http://zstack.org/schema/zstack", "extension");
+            for (int i = 0; i < extensions.getLength(); i++) {
+                Element e = (Element) extensions.item(i);
+                if (!HostAllocatorFilterExtensionPoint.class.getName().equals(e.getAttribute("interface"))) {
+                    continue;
+                }
+                Element bean = (Element) e.getParentNode().getParentNode();
+                String order = e.getAttribute("order");
+                String id = bean.getAttribute("id").isEmpty() ? "#" + i : bean.getAttribute("id");
+                orders.put(file.getName() + ":" + id, order.isEmpty() ? 0 : Integer.parseInt(order));
+            }
+        }
+        return orders;
+    }
+
+    @Test
+    public void theFilterIsDeclaredBelowEveryPlatformFilter() throws Exception {
+        // the module's folder is compute/ of the repository
+        File repo = new File(System.getProperty("user.dir")).getParentFile();
+        Map<String, Integer> orders = filterOrders(new File(repo, "conf/springConfigXml"));
+        orders.putAll(filterOrders(new File(repo, "premium/conf/springConfigXml")));
+        Integer adapter = orders.remove("VmInstanceManager.xml:HostCandidateFilterAdapter");
+        assertTrue(orders.toString(), adapter != null && orders.size() > 1);
+        // the registry calls the filters by order, the greatest first (PluginRegistryImpl.java:29-33)
+        orders.forEach((declaration, order) -> assertTrue(declaration + " has the order " + order
+                + ", not above the plugins' filter's " + adapter, order > adapter));
     }
 
     @Test

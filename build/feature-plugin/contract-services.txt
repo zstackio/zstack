@@ -144,7 +144,8 @@ org.zstack.header.plugin.contract.AgentCommandPayload
 # HostCandidateFilterAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
 # beans of the plugin's own context that implement HostCandidateFilter into its table, featurePluginUnloading drops
 # them; as the platform's HostAllocatorFilterExtensionPoint, which FilterFlow reads from the registry at each host
-# allocation (FilterFlow.java:26), it asks the table's filters at each allocation
+# allocation (FilterFlow.java:26), it asks the table's filters at each allocation, after every platform filter (its
+# order -10000 is below all of theirs; PluginRegistryImpl sorts by order, the greatest first)
 org.zstack.header.plugin.contract.HostCandidateFilter
 # VmMigrationCheckAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
 # beans of the plugin's own context that implement VmMigrationCheck into its table, featurePluginUnloading drops

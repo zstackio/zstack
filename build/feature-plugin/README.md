@@ -260,27 +260,35 @@ plugin's hooks go with it when it is unloaded; a call that began before still ru
 A bean of the plugin that implements `org.zstack.header.plugin.contract.HostCandidateFilter` (contract 1.2; no
 extension declaration is needed, the plugin's beans are read when it loads) removes hosts from the candidates when the
 platform picks a host for a VM: at a create, a start, a migration, and for the lists of candidate hosts (the
-candidates for a new VM, for a migration). The platform's own filters run first; then `refuse(vm, vmOperation,
-candidateHostUuids)` gets the VM as the allocation sees it, the operation (`VmInstanceConstant.VmOperation` names:
-`NewCreate`, `Start`, `Migrate`, ...) and the uuids of the candidates left, all to be read only, and returns host uuid
--> reason for the hosts this VM must not use (empty or null for none). For a create the VM's record exists, without a
-host; for the list of candidates for a VM not yet created, `vm` is a stand-in with the uuid
-`Platform.FAKE_UUID` carrying the requested offering, image and default network. The filters of several plugins run
-one after another in plugin id order, each seeing the candidates the earlier ones left.
+candidates for a new VM, for a migration). It runs after every filter of the platform (its adapter is declared with
+the order -10000, below all of them): `refuse(vm, vmOperation, candidateHostUuids)` gets the VM as the allocation sees
+it, the operation (`VmInstanceConstant.VmOperation` names: `NewCreate`, `Start`, `Migrate`, ...) and the uuids of the
+candidates the platform left, all to be read only, and returns host uuid -> reason for the hosts this VM must not use
+(empty or null for none). For a create the VM's record exists, without a host; for the list of candidates for a VM not
+yet created, `vm` is a stand-in with the uuid `Platform.FAKE_UUID` carrying the requested offering, image and default
+network. The filters of several plugins run one after another in plugin id order, each seeing the candidates the
+earlier ones left.
+
+What a filter costs: it must answer in milliseconds from what the plugin already holds, with no call to a host and no
+long query. By default (the global config `hostAllocator.concurrent` of category `hostAllocator` is false) a
+management node allocates hosts one allocation after another in a single queue, and the allocation waits for the
+filter on that queue's thread: a filter's time is added to every VM create, start and migration waiting behind it on
+that node, and to the lists of candidate hosts. The bound is 5 seconds per call, counted from the allocation's call;
+with the global config `hostAllocator.usePagination` on, the allocation calls the filter once per page of hosts and
+the bound applies to each page. A filter that throws or does not return within its bound fails the allocation with
+`feature plugin[<id>] failed in HostCandidateFilter: <cause>` (the cause `did not finish in 5 s` for the bound). A
+call past the bound is not interrupted; its late answer is ignored and logged, and until it ends every further call of
+that filter fails at once with the cause `an earlier call has not finished`: while that lasts, every allocation that
+reaches the filter fails. With `hostAllocator.concurrent` on, at most four calls of one filter run at a time and a
+further call waits for its turn within its own bound; one whose bound passes while it waits fails the same way and the
+filter is not called for it.
 
 A filter that refuses every candidate left fails the allocation with `feature plugin[<id>] failed in
 HostCandidateFilter: left no host: <host uuid>: <reason>; ...`, at most five hosts listed and the rest counted (`and
-<n> more`). A filter runs on a thread of the platform for at most 5 seconds, counted from the allocation's call: at
-most four calls of one filter run at a time (the allocations of several VMs), and a further call waits for its turn
-within its own bound; one whose bound passes while it waits fails as below and the filter is not called for it. A
-filter that throws or does not return within that bound fails the allocation with `feature plugin[<id>] failed in
-HostCandidateFilter: <cause>` (the cause `did not finish in 5 s` for the bound). A call past the bound is not
-interrupted; its late answer is ignored and logged, and until it ends every further call of that filter fails at once
-with the cause `an earlier call has not finished`. The allocation treats these failures as it treats a platform filter
-that leaves no host: a VM operation fails with that error, a list of candidate hosts comes back empty, and with the
-global config `hostAllocator.usePagination` on, the allocation goes on with the next page of hosts. A filter runs on
-every allocation of every VM: keep it quick. A plugin's filters go with it when it is unloaded; a call that began
-before still runs, and its answer is still used.
+<n> more`). The allocation treats these failures as it treats a platform filter that leaves no host: a VM operation
+fails with that error, a list of candidate hosts comes back empty, and with pagination on, the allocation goes on with
+the next page of hosts. A plugin's filters go with it when it is unloaded; a call that began before still runs, and
+its answer is still used.
 
 ### Migration check
 
@@ -317,19 +325,19 @@ work. A step is for work the operation must wait for; work that need not hold th
 event ("Platform events"). Steps of several plugins run one after another in plugin id order.
 
 `operations()` and `timeoutSeconds()` are read once, when the plugin loads: a step that throws there, returns null,
-lists another operation or declares a bound outside 1 to 1800 seconds fails the load, naming the plugin and the step.
-The bound (default 300 seconds) applies to `run` and to `rollback`. A step that fails its completion, throws or has
-not answered within its bound fails the operation with `feature plugin[<id>] failed in VmOperationStep: <cause>` (the
-cause `did not finish in <n> s` for the bound). The operation then rolls back as for a failure of its own steps: the
-steps already run are rolled back, the last first, this step's `rollback(vm, operation, destHostUuid, completion)`
-among them, and a start puts the VM back in its former state, a create fails as any failed create does. `rollback` is
-also called when the operation fails at a later step, and after a `run` that failed or ran past its bound; it is not
-called for a step that was skipped. A rollback that throws or runs past its bound is logged and the operation's
-rollback goes on. A step and its rollback each run on a thread of the platform: at most four calls of one step run at
-a time (the operations of several VMs), and a further call waits for its turn within its own bound; one whose bound
-passes while it waits fails as above and the step is not called for it. A call past the bound is not interrupted; its
-later answer is ignored and logged, and until it comes every further operation fails at once at that step with the
-cause `an earlier call has not finished` (the rollbacks are counted apart from the runs).
+lists no operation or another one, or declares a bound outside 1 to 1800 seconds fails the load, naming the plugin and
+the step. The bound (default 300 seconds) applies to `run` and to `rollback`. A step that fails its completion, throws
+or has not answered within its bound fails the operation with `feature plugin[<id>] failed in VmOperationStep:
+<cause>` (the cause `did not finish in <n> s` for the bound). The operation then rolls back as for a failure of its
+own steps: the steps already run are rolled back, the last first, this step's `rollback(vm, operation, destHostUuid,
+completion)` among them, and a start puts the VM back in its former state, a create fails as any failed create does.
+`rollback` is also called when the operation fails at a later step, and after a `run` that failed or ran past its
+bound; it is not called for a step that was skipped. A rollback that throws or runs past its bound is logged and the
+operation's rollback goes on. A step and its rollback each run on a thread of the platform: at most four calls of one
+step run at a time (the operations of several VMs), and a further call waits for its turn within its own bound; one
+whose bound passes while it waits fails as above and the step is not called for it. A call past the bound is not
+interrupted; its later answer is ignored and logged, and until it comes every further operation fails at once at that
+step with the cause `an earlier call has not finished` (the rollbacks are counted apart from the runs).
 
 An operation keeps the steps it took when it was built. A step whose plugin was unloaded or upgraded before the step
 began is skipped, with a log line; a step already running ends or reaches its bound, and its rollback is still called
@@ -337,6 +345,9 @@ if the operation fails later. The uninstall does not wait for it. Steps apply to
 the platform's own operation: every user VM; an appliance VM (a virtual router) gets them on its starts but not at its
 creation, which takes a path of its own; on a start of another kind of instance that runs the platform's added steps
 (a bare metal instance), `destHostUuid` can be null.
+
+For the steps the create path now calls the platform's added flows (`VmOperationAdditionalFlowExtensionPoint`) as the
+start path does; the platform's own implementations add none to a create.
 
 There is no step before the operation's own steps on the management node. Work that must happen before a VM starts
 uses the contract's existing ways: an API interceptor refuses the call (`ApiMessageInterceptor`); the agent part's

@@ -1,5 +1,12 @@
 package org.zstack.compute.vm;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.After;
 import org.junit.Test;
 import org.zstack.core.errorcode.ErrorFacade;
@@ -50,6 +57,9 @@ public class TestVmOperationStepAdapter {
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final VmOperationStepAdapter adapter = new VmOperationStepAdapter();
     private final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    // runs when a call is queued, before its turn
+    private volatile Runnable beforeTurn = () -> {
+    };
 
     public TestVmOperationStepAdapter() throws Exception {
         adapter.calls = new FeaturePluginHookCalls("VmOperationStep") {
@@ -63,6 +73,7 @@ public class TestVmOperationStepAdapter {
         f.set(adapter, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
                 (proxy, method, args) -> {
                     if (method.getName().equals("syncSubmit")) {
+                        beforeTurn.run();
                         return pool.submit((Callable<?>) args[0]);
                     }
                     if (!method.getName().equals("submitTimeoutTask")) {
@@ -355,6 +366,39 @@ public class TestVmOperationStepAdapter {
     }
 
     @Test
+    public void aStepWhosePluginLeftWhileItWaitedForItsTurnIsSkippedWithALogLine() throws Exception {
+        List<String> logged = Collections.synchronizedList(new ArrayList<>());
+        String loggerName = FeaturePluginHookCalls.class.getName();
+        org.apache.logging.log4j.core.Logger logger = (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                logged.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.INFO);
+        try {
+            adapter.add("p1", Collections.singletonList(new Step("s", "Start")));
+            VmInstanceSpec spec = spec(VmOperation.Start);
+            List<Flow> flows = adapter.getAdditionalVmOperationFlows(spec);
+            // the plugin is unloaded after the step began and was queued, before its turn
+            beforeTurn = () -> adapter.remove("p1");
+            String text = operate(spec, flows, new ErrorCode("X", "failed", "later"));
+            assertEquals("later; ", text);
+            // neither run nor rolled back
+            assertEquals(Arrays.asList("platform.run", "platform.fail", "platform.rollback", "platform.rollback"), events);
+            assertTrue(logged.toString(), logged.stream().anyMatch(l -> l.contains("feature plugin p1")
+                    && l.contains("for Start of vm[uuid:vm1]") && l.contains("is not called")));
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+    }
+
+    @Test
     public void aRunningStepWhosePluginLeavesFinishes() throws Exception {
         CountDownLatch running = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -383,6 +427,17 @@ public class TestVmOperationStepAdapter {
         });
         assertEquals("done", operate(spec, flows, null));
         assertEquals(Arrays.asList("platform.run", "s.run"), events);
+    }
+
+    @Test
+    public void aStepListingNoOperationFailsTheLoad() throws Exception {
+        try {
+            adapter.add("p1", Collections.singletonList(new Step("s")));
+            fail("loaded a step listing no operation");
+        } catch (RuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("feature plugin p1") && e.getMessage().contains("no operation"));
+        }
+        assertTrue(adapter.getAdditionalVmOperationFlows(spec(VmOperation.Start)).isEmpty());
     }
 
     @Test
