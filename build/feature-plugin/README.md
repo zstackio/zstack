@@ -73,17 +73,18 @@ platform's license, `PlatformLicenseQuery` of `org.zstack.header.plugin.sdk` ("L
 kvmagent of a host provides the contract too: a host whose kvmagent is older than the platform's refuses an agent part
 requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
 
-Contract 1.2 adds hooks on VM and host operations, each with a time bound, and what a plugin needs for secrets and
-two more page slots: the agent's VM definition contribution and host facts, now bounded
+Contract 1.2 adds hooks on VM and host operations, each with a time bound, and what a plugin needs for secrets and two
+more page slots: the agent's VM definition contribution and host facts, now bounded
 (`sdk.register_vm_xml_contributor`, `sdk.register_host_fact_provider`, "VM definition and host facts"); data for the
 agent part with an agent command (`AgentCommandPayload`, "Data for the agent part"); the host connect check, now
 bounded (`HostConnectHook`, "Host connect check"); host candidates (`HostCandidateFilter`, "Host candidates"); the
 migration check (`VmMigrationCheck`, "Migration check"); steps in VM operations (`VmOperationStep`, "Steps in VM
 operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
 `@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
-`detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes
-nested in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"). With it comes one platform behaviour: a host whose kvmagent provides
-contract 1.2 keeps packet-filter rule counters across the agent's own restores of its tables.
+`detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes nested
+in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"). With it comes one
+platform behaviour: a host whose kvmagent provides contract 1.2 keeps packet-filter rule counters across the agent's
+own restores of its tables.
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -212,16 +213,16 @@ keep the bounds small.
 ### Host connect check
 
 A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (contract 1.0, bounded from 1.2;
-the plugin declares the bean as an extension of that interface in its Spring file) is called at each connect of a
-KVM host, after the host's facts are collected: `onConnecting(ctx, completion)` gets the host (`ctx.inventory()`,
+the plugin declares the bean as an extension of that interface in its Spring file) is called at each connect of a KVM
+host, after the host's facts are collected: `onConnecting(ctx, completion)` gets the host (`ctx.inventory()`,
 `ctx.isNewAdded()`), the plugin's facts from the host (`ctx.pluginFacts(id)`, see "VM definition and host facts") and
-the status of its kvmagent part there (`ctx.agentPluginStatus(id)`). The hooks of all plugins run one after another, in the order of their class
-names. A hook that fails its completion or throws fails the connect with `feature plugin[<id>] failed in
-HostConnectHook` and the cause, and the hooks after it are not called: a new host is not added, a host already added
-stays disconnected. A hook that has not answered after 30 seconds fails the connect the same way with `did not finish
-in 30 s`; its later answer is ignored and logged, and until it comes every further connect fails at once at that
-hook with the cause `an earlier call has not finished`. The connect runs in the host's queue, so a hook delays every
-operation on the host while it runs: answer quickly.
+the status of its kvmagent part there (`ctx.agentPluginStatus(id)`). The hooks of all plugins run one after another,
+in the order of their class names. A hook that fails its completion or throws fails the connect with `feature
+plugin[<id>] failed in HostConnectHook: <cause>`, and the hooks after it are not called: a new host is not added, a
+host already added stays disconnected. A hook that has not answered after 30 seconds fails the connect the same way,
+the cause `did not finish in 30 s`; its later answer is ignored and logged, and until it comes every further connect
+fails at once at that hook with the cause `an earlier call has not finished`. The connect runs in the host's queue, so
+a hook delays every operation on the host while it runs: answer quickly.
 
 ### Data for the agent part
 
@@ -233,22 +234,22 @@ that throws there or returns null fails the load, naming the plugin and the hook
 data are those the management node posts to a KVM host through `KVMHost`'s HTTP call (`KVMHost.Http`, which the VM
 start uses; a command posted another way carries no plugin data), and the three secret commands `KVM_GET_SECRET_PATH`,
 `KVM_ENSURE_SECRET_PATH` and `KVM_DELETE_SECRET_PATH` (`/host/key/envelope/getSecret`, `ensureSecret`,
-`deleteSecret`). Before such a command goes to a listed path, the platform calls `payload(path, hostUuid, command)`: `hostUuid` is the host the command goes to and
-`command` a copy of the command's body (each hook gets a copy of its own; changing it changes nothing). What it
-returns, made of values JSON can carry, is placed at `kvmHostAddons.plugins.<plugin id>` of the command, where the
-agent part reads it with `sdk.get_payload(cmd, plugin_id)`; null adds nothing. The data of two plugins never meets;
-two hooks of one plugin on one path have their maps merged, the later bean's keys winning.
+`deleteSecret`). Before such a command goes to a listed path, the platform calls `payload(path, hostUuid, command)`:
+`hostUuid` is the host the command goes to and `command` a copy of the command's body (each hook gets a copy of its
+own; changing it changes nothing). What it returns, made of values JSON can carry, is placed at
+`kvmHostAddons.plugins.<plugin id>` of the command, where the agent part reads it with `sdk.get_payload(cmd,
+plugin_id)`; null adds nothing. The data of two plugins never meets; two hooks of one plugin on one path have their
+maps merged, the later bean's keys winning.
 
-A hook runs on a thread of the platform for at most 5 seconds. A hook that throws or does not return within that
-bound fails the agent call with `feature plugin[<id>] failed in AgentCommandPayload` and the cause (`did not finish
-in 5 s` for the bound), and so the operation the call belongs to: a VM start fails and is rolled back as for any
-failed start; for the three secret commands the message asking for the command is answered with that error. A call
-past the bound is not interrupted; its late answer is ignored and logged, and until it ends every further call of
-that hook fails at once with the cause `an earlier call has not finished`, so a hook that hangs holds one thread of
-the platform, not one per command. A hook runs on every call to a path it lists, for every VM and host: keep it
-quick, and send no secret (the data travels in the command's body, which the platform may log as it logs its
-commands). A plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still
-sent.
+A hook runs on a thread of the platform for at most 5 seconds. A hook that throws or does not return within that bound
+fails the agent call with `feature plugin[<id>] failed in AgentCommandPayload: <cause>` (the cause `did not finish in
+5 s` for the bound), and so the operation the call belongs to: a VM start fails and is rolled back as for any failed
+start; for the three secret commands the message asking for the command is answered with that error. A call past the
+bound is not interrupted; its late answer is ignored and logged, and until it ends every further call of that hook
+fails at once with the cause `an earlier call has not finished`, so a hook that hangs holds one thread of the
+platform, not one per command. A hook runs on every call to a path it lists, for every VM and host: keep it quick, and
+send no secret (the data travels in the command's body, which the platform may log as it logs its commands). A
+plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still sent.
 
 ### Per-resource settings
 

@@ -144,8 +144,7 @@ public class TestKvmHostConnectHookAdapter {
         long took = System.currentTimeMillis() - start;
         assertTrue(String.valueOf(took), took >= 900 && took < 2000);
         String text = text(outcomes.get(0));
-        assertTrue(text, text.contains("feature plugin[p1] failed in HostConnectHook"));
-        assertTrue(text, text.contains("did not finish in 1 s"));
+        assertEquals("feature plugin[p1] failed in HostConnectHook: did not finish in 1 s; ", text);
     }
 
     static class ZAnswers extends Silent {
@@ -209,8 +208,7 @@ public class TestKvmHostConnectHookAdapter {
         connect();
         assertTrue(decided.await(3, TimeUnit.SECONDS));
         String text = text(outcomes.get(0));
-        assertTrue(text, text.contains("feature plugin[p1] failed in HostConnectHook"));
-        assertTrue(text, text.contains("no baseline"));
+        assertTrue(text, text.startsWith("feature plugin[p1] failed in HostConnectHook: ") && text.contains("no baseline"));
     }
 
     @Test
@@ -233,8 +231,7 @@ public class TestKvmHostConnectHookAdapter {
         long start = System.currentTimeMillis();
         text = text(connectAndWait());
         assertTrue(String.valueOf(System.currentTimeMillis() - start), System.currentTimeMillis() - start < 500);
-        assertTrue(text, text.contains("feature plugin[p1] failed in HostConnectHook"));
-        assertTrue(text, text.contains("an earlier call has not finished"));
+        assertEquals("feature plugin[p1] failed in HostConnectHook: an earlier call has not finished; ", text);
         assertEquals(1, calls.size());
         // the late answer of the first call frees the hook
         calls.get(0).success();

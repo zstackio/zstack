@@ -2440,6 +2440,7 @@
   "ORG_ZSTACK_CORE_PLUGIN_10007": "no feature plugin waits for a restart of the management nodes",
   "ORG_ZSTACK_CORE_PLUGIN_10008": "cannot restart the management nodes to apply feature plugins: %s",
   "ORG_ZSTACK_PLUGIN_SDK_10001": "feature plugin[%s] failed in %s",
+  "ORG_ZSTACK_PLUGIN_SDK_10002": "feature plugin[%s] failed in %s: %s",
   "ORG_ZSTACK_STORAGE_VOLUME_10055": "To detach a shareable data volume with UUID [%s], the UUID of the virtual machine is required.",
   "ORG_ZSTACK_STORAGE_VOLUME_10050": "image[uuid:%s] is not Ready, it\u0027s in %s state",
   "ORG_ZSTACK_STORAGE_VOLUME_10052": "volume[uuid:%s] is in state[%s], a data volume can only be attached when its state is %s",

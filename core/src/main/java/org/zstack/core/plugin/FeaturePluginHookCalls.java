@@ -18,10 +18,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static org.zstack.core.Platform.operr;
-import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10001;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
 
 /**
  * Runs the calls of one kind of feature plugin hook, the contract interface hookInterface names, with a time bound,
@@ -61,24 +62,21 @@ public class FeaturePluginHookCalls {
 
     // overridden by tests, which make errors without the platform's error facade
     protected ErrorCode error(String fmt, Object... args) {
-        return operr(ORG_ZSTACK_PLUGIN_SDK_10001, fmt, args);
+        return operr(ORG_ZSTACK_PLUGIN_SDK_10002, fmt, args);
     }
 
     /**
-     * @return the error of a hook of the plugin that failed for the cause
+     * @return the error of a hook of the plugin that failed for the cause, rendered "feature plugin[&lt;id&gt;] failed
+     * in &lt;hook interface&gt;: &lt;cause&gt;"; the hook's own error is kept as its cause
      */
     public ErrorCode failure(String pluginId, ErrorCode cause) {
-        ErrorCode err = error("feature plugin[%s] failed in %s", pluginId, hookInterface);
+        ErrorCode err = failure(pluginId, cause == null ? "null" : cause.getReadableDetails());
         err.setCause(cause);
         return err;
     }
 
     public ErrorCode failure(String pluginId, String cause) {
-        return failure(pluginId, cause(cause));
-    }
-
-    private ErrorCode cause(String text) {
-        return error("%s", text);
+        return error("feature plugin[%s] failed in %s: %s", pluginId, hookInterface, cause);
     }
 
     private static String bound(long boundMillis) {
@@ -161,33 +159,33 @@ public class FeaturePluginHookCalls {
         String what = what(pluginId, hook);
         AtomicInteger state = new AtomicInteger(RUNNING);
         ThreadFacadeImpl.TimeoutTaskReceipt[] timer = new ThreadFacadeImpl.TimeoutTaskReceipt[1];
-        Completion completion = new Completion(done) {
-            private boolean decide() {
-                if (state.compareAndSet(RUNNING, ENDED)) {
-                    if (timer[0] != null) {
-                        timer[0].cancel();
-                    }
-                    return true;
+        // the first answer, throw or timeout decides; a later one is logged and ignored
+        BooleanSupplier decide = () -> {
+            if (state.compareAndSet(RUNNING, ENDED)) {
+                if (timer[0] != null) {
+                    timer[0].cancel();
                 }
-                if (state.compareAndSet(PAST_BOUND, ENDED_LATE)) {
-                    ended(hook);
-                    logger.warn(String.format("%s answered after its bound; the answer is ignored", what));
-                } else {
-                    logger.warn(String.format("%s answered more than once; the answer is ignored", what));
-                }
-                return false;
+                return true;
             }
-
+            if (state.compareAndSet(PAST_BOUND, ENDED_LATE)) {
+                ended(hook);
+                logger.warn(String.format("%s answered after its bound; the answer is ignored", what));
+            } else {
+                logger.warn(String.format("%s answered more than once; the answer is ignored", what));
+            }
+            return false;
+        };
+        Completion completion = new Completion(done) {
             @Override
             public void success() {
-                if (decide()) {
+                if (decide.getAsBoolean()) {
                     done.success();
                 }
             }
 
             @Override
             public void fail(ErrorCode errorCode) {
-                if (decide()) {
+                if (decide.getAsBoolean()) {
                     done.fail(failure(pluginId, errorCode));
                 }
             }
@@ -204,7 +202,9 @@ public class FeaturePluginHookCalls {
             fn.accept(completion);
         } catch (Throwable t) {
             logger.warn(String.format("%s failed", what), t);
-            completion.fail(cause(t.toString()));
+            if (decide.getAsBoolean()) {
+                done.fail(failure(pluginId, t.toString()));
+            }
         }
     }
 }

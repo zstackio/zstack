@@ -48,7 +48,7 @@ public class TestKvmAgentCommandPayloadAdapter {
         return new FeaturePluginHookCalls(hookInterface) {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
-                return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10001", "operation error", String.format(fmt, args));
+                return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
             }
         };
     }
@@ -149,8 +149,7 @@ public class TestKvmAgentCommandPayloadAdapter {
             fail("the call goes on");
         } catch (OperationFailureException e) {
             String text = text(e.getErrorCode());
-            assertTrue(text, text.contains("feature plugin[p1] failed in AgentCommandPayload"));
-            assertTrue(text, text.contains("no baseline"));
+            assertEquals("feature plugin[p1] failed in AgentCommandPayload: java.lang.IllegalStateException: no baseline; ", text);
         }
     }
 
@@ -176,8 +175,7 @@ public class TestKvmAgentCommandPayloadAdapter {
             long took = System.currentTimeMillis() - start;
             assertTrue(String.valueOf(took), took < 1000);
             String text = text(e.getErrorCode());
-            assertTrue(text, text.contains("feature plugin[p1] failed in AgentCommandPayload"));
-            assertTrue(text, text.contains("did not finish in 0.2 s"));
+            assertEquals("feature plugin[p1] failed in AgentCommandPayload: did not finish in 0.2 s; ", text);
         }
     }
 
@@ -214,8 +212,7 @@ public class TestKvmAgentCommandPayloadAdapter {
         } catch (OperationFailureException e) {
             assertTrue(String.valueOf(System.currentTimeMillis() - start), System.currentTimeMillis() - start < 100);
             String text = text(e.getErrorCode());
-            assertTrue(text, text.contains("feature plugin[p1] failed in AgentCommandPayload"));
-            assertTrue(text, text.contains("an earlier call has not finished"));
+            assertEquals("feature plugin[p1] failed in AgentCommandPayload: an earlier call has not finished; ", text);
         }
         assertEquals(1, calls.get());
         // once the first call ends, a later call runs
