@@ -168,6 +168,19 @@ org.zstack.core.cloudbus.AbstractEventFacadeCallback
 org.zstack.core.cloudbus.AutoOffEventCallback
 org.zstack.core.cloudbus.EventRunnable
 
+# secrets, contract 1.2: a column of the plugin's own entity declared as the platform's own are (KVMHostVO.java:19-22)
+# the JPA converter: writes the value encrypted and reads it back in clear (PasswordConverter.java:33-55) through the
+# EncryptFacade a static field holds, set by the platform's bean (:26-31), so an instance the plugin's persistence
+# unit makes works the same; it follows encrypt/enable.password.encrypt, default None (EncryptGlobalConfig.java:23-26),
+# with which the column holds the value in clear (:35-37, :46-48). When that setting or the key changes, the platform
+# converts the existing values of the fields found by its class scan at start only (EncryptFacadeImpl.start :565-571,
+# collectAllEncryptPassword :240-250 over Platform.getReflections()), not a runtime plugin's
+org.zstack.core.convert.PasswordConverter
+# the marker of an encrypted column: EntityMetadata records a runtime plugin's (DatabaseFacadeImpl.addPluginEntities
+# :542-545, EntityMetadata.java:30-33, :52-55); nothing of zstack reads that record for a plugin's entity, premium's
+# integrity check of encrypted columns lists its entities from the class scan at start
+org.zstack.header.core.encrypt.EncryptColumn
+
 # annotations admitted to contract 1.1, each read by a registry at load
 # per-resource settings: ResourceConfigFacadeImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint,
 # resourceConfig.xml order 45, after the plugin's global configs at 50) binds the plugin's static global config fields

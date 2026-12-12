@@ -424,6 +424,44 @@ inventory not of the plugin, fail the load, naming the plugin and both classes; 
 When the plugin is unloaded, its route goes first, then its metadata, then its permission and hidden field entries
 (the platform caches nothing of a plugin's query): the path then answers as an unknown one.
 
+### Secrets
+
+A plugin that keeps a secret a user gives it (a password, a key) keeps it in three ways (contract 1.2):
+
+1. In an encrypted column of its own entity, declared as the platform declares its own (`KVMHostVO.password`):
+   `@EncryptColumn`, `@Column` and `@Convert(converter = PasswordConverter.class)`
+   (`org.zstack.header.core.encrypt.EncryptColumn`, `org.zstack.core.convert.PasswordConverter`). The converter
+   follows the global config `enable.password.encrypt` of category `encrypt`: with `LocalEncryption` or
+   `SecurityResourceEncryption` it writes the value encrypted with the platform's key and reads it back in clear;
+   with `None`, the default, the column holds the value in clear, as the platform's own secrets are then held. When
+   that setting or the platform's key changes, the platform converts the values of its own columns, not those of a
+   plugin's: a plugin's values keep the form they were written in, and may then no longer read back as written.
+2. Through a field of its own API only. A secret reaches the plugin in a field named `password` of the plugin's own
+   API message, annotated `@NoLogging` (`org.zstack.header.log.NoLogging`), never in a system tag nor a per-resource
+   or global setting, whose values are stored and shown in clear. On the management node such a field is masked
+   where the platform prints a message: in the bus log, in the REST server's log of the request (the body of an API
+   with a `@NoLogging` field is logged as `*****`; a plugin's API is such a path from its load) and in the request
+   of the audit record. The API never returns the secret, in no reply and no inventory, and the plugin keeps it only
+   as long as the work needing it runs, deleting it when that work ends, done or failed: with encryption at rest off
+   by default, this is what keeps a secret from staying in the database. A plugin page sends such a call with
+   `useFeaturePluginAction` and the request option `sensitive: true` (`FeaturePluginApiRequest.sensitive`): the
+   body is kept out of the call's de-duplication key and of the page's action state (two such calls on one path
+   while the first runs: the second is refused as a duplicate), the operation history keeps the call by its name,
+   user, status and result with the body's values as `[REDACTED]`, and so does the error record of a failed call.
+   Not covered by the option: the browser's network tab, the API Inspector debug mode (off by default; when an
+   operator turns it on, every request is shown in clear), the Apollo devtools of a development build, and a page
+   built for a newer BFF than the one running (the BFF's refusal of the unknown `sensitive` field echoes the call,
+   body included, into the error shown). A field named `password` is also masked by name where the option does not
+   reach (the records of the response, a log printing a body).
+3. Never in clear in a guest command. The texts of guest commands are written in clear on the management node (its
+   logs of the API, of the request and of the messages carrying it), on the host (the kvmagent log) and in the
+   guest (the script's file and the output files of each run). A plugin that
+   must hand a secret to a guest first has the guest create a key pair and return its public key (the private key
+   never leaves the guest and is readable by its system account only), encrypts the secret on the management node
+   with that public key, sends only the ciphertext, and has the guest decrypt it where it is used, then destroy the
+   key and the script's own file. Neither the secret nor the private key is ever in a guest command, a system tag, or
+   a per-resource or global setting.
+
 ### Page slots
 
 A UI part puts its remote modules into platform pages by `ui/slots.json`: entries `{slot, resource, module,

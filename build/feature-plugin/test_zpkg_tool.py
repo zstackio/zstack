@@ -1084,6 +1084,17 @@ class TestContractList(CheckCase):
         self.platform_classes({'org.zstack.header.rest.APINoSee': ((), (), 0x2601)})
         self.assertEqual([], self.run_check(refs=['org.zstack.header.rest.APINoSee'], desc=CONTRACT_DESC))
 
+    def test_contract_mode_admits_encrypted_columns(self):
+        # a plugin keeps a secret in a column of its own entity as the platform does (KVMHostVO.password):
+        # @EncryptColumn and @Convert(converter = PasswordConverter.class)
+        self.platform_classes({'org.zstack.core.convert.PasswordConverter': ((), (), 0x21),
+                               'org.zstack.header.core.encrypt.EncryptColumn': ((), (), 0x2601)})
+        refs = ['javax.persistence.Convert', 'org.zstack.core.convert.PasswordConverter',
+                'org.zstack.header.core.encrypt.EncryptColumn']
+        entity = {'org.zstack.tpm.TpmCredentialVO': (zpkg_tool.ENTITY,)}
+        self.assertEqual(([], 'H', []), self.run_full(refs=refs, classes=entity, desc=dict(
+            CONTRACT_DESC, mn={'entities': ['org.zstack.tpm.TpmCredentialVO']})))
+
     def test_contract_mode_still_refuses_resources(self):
         # a plugin's own resource type is not part of contract 1.1
         self.platform_has('org.zstack.header.vo.ResourceVO')
