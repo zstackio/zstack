@@ -74,6 +74,11 @@
     </build>
     <dependencies>
         <dependency>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.zstack</groupId>
             <artifactId>utils</artifactId>
             <version>${project.version}</version>

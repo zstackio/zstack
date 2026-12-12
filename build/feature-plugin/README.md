@@ -255,6 +255,33 @@ whatever the number of commands. A hook runs on every call to a path it lists, f
 and send no secret (the data travels in the command's body, which the platform may log as it logs its commands). A
 plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still sent.
 
+### Host candidates
+
+A bean of the plugin that implements `org.zstack.header.plugin.contract.HostCandidateFilter` (contract 1.2; no
+extension declaration is needed, the plugin's beans are read when it loads) removes hosts from the candidates when the
+platform picks a host for a VM: at a create, a start, a migration, and for the lists of candidate hosts (the
+candidates for a new VM, for a migration). The platform's own filters run first; then `refuse(vm, vmOperation,
+candidateHostUuids)` gets the VM as the allocation sees it, the operation (`VmInstanceConstant.VmOperation` names:
+`NewCreate`, `Start`, `Migrate`, ...) and the uuids of the candidates left, all to be read only, and returns host uuid
+-> reason for the hosts this VM must not use (empty or null for none). For a create the VM's record exists, without a
+host; for the list of candidates for a VM not yet created, `vm` is a stand-in with the uuid
+`Platform.FAKE_UUID` carrying the requested offering, image and default network. The filters of several plugins run
+one after another in plugin id order, each seeing the candidates the earlier ones left.
+
+A filter that refuses every candidate left fails the allocation with `feature plugin[<id>] failed in
+HostCandidateFilter: left no host: <host uuid>: <reason>; ...`, at most five hosts listed and the rest counted (`and
+<n> more`). A filter runs on a thread of the platform for at most 5 seconds, counted from the allocation's call: at
+most four calls of one filter run at a time (the allocations of several VMs), and a further call waits for its turn
+within its own bound; one whose bound passes while it waits fails as below and the filter is not called for it. A
+filter that throws or does not return within that bound fails the allocation with `feature plugin[<id>] failed in
+HostCandidateFilter: <cause>` (the cause `did not finish in 5 s` for the bound). A call past the bound is not
+interrupted; its late answer is ignored and logged, and until it ends every further call of that filter fails at once
+with the cause `an earlier call has not finished`. The allocation treats these failures as it treats a platform filter
+that leaves no host: a VM operation fails with that error, a list of candidate hosts comes back empty, and with the
+global config `hostAllocator.usePagination` on, the allocation goes on with the next page of hosts. A filter runs on
+every allocation of every VM: keep it quick. A plugin's filters go with it when it is unloaded; a call that began
+before still runs, and its answer is still used.
+
 ### Per-resource settings
 
 A static `GlobalConfig` field of a plugin class annotated `@BindResourceConfig({VmInstanceVO.class, ...})`, its
