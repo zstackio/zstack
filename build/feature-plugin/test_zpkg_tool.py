@@ -1066,6 +1066,14 @@ class TestContractList(CheckCase):
         self.assertEqual([], self.run_check(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)},
                                             desc=CONTRACT_DESC))
 
+    def test_contract_mode_admits_sensitive_tags(self):
+        # the logs mask the tokens of a plugin's tag marked @SensitiveTag (contract 1.3); its handler stays out
+        annotation = 'org.zstack.tag.SensitiveTag'
+        handler = 'org.zstack.tag.SensitiveTokenTagOutputHandler'
+        self.platform_classes({annotation: ((), (), 0x2601), handler: ((), (), 0x21)})
+        self.assertEqual([], self.run_check(refs=[annotation], desc=CONTRACT_DESC))
+        self.assertEqual(['contract-reference: %s' % handler], self.run_check(refs=[handler], desc=CONTRACT_DESC))
+
     def test_contract_mode_admits_query_apis_and_inventories(self):
         # QueryFacadeImpl takes a plugin's @Inventory classes and query APIs when it loads (contract 1.1)
         classes = {'org.zstack.tpm.APIQueryTpmMsg': (), 'org.zstack.tpm.APIQueryTpmKeyMsg': (),

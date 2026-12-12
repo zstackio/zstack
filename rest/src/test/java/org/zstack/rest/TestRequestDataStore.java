@@ -167,6 +167,24 @@ public class TestRequestDataStore {
     }
 
     @Test
+    public void aSensitiveTagIsMaskedInTheStoredRequest() {
+        APINoSecretMsg msg = new APINoSecretMsg();
+        msg.name = "n6";
+        msg.setSystemTags(Arrays.asList("plain::one", SECRET_TAG));
+        msg.setUserTags(Collections.singletonList(SECRET_TAG));
+
+        String json = request(msg).toJson();
+        assertFalse(json, json.contains(SECRET));
+
+        APINoSecretMsg back = (APINoSecretMsg) RequestData.fromJson(json).apiMessage;
+        assertEquals("n6", back.name);
+        assertEquals(Arrays.asList("plain::one", "probeSecret::*****"), back.getSystemTags());
+        assertEquals(Collections.singletonList("probeSecret::*****"), back.getUserTags());
+        // the message as sent is not changed
+        assertEquals(Arrays.asList("plain::one", SECRET_TAG), msg.getSystemTags());
+    }
+
+    @Test
     public void aTextTheLogShowsAsAnObjectIsNotStored() {
         APIJsonSecretMsg msg = new APIJsonSecretMsg();
         msg.className = Credential.class.getName();

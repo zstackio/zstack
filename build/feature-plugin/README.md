@@ -413,6 +413,22 @@ plugin checks its own option, its value and who may give it, in a `GlobalApiMess
 given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
 them.
 
+A tag carrying a secret is marked `@SensitiveTag(tokens = {"<token>"})` (`org.zstack.tag.SensitiveTag`, contract
+1.3) on its `PatternedSystemTag` field. While the plugin is loaded, the values of those tokens are printed `*****`
+(`probeSecret::*****`) wherever the management node prints or records the `systemTags` or `userTags` of a message:
+the bus log and its WARN dumps (the one of a call from another node included), the REST server's log of the request
+(the top-level `systemTags` and `userTags` of the body; the rest of the body as before), the request of the audit
+record, and the REST server's store of asynchronous API calls, which keeps the log's form ("Secrets" 2). The
+annotation alone: its default output, the named tokens replaced; a `customizeOutput` of the plugin's own is refused.
+If masking a tag fails, the tag is printed as given and the management node log says so at WARN, naming the message
+class. After the unload the plugin's tags are printed as given again. The platform's own sensitive tags are masked
+the same way, with or without a plugin, from this platform on: a VM create's `consolePassword::...` is printed
+`consolePassword::*****`, and `userdata::...` in its own masked form (the password list of a cloud-init `chpasswd`
+replaced by `*****:*****`; other user data as given), in the same logs and records; before, they were printed as
+given there. Not covered: the tag is stored as given in `SystemTagVO` and answered by the tag query APIs, unless the
+plugin's own interceptor takes it out of the message; the request log's `Query:` part of a GET (a create call
+carries its tags in the body); and whatever the plugin logs itself.
+
 ### Query APIs of a plugin
 
 A plugin's query API is a platform query over its own entity: an `@Entity` of the plugin (in `mn.entities`), an

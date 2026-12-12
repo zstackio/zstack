@@ -191,6 +191,11 @@ org.zstack.resourceconfig.BindResourceConfig
 # featurePluginUnloading removes them; a create call checks its system tags against them, and @AdminOnlyTag ones
 # against the caller's account
 org.zstack.header.tag.AdminOnlyTag
+# sensitive tags (contract 1.3): registerTagField puts a plugin's @SensitiveTag tag among the sensitive tags whose
+# hider TagManagerImpl installs into LogSafeGson, featurePluginUnloading removes it; LogSafeGson masks the tags of a
+# message with it (the bus log, the audit, the request store) and RestServer the request log's body. The annotation
+# alone: its default output handler, no customizeOutput of the plugin's
+org.zstack.tag.SensitiveTag
 # query APIs: QueryFacadeImpl.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, QueryFacade.xml order 45,
 # before the REST server adds the plugin's routes at 10) adds the query metadata of the plugin's @Inventory classes
 # (ZQLMetadata.addInventories), featurePluginUnloading removes it; APIQueryMessage, APIQueryReply and AutoQuery are

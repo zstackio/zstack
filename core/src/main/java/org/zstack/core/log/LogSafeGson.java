@@ -8,6 +8,7 @@ import org.zstack.header.log.NoLogging;
 import org.zstack.header.message.GsonTransient;
 import org.zstack.header.message.JsonSchemaBuilder;
 import org.zstack.header.message.Message;
+import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.utils.BeanUtils;
 import org.zstack.utils.FieldUtils;
 import org.zstack.utils.Utils;
@@ -20,6 +21,8 @@ import java.io.Serializable;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -62,6 +65,8 @@ public class LogSafeGson {
     private static final List<Class<?>> searchClasses = Arrays.asList(Serializable.class, Message.class);
     private static final Gson logSafeGson;
     private static Function<String, String> tagInfoHider = s -> s;
+    private static final List<String> TAG_FIELDS = Arrays.asList("systemTags", "userTags");
+    private static final List<Map.Entry<Class<?>, Consumer<JsonObject>>> messageMaskers = new CopyOnWriteArrayList<>();
     private static class FieldNoLogging {
         Field field;
         NoLogging annotation;
@@ -235,6 +240,8 @@ public class LogSafeGson {
                     jObj.add(f.getName(), array);
                 }
             });
+
+            applyMessageMaskers(o.getClass(), jObj);
             return jObj;
         };
     }
@@ -359,6 +366,130 @@ public class LogSafeGson {
         }
 
         return paths;
+    }
+
+    /**
+     * Adds a message masker: it masks the JSON object of a message of the class (or of a subclass) as the logs print
+     * it, the records keeping the logs' form included, and the REST request log's body read as that message. It runs
+     * after the @NoLogging fields and the tags marked sensitive, in the order the maskers were added; one that throws
+     * leaves the object as printed without it and the log says so.
+     */
+    public static void addMessageMasker(Class<?> messageClass, Consumer<JsonObject> masker) {
+        messageMaskers.add(new AbstractMap.SimpleImmutableEntry<>(messageClass, masker));
+    }
+
+    private static void applyMessageMaskers(Class<?> clz, JsonObject json) {
+        if (NeedReplyMessage.class.isAssignableFrom(clz)) {
+            maskTags(clz, json);
+        }
+
+        for (Map.Entry<Class<?>, Consumer<JsonObject>> e : messageMaskers) {
+            if (!e.getKey().isAssignableFrom(clz)) {
+                continue;
+            }
+
+            JsonObject masked = json.deepCopy();
+            try {
+                e.getValue().accept(masked);
+            } catch (Throwable t) {
+                logger.warn(String.format("the message masker %s failed on a message of %s, which is printed"
+                        + " without it: %s", e.getValue().getClass().getName(), clz.getName(), t.getClass().getName()));
+                continue;
+            }
+            new ArrayList<>(json.keySet()).forEach(json::remove);
+            masked.entrySet().forEach(m -> json.add(m.getKey(), m.getValue()));
+        }
+    }
+
+    // the first message masker, built in: the tags of a message, each by the tag hider
+    private static void maskTags(Class<?> clz, JsonObject json) {
+        for (String name : TAG_FIELDS) {
+            JsonElement tags = json.get(name);
+            if (tags == null || !tags.isJsonArray()) {
+                continue;
+            }
+
+            JsonArray array = tags.getAsJsonArray();
+            for (int i = 0; i < array.size(); i++) {
+                JsonElement tag = array.get(i);
+                if (!tag.isJsonPrimitive() || !tag.getAsJsonPrimitive().isString()) {
+                    continue;
+                }
+
+                String masked;
+                try {
+                    masked = tagInfoHider.call(tag.getAsString());
+                } catch (Throwable t) {
+                    logger.warn(String.format("the masker of sensitive tags failed on a tag of %s, which is printed"
+                            + " as given: %s", clz.getName(), t.getClass().getName()));
+                    continue;
+                }
+                if (masked != null && !masked.equals(tag.getAsString())) {
+                    array.set(i, new JsonPrimitive(masked));
+                }
+            }
+        }
+    }
+
+    /**
+     * The body of a REST request as the request log prints it: the message maskers of the API class applied to the
+     * body read as that message (the members of its parameter object, the fields its path sets, its top-level tags),
+     * their changes written back where they were read. A body nothing changes, or that is not a JSON object, is
+     * returned as it is.
+     */
+    public static String maskRequestBody(Class<?> apiClass, String parameterName, Map<String, String> pathFields,
+                                         String body) {
+        JsonObject root;
+        try {
+            JsonElement e = JsonParser.parseString(body);
+            if (!e.isJsonObject()) {
+                return body;
+            }
+            root = e.getAsJsonObject();
+        } catch (Exception e) {
+            return body;
+        }
+
+        JsonElement p = parameterName == null ? null : root.get(parameterName);
+        JsonObject params = p != null && p.isJsonObject() ? p.getAsJsonObject() : null;
+        JsonObject asMessage = new JsonObject();
+        if (params != null) {
+            params.entrySet().forEach(m -> asMessage.add(m.getKey(), m.getValue().deepCopy()));
+        }
+        pathFields.forEach(asMessage::addProperty);
+        for (String name : TAG_FIELDS) {
+            if (root.has(name)) {
+                asMessage.add(name, root.get(name).deepCopy());
+            }
+        }
+
+        JsonObject before = asMessage.deepCopy();
+        applyMessageMaskers(apiClass, asMessage);
+        if (asMessage.equals(before)) {
+            return body;
+        }
+
+        for (String name : TAG_FIELDS) {
+            if (root.has(name)) {
+                writeBack(root, name, asMessage);
+            }
+        }
+        if (params != null) {
+            for (String name : new ArrayList<>(params.keySet())) {
+                if (!pathFields.containsKey(name)) {
+                    writeBack(params, name, asMessage);
+                }
+            }
+        }
+        return root.toString();
+    }
+
+    private static void writeBack(JsonObject to, String name, JsonObject from) {
+        if (from.has(name)) {
+            to.add(name, from.get(name));
+        } else {
+            to.remove(name);
+        }
     }
 
     public static void registryTagHider(Function<String, String> hider) {

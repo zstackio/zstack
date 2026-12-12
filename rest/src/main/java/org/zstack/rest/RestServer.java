@@ -730,13 +730,53 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
         }
     }
 
-    private String getFormatBody(String path, String body) {
-        path = getMatchPath(path);
-        if (path != null && sensitiveRestPaths.contains(path)) {
+    private String getFormatBody(String method, String path, String body) {
+        String matchPath = getMatchPath(path);
+        if (matchPath != null && sensitiveRestPaths.contains(matchPath)) {
             return "*****";
-        } else {
+        }
+
+        // the body read as the message of the path's API, masked by its message maskers (the tags marked sensitive
+        // of every API among them)
+        try {
+            Api api = matchPath == null ? null : apiOfRequest(apis.get(matchPath), method, body);
+            if (api == null) {
+                return LogSafeGson.maskRequestBody(APIMessage.class, null, Collections.emptyMap(), body);
+            }
+
+            Map<String, String> pathFields = new HashMap<>();
+            matcher.extractUriTemplateVariables(api.path, path).forEach((k, v) -> {
+                String mappingKey = api.getMappingField(k);
+                pathFields.put(mappingKey == null ? k : mappingKey, v);
+            });
+            return LogSafeGson.maskRequestBody(api.apiClass, api.requestAnnotation.isAction() ? api.actionName
+                    : api.requestAnnotation.parameterName(), pathFields, body);
+        } catch (Exception e) {
+            logger.warn(String.format("cannot mask the body of a request to %s, it is logged as given: %s",
+                    matchPath, e.getClass().getName()));
             return body;
         }
+    }
+
+    // the API a request to a path is handled by, chosen as handleNonUniqueApi chooses; null when none is
+    private Api apiOfRequest(Object api, String method, String body) {
+        if (api == null || api instanceof Api) {
+            return (Api) api;
+        }
+
+        Collection<Api> candidates = (Collection<Api>) api;
+        if (!"PUT".equals(method)) {
+            return candidates.stream().filter(a -> a.requestAnnotation.method().name().equals(method)).findAny()
+                    .orElse(null);
+        }
+
+        Map m;
+        try {
+            m = JSONObjectUtil.toObject(body, LinkedHashMap.class);
+        } catch (Exception e) {
+            return null;
+        }
+        return m == null ? null : candidates.stream().filter(a -> m.containsKey(a.actionName)).findAny().orElse(null);
     }
 
     private String getMatchPath(String path) {
@@ -813,7 +853,7 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
                 if (req.getQueryString() != null && !req.getQueryString().isEmpty()) {
                     sb.append(String.format(" Query: %s,", UriUtils.decode(req.getQueryString(), "UTF-8")));
                 }
-                sb.append(String.format(" Body: %s", entity.getBody() == null || entity.getBody().isEmpty() ? null : getFormatBody(path, entity.getBody())));
+                sb.append(String.format(" Body: %s", entity.getBody() == null || entity.getBody().isEmpty() ? null : getFormatBody(req.getMethod(), path, entity.getBody())));
 
                 requestLogger.trace(sb.toString());
             }
