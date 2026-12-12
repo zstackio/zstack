@@ -127,6 +127,11 @@ public class RequestData {
             return plain.isJsonPrimitive() && plain.getAsJsonPrimitive().isString() ? masked : JsonNull.INSTANCE;
         }
 
+        // a text the log shows otherwise (as the object it holds, @NoLogging classNameField): masked there, not kept
+        if (plain.isJsonPrimitive() && plain.getAsJsonPrimitive().isString()) {
+            return JsonNull.INSTANCE;
+        }
+
         // a difference of form only (the log's Gson writes maps with complex keys as arrays)
         return plain;
     }

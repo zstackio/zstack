@@ -41,12 +41,12 @@ python3 build/feature-plugin/zpkg_tool.py build \
     --key <private key> --out <dir>
 ```
 
-It runs `mvn clean package` and `pnpm run build`, checks the result against the SDK rules, decides `R` or `H`
-and prints why, then packs and signs it. A plugin is `R` when it references a platform class off
-`hotload-v2.txt` (`startup-reference`) or has a class the platform registers only at start
-(`startup-registration`). A class its annotations name counts as a reference too: an annotation type, and a class
-or an enum given as an annotation's value, in nested annotations and arrays as well (`jdeps` reports only the types
-of the visible annotations). Without `--key` the package is unsigned.
+It runs `mvn clean package` and `pnpm run build`, checks the result against the SDK rules, decides `R` or `H` and
+prints why, then packs and signs it. A plugin is `R` when it references a platform class off `hotload-v2.txt`
+(`startup-reference`) or has a class the platform registers only at start (`startup-registration`). A class its
+annotations name counts as a reference too: an annotation type, and a class or an enum given as an annotation's
+value, in nested annotations and arrays as well (`jdeps` reports only the types of the visible annotations); type
+annotations (on a use of a type) are not read. Without `--key` the package is unsigned.
 
 A package is bound to the platform builds it was checked against. `plugin.yaml` lists them as
 `platform.builds`, each `<version>@<the first 12 hex of the zstack commit>` as the war's `VERSION` and
@@ -468,12 +468,13 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    of the audit record. It is also masked in the REST server's store of asynchronous API calls (`AsyncRestVO`, which
    keeps the request of every call that is not synchronous: a done call's for `rest/completedApi.expiredPeriod`, default
    10800 s, one that never completes for good): the stored request holds the field as the log shows it, and a value that
-   is not a text not at all; it is read back for the call's result and web hook only. A platform without this keeps the
-   whole request there in clear, the secret included, for that time; rows stored before the platform had it are not
-   rewritten and go with that cleanup. The API never returns the secret, in no reply and no inventory, and the plugin
-   keeps it only as long as the work needing it runs, deleting it when that work ends, done or failed: with encryption
-   at rest off by default, this and the masking above are what keep a secret from staying in the database (a synchronous
-   API's request is not stored). A plugin page sends such a call with
+   is not a text not at all (if the masking fails, the request is stored as before and the management node log says so);
+   it is read back for the call's result and web hook only. A platform without this keeps the whole request there in
+   clear, the secret included, for that time; rows stored before the platform had it are not rewritten and go with that
+   cleanup. The API never returns the secret, in no reply and no inventory, and the plugin keeps it only as long as the
+   work needing it runs, deleting it when that work ends, done or failed: with encryption at rest off by default, this
+   and the masking above are what keep a secret from staying in the database (a synchronous API's request is not
+   stored). A plugin page sends such a call with
    `useFeaturePluginAction` and the request option `sensitive: true` (`FeaturePluginApiRequest.sensitive`): the
    body is kept out of the call's de-duplication key and of the page's action state (two such calls on one path
    while the first runs: the second is refused as a duplicate), the operation history keeps the call by its name,

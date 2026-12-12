@@ -6,6 +6,7 @@ import org.junit.Test;
 import org.zstack.core.log.LogSafeGson;
 import org.zstack.header.log.NoLogging;
 import org.zstack.header.message.APIMessage;
+import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.io.Serializable;
 import java.util.Arrays;
@@ -58,6 +59,13 @@ public class TestRequestDataStore {
         public List<String> tags;
     }
 
+    public static class APIJsonSecretMsg extends APIMessage {
+        public String className;
+        // a JSON text the log reads as an object of className and masks there
+        @NoLogging(behavior = NoLogging.Behavior.Auto, classNameField = "className")
+        public String payload;
+    }
+
     public static class APINoSecretMsg extends APIMessage {
         public String name;
         public List<String> items;
@@ -69,7 +77,7 @@ public class TestRequestDataStore {
     public void setUp() {
         // as the plugin loader does for a plugin's classes
         LogSafeGson.addClasses(Arrays.asList(Credential.class, APIStringSecretMsg.class, APIOtherSecretsMsg.class,
-                APITagSecretMsg.class, APINoSecretMsg.class));
+                APITagSecretMsg.class, APIJsonSecretMsg.class, APINoSecretMsg.class));
         LogSafeGson.registryTagHider(t -> t.startsWith("probeSecret::") ? "probeSecret::*****" : t);
     }
 
@@ -156,6 +164,20 @@ public class TestRequestDataStore {
         APITagSecretMsg back = (APITagSecretMsg) RequestData.fromJson(json).apiMessage;
         assertEquals("n3", back.name);
         assertEquals(Arrays.asList("plain::one", "probeSecret::*****", "plain::two"), back.tags);
+    }
+
+    @Test
+    public void aTextTheLogShowsAsAnObjectIsNotStored() {
+        APIJsonSecretMsg msg = new APIJsonSecretMsg();
+        msg.className = Credential.class.getName();
+        msg.payload = JSONObjectUtil.toJsonString(credential("u5"));
+
+        String json = request(msg).toJson();
+        assertFalse(json, json.contains(SECRET));
+
+        APIJsonSecretMsg back = (APIJsonSecretMsg) RequestData.fromJson(json).apiMessage;
+        assertEquals(Credential.class.getName(), back.className);
+        assertNull(back.payload);
     }
 
     @Test
