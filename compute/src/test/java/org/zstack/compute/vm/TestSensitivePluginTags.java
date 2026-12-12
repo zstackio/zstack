@@ -18,6 +18,7 @@ import org.zstack.core.cloudbus.CloudBusGson;
 import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.message.APIMessage;
+import org.zstack.header.tag.APIUpdateSystemTagMsg;
 import org.zstack.header.tag.TagDefinition;
 import org.zstack.header.vm.APICreateVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceVO;
@@ -295,6 +296,71 @@ public class TestSensitivePluginTags {
                 body);
         assertFalse(printed, printed.contains(SECRET));
         assertEquals(expected, texts(JsonParser.parseString(printed).getAsJsonObject().get("systemTags")));
+    }
+
+    // the WARN lines LogSafeGson logs while the call runs
+    private static List<String> warnsOf(Runnable call) {
+        List<String> logged = Collections.synchronizedList(new ArrayList<>());
+        String loggerName = LogSafeGson.class.getName();
+        org.apache.logging.log4j.core.Logger logger =
+                (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-warns-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel() == Level.WARN) {
+                    logged.add(event.getMessage().getFormattedMessage());
+                }
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.INFO);
+        try {
+            call.run();
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+        return logged;
+    }
+
+    @Test
+    public void userDataThatIsNotYamlIsPrintedAsGivenWithoutAWarn() {
+        // user data the userdata handler cannot read as YAML: a MIME multipart body, a shell script with a key: value
+        String mime = "Content-Type: multipart/mixed; boundary=\"//\"\nMIME-Version: 1.0\n\n--//\n"
+                + "Content-Type: text/x-shellscript; charset=\"us-ascii\"\n\n#!/bin/bash\necho hello\n--//--\n";
+        String script = "#!/bin/bash\necho hello\nlabel: value\n";
+        for (String userdata : Arrays.asList(mime, script)) {
+            String tag = "userdata::" + Base64.getEncoder().encodeToString(userdata.getBytes(StandardCharsets.UTF_8));
+            APICreateVmInstanceMsg msg = new APICreateVmInstanceMsg();
+            msg.setName("vm1");
+            msg.setSystemTags(Arrays.asList(tag, "consolePassword::" + SECRET));
+            List<String> warns = warnsOf(() -> {
+                assertEquals(tag, VmSystemTags.USERDATA.hideSensitiveInfo(tag));
+                assertEquals(Arrays.asList(tag, "consolePassword::*****"), texts(busLog(msg).get("systemTags")));
+            });
+            assertEquals(Collections.emptyList(), warns);
+        }
+    }
+
+    @Test
+    public void aSensitiveTagInTheUpdateTagApiIsMasked() {
+        // marked as the create-tag APIs' fields are: the REST server logs the path's request body as *****
+        assertTrue(LogSafeGson.needMaskLog(APIUpdateSystemTagMsg.class));
+
+        for (String[] tagAndPrinted : new String[][]{
+                {"consolePassword::" + SECRET, "consolePassword::*****"},
+                {"probeSecret::" + SECRET, "probeSecret::*****"},
+                {"probePlain::" + PLAIN, "probePlain::" + PLAIN}}) {
+            APIUpdateSystemTagMsg msg = new APIUpdateSystemTagMsg();
+            msg.setUuid("tag-uuid-1");
+            msg.setTag(tagAndPrinted[0]);
+            JsonObject printed = JsonParser.parseString(LogSafeGson.toJson(msg)).getAsJsonObject();
+            assertEquals(tagAndPrinted[1], printed.get("tag").getAsString());
+            assertEquals(tagAndPrinted[1], busLog(msg).get("tag").getAsString());
+            assertEquals("tag-uuid-1", printed.get("uuid").getAsString());
+        }
     }
 
     @Test

@@ -432,11 +432,22 @@ annotation alone: its default output, the named tokens replaced; a `customizeOut
 If masking a tag fails, the tag is printed as given and the management node log says so at WARN, naming the message
 class. After the unload the plugin's tags are printed as given again. The platform's own sensitive tags are masked
 the same way, with or without a plugin, from this platform on: a VM create's `consolePassword::...` is printed
-`consolePassword::*****`, and `userdata::...` in its own masked form (the password list of a cloud-init `chpasswd`
-replaced by `*****:*****`; other user data as given), in the same logs and records; before, they were printed as
-given there. Not covered: the tag is stored as given in `SystemTagVO` and answered by the tag query APIs, unless the
-plugin's own interceptor takes it out of the message; the request log's `Query:` part of a GET (a create call
-carries its tags in the body); and whatever the plugin logs itself.
+`consolePassword::*****`, and `userdata::...` in its own masked form: the user data stays base64-encoded, and only
+inside the encoded text is the password list of a cloud-init `chpasswd` replaced by `*****:*****` (an operator sees
+another base64 text, which decodes to the cloud-config with that list masked); other user data, YAML without that
+list or user data that is not YAML (a MIME multipart body, a script), is printed as given, without a WARN. Before,
+they were printed as given there. The tag of the update-tag API (`APIUpdateSystemTagMsg.tag`, PUT
+`/system-tags/{uuid}/actions`) is masked as the create-tag APIs' tags are (`@NoLogging(type = Tag)`, with or without
+a plugin, from this platform on): its sensitive tokens are `*****` in the bus log, the audit record and the request
+store, and the REST server logs that path's request body as `*****`, as it logs the create-tag paths' bodies. Not
+covered: the tag is stored as given in `SystemTagVO` and answered by the tag query APIs, unless the plugin's own
+interceptor takes it out of the message; the request log's `Query:` part of a GET (a create call carries its tags in
+the body); a message field that carries system tags under another name: `rootVolumeSystemTags`,
+`dataVolumeSystemTags`, `dataVolumeSystemTagsOnIndex` and the disks' `systemTags` of `APICreateVmInstanceMsg`, the
+`rootVolumeSystemTags` (and `dataVolumeSystemTags`) of `APICreateVmInstanceFromVolumeSnapshotMsg`,
+`APICreateVmInstanceFromVolumeSnapshotGroupMsg`, `APICloneVmInstanceMsg`, `APICreateBareMetal2InstanceMsg` and
+`APICreateObservabilityServerMsg`, the items' `systemTags` of `APICreatePriceTableMsg`; and whatever the plugin logs
+itself.
 
 ### Query APIs of a plugin
 
@@ -616,14 +627,16 @@ platform config category could write that category's per-resource settings this 
 A call marked as a read carries the request header `X-Read-Only: true` (contract 1.3). The management node then runs
 it only if its API is a synchronous one (`APISyncCallMessage`): any other API is refused with HTTP 400 and the error
 `ORG_ZSTACK_REST_10000` ("the API <name> is not a read: only a synchronous API is called as a read", in the caller's
-language) before anything of the call runs: no session check, no message, no job, no record. A call without the
-header is handled as before. A plugin API is a read when it is an `APISyncCallMessage` that changes nothing: the
-platform answers such a call at once, keeps it in no store of asynchronous calls and the audit records it not (it
-records the APIs answered by an event); the header checks the kind of the API, not what its handler does, so a
-synchronous API of the plugin that writes would still run. A read that needs the host's agent is a synchronous API
-whose handler waits for the agent's answer (the REST thread waits, up to the API's timeout), or a GET API answered
-by an event (`APIGetBlockDevicesMsg` is the platform's example), whose parameters fit a query string (values, lists,
-`k.v` maps), called without the header.
+language) before the call's API runs: the request log line, the rate limiter, the source-address check and the check
+of the HTTP method run first, then the refusal comes before the session check, the message, the job and any record
+(so a caller without a session that sends the header to an asynchronous API gets the refusal, 400, not 401). A call
+without the header is handled as before. A plugin API is a read when it is an `APISyncCallMessage` that changes
+nothing: the platform answers such a call at once, keeps it in no store of asynchronous calls and the audit does not
+record it (it records the APIs answered by an event); the header checks the kind of the API, not what its handler
+does, so a synchronous API of the plugin that writes would still run. A read that needs the host's agent is a
+synchronous API whose handler waits for the agent's answer (the REST thread waits, up to the API's timeout), or a
+GET API answered by an event (`APIGetBlockDevicesMsg` is the platform's example), whose parameters fit a query
+string (values, lists, `k.v` maps), called without the header.
 
 ### Licensed platform capabilities
 

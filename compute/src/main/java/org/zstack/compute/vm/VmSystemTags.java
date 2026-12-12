@@ -2,6 +2,7 @@ package org.zstack.compute.vm;
 
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.error.YAMLException;
 import org.zstack.header.tag.AdminOnlyTag;
 import org.zstack.header.tag.TagDefinition;
 import org.zstack.header.vm.VmInstanceVO;
@@ -283,7 +284,13 @@ public class VmSystemTags {
                     userdata = new String(Base64.getDecoder().decode(userdata.getBytes()));
                 }
                 
-                Object obj = YamlUtils.load(userdata);
+                Object obj;
+                try {
+                    obj = YamlUtils.load(userdata);
+                } catch (YAMLException e) {
+                    // user data that is not YAML (a MIME multipart body, a script) is other user data
+                    return tag;
+                }
                 if (!(obj instanceof LinkedHashMap)) {
                     return tag;
                 }
