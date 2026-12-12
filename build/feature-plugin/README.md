@@ -73,6 +73,17 @@ platform's license, `PlatformLicenseQuery` of `org.zstack.header.plugin.sdk` ("L
 kvmagent of a host provides the contract too: a host whose kvmagent is older than the platform's refuses an agent part
 requiring `>=1.1` until it is reconnected (see "Hosts that refuse or fail a plugin's kvmagent part").
 
+Contract 1.2 adds hooks on VM and host operations, each with a time bound, and what a plugin needs for secrets and
+two more page slots: the agent's VM definition contribution and host facts, now bounded
+(`sdk.register_vm_xml_contributor`, `sdk.register_host_fact_provider`, "VM definition and host facts"); data for the
+agent part with an agent command (`AgentCommandPayload`, "Data for the agent part"); the host connect check, now
+bounded (`HostConnectHook`, "Host connect check"); host candidates (`HostCandidateFilter`, "Host candidates"); the
+migration check (`VmMigrationCheck`, "Migration check"); steps in VM operations (`VmOperationStep`, "Steps in VM
+operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
+`@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
+`detail.field` on `Cluster` ("Page slots"). With it comes one platform behaviour: a host whose kvmagent provides
+contract 1.2 keeps packet-filter rule counters across the agent's own restores of its tables.
+
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
 (`contract-startup-registration`; a `@TagDefinition` class, an `@Inventory` class and a query API are not ones in
