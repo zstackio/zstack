@@ -219,7 +219,8 @@ the status of its kvmagent part there (`ctx.agentPluginStatus(id)`). The hooks o
 names. A hook that fails its completion or throws fails the connect with `feature plugin[<id>] failed in
 HostConnectHook` and the cause, and the hooks after it are not called: a new host is not added, a host already added
 stays disconnected. A hook that has not answered after 30 seconds fails the connect the same way with `did not finish
-in 30 s`; its later answer is ignored and logged. The connect runs in the host's queue, so a hook delays every
+in 30 s`; its later answer is ignored and logged, and until it comes every further connect fails at once at that
+hook with the cause `an earlier call has not finished`. The connect runs in the host's queue, so a hook delays every
 operation on the host while it runs: answer quickly.
 
 ### Data for the agent part
@@ -228,8 +229,11 @@ A bean of the plugin that implements `org.zstack.header.plugin.contract.AgentCom
 extension declaration is needed, the plugin's beans are read when it loads) sends the plugin's data to its kvmagent
 part with an agent command of a KVM host. `paths()` names the agent paths the hook adds data to, exactly as the
 platform's constants name them (`KVMConstant.KVM_START_VM_PATH`, `/vm/start`); it is read once, at load, and a hook
-that throws there or returns null fails the load, naming the plugin and the hook. Before the management node posts a
-command to a listed path, it calls `payload(path, hostUuid, command)`: `hostUuid` is the host the command goes to and
+that throws there or returns null fails the load, naming the plugin and the hook. The commands that carry a plugin's
+data are those the management node posts to a KVM host through `KVMHost`'s HTTP call (`KVMHost.Http`, which the VM
+start uses; a command posted another way carries no plugin data), and the three secret commands `KVM_GET_SECRET_PATH`,
+`KVM_ENSURE_SECRET_PATH` and `KVM_DELETE_SECRET_PATH` (`/host/key/envelope/getSecret`, `ensureSecret`,
+`deleteSecret`). Before such a command goes to a listed path, the platform calls `payload(path, hostUuid, command)`: `hostUuid` is the host the command goes to and
 `command` a copy of the command's body (each hook gets a copy of its own; changing it changes nothing). What it
 returns, made of values JSON can carry, is placed at `kvmHostAddons.plugins.<plugin id>` of the command, where the
 agent part reads it with `sdk.get_payload(cmd, plugin_id)`; null adds nothing. The data of two plugins never meets;
@@ -238,9 +242,13 @@ two hooks of one plugin on one path have their maps merged, the later bean's key
 A hook runs on a thread of the platform for at most 5 seconds. A hook that throws or does not return within that
 bound fails the agent call with `feature plugin[<id>] failed in AgentCommandPayload` and the cause (`did not finish
 in 5 s` for the bound), and so the operation the call belongs to: a VM start fails and is rolled back as for any
-failed start. A call past the bound is not interrupted; its late answer is ignored and logged. A hook runs on every
-call to a path it lists, for every VM and host: keep it quick, and send no secret (the data travels in the command's
-body, which the platform may log as it logs its commands). A plugin's hooks go with it when it is unloaded.
+failed start; for the three secret commands the message asking for the command is answered with that error. A call
+past the bound is not interrupted; its late answer is ignored and logged, and until it ends every further call of
+that hook fails at once with the cause `an earlier call has not finished`, so a hook that hangs holds one thread of
+the platform, not one per command. A hook runs on every call to a path it lists, for every VM and host: keep it
+quick, and send no secret (the data travels in the command's body, which the platform may log as it logs its
+commands). A plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still
+sent.
 
 ### Per-resource settings
 

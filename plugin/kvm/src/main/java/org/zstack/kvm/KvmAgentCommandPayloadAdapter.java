@@ -1,19 +1,14 @@
 package org.zstack.kvm;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
-import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
-import org.zstack.header.errorcode.ErrorCode;
-import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.plugin.contract.AgentCommandPayload;
-import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
-import org.zstack.utils.logging.CLogger;
 
-import java.math.BigDecimal;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -23,23 +18,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
-
-import static org.zstack.core.Platform.operr;
-import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10001;
 
 /**
  * Asks the AgentCommandPayload hooks of feature plugins for their data before an agent command of a KVM host is
  * posted, and places each plugin's data at kvmHostAddons.plugins.&lt;plugin id&gt;. The hooks and the paths they list
  * are read when a plugin loads and dropped when it unloads. A hook runs on a thread of the platform for at most the
- * bound; one that throws or runs past it fails the call with an error naming the plugin.
+ * bound; one that throws or runs past it fails the call with an error naming the plugin, and while a call of a hook
+ * runs past its bound, the hook's next calls fail at once (FeaturePluginHookCalls).
  */
 public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExtensionPoint, FeaturePluginRuntimeExtensionPoint {
-    private static final CLogger logger = Utils.getLogger(KvmAgentCommandPayloadAdapter.class);
     static final long HOOK_BOUND_SECONDS = 5;
     private static final String HOOK = "AgentCommandPayload";
 
@@ -47,6 +35,8 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
     private ThreadFacade thdf;
 
     private final long boundMillis;
+    // package-private: the tests make errors without the platform's error facade
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls(HOOK);
 
     static class Hook {
         final String pluginId;
@@ -117,17 +107,6 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
         remove(plugin.getId());
     }
 
-    // package-private: the tests make errors without the platform's error facade
-    ErrorCode error(String fmt, Object... args) {
-        return operr(ORG_ZSTACK_PLUGIN_SDK_10001, fmt, args);
-    }
-
-    private OperationFailureException failure(Hook hook, String cause) {
-        ErrorCode err = error("feature plugin[%s] failed in %s", hook.pluginId, HOOK);
-        err.setCause(error("%s", cause));
-        return new OperationFailureException(err);
-    }
-
     @Override
     public LinkedHashMap kvmBeforeAsyncJsonPostExtensionPoint(String path, LinkedHashMap commandMap, Map header) {
         // path is the command's URL
@@ -140,7 +119,9 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
         String commandStr = JSONObjectUtil.toJsonString(commandMap);
         Map<String, Object> plugins = new LinkedHashMap<>();
         for (Hook hook : hooks) {
-            Map<String, Object> data = call(hook, agentPath, hostUuid, JSONObjectUtil.toObject(commandStr, LinkedHashMap.class));
+            Map<String, Object> command = JSONObjectUtil.toObject(commandStr, LinkedHashMap.class);
+            Map<String, Object> data = calls.call(thdf, hook.pluginId, hook.hook, boundMillis,
+                    () -> hook.hook.payload(agentPath, hostUuid, command));
             if (data == null) {
                 continue;
             }
@@ -153,40 +134,5 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
             ret.put("plugins", plugins);
         }
         return ret;
-    }
-
-    private Map<String, Object> call(Hook hook, String path, String hostUuid, Map<String, Object> command) {
-        String what = String.format("%s %s of feature plugin %s for %s", HOOK, hook.hook.getClass().getName(),
-                hook.pluginId, path);
-        AtomicBoolean late = new AtomicBoolean();
-        Future<Map<String, Object>> f = thdf.submit(new Task<Map<String, Object>>() {
-            @Override
-            public Map<String, Object> call() {
-                Map<String, Object> data = hook.hook.payload(path, hostUuid, command);
-                if (late.get()) {
-                    logger.warn(String.format("%s answered after its bound, the answer is ignored", what));
-                }
-                return data;
-            }
-
-            @Override
-            public String getName() {
-                return what;
-            }
-        });
-        try {
-            return f.get(boundMillis, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            late.set(true);
-            throw failure(hook, String.format("did not finish in %s s",
-                    BigDecimal.valueOf(boundMillis, 3).stripTrailingZeros().toPlainString()));
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            logger.warn(String.format("%s failed", what), cause);
-            throw failure(hook, cause.toString());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw failure(hook, e.toString());
-        }
     }
 }

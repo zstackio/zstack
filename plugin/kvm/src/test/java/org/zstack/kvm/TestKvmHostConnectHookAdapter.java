@@ -4,6 +4,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.plugin.FeaturePlugins;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.thread.ThreadFacadeImpl;
@@ -39,12 +40,7 @@ import static org.junit.Assert.assertTrue;
 public class TestKvmHostConnectHookAdapter {
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private final List<HostConnectHook> hooks = new ArrayList<>();
-    private final KvmHostConnectHookAdapter adapter = new KvmHostConnectHookAdapter() {
-        @Override
-        ErrorCode error(String fmt, Object... args) {
-            return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10001", "operation error", String.format(fmt, args));
-        }
-    };
+    private final KvmHostConnectHookAdapter adapter = new KvmHostConnectHookAdapter();
     private final CountDownLatch decided = new CountDownLatch(1);
     private final List<Object> outcomes = Collections.synchronizedList(new ArrayList<>());
 
@@ -66,6 +62,7 @@ public class TestKvmHostConnectHookAdapter {
                     ScheduledFuture<?> f = timer.schedule((Runnable) args[0], (Long) args[2], (TimeUnit) args[1]);
                     return (ThreadFacadeImpl.TimeoutTaskReceipt) () -> f.cancel(false);
                 }));
+        adapter.calls = TestKvmAgentCommandPayloadAdapter.calls("HostConnectHook");
         Map<String, ClassLoader> loaders = new HashMap<>();
         loaders.put("p1", getClass().getClassLoader());
         setClassLoaders(loaders);
@@ -84,6 +81,19 @@ public class TestKvmHostConnectHookAdapter {
     }
 
     private void connect() {
+        connect(decided, outcomes);
+    }
+
+    // one connect with its own outcome, waited for
+    private Object connectAndWait() throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        List<Object> outcome = Collections.synchronizedList(new ArrayList<>());
+        connect(done, outcome);
+        assertTrue(done.await(3, TimeUnit.SECONDS));
+        return outcome.get(0);
+    }
+
+    private void connect(CountDownLatch decided, List<Object> outcomes) {
         KVMHostConnectedContext context = new KVMHostConnectedContext();
         KVMHostInventory inv = new KVMHostInventory();
         inv.setUuid("host1");
@@ -170,9 +180,28 @@ public class TestKvmHostConnectHookAdapter {
         assertTrue(after.isEmpty());
     }
 
+    // the platform's async safe aspect, woven into the adapter's call of the hook, turns a throw into a failure of the
+    // hook's completion with an internal error made by its error facade
+    private static void setAsyncSafeErrorFacade(Object errf) throws Exception {
+        Object aspect = Class.forName("org.zstack.core.aspect.AsyncSafeAspect").getMethod("aspectOf").invoke(null);
+        Field f = aspect.getClass().getDeclaredField("errf");
+        f.setAccessible(true);
+        f.set(aspect, errf);
+    }
+
     @Test
     public void aHookThatThrowsFailsTheConnectNamingThePlugin() throws Exception {
-        // a proxy, as a plugin's class is not woven: the platform's async safe aspect would take the throw of a woven one
+        setAsyncSafeErrorFacade(Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ErrorFacade.class},
+                (proxy, method, args) -> new ErrorCode("SYS.1006", "internal error", (String) args[0])));
+        try {
+            throwingHookFailsTheConnect();
+        } finally {
+            setAsyncSafeErrorFacade(null);
+        }
+    }
+
+    private void throwingHookFailsTheConnect() throws Exception {
+        // a proxy, as a plugin's class need not be woven
         hooks.add((HostConnectHook) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class[]{HostConnectHook.class}, (proxy, method, args) -> {
                     throw new IllegalStateException("no baseline");
@@ -182,6 +211,35 @@ public class TestKvmHostConnectHookAdapter {
         String text = text(outcomes.get(0));
         assertTrue(text, text.contains("feature plugin[p1] failed in HostConnectHook"));
         assertTrue(text, text.contains("no baseline"));
+    }
+
+    @Test
+    public void aHookPastItsBoundFailsItsNextCallAtOnce() throws Exception {
+        adapter.setBoundSeconds(1);
+        List<Completion> calls = Collections.synchronizedList(new ArrayList<>());
+        hooks.add(new Silent() {
+            @Override
+            public void onConnecting(HostConnectContext ctx, Completion completion) {
+                calls.add(completion);
+                // the first call never answers in time, a later one answers at once
+                if (calls.size() > 1) {
+                    completion.success();
+                }
+            }
+        });
+        String text = text(connectAndWait());
+        assertTrue(text, text.contains("did not finish in 1 s"));
+        // the hook is not called again while its first call has not ended
+        long start = System.currentTimeMillis();
+        text = text(connectAndWait());
+        assertTrue(String.valueOf(System.currentTimeMillis() - start), System.currentTimeMillis() - start < 500);
+        assertTrue(text, text.contains("feature plugin[p1] failed in HostConnectHook"));
+        assertTrue(text, text.contains("an earlier call has not finished"));
+        assertEquals(1, calls.size());
+        // the late answer of the first call frees the hook
+        calls.get(0).success();
+        assertEquals("next", connectAndWait());
+        assertEquals(2, calls.size());
     }
 
     static class B extends Silent {

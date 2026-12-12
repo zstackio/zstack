@@ -2,6 +2,7 @@ package org.zstack.kvm;
 
 import org.junit.After;
 import org.junit.Test;
+import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
@@ -15,8 +16,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -31,17 +34,23 @@ public class TestKvmAgentCommandPayloadAdapter {
     private final ExecutorService pool = Executors.newCachedThreadPool();
 
     private KvmAgentCommandPayloadAdapter adapter(long boundMillis) throws Exception {
-        KvmAgentCommandPayloadAdapter adapter = new KvmAgentCommandPayloadAdapter(boundMillis) {
-            @Override
-            ErrorCode error(String fmt, Object... args) {
-                return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10001", "operation error", String.format(fmt, args));
-            }
-        };
+        KvmAgentCommandPayloadAdapter adapter = new KvmAgentCommandPayloadAdapter(boundMillis);
+        adapter.calls = calls("AgentCommandPayload");
         Field f = KvmAgentCommandPayloadAdapter.class.getDeclaredField("thdf");
         f.setAccessible(true);
         f.set(adapter, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
                 (proxy, method, args) -> method.getName().equals("submit") ? pool.submit((Callable<?>) args[0]) : null));
         return adapter;
+    }
+
+    // the calls of a hook kind, with errors made without the platform's error facade
+    static FeaturePluginHookCalls calls(String hookInterface) {
+        return new FeaturePluginHookCalls(hookInterface) {
+            @Override
+            protected ErrorCode error(String fmt, Object... args) {
+                return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10001", "operation error", String.format(fmt, args));
+            }
+        };
     }
 
     @After
@@ -170,6 +179,60 @@ public class TestKvmAgentCommandPayloadAdapter {
             assertTrue(text, text.contains("feature plugin[p1] failed in AgentCommandPayload"));
             assertTrue(text, text.contains("did not finish in 0.2 s"));
         }
+    }
+
+    @Test
+    public void aHookPastItsBoundFailsItsNextCallAtOnce() throws Exception {
+        KvmAgentCommandPayloadAdapter adapter = adapter(200);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        adapter.add("p1", Collections.singletonList(new Hook(KVMConstant.KVM_START_VM_PATH,
+                Collections.singletonMap("k", "v")) {
+            @Override
+            public Map<String, Object> payload(String path, String hostUuid, Map<String, Object> command) {
+                if (calls.incrementAndGet() == 1) {
+                    try {
+                        release.await();
+                    } catch (InterruptedException ignored) {
+                        // the pool is shut down at the end of the test
+                    }
+                }
+                return super.payload(path, hostUuid, command);
+            }
+        }));
+        try {
+            adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header());
+            fail("the call goes on");
+        } catch (OperationFailureException e) {
+            assertTrue(text(e.getErrorCode()), text(e.getErrorCode()).contains("did not finish in 0.2 s"));
+        }
+        // the hook is not called again while its first call runs
+        long start = System.currentTimeMillis();
+        try {
+            adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header());
+            fail("the call goes on");
+        } catch (OperationFailureException e) {
+            assertTrue(String.valueOf(System.currentTimeMillis() - start), System.currentTimeMillis() - start < 100);
+            String text = text(e.getErrorCode());
+            assertTrue(text, text.contains("feature plugin[p1] failed in AgentCommandPayload"));
+            assertTrue(text, text.contains("an earlier call has not finished"));
+        }
+        assertEquals(1, calls.get());
+        // once the first call ends, a later call runs
+        release.countDown();
+        long deadline = System.currentTimeMillis() + 2000;
+        while (true) {
+            try {
+                assertEquals(Collections.singletonMap("plugins", Collections.singletonMap("p1",
+                        Collections.singletonMap("k", "v"))),
+                        adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header()));
+                break;
+            } catch (OperationFailureException e) {
+                assertTrue("the hook stays blocked", System.currentTimeMillis() < deadline);
+                Thread.sleep(50);
+            }
+        }
+        assertEquals(2, calls.get());
     }
 
     @Test
