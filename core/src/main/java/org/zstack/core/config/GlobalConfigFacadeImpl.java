@@ -47,6 +47,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -568,14 +569,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 {
                     if (g.getType() != null) {
                         typeClass = Class.forName(g.getType());
-
-                        try {
-                            typeClassValueOfMethod = typeClass.getMethod("valueOf", String.class);
-                        } catch (Exception e) {
-                            String err = String.format("GlobalConfig[category:%s, name:%s] specifies type[%s] which doesn't have a static valueOf() method, ignore this type",
-                                    g.getCategory(), g.getName(), g.getType());
-                            logger.warn(err);
-                        }
+                        typeClassValueOfMethod = valueOfMethod(g.getCategory(), g.getName(), typeClass, logger::warn);
                     }
 
                     regularExpression = g.getValidatorRegularExpression();
@@ -876,6 +870,25 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         boolean timeout = ApiTimeoutManagerImpl.APITIMEOUT_GLOBAL_CONFIG_TYPE.equals(row.getCategory())
                 || ApiTimeoutManagerImpl.CONFIGURABLE_TIMEOUT_GLOBAL_CONFIG_TYPE.equals(row.getCategory());
         return !timeout || installedPlugins.isEmpty() || Objects.equals(row.value(), row.getDefaultValue());
+    }
+
+    /**
+     * The static valueOf(String) of a setting's type, by which a new value is checked to convert to that type, or null
+     * when the type has none, which is warned of. A text needs no conversion: none for String, without a warning
+     * (String has no valueOf(String)).
+     */
+    static Method valueOfMethod(String category, String name, Class<?> type, Consumer<String> warn) {
+        if (type == String.class) {
+            return null;
+        }
+
+        try {
+            return type.getMethod("valueOf", String.class);
+        } catch (Exception e) {
+            warn.accept(String.format("GlobalConfig[category:%s, name:%s] specifies type[%s] which doesn't have a static valueOf() method, ignore this type",
+                    category, name, type.getName()));
+            return null;
+        }
     }
 
     @Override
