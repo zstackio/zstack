@@ -15,6 +15,8 @@ public interface RestConstants {
     String HEADER_API_TIMEOUT = "X-API-Timeout";
     String HEADER_JOB_SUCCESS = "X-Job-Success";
     String HEADER_JOB_BATCH = "X-Job-Batch";
+    // "true": the call is a read, the management node runs it only if its API is a synchronous one
+    String HEADER_READ_ONLY = "X-Read-Only";
 
     enum Batch {
         SUCCESS,

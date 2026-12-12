@@ -585,6 +585,18 @@ session's permissions as for any call, and refuses these two writes unless the s
 "Per-resource settings"). A known limit: the category is compared with the id only, so a plugin whose id equals a
 platform config category could write that category's per-resource settings this way.
 
+A call marked as a read carries the request header `X-Read-Only: true` (contract 1.3). The management node then runs
+it only if its API is a synchronous one (`APISyncCallMessage`): any other API is refused with HTTP 400 and the error
+`ORG_ZSTACK_REST_10000` ("the API <name> is not a read: only a synchronous API is called as a read", in the caller's
+language) before anything of the call runs: no session check, no message, no job, no record. A call without the
+header is handled as before. A plugin API is a read when it is an `APISyncCallMessage` that changes nothing: the
+platform answers such a call at once, keeps it in no store of asynchronous calls and the audit records it not (it
+records the APIs answered by an event); the header checks the kind of the API, not what its handler does, so a
+synchronous API of the plugin that writes would still run. A read that needs the host's agent is a synchronous API
+whose handler waits for the agent's answer (the REST thread waits, up to the API's timeout), or a GET API answered
+by an event (`APIGetBlockDevicesMsg` is the platform's example), whose parameters fit a query string (values, lists,
+`k.v` maps), called without the header.
+
 ### Licensed platform capabilities
 
 Some platform capabilities need an enterprise license, and the platform checks that in its API layer only: a plugin

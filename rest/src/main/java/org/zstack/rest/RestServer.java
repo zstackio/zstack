@@ -1287,6 +1287,16 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
     }
 
     private void handleApi(Api api, Map body, String parameterName, HttpEntity<String> entity, HttpServletRequest req, HttpServletResponse rsp) throws RestException, IllegalAccessException, InstantiationException, InvocationTargetException, NoSuchMethodException, IOException {
+        // a call marked read is refused before anything of it runs unless its API is a synchronous one
+        if (ReadOnlyCall.refusal(requestInfo.get().headers, api.apiClass) != null) {
+            ApiResponse response = new ApiResponse();
+            response.setError(Platform.err(org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_REST_10000,
+                    org.zstack.header.errorcode.SysErrors.INVALID_ARGUMENT_ERROR, ReadOnlyCall.REFUSAL,
+                    api.apiClass.getSimpleName()));
+            sendResponse(HttpStatus.BAD_REQUEST.value(), response, rsp);
+            return;
+        }
+
         if (body == null) {
             // for some POST request, the body may be null, for example, attach primary storage to a cluster
             body = new HashMap();
