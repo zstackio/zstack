@@ -1048,13 +1048,12 @@ class TestContractList(CheckCase):
                          self.run_check(refs=['org.zstack.license.LicenseManager'], desc=CONTRACT_DESC))
 
     def test_contract_mode_admits_the_encryption_query(self):
-        # a plugin asks whether secrets are stored encrypted; the platform's setting itself stays out
-        self.platform_classes({'org.zstack.header.plugin.sdk.PlatformEncryptionQuery': ((), (), INTERFACE),
-                               'org.zstack.core.encrypt.EncryptGlobalConfig': ((), (), 0x21)})
-        self.assertEqual([], self.run_check(refs=['org.zstack.header.plugin.sdk.PlatformEncryptionQuery'],
-                                            desc=CONTRACT_DESC))
-        self.assertEqual(['contract-reference: org.zstack.core.encrypt.EncryptGlobalConfig'],
-                         self.run_check(refs=['org.zstack.core.encrypt.EncryptGlobalConfig'], desc=CONTRACT_DESC))
+        # a plugin asks whether secrets are stored encrypted; the platform's implementation of the question stays out
+        query = 'org.zstack.header.plugin.sdk.PlatformEncryptionQuery'
+        impl = 'org.zstack.core.encrypt.PlatformEncryptionQueryImpl'
+        self.platform_classes({query: ((), (), INTERFACE), impl: ((), ('java.lang.Object', query), 0x21)})
+        self.assertEqual([], self.run_check(refs=[query], desc=CONTRACT_DESC))
+        self.assertEqual(['contract-reference: %s' % impl], self.run_check(refs=[impl], desc=CONTRACT_DESC))
 
     def test_contract_mode_refuses_startup_registrations(self):
         # ruling 1: no contract plugin takes effect with a restart

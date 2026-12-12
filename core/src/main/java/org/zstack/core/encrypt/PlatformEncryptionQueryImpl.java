@@ -7,8 +7,7 @@ import java.util.function.Supplier;
 
 /**
  * Answers a feature plugin's question whether the platform stores secrets encrypted with the test the column
- * converters make at each call: the global config enable.password.encrypt is not None. The config itself is not
- * given to plugins.
+ * converters make at each call: the global config enable.password.encrypt is not None.
  */
 public class PlatformEncryptionQueryImpl implements PlatformEncryptionQuery {
     private final Supplier<String> setting;
