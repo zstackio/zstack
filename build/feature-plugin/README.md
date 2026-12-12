@@ -95,8 +95,10 @@ plugin marked sensitive (`@SensitiveTag`, "System tags on existing operations");
 encrypted (`PlatformEncryptionQuery` of `org.zstack.header.plugin.sdk`, "Secrets" 1); a guest command whose text and
 output are logged nowhere (`GuestToolsExecuteCommandMsg.secretCommand`, "Secrets" 3); fields of an agent part's reply
 kept out of the logs (`sdk.mask_reply_fields`, "Data for the agent part"); a read with a body, the management node
-refusing as a read an API that is not a synchronous one ("Plugin pages call the management node"); and the outcome
-of the submit told to a `form.field` slot ("Page slots").
+refusing as a read an API that is not a synchronous one ("Plugin pages call the management node"); the outcome
+of the submit told to a `form.field` slot ("Page slots"); and plugin texts shown in the caller's language (a stored
+reason kept as an `ErrorCode`, "Query APIs of a plugin"; an in-use check's message in each page locale, "Plugins
+taking effect with a restart").
 
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
@@ -122,9 +124,10 @@ extension interfaces whose hot loaded implementations the platform calls are lis
 `contract-services.txt`. A pattern there with `*` never admits an interface named `*ExtensionPoint`, only a line
 naming it does. The `!` lines apply when a package is checked, not to the list `gen-contract-list` prints: a
 class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`), and a `!` pattern ending with `*` (as
-`VmInstanceSpec*`) takes the nested classes off too. Third-party libraries the platform bundles but the services file does not name are refused:
-a plugin carries its own copy. `org.springframework.*` is admitted whole, so a bean looked up through
-`ApplicationContext.getBean`, like a class reached by reflection, is a way around the list the check cannot see.
+`VmInstanceSpec*`) takes the nested classes off too. Third-party libraries the platform bundles but the services
+file does not name are refused: a plugin carries its own copy. `org.springframework.*` is admitted whole, so a
+bean looked up through `ApplicationContext.getBean`, like a class reached by reflection, is a way around the list
+the check cannot see.
 
 Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
 (`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
@@ -222,6 +225,17 @@ connect goes on without its facts. Contributors run one after another at each st
 one after another at a connect, so slow ones add up (a connect can take as long as the providers' bounds together):
 keep the bounds small.
 
+### Libvirt events
+
+A plugin's kvmagent part hears a host's libvirt events with `sdk.register_libvirt_event(plugin_id, event_id, fn,
+timeout=10)`: `fn` is called with libvirt's callback arguments for `event_id` on a worker thread that the agent's
+libvirt event thread waits for at most `timeout` seconds (1 to 60; another value is refused when registering). A
+callback that raises or runs past its bound is logged `feature plugin <id>: libvirt event <id> failed: <cause>`
+and the next callback runs. A call past its bound cannot be stopped: its thread is left running, and until it ends
+the callback is not called again (each event is logged `feature plugin <id>: libvirt event <id> skipped: an
+earlier call has not finished`). So a hung callback holds at most one thread of the agent, not one per event. A
+plugin's callbacks go with it when it is unloaded.
+
 ### Host connect check
 
 A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (contract 1.0, bounded from 1.2;
@@ -264,7 +278,9 @@ the bound), and so the operation the call belongs to: a VM start fails and is ro
 the three secret commands the message asking for the command is answered with that error. A call past the bound is not
 interrupted; its late answer is ignored and logged, and until it ends every further call of that hook fails at once
 with the cause `an earlier call has not finished`. So a hook that hangs holds at most four threads of the platform,
-whatever the number of commands. A hook runs on every call to a path it lists, for every VM and host: keep it quick,
+whatever the number of commands; a plugin whose hook hangs and is then reloaded holds four threads per load of the
+platform's pool until the hung calls end. A hook runs on every call to a path it lists, for every VM and host: keep
+it quick,
 and send no secret (the data travels in the command's body, which the platform may log as it logs its commands). A
 plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still sent.
 
@@ -281,9 +297,11 @@ waits at most 5 seconds, and only for the messages its services are handling at 
 path that arrives during the drain is still served by the plugin's handler, but an operation that has returned from
 its handler and waits for its agent's report is not waited for, and a report that arrives after the drain, before the
 next version registers the path, is answered 404 (`no handler found for the command path`) and its body is logged at
-WARN. A plugin whose operations wait for their agent's reports longer than that refuses its unload while they run (its
-in-use checks are for this). A load that fails at any point, while its context is built included, leaves no handler
-its class loader defined, so a corrected package registers the same path at once. The platform's handlers and other
+WARN. A plugin whose operations wait for their agent's reports longer than that can keep itself from being
+uninstalled while they run by recording them for its `lifecycle.inUseQueries`, which run at an uninstall (not at an
+upgrade's unload) and read the plugin's own tables. A load that fails at any point, while its context is built
+included, leaves no handler its class loader defined, so a corrected package registers the same path at once. The
+platform's handlers and other
 plugins' stay.
 
 `sdk.mask_reply_fields(plugin_id, *paths)` (contract 1.3), called by a handler of the plugin's own path, marks
@@ -295,9 +313,10 @@ call adds its paths (a path named twice counts once) and nothing marked is unmar
 outside that form, and a path whose first name is `success`, `error` or `SENSITIVE_FIELDS` are refused with
 `ValueError`, which fails the call as any raise of the handler. The values are sent unchanged: the plugin's
 management node part (`KVMHostAsyncHttpCallReply.getResponse()`, whose map carries `SENSITIVE_FIELDS` as one
-more entry, or a typed response read from it, which ignores that member) and its own after command hooks read them in clear and keep them out of their own logs
-and answers. The reply must be a JSON object: a reply of another shape, and the error reply of a handler that
-raised, are sent without the names, and the management node logs them in clear; a raw or stream reply is never
+more entry, or a typed response read from it, which ignores that member) and its own after command hooks read
+them in clear and keep them out of their own logs and answers. The reply must be a JSON object: a reply of
+another shape, and the error reply of a handler that raised, are sent without the names, and the management node
+logs them in clear; a raw or stream reply is never
 marked. If the agent cannot add the names, the reply is sent without them (the management node logs it as any
 reply) and the agent logs one WARN naming the plugin, never a value. The mark ends with the call and belongs to the
 handler's thread: a mark set from a before or after command hook (they run on threads of their own) or from a thread
@@ -316,7 +335,8 @@ names a member of its own `SENSITIVE_FIELDS` without marking has those fields ma
 list of such paths masks nothing and is logged with one WARN, and a reply whose masking fails is printed as it came
 with one WARN; neither names a value. Not covered: the error texts that quote a reply answered with an HTTP error
 status (a marked reply is answered 200); the bus lines of the carrier replies of other agents (virtual router,
-appliance VMs), while the `RESTFacadeImpl` lines above mask any agent's marked reply; and the plugin's own lines. An older agent or management node does not mask: both sides need contract 1.3.
+appliance VMs), while the `RESTFacadeImpl` lines above mask any agent's marked reply; and the plugin's own lines.
+An older agent or management node does not mask: both sides need contract 1.3.
 
 ### Host candidates
 
@@ -478,10 +498,12 @@ annotation alone: its default output, the named tokens replaced; a `customizeOut
 If masking a tag fails, the tag is printed as given and the management node log says so at WARN, naming the message
 class. After the unload the plugin's tags are printed as given again. The platform's own sensitive tags are masked
 the same way, with or without a plugin, from this platform on: a VM create's `consolePassword::...` is printed
-`consolePassword::*****`, and `userdata::...` in its own masked form: the user data stays base64-encoded, and only
+`consolePassword::*****`, and `userdata::...` in its own masked form: the masked user data is base64-encoded
+(base64 input stays base64, plain input is encoded), and only
 inside the encoded text is the password list of a cloud-init `chpasswd` replaced by `*****:*****` (an operator sees
 another base64 text, which decodes to the cloud-config with that list masked); other user data, YAML without that
-list or user data that is not YAML (a MIME multipart body, a script), is printed as given, without a WARN. Before,
+list or user data that is not YAML (a MIME multipart body, even when a cloud-config part of it holds a `chpasswd`
+list, or a script), is printed as given, without a WARN. Before,
 they were printed as given there. The tag of the update-tag API (`APIUpdateSystemTagMsg.tag`, PUT
 `/system-tags/{uuid}/actions`) is masked as the create-tag APIs' tags are (`@NoLogging(type = Tag)`, with or without
 a plugin, from this platform on): its sensitive tokens are `*****` in the bus log, the audit record and the request
@@ -490,7 +512,7 @@ covered: the tag is stored as given in `SystemTagVO` and answered by the tag que
 interceptor takes it out of the message; the request log's `Query:` part of a GET (a create call carries its tags in
 the body); a message field that carries system tags under another name: `rootVolumeSystemTags`,
 `dataVolumeSystemTags`, `dataVolumeSystemTagsOnIndex` and the disks' `systemTags` of `APICreateVmInstanceMsg`, the
-`rootVolumeSystemTags` (and `dataVolumeSystemTags`) of `APICreateVmInstanceFromVolumeSnapshotMsg`,
+`rootVolumeSystemTags` of `APICreateVmInstanceFromVolumeSnapshotMsg` (which also has `dataVolumeSystemTags`),
 `APICreateVmInstanceFromVolumeSnapshotGroupMsg`, `APICloneVmInstanceMsg`, `APICreateBareMetal2InstanceMsg` and
 `APICreateObservabilityServerMsg`, the items' `systemTags` of `APICreatePriceTableMsg`; and whatever the plugin logs
 itself.
@@ -530,7 +552,9 @@ error's JSON in a column of its entity and reads it back in its inventory's `val
 `ErrorCode`. The REST API localizes every `ErrorCode` held by a field of a reply's inventories (an inventory, a list
 of them, or an object whose declared fields hold them, by declared type) for the caller's `Accept-Language`, as it
 localizes the reply's own error: the error's `message` is in the caller's locale, its `details` keep the text the
-plugin wrote; a code without a text in that locale falls back to `en_US`, then to the error's own text. A
+plugin wrote; a code without a text in that locale falls back to `en_US`, then to the error's own text. The format
+arguments are put into the localized template as the plugin stored them, so an English `details` can appear inside
+a Chinese message: pass data (uuids, names, numbers) as arguments, not text meant to be read. A
 localization that fails leaves the answer as it is and logs one WARN naming the inventory class. A field may hold
 one error, a list or an array of them. A field declared `Object`, a raw collection or a map is not looked into, and
 an error that is itself a field of the reply or event (`APIValidateClusterSupportDRSReply.reason`) keeps its text as
@@ -552,9 +576,30 @@ A caller without `Accept-Language` gets the `en_US` text, which an error made by
 error without a code gets its `details` as its `message`. `APIKvmRunShellEvent`'s `ShellResult` errors sit in a map
 and keep their text.
 
+### Operation records
+
+A plugin's API message answered by an event (an asynchronous API) that implements `APIAuditor` names the resource
+its call's audit record is kept on; fields marked `@APIParam(resourceType = ...)` give a record per resource too.
+Both are registered when the plugin is loaded and dropped when it is unloaded. An `APIAuditor` of a plugin's
+synchronous API (one answered by a reply) is never called: such calls are not audited, as the platform's own
+synchronous APIs are not. What `audit` may answer: a result, the record on that resource (`new Result(null, type)`
+keeps the record on resource "" of that type); or null, no record of the auditor for the call (the platform's rule
+for an API with an auditor: the call then has only its `@APIParam` resources' records, or none). A throw, a result
+whose `resourceUuid` or `resourceType` is null, an `audit` that does not end within 10 seconds, or a call that
+could not be run (its plugin unloaded meanwhile): the call gets the records it would have without the auditor (its
+`@APIParam` resources' records, or the record without a resource) and the management node logs `feature
+plugin[<id>] failed in APIAuditor: <cause>; the audit of <API class> is written without it`. While a call that
+passed the 10 seconds has not ended, every next call of that auditor is answered the same way at once. For an API
+answered by an event, the platform's audit and the answer to the API's caller are handled one after the other, in
+no fixed order, so an auditor that takes up to its bound of 10 seconds can delay the answer to the caller by as
+much. An auditor reads its message and event only: it must not wait on anything (no database, no remote call). An
+auditor class needs a public no-argument constructor, else the load fails. `APIMultiAuditor` and `APILongJobAuditor`
+are not in the contract.
+
 ### Secrets
 
-A plugin that keeps a secret a user gives it (a password, a key) keeps it in three ways (contract 1.2):
+A plugin that keeps a secret a user gives it (a password, a key) keeps it in four ways (the first three from
+contract 1.2, the fourth from contract 1.3):
 
 1. In an encrypted column of its own entity, declared as the platform declares its own (`KVMHostVO.password`):
    `@EncryptColumn`, `@Column` and `@Convert(converter = PasswordConverter.class)`
@@ -574,24 +619,32 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    value cannot be written), the management node log says so at WARN naming the plugin, the entity and the column, and
    its values keep the form they had (see below). A plugin's columns join the conversions when the plugin loads and
    leave them when it is unloaded; an unload that comes while the plugins' columns are converted waits for that to end.
+   A conversion driven from inside a caller's own open transaction (`updateValueInCurrentTransaction`, which no caller
+   in the repository uses) would wait on its own row lock and convert no plugin column; the platform's own conversion,
+   run on its own, stands.
    The conversion names the entity and the table by the class's simple name and finds the rows by `uuid`: it takes a
    column declared by the entity class itself (not by a mapped super class), annotated `@Entity` and `@Table` without
    another name, with a `uuid` field; any other encrypted column is left out, with a warning in the management node log
    when the plugin loads. On the platform's resources (`ResourceVO`), `@EncryptColumn` marks the columns over which
    the platform keeps an integrity record (with `SecurityResourceEncryption`, a keyed hash of those columns written
-   when the resource is saved and when an update changes them, and checked by its integrity verification). A
-   plugin's entity is no resource: it declares `@EncryptColumn` as the contract says and is saved and updated with its
-   encrypted column, but without those steps, which are keyed on a resource: the platform keeps no integrity record
+   when the resource is saved and when an update changes them, and checked by its integrity verification; the
+   integrity record exists only where the platform's crypto module is present). A
+   contract plugin's entity is no resource: it declares `@EncryptColumn` as the contract says and is saved and
+   updated with its encrypted column, but without those steps, which are keyed on a resource: the platform keeps
+   no integrity record
    of its column and verifies none; the conversions above cover the column all the same. Not converted: the values
-   of a plugin that is not loaded on that node when the conversion runs (installed but failed or not yet loaded
-   there, or loading while the conversion runs: it joins after it), and a value another node writes in the former
+   of a plugin that is not loaded on that node when the conversion runs (installed but failed, or not yet loaded
+   there), or those of a plugin that loads during the plugins' pass itself (it joins after that pass); a plugin that
+   loads while the platform's own columns are being converted is still converted, in the plugins' pass that follows
+   it. Not converted either: a value another node writes in the former
    form while the conversion runs, after the conversion passed its row (the platform's own columns are exposed the
    same way). Such a value keeps the form it was written in: one written in clear still reads back in clear after the
    setting is turned on, and stays in clear until it is written again; one written encrypted reads back, without an
    error, as its ciphertext once the setting is turned off or the key has changed.
 2. Through a field of its own API only. A secret reaches the plugin in a field named `password` of the plugin's own
-   API message, annotated `@NoLogging` (`org.zstack.header.log.NoLogging`), never in a system tag nor a per-resource
-   or global setting, whose values are stored and shown in clear. On the management node such a field is masked
+   API message, annotated `@NoLogging` (`org.zstack.header.log.NoLogging`), never in a system tag nor an ordinary
+   per-resource or global setting, whose values are stored and shown in clear (a setting declared secret is the
+   exception, way 4). On the management node such a field is masked
    where the platform prints a message: in the bus log, in the REST server's log of the request (the body of an API
    with a `@NoLogging` field is logged as `*****`; a plugin's API is such a path from its load) and in the request
    of the audit record. It is also masked in the REST server's store of asynchronous API calls (`AsyncRestVO`, which
@@ -660,7 +713,11 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    node prints them `*****` in every line and kept record of that reply ("Data for the agent part"), and the bus
    lines of `GuestToolsExecuteCommandReply` print `result` as `*****` (the reply's `secret` is true). The output
    returns to the caller in clear (`GuestToolsExecuteCommandReply.getResult()`): the plugin keeps it out of its own
-   logs and answers; a plugin's own agent hooks on the path receive it too. The platform API
+   logs and answers; a plugin's own agent hooks on the path receive it too. On the host the agent masks
+   `secretFileContent` (the script's text) in its upload request log and never puts the guest agent call's arguments
+   into an error; a marked run that fails answers the management node `run a secret command on vm <uuid> failed:
+   <cause>`, naming no output. A plugin's own before or after command hook on the upload path
+   (`/vm/guesttools/upload_file`) receives the command, the secret content with it, in clear. The platform API
    `APIExecuteGuestVmCommandMsg` is unchanged (ZSTAC-93560). If the agent cannot add the names to its reply, the
    reply goes out without them, the agent logs one WARN, and the management node logs the reply as any reply. A
    marked command to a host whose recorded agent version is below the one it needs, or not recorded yet (a host not
@@ -668,6 +725,34 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    upgrade whose switch was on at the management node's start the platform's own check may answer first
    (`ORG_ZSTACK_CORE_UPGRADE_10000` or `10001`). Reconnecting the host upgrades its agent. The version compared is
    the management node's schema version at the host's last connect, not the agent's build.
+4. In a setting it declares secret (contract 1.3): a global or per-resource setting whose `globalConfig` XML marks
+   it `<secret>true</secret>`, of type `java.lang.String`, in a hot loaded plugin only (a platform setting, or a
+   restart-taking plugin's setting, marked so fails the start, and the packer refuses it), with no default or value
+   in the package (which would hold them in clear). The administrator sets the value; the declaring plugin reads it
+   in clear through the settings interface. The value is kept in the platform table `PluginSecretConfigVO`, apart
+   from the platform's own setting rows and through the platform's password converter, so it is encrypted when the
+   platform encrypts stored passwords (`enable.password.encrypt`) and, with encryption off (the default), is in
+   clear in that table and so in every database dump (`dump_mysql`, the upgrade's backup, `collect_log`), exactly as
+   the platform's own secrets are then; a secret value is never passed through system-property substitution, so a
+   `${` in it is kept as typed. The `GlobalConfigVO`/`ResourceConfigVO` row holds only the mark `*****` when a value
+   is set and the empty string when not. Every API that reads a setting answers a secret setting's value as `*****`,
+   never in clear (the global query and ZQL, the resource get, the update and reset answers and their inventories; a
+   resource that falls back to the global value is answered the mark, or the empty string when none is set); the
+   canonical update and delete events, on the bus and the web hooks, carry `*****`, so a second management node
+   re-reads the clear value from the store and never trusts the event. Resetting all global settings clears a secret
+   setting (its stored value is removed and its row returns to empty). A value a secret setting's validator refuses
+   is reported by the config's name, not by the value, so neither the API error nor the WARN that logs it holds the
+   secret. The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
+   bus and WARN dumps of their messages and the stored request that follows, and in the configs' own update log
+   lines; an ordinary setting's value is logged unchanged. `APIGetGlobalConfigOptions` and
+   `APIGetResourceBindableConfig` add a `secret` field (`true` for a setting declared secret, absent otherwise): a
+   plugin's own page uses it (or the mark in the read value) to show the setting as set ("已设置") or not set
+   ("未设置") and to offer a password input that starts empty and never shows the stored value, refusing an empty
+   submit;
+   it writes a per-resource secret setting through the page channel with `sensitive: true` (see way 2). A plugin's
+   global secret setting has no UI write path through the page channel: it is set on the management node. Not
+   covered: a plugin's own error or page that echoes the value its administrator just typed. An uninstall removes
+   the plugin's `PluginSecretConfigVO` rows with its other data (below).
 
 ### Page slots
 
@@ -708,10 +793,29 @@ On `CreateVmInstance` the field gets empty `resourceUuids` and `resources` (the 
 which follow the wizard's form as the user changes it: `imageUuid` and `platform` of the image chosen (absent until
 one is), and `count`, the number of VMs to create. The tags it reports are added after the platform's own
 `systemTags` of the create call, once for the whole call: a count of three creates three VMs with the same tags.
-The confirmation step does not show them. Only the wizard's standard tab offers the slot: the fast-create and OVF
+The confirmation step does not show them. The field's own input is not in the wizard's cached step data, so after
+a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
+password) is gone. Only the wizard's standard tab offers the slot: the fast-create and OVF
 import tabs do not, and a create from them carries no plugin tag. A create call's system tags are checked by the
 platform against the loaded tag definitions (see "System tags on existing operations").
 `zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or resource.
+
+A `form.field` module also gets `onSubmitted(listener)` (contract 1.3). A field calls it to register one listener;
+a later call replaces it. When the page starts its operation it takes the listeners of the fields on the page, and
+each submit ends with exactly one call of each with `{systemTags, total, succeeded, failed, error?}`: the tags
+this field reported, as sent, and the operation's count of resources, of successes, of failures (failed and
+exception) and the first error text, as the platform shows it. Two submits end without the operation running: when
+the call is refused before it is sent (the page server refuses it, the session has expired, the network fails),
+the listener hears `succeeded 0`, `failed` = `total` and `error` the text of the platform's failure message; when
+the page skips it because the same operation on the same resource is still running, it hears `succeeded 0`,
+`failed` = `total` and `error` exactly `skipped: the same operation is still running` (the earlier submit tells
+its own listeners when it finishes). The listener runs after the dialog has closed or the create wizard has left
+the page: it must not set the field's React state, because the field may be gone. It may call the plugin's API,
+with the function of `useFeaturePluginRead` or `useFeaturePluginAction` the field took while it was mounted, or
+keep module state. A listener that needs to know which of its own records a failure concerns asks its plugin's
+API; it never parses `error`. A throwing listener is logged in the browser console; the platform's own result
+display is unchanged. The resize data volume, resize root volume and expand block volume dialogs and the create VM
+wizard (standard tab) call the listeners; a field that never registers gets nothing.
 
 ### Plugin pages call the management node
 
@@ -731,16 +835,31 @@ platform config category could write that category's per-resource settings this 
 A call marked as a read carries the request header `X-Read-Only: true` (contract 1.3). The management node then runs
 it only if its API is a synchronous one (`APISyncCallMessage`): any other API is refused with HTTP 400 and the error
 `ORG_ZSTACK_REST_10000` ("the API <name> is not a read: only a synchronous API is called as a read", in the caller's
-language) before the call's API runs: the request log line, the rate limiter, the source-address check and the check
-of the HTTP method run first, then the refusal comes before the session check, the message, the job and any record
-(so a caller without a session that sends the header to an asynchronous API gets the refusal, 400, not 401). A call
-without the header is handled as before. A plugin API is a read when it is an `APISyncCallMessage` that changes
-nothing: the platform answers such a call at once, keeps it in no store of asynchronous calls and the audit does not
+language) before the call's API runs: the rate limiter, the request log line, the plugin-upgrade gate, the route
+lookup, the body parse, the source-address check and the check of the HTTP method all run first, then the refusal
+comes before the session check, the message, the job and any record (so a caller without a session that sends the
+header to an asynchronous API gets the refusal, 400, not 401). The header is read by its first value, so a repeated
+`X-Read-Only: true,true` marks no read. A call without the header is handled as before. A plugin API is a read
+when it is an `APISyncCallMessage` that changes nothing: the platform answers such a call at once, keeps it in no
+store of asynchronous calls and the audit does not
 record it (it records the APIs answered by an event); the header checks the kind of the API, not what its handler
 does, so a synchronous API of the plugin that writes would still run. A read that needs the host's agent is a
 synchronous API whose handler waits for the agent's answer (the REST thread waits, up to the API's timeout), or a
 GET API answered by an event (`APIGetBlockDevicesMsg` is the platform's example), whose parameters fit a query
 string (values, lists, `k.v` maps), called without the header.
+
+`useFeaturePluginRead()` (contract 1.3) returns a function `read(request)` that reads without leaving an operation
+record or a toast, never answered from a cache. `read({pluginId, method: "GET", path, params?})` reads any REST
+path of the management node, as `useFeaturePluginQuery` does, with `params` as the query string.
+`read({pluginId, method: "PUT" | "POST", path, body?})` calls the plugin's own read API (an `APISyncCallMessage`,
+path under `/<pluginId>/`) with a body; the management node refuses an API that is not synchronous before it runs
+(`X-Read-Only: true`; a GET carries no such header). Either form resolves with the API's answer and rejects with
+its error text. A body with GET, or params with PUT or POST, is a type error; another method is refused. Unlike
+`useFeaturePluginQuery`, the function may be called after the component that took it has left the page.
+
+A page gets only the error's text from a read (`useFeaturePluginRead`, `useFeaturePluginQuery`) or a call
+(`useFeaturePluginAction`), not its code: the page server passes on the management node's `details` (else its
+`description`, else its code) as the message.
 
 ### Licensed platform capabilities
 
@@ -792,7 +911,8 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 - Uninstalling a hot loaded (`H`) plugin deletes its data: the tables its schema files (`db/*.sql`) create, its
   schema history table `plugin_<id>_schema_version`, the values in `GlobalConfigVO` of the global configs its
   `classes/globalConfig/*.xml` declare in the category of its id and their per-resource values (`ResourceConfigVO`
-  rows of the same configs), and the API timeouts the platform generated for its messages (`apiTimeout` rows named
+  rows of the same configs), the secret values its settings declared secret kept (`PluginSecretConfigVO` rows of
+  the category of its id), and the API timeouts the platform generated for its messages (`apiTimeout` rows named
   after the classes its `classes/serviceConfig/*.xml` declare and its own `lib/` jars hold). A table of the platform
   or of another installed plugin, a config the platform's own `globalConfig/*.xml` declares, and the timeout of a
   class the war holds or another installed plugin declares are never dumped, dropped or deleted, whatever a package
@@ -806,6 +926,13 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 - In this version an `R` plugin (taking effect with a restart) keeps its tables and config values when it is
   uninstalled: only its `lifecycle.cleanup` runs, when its files leave the war; zstack-ctl and the management node
   log say so. A module package's data is the platform's: its uninstall runs its cleanup only.
+- The uninstall of a hot loaded plugin checks "in use" (`lifecycle.inUseQueries`) twice: before it asks for
+  confirmation, and again after the confirmation and immediately before it backs up the plugin's data. A row the
+  plugin made in between refuses the uninstall with the same message, before any backup: nothing is backed up or
+  removed, and the plugin stays installed and running. What stays open: a row made between this second check and
+  the plugin's unload on every node (the plugin still runs until then) is not in the uninstall's first backup; it
+  is in the backup `remove-data` makes of what is left before it deletes it. Closing that too would need the plugin
+  to refuse new work before the check.
 - Order: the in-use checks (a refusal changes nothing) → a backup (a backup that cannot be written or lacks data
   refuses the uninstall, nothing has changed) → the plugin leaves the desired state and every running management
   node unloads it → then, only when every one of them could, `zstack-ctl plugin remove-data <id> --sha256 <the
@@ -819,6 +946,34 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   soon as it is ready (it applies the desired state again then). Until then it can run the plugin against tables
   already gone and its load may create the plugin's config and timeout rows again; an uninstall again (below)
   removes those.
+- A hot loaded plugin's `lifecycle.cleanup` statements run in one place only: the data removal (`remove-data`,
+  which the uninstall runs once every node has unloaded the plugin), after a backup that holds the rows they
+  delete. No other step runs them — not an install, a node's start, `reconcile`, another node's sync, or `uninstall
+  --rollback`. Before the statements run, the backup holds, for each statement on a platform table, its rows
+  (`mysqldump --no-create-info --insert-ignore --where=<its condition>`) and every row its deletion removes through
+  an `ON DELETE CASCADE` key, read from the database then (each child `<key> IN (SELECT <referenced column> FROM
+  <parent> WHERE <parent's condition>)`, nested per level); only tables holding such rows are dumped. The removal
+  deletes nothing if that backup cannot be written or lacks an `INSERT` of each such table, if a cascade goes
+  deeper than 8 levels (a cycle included) or uses a key of more than one column: the refusal names the statement
+  and the table. The uninstall's warning names each statement's table with the count of its rows and of the rows
+  its cascade reaches. Not covered: rows an `ON DELETE SET NULL` or `SET DEFAULT` key changes (they stay, changed,
+  out of the backup), a `RESTRICT` or `NO ACTION` key (the statement fails, is logged, and the removal goes on: the
+  rows stay), triggers, a condition on the current time, and rows a condition matches that are inserted between the
+  backup and the delete. A package stored before this rule whose statements are of another form is refused at its
+  removal: upgrade the plugin to a package in the form and uninstall it then, or uninstall it with `--rollback`,
+  which keeps its data.
+- When the package of an installed hot loaded plugin is missing from the plugin repository, its tables and config
+  values cannot be identified and are kept. If the plugin declares `lifecycle.cleanup` statements (in the installed
+  package or the one a node laid out), the uninstall is refused (`... its lifecycle.cleanup statements would delete
+  data without a backup. Add that package to the plugin repository again, then uninstall the plugin again`), because
+  nothing would back up what they delete; with the package back the uninstall backs up and removes as usual.
+  Without cleanup statements the uninstall goes on, deleting nothing, and checks "in use" again after the
+  confirmation. `zstack-ctl plugin uninstall <id> --rollback` (the management node's undo of an install that failed
+  to load, and the recovery by hand) keeps all of a hot loaded plugin's data, its rows in platform tables included:
+  it runs no cleanup statement, makes no backup and writes no removal record, and says so. The management node's
+  undo of a first install then removes what the install created with `remove-data --created`, which backs up first
+  and runs the cleanup statements after the backup; data a rollback by hand keeps is removed, with a backup, by an
+  uninstall again once the package is back.
 - If a management node cannot unload the plugin (it does not answer, its reconcile fails), nothing is removed: the
   plugin is uninstalled and unloaded where it could be, its data and the first backup stay. The uninstall answers
   with an error saying so; uninstalling the plugin again (License page or API; it needs no install) unloads it on
@@ -886,7 +1041,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   `zcat /var/lib/zstack/mysql-backup/feature-plugins/<file>.sql.gz | mysql -u root -p zstack`
   (on a zsha2 pair on either node: the database is shared). The dump drops and recreates the plugin's tables
   (`DROP TABLE IF EXISTS`): restored after a reinstall, it replaces the reinstalled plugin's data. Rows the plugin
-  put into platform tables (what `lifecycle.cleanup` deletes) are not in the backup. A config value is skipped
+  put into platform tables (what `lifecycle.cleanup` deletes) are in the removal's second backup as `INSERT IGNORE`
+  rows, with every row their deletes cascade to (`ON DELETE CASCADE`, read from the node's schema), and this
+  restore puts them back — meant for after the same package is installed again (each appended dump turns foreign
+  key checks off, so the rows go back in any order and existing ones are skipped). A config value is skipped
   by the import when its row exists again or its row id was reused.
 - An upgrade keeps tables, schema history and values. A reinstall after an uninstall is a first install: its
   migrations run from the first file.
@@ -940,6 +1098,21 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   The agent imports a plugin's modules without writing a bytecode cache, and first removes any `__pycache__` folder
   in the plugin's `kvmagent/` folder; a module imported later, from a function, is not covered, so a plugin imports
   its bundled libraries at module level.
+- `kvmagent.packages: agent/rpms/{os}-{arch}/` holds rpm files built for the hosts. They are installed when the
+  plugin package is uploaded (`yum localinstall` without repositories) and when a host is deployed or added (the
+  kvm playbook, with the platform's repository). An rpm is installed only if the host has no package of its name
+  and none of the names it obsoletes (any obsoleted name counts, whatever its version condition), or has them
+  because an install of this plugin added them (so a plugin may upgrade its own packages). Otherwise nothing is
+  installed and the install is refused with `the dependency package <name> of plugin <id> is installed on the host
+  already and not by the plugin` or `the dependency package <name> of plugin <id> obsoletes <host package>, which
+  is installed on the host already and not by the plugin`. The host records the names of the plugin's own rpms that
+  its installs added (`<id>.packages` beside the plugin's archive); dependencies the playbook pulls from the
+  platform's repository for them are not recorded and stay on the host after the uninstall. An rpm's own scriptlets
+  run as root at install and at erase; what they do is the plugin author's responsibility. A package the plugin
+  installed stays on the host, also across the plugin's upgrades, until the plugin's uninstall erases it
+  (`rpm -e`): a connected host erases it at the uninstall, a host that was not connected at its next deploy, and one
+  that another package still needs is logged and left, erased at a later uninstall or deploy. The plugin's folder on
+  the host is replaced at each upgrade: a plugin keeps no data there.
 - An install, upgrade or uninstall answers once the connected hosts it pushed to have answered, or after at most 15
   seconds per management node: each node waits for its own hosts, and the other nodes are asked one after another,
   so the answer can come up to 15 seconds later for each of them. After an install or upgrade, a host that has not
@@ -963,8 +1136,8 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   Plane becomes U+FFFD, a line break or other control character a space, and it is cut to 512 characters; a
   reason that still cannot be written is replaced by "the reason could not be recorded, see the management node
   log". Writing a mark never fails a host's connection or the push to other hosts. The page shows
-  "部分物理机未运行" (some hosts do not run it) with each host and its reason, or "部分物理机部署中" while hosts
-  only wait for their connection.
+  "部分物理机未运行" (some hosts do not run it) with each host and its reason, or
+  "部分物理机部署中" while hosts only wait for their connection.
 - A refusal's reason names the plugin contract (or SDK version) of the host's kvmagent ("the plugin contract 1.0 of
   the platform ..."). A host whose kvmagent is older than the platform's (it was not reconnected after a platform
   upgrade) refuses for that reason, and reconnecting it, which deploys the platform's kvmagent, cures the refusal.
@@ -1004,14 +1177,16 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   (below): the checks keep it installed while its data is in use, the cleanup deletes the data it made for itself
   when it is uninstalled (not upgraded): an `R` plugin's when its files leave the war at the restart, an `H`
   plugin's when it is removed. A plugin's check gives its `message` as one text or as the text in each page locale,
-  `message: {zh-CN: "…：{rows}", en-US: "…: {rows}"}` (other locales are let through). `zpkg_tool.py` and zstack-ctl
-  refuse every other message given (an empty text, a list, a number, a bool, a map without both locales or with an
+  `message: {zh-CN: "…：{rows}", en-US: "…: {rows}"}` (other locales are let through). `zpkg_tool.py` and
+  zstack-ctl refuse every other message given (an empty text, a list, a number, a bool, a map without both locales
+  or with an
   empty or non-text value) with `lifecycle.inUseQueries message must be a text or give both zh-CN and en-US:
   <message>`; a check without a message or a statement that is not one `SELECT` is zstack-ctl's to refuse, at
   install, and a `lifecycle` or `inUseQueries` of another shape is a problem of `zpkg_tool.py` (`lifecycle must be a
   map: …`, `lifecycle.inUseQueries must be a list: …`). The uninstall check answers such a check's `message` in
-  zh-CN and `messages` with both; the License page shows its locale's text. A module package's `uninstall.yaml`
-  (below) keeps its own check of a message: one text.
+  zh-CN and `messages` with both; the License page shows its locale's text. For a module package's `uninstall.yaml`
+  (below) `module_tool` checks only that a message is given; zstack-ctl applies the same message rule at install to
+  module packages too.
 - A `lifecycle.cleanup` statement is `DELETE FROM <table>` or `DELETE FROM <table> WHERE <condition>`, one per
   entry, without `WHERE` only on a table the plugin's schema files create, and without `SELECT`,
   `USING`, `JOIN`, `ORDER BY`, `LIMIT` (outside `'…'` literals), `#`, `;`, `"`, `` ` ``, `$` or `\`: the rows it
