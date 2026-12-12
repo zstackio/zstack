@@ -299,8 +299,11 @@ declaration is needed, the plugin's beans are read when it loads) checks a live 
 the VM on its source host (to be read only) and the destination's uuid. `completion.success()` lets the migration go
 on; `completion.fail(error)` refuses it with `feature plugin[<id>] failed in VmMigrationCheck: <reason>`, the reason
 being the error's details. The checks of several plugins run one after another in plugin id order and stop at the
-first refusal. A refused migration ends as a migration the platform refuses at that point: the VM keeps running on its
-source host.
+first refusal. The check runs on both kinds of live migration: the platform's migrate call (`MigrateVm`) and a
+migration together with its storage. A refusal, a throw or a bound passed stops either before it starts, as a
+migration the platform refuses at that point: nothing has moved (no volume is created on the destination storage),
+the destination's reserved CPU and memory are returned, the platform's migrate extensions are told the migration
+failed (`failedToMigrateVm`), and the VM keeps running on its source host.
 
 A check is called on a thread of the platform: at most four calls of one check run at a time (the migrations of
 several VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails
@@ -308,9 +311,7 @@ as below and the check is not called for it. A check that throws or has not answ
 migration the same way, the cause being the exception or `did not finish in 30 s`. A call past the bound is not
 interrupted; its later answer is ignored and logged, and until it comes every further migration is refused at once at
 that check with the cause `an earlier call has not finished`. A plugin's checks go with it when it is unloaded; a call
-that began before still runs, and its answer is still used. The check runs on the migrations of the platform's
-migrate call (`MigrateVm`); a migration together with its storage calls it too but takes a refusal as best effort and
-goes on.
+that began before still runs, and its answer is still used.
 
 ### Steps in VM operations
 
@@ -318,27 +319,31 @@ A bean of the plugin that implements `org.zstack.header.plugin.contract.VmOperat
 declaration is needed, the plugin's beans are read when it loads) adds a step to the VM operations it lists in
 `operations()`: `NewCreate` (the first start of a new VM) and `Start`. The step runs after the VM runs on its host and
 before the operation reports success (before a start records the VM Running, before a create records it Running or
-Paused); the operation waits for it, and so does the create or start API. `run(vm, operation, destHostUuid,
-completion)` gets a copy of the VM as the operation sees it, its host set to the destination (`vm.getHostUuid()` is
-`destHostUuid`), to be read only, the operation's name and the host the VM runs on. It does not get the operation's
-specification, data or flow chain: a step cannot change the operation's resources, only succeed, fail, or do its own
-work. A step is for work the operation must wait for; work that need not hold the operation up listens to the VM state
-event ("Platform events"). Steps of several plugins run one after another in plugin id order.
+Paused); the operation waits for it, and so does the create or start API. A create asked to leave the VM stopped
+(strategy `CreateStopped`) defines the VM paused on its host, so its guest does not run while the step runs; the step
+runs, the create records the VM Paused and then stops it. A create that only records the VM (`JustCreate`) starts
+nothing and runs no step. `run(vm, operation, destHostUuid, completion)` gets a copy of the VM as the operation sees it,
+its host set to the destination (`vm.getHostUuid()` is `destHostUuid`), to be read only, the operation's name and the
+host the VM runs on. It does not get the operation's specification, data or flow chain: a step cannot change the
+operation's resources, only succeed, fail, or do its own work. A step is for work the operation must wait for; work that
+need not hold the operation up listens to the VM state event ("Platform events"). Steps of several plugins run one after
+another in plugin id order.
 
 `operations()` and `timeoutSeconds()` are read once, when the plugin loads: a step that throws there, returns null,
 lists no operation or another one, or declares a bound outside 1 to 1800 seconds fails the load, naming the plugin and
 the step. The bound (default 300 seconds) applies to `run` and to `rollback`. A step that fails its completion, throws
-or has not answered within its bound fails the operation with `feature plugin[<id>] failed in VmOperationStep:
-<cause>` (the cause `did not finish in <n> s` for the bound). The operation then rolls back as for a failure of its
-own steps: the steps already run are rolled back, the last first, this step's `rollback(vm, operation, destHostUuid,
-completion)` among them, and a start puts the VM back in its former state, a create fails as any failed create does.
-`rollback` is also called when the operation fails at a later step, and after a `run` that failed or ran past its
-bound; it is not called for a step that was skipped. A rollback that throws or runs past its bound is logged and the
-operation's rollback goes on. A step and its rollback each run on a thread of the platform: at most four calls of one
-step run at a time (the operations of several VMs), and a further call waits for its turn within its own bound; one
-whose bound passes while it waits fails as above and the step is not called for it. A call past the bound is not
-interrupted; its later answer is ignored and logged, and until it comes every further operation fails at once at that
-step with the cause `an earlier call has not finished` (the rollbacks are counted apart from the runs).
+or has not answered within its bound fails the operation with `feature plugin[<id>] failed in VmOperationStep: <cause>`
+(the cause `did not finish in <n> s` for the bound). The operation then rolls back as for a failure of its own steps:
+the steps already run are rolled back, the last first, this step's `rollback(vm, operation, destHostUuid, completion)`
+among them, and a start puts the VM back in its former state, a create fails as any failed create does. `rollback` is
+also called when the operation fails at a later step, and after a `run` that failed or ran past its bound; it is not
+called for a step that was skipped, nor for a call whose bound passed while it waited for its turn (that call was never
+run). A rollback that throws or runs past its bound is logged and the operation's rollback goes on. A step and its
+rollback each run on a thread of the platform: at most four calls of one step run at a time (the operations of several
+VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails as above
+and the step is not called for it. A call past the bound is not interrupted; its later answer is ignored and logged, and
+until it comes every further operation fails at once at that step with the cause `an earlier call has not finished` (the
+rollbacks are counted apart from the runs).
 
 An operation keeps the steps it took when it was built. A step whose plugin was unloaded or upgraded before the step
 began is skipped, with a log line; a step already running ends or reaches its bound, and its rollback is still called
