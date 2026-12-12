@@ -282,6 +282,27 @@ global config `hostAllocator.usePagination` on, the allocation goes on with the 
 every allocation of every VM: keep it quick. A plugin's filters go with it when it is unloaded; a call that began
 before still runs, and its answer is still used.
 
+### Migration check
+
+A bean of the plugin that implements `org.zstack.header.plugin.contract.VmMigrationCheck` (contract 1.2; no extension
+declaration is needed, the plugin's beans are read when it loads) checks a live migration before it starts:
+`check(vm, destHostUuid, completion)` is called after the destination host is chosen and before anything moves, with
+the VM on its source host (to be read only) and the destination's uuid. `completion.success()` lets the migration go
+on; `completion.fail(error)` refuses it with `feature plugin[<id>] failed in VmMigrationCheck: <reason>`, the reason
+being the error's details. The checks of several plugins run one after another in plugin id order and stop at the
+first refusal. A refused migration ends as a migration the platform refuses at that point: the VM keeps running on its
+source host.
+
+A check is called on a thread of the platform: at most four calls of one check run at a time (the migrations of
+several VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails
+as below and the check is not called for it. A check that throws or has not answered after 30 seconds refuses the
+migration the same way, the cause being the exception or `did not finish in 30 s`. A call past the bound is not
+interrupted; its later answer is ignored and logged, and until it comes every further migration is refused at once at
+that check with the cause `an earlier call has not finished`. A plugin's checks go with it when it is unloaded; a call
+that began before still runs, and its answer is still used. The check runs on the migrations of the platform's
+migrate call (`MigrateVm`); a migration together with its storage calls it too but takes a refusal as best effort and
+goes on.
+
 ### Per-resource settings
 
 A static `GlobalConfig` field of a plugin class annotated `@BindResourceConfig({VmInstanceVO.class, ...})`, its

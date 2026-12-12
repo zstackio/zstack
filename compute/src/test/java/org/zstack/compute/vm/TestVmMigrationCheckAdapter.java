@@ -1,0 +1,197 @@
+package org.zstack.compute.vm;
+
+import org.junit.After;
+import org.junit.Test;
+import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.plugin.FeaturePluginHookCalls;
+import org.zstack.core.thread.ThreadFacade;
+import org.zstack.core.thread.ThreadFacadeImpl;
+import org.zstack.header.core.Completion;
+import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.plugin.contract.VmMigrationCheck;
+import org.zstack.header.vm.VmInstanceInventory;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * VmMigrationCheckAdapter with the plugins' checks added as the loader does, a ThreadFacade whose tasks run on a pool
+ * and whose timeout tasks run on a real timer, and errors made without the platform's error facade.
+ */
+public class TestVmMigrationCheckAdapter {
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private final VmInstanceInventory vm = new VmInstanceInventory();
+
+    private VmMigrationCheckAdapter adapter(long boundMillis) throws Exception {
+        VmMigrationCheckAdapter adapter = new VmMigrationCheckAdapter(boundMillis);
+        adapter.calls = new FeaturePluginHookCalls("VmMigrationCheck") {
+            @Override
+            protected ErrorCode error(String fmt, Object... args) {
+                return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
+            }
+        };
+        Field f = VmMigrationCheckAdapter.class.getDeclaredField("thdf");
+        f.setAccessible(true);
+        f.set(adapter, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("syncSubmit")) {
+                        return pool.submit((Callable<?>) args[0]);
+                    }
+                    if (!method.getName().equals("submitTimeoutTask")) {
+                        return null;
+                    }
+                    ScheduledFuture<?> sf = timer.schedule((Runnable) args[0], (Long) args[2], (TimeUnit) args[1]);
+                    return (ThreadFacadeImpl.TimeoutTaskReceipt) () -> sf.cancel(false);
+                }));
+        vm.setUuid("vm1");
+        return adapter;
+    }
+
+    @After
+    public void tearDown() {
+        timer.shutdownNow();
+        pool.shutdownNow();
+    }
+
+    // the outcome of one pre-migrate call: "success" or the error's text with its causes
+    private Object migrate(VmMigrationCheckAdapter adapter) throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        Object[] outcome = new Object[1];
+        adapter.preMigrateVm(vm, "host2", new Completion(null) {
+            @Override
+            public void success() {
+                outcome[0] = "success";
+                done.countDown();
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                StringBuilder b = new StringBuilder();
+                for (ErrorCode e = errorCode; e != null; e = e.getCause()) {
+                    b.append(e.getDetails()).append("; ");
+                }
+                outcome[0] = b.toString();
+                done.countDown();
+            }
+        });
+        assertTrue(done.await(3, TimeUnit.SECONDS));
+        return outcome[0];
+    }
+
+    private static VmMigrationCheck answering(String name, List<String> calls, ErrorCode refusal) {
+        return (vm, dest, completion) -> {
+            calls.add(name + ":" + vm.getUuid() + "->" + dest);
+            if (refusal == null) {
+                completion.success();
+            } else {
+                completion.fail(refusal);
+            }
+        };
+    }
+
+    @Test
+    public void aFailedCheckRefusesWithThePluginsReason() throws Exception {
+        VmMigrationCheckAdapter adapter = adapter(5000);
+        List<String> calls = new ArrayList<>();
+        adapter.add("p1", Collections.singletonList(answering("p1", calls,
+                new ErrorCode("X", "refused", "host2 has no baseline"))));
+        assertEquals("feature plugin[p1] failed in VmMigrationCheck: host2 has no baseline; host2 has no baseline; ",
+                migrate(adapter));
+        assertEquals(Collections.singletonList("p1:vm1->host2"), calls);
+    }
+
+    // the platform's async safe aspect, woven into the call of the check, turns a throw into a failure of the check's
+    // completion with an internal error made by its error facade
+    private static void setAsyncSafeErrorFacade(Object errf) throws Exception {
+        Object aspect = Class.forName("org.zstack.core.aspect.AsyncSafeAspect").getMethod("aspectOf").invoke(null);
+        Field f = aspect.getClass().getDeclaredField("errf");
+        f.setAccessible(true);
+        f.set(aspect, errf);
+    }
+
+    @Test
+    public void aThrowRefusesNamingThePlugin() throws Exception {
+        setAsyncSafeErrorFacade(Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ErrorFacade.class},
+                (proxy, method, args) -> new ErrorCode("SYS.1006", "internal error", (String) args[0])));
+        try {
+            VmMigrationCheckAdapter adapter = adapter(5000);
+            // a proxy, as a plugin's class need not be woven
+            adapter.add("p1", Collections.singletonList((VmMigrationCheck) Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class[]{VmMigrationCheck.class}, (proxy, method, args) -> {
+                        throw new IllegalStateException("no baseline");
+                    })));
+            String text = (String) migrate(adapter);
+            assertTrue(text, text.startsWith("feature plugin[p1] failed in VmMigrationCheck: ") && text.contains("no baseline"));
+        } finally {
+            setAsyncSafeErrorFacade(null);
+        }
+    }
+
+    @Test
+    public void aCheckPastItsBoundRefuses() throws Exception {
+        VmMigrationCheckAdapter adapter = adapter(300);
+        List<String> calls = new ArrayList<>();
+        // never answers
+        adapter.add("p1", Collections.singletonList((vm, dest, completion) -> calls.add("p1")));
+        long start = System.currentTimeMillis();
+        Object outcome = migrate(adapter);
+        long took = System.currentTimeMillis() - start;
+        assertTrue(String.valueOf(took), took >= 280 && took < 1500);
+        assertEquals("feature plugin[p1] failed in VmMigrationCheck: did not finish in 0.3 s; ", outcome);
+    }
+
+    @Test
+    public void checksRunOneAfterAnotherAndStopAtTheFirstRefusal() throws Exception {
+        VmMigrationCheckAdapter adapter = adapter(5000);
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        adapter.add("p3", Collections.singletonList(answering("p3", calls, null)));
+        adapter.add("p2", Collections.singletonList(answering("p2", calls, new ErrorCode("X", "refused", "no"))));
+        adapter.add("p1", Collections.singletonList(answering("p1", calls, null)));
+        Object outcome = migrate(adapter);
+        assertTrue(String.valueOf(outcome), String.valueOf(outcome).startsWith("feature plugin[p2] failed in VmMigrationCheck: no"));
+        assertEquals(Arrays.asList("p1:vm1->host2", "p2:vm1->host2"), calls);
+    }
+
+    @Test
+    public void noPluginCheckLetsTheMigrationGoOn() throws Exception {
+        VmMigrationCheckAdapter adapter = adapter(5000);
+        List<String> calls = new ArrayList<>();
+        assertAnsweredAtOnce(adapter);
+        adapter.add("p1", Collections.singletonList(answering("p1", calls, new ErrorCode("X", "refused", "no"))));
+        adapter.remove("p1");
+        assertAnsweredAtOnce(adapter);
+        assertTrue(calls.isEmpty());
+    }
+
+    // without a check, the migration goes on in the caller's thread, before preMigrateVm returns
+    private void assertAnsweredAtOnce(VmMigrationCheckAdapter adapter) {
+        Thread[] answeredOn = new Thread[1];
+        adapter.preMigrateVm(vm, "host2", new Completion(null) {
+            @Override
+            public void success() {
+                answeredOn[0] = Thread.currentThread();
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+            }
+        });
+        assertSame(Thread.currentThread(), answeredOn[0]);
+    }
+}
