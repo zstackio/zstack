@@ -577,21 +577,61 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
     }
 
+    // the descriptor zstack-ctl recorded for the installed plugin, null without one
+    String recordedDescriptor(String pluginId) {
+        return Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.descriptor).eq(FeaturePluginVO_.id, pluginId)
+                .findValue();
+    }
+
+    /**
+     * Whether the installed plugin is hot loaded, not a module package, and has lifecycle.cleanup statements: the rows
+     * in platform tables they delete, which its load may have made, go only with its removal (remove-data), after a
+     * backup of them.
+     */
+    @SuppressWarnings("unchecked")
+    boolean cleansUpAtRemoval(String pluginId) {
+        try {
+            String descriptor = recordedDescriptor(pluginId);
+            if (descriptor == null) {
+                return false;
+            }
+            Map<String, Object> desc = JSONObjectUtil.toObject(descriptor, LinkedHashMap.class);
+            Object lifecycle = desc.get("lifecycle");
+            Object cleanup = lifecycle instanceof Map ? ((Map<String, Object>) lifecycle).get("cleanup") : null;
+            return !FeaturePluginInventory.TYPE_MODULE.equals(desc.get("type"))
+                    && !FeaturePluginInventory.ACTIVATION_RESTART.equals(desc.get("activation"))
+                    && cleanup instanceof List && !((List<?>) cleanup).isEmpty();
+        } catch (RuntimeException e) {
+            logger.warn(String.format("cannot read the descriptor recorded for feature plugin %s, the undo of its"
+                    + " install removes only what the install created", pluginId), e);
+            return false;
+        }
+    }
+
     /**
      * Goes back to the package installed before (previous), or to no plugin. The undo of a first install then
-     * removes what that install of package sha256 created (created, both as zstack-ctl install reported them), once
-     * every running node has unloaded the plugin; the undo of an upgrade removes nothing.
+     * removes what that install of package sha256 created (created, both as zstack-ctl install reported them) and,
+     * for a hot loaded plugin with lifecycle.cleanup statements, what they delete (the rows its load made in platform
+     * tables), with zstack-ctl remove-data after its backup, once every running node has unloaded the plugin; the undo
+     * of an upgrade removes nothing.
      *
-     * @return what the caller's refusal adds: that what the install created was removed and where its backup is, why
-     * it is kept, or why the undo did not finish; null if nothing
+     * @return what the caller's refusal adds: that the data was removed and where its backup is, why it is kept and
+     * how zstack-ctl's rollback says to remove it, or why the undo did not finish; null if nothing
      */
     String undoInstall(String pluginId, FeaturePluginVO previous, String sha256, List<String> created) {
-        boolean removes = previous == null && created != null && !created.isEmpty();
+        boolean createdData = previous == null && created != null && !created.isEmpty();
+        // read before the rollback takes the record out
+        boolean cleanup = previous == null && cleansUpAtRemoval(pluginId);
+        boolean removes = createdData || cleanup;
+        String what = !cleanup ? "the data the install created" : createdData
+                ? "the data the install created and the data the plugin made in platform tables"
+                : "the data the plugin made in platform tables";
         Map<String, String> failures;
+        String kept = null;
         try {
             String packagePath = null;
             if (previous == null) {
-                runCtlJson(String.format("uninstall %s --json --rollback", pluginId));
+                kept = (String) runCtlJson(String.format("uninstall %s --json --rollback", pluginId)).get("dataKept");
             } else {
                 String path = packages().stream().filter(p -> previous.getSha256().equals(p.getSha256()))
                         .map(FeaturePluginPackageInventory::getPath).findFirst()
@@ -607,34 +647,40 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             logger.warn(String.format("failed to undo the install of feature plugin %s", pluginId), t);
             String why = t instanceof OperationFailureException ? ((OperationFailureException) t).getErrorCode().getDetails()
                     : t.getMessage();
-            return removes ? String.format("the data the install created is kept, the undo did not finish: %s", why)
+            return removes ? String.format("%s is kept, the undo did not finish: %s", what, why)
                     : String.format("the undo did not finish: %s", why);
         }
         if (!removes) {
             return null;
         }
-        if (sha256 == null || !SHA256.matcher(sha256).matches()
-                || !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches())) {
-            return String.format("the data the install created is kept: zstack-ctl reported names that are not tables,"
-                    + " configs or timeouts: %s", created);
+        // how to remove what is kept, in zstack-ctl's words
+        String how = kept == null ? "" : String.format("; zstack-ctl's rollback: %s", kept);
+        if (createdData && (sha256 == null || !SHA256.matcher(sha256).matches()
+                || !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches()))) {
+            return String.format("%s is kept: zstack-ctl reported names that are not tables, configs or timeouts: %s%s",
+                    what, created, how);
+        }
+        if (sha256 == null || !SHA256.matcher(sha256).matches()) {
+            return String.format("%s is kept: zstack-ctl did not name the package of the install%s", what, how);
         }
         if (failures.isEmpty()) {
             // by state, as an uninstall
             failures = nodesRunning(pluginId);
         }
         if (!failures.isEmpty()) {
-            return String.format("the data the install created is kept: management nodes %s could not unload the"
-                    + " plugin: %s; uninstall the plugin again to delete it once those nodes have unloaded it or are"
-                    + " stopped", failures.keySet(), failures);
+            return String.format("%s is kept: management nodes %s could not unload the plugin: %s; %s", what,
+                    failures.keySet(), failures, kept != null ? String.format("zstack-ctl's rollback: %s", kept)
+                            : "uninstall the plugin again to delete it once those nodes have unloaded it or are stopped");
         }
         try {
+            // an empty list: only what the cleanup statements delete
             String backup = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s",
-                    pluginId, sha256, String.join(",", created))).get("backup");
+                    pluginId, sha256, createdData ? String.join(",", created) : "''")).get("backup");
             // no backup: nothing of it was left to remove
-            return backup == null ? null : String.format("the data the install created was removed, backed up to %s"
-                    + " on management node %s", backup, managementNodeIp());
+            return backup == null ? null : String.format("%s was removed, backed up to %s on management node %s",
+                    what, backup, managementNodeIp());
         } catch (OperationFailureException e) {
-            return String.format("the data the install created is kept: %s", e.getErrorCode().getDetails());
+            return String.format("%s is kept: %s%s", what, e.getErrorCode().getDetails(), how);
         }
     }
 

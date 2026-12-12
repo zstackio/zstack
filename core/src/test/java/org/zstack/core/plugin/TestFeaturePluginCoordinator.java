@@ -238,6 +238,14 @@ public class TestFeaturePluginCoordinator {
             peer.setHostName("10.0.0.2");
             return Collections.singletonList(peer);
         }
+
+        // the descriptor zstack-ctl recorded for the install, null: none
+        String descriptor;
+
+        @Override
+        String recordedDescriptor(String pluginId) {
+            return descriptor;
+        }
     }
 
     private static final String REMOVAL = "{\"id\": \"net\", \"backup\": \"/b/net-1.0.0-t.sql.gz\", \"removal\": true,"
@@ -557,6 +565,115 @@ public class TestFeaturePluginCoordinator {
         c.refused.put("uninstall net --json --rollback", "database error: ERROR 2003");
         kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
         assertTrue(kept, kept != null && kept.contains("the data the install created is kept") && kept.contains("ERROR 2003"));
+    }
+
+    private static final String WITH_CLEANUP = "{\"id\": \"net\", \"activation\": \"H\", \"lifecycle\": {\"cleanup\":"
+            + " [\"DELETE FROM SystemTagVO WHERE resourceUuid = 'p'\"]}}";
+    private static final String KEPT = "its data is kept (its tables, settings and the rows its cleanup would delete),"
+            + " nothing was backed up or deleted: to remove it with a backup, put package " + SHA_NEW + " back into the"
+            + " plugin repository if it is gone and run zstack-ctl plugin remove-data net --sha256 " + SHA_NEW
+            + " once no management node runs the plugin";
+    private static final String CLEANUP_ONLY = "remove-data net --json --sha256 " + SHA_NEW + " --created ''";
+
+    @Test
+    public void theUndoRemovesTheCleanupWhenNothingWasCreated() throws Exception {
+        // what its load made in platform tables goes with the removal, after its backup, whatever the install created
+        for (List<String> created : Arrays.asList(Collections.<String>emptyList(), null)) {
+            ScriptedCoordinator c = new ScriptedCoordinator();
+            c.descriptor = WITH_CLEANUP;
+            c.answers.put(CLEANUP_ONLY, "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
+            assertEquals("the data the plugin made in platform tables was removed, backed up to /b/net-t.sql.gz on"
+                    + " management node 10.0.0.1", c.undoInstall("net", null, SHA_NEW, created));
+            assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null", CLEANUP_ONLY),
+                    c.calls);
+        }
+
+        // with what the install created
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        String both = "remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO";
+        c.answers.put(both, "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
+        assertEquals("the data the install created and the data the plugin made in platform tables was removed, backed"
+                + " up to /b/net-t.sql.gz on management node 10.0.0.1",
+                c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null", both), c.calls);
+
+        // nothing of it was left: nothing to add
+        c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        c.answers.put(CLEANUP_ONLY, "{\"id\": \"net\", \"backup\": null}");
+        assertNull(c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null", CLEANUP_ONLY),
+                c.calls);
+
+        // a plugin taking effect with a restart and a module package: the undo of today
+        for (String descriptor : new String[]{WITH_CLEANUP.replace("\"H\"", "\"R\""),
+                WITH_CLEANUP.replace("\"activation\": \"H\"", "\"type\": \"module\"")}) {
+            c = new ScriptedCoordinator();
+            c.descriptor = descriptor;
+            assertNull(c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+            assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+        }
+    }
+
+    @Test
+    public void theUndoSaysTheDataIsKeptWhenANodeDidNotUnload() throws Exception {
+        // in zstack-ctl's words how to remove it, as its rollback gives them
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        c.answers.put("uninstall net --json --rollback", "{\"id\": \"net\", \"dataKept\": \"" + KEPT + "\"}");
+        c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
+        assertEquals("the data the plugin made in platform tables is kept: management nodes [10.0.0.2] could not unload"
+                + " the plugin: {10.0.0.2=timeout}; zstack-ctl's rollback: " + KEPT,
+                c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+
+        // a zstack-ctl that gives no words
+        c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        c.stubLoader.loaded.put("net", FeaturePlugins.pluginDir("net", SHA_NEW));
+        assertEquals("the data the plugin made in platform tables is kept: management nodes [10.0.0.1] could not unload"
+                + " the plugin: {10.0.0.1=it still has the plugin loaded}; uninstall the plugin again to delete it once"
+                + " those nodes have unloaded it or are stopped", c.undoInstall("net", null, SHA_NEW, null));
+
+        // the removal refused or failed: nothing was deleted
+        c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        c.answers.put("uninstall net --json --rollback", "{\"id\": \"net\", \"dataKept\": \"" + KEPT + "\"}");
+        c.refused.put(CLEANUP_ONLY, "the cascade of the cleanup statement DELETE FROM ResourceVO WHERE uuid = 'p' reaches"
+                + " table T deeper than 8 levels: the backup cannot hold it, nothing is removed");
+        assertEquals("the data the plugin made in platform tables is kept: the cascade of the cleanup statement DELETE"
+                + " FROM ResourceVO WHERE uuid = 'p' reaches table T deeper than 8 levels: the backup cannot hold it,"
+                + " nothing is removed; zstack-ctl's rollback: " + KEPT,
+                c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null", CLEANUP_ONLY),
+                c.calls);
+
+        // no package checksum: nothing is put on the command line
+        c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        assertEquals("the data the plugin made in platform tables is kept: zstack-ctl did not name the package of the"
+                + " install", c.undoInstall("net", null, "x;reboot", Collections.emptyList()));
+        assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+
+        // the undo itself fails
+        c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        c.refused.put("uninstall net --json --rollback", "database error: ERROR 2003");
+        assertEquals("the data the plugin made in platform tables is kept, the undo did not finish: database error:"
+                + " ERROR 2003", c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+    }
+
+    @Test
+    public void aFirstInstallWithoutCleanupStillReturnsNull() throws Exception {
+        for (String descriptor : new String[]{null, "{\"id\": \"net\", \"lifecycle\": {\"cleanup\": []}}",
+                "{\"id\": \"net\"}", "not json"}) {
+            ScriptedCoordinator c = new ScriptedCoordinator();
+            c.descriptor = descriptor;
+            c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
+            assertNull(descriptor, c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+            assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
+        }
     }
 
     @Test
