@@ -2524,6 +2524,8 @@ public class CloudOperationsErrorCode {
 
     public static final String ORG_ZSTACK_GUESTTOOLS_10033 = "ORG_ZSTACK_GUESTTOOLS_10033";
 
+    public static final String ORG_ZSTACK_GUESTTOOLS_10034 = "ORG_ZSTACK_GUESTTOOLS_10034";
+
     public static final String ORG_ZSTACK_CORE_ERRORCODE_10000 = "ORG_ZSTACK_CORE_ERRORCODE_10000";
 
     public static final String ORG_ZSTACK_CORE_ERRORCODE_10001 = "ORG_ZSTACK_CORE_ERRORCODE_10001";

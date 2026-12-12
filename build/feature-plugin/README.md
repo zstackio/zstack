@@ -92,8 +92,9 @@ rule counters across the agent's own restores of its tables.
 Contract 1.3 adds what a plugin needs to protect the secrets it is given and to talk to its pages: system tags of a
 plugin marked sensitive (`@SensitiveTag`, "System tags on existing operations"); a plugin's setting declared secret
 (`<secret>true</secret>` in its `globalConfig` XML, "Secrets"); the question whether the platform stores secrets
-encrypted (`PlatformEncryptionQuery` of `org.zstack.header.plugin.sdk`, "Secrets" 1); a guest command whose text is
-logged nowhere (`GuestToolsExecuteCommandMsg.secretCommand`, "Secrets" 3); a read with a body, the management node
+encrypted (`PlatformEncryptionQuery` of `org.zstack.header.plugin.sdk`, "Secrets" 1); a guest command whose text and
+output are logged nowhere (`GuestToolsExecuteCommandMsg.secretCommand`, "Secrets" 3); fields of an agent part's reply
+kept out of the logs (`sdk.mask_reply_fields`, "Data for the agent part"); a read with a body, the management node
 refusing as a read an API that is not a synchronous one ("Plugin pages call the management node"); and the outcome
 of the submit told to a `form.field` slot ("Page slots").
 
@@ -284,6 +285,33 @@ WARN. A plugin whose operations wait for their agent's reports longer than that 
 in-use checks are for this). A load that fails at any point, while its context is built included, leaves no handler
 its class loader defined, so a corrected package registers the same path at once. The platform's handlers and other
 plugins' stay.
+
+`sdk.mask_reply_fields(plugin_id, *paths)` (contract 1.3), called by a handler of the plugin's own path, marks
+fields of the reply of the call being handled, async or sync: each path is member names joined by dots (`secret`,
+`result.password`, no array indexes). The agent's log line of the reply shows them `*****`, and the reply names them
+to the management node in its member `SENSITIVE_FIELDS`, so that the node masks them in its logs too. A value is
+masked unless it is null, false, zero, empty text or an empty array or object. Calls in one handler merge: a later
+call adds its paths (a path named twice counts once) and nothing marked is unmarked. A call without paths, a path
+outside that form, and a path whose first name is `success`, `error` or `SENSITIVE_FIELDS` are refused with
+`ValueError`, which fails the call as any raise of the handler. The values are sent unchanged: the plugin's
+management node part (`KVMHostAsyncHttpCallReply.getResponse()`, or the typed response it reads from it, which
+carries the one extra member) and its own after command hooks read them in clear and keep them out of their own logs
+and answers. The reply must be a JSON object: a reply of another shape, and the error reply of a handler that
+raised, are sent without the names, and the management node logs them in clear; a raw or stream reply is never
+marked. If the agent cannot add the names, the reply is sent without them (the management node logs it as any
+reply) and the agent logs one WARN naming the plugin, never a value. The mark ends with the call and belongs to the
+handler's thread: a mark set from a before or after command hook (they run on threads of their own) or from a thread
+the handler starts is lost. The management node masks the named values in the lines of `RESTFacadeImpl` that print
+an agent's reply (the TRACE `[http response(...)]` lines of async and sync calls; the WARN of a callback without a
+task uuid or whose call is gone, and the body it keeps for the `DumpFailedRestTasks` signal; the WARN of a reply
+whose error code fails validation) and in the bus lines of `KVMHostAsyncHttpCallReply` and
+`KVMHostSyncHttpCallReply`, written compact with the `SENSITIVE_FIELDS` member kept; a reply without the member is
+printed exactly as before, without being read. It masks by the member whenever the reply holds one well-formed, so
+a handler that names a member of its own `SENSITIVE_FIELDS` without marking has those fields masked too; a member
+that is not a list of such paths masks nothing and is logged with one WARN, and a reply the node cannot read is
+printed as it came with one WARN; neither names a value. Not covered: the error texts that quote a reply answered
+with an HTTP error status (a marked reply is answered 200), the replies of other agents (virtual router, appliance
+VMs), and the plugin's own lines. An older agent or management node does not mask: both sides need contract 1.3.
 
 ### Host candidates
 
@@ -587,8 +615,8 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    after the run. What the platform cannot close: the script exists on the guest's disk while it runs, and deleting a
    file does not overwrite its blocks; logging inside the guest (Windows PowerShell script block logging and
    transcription when the guest's policy enables them, a shell's history if the script starts one, the qemu guest
-   agent's own log at a verbose level); what the command prints (its output returns in the reply and is the plugin's
-   to keep free of the secret); a crash between the upload and the deletion (the next marked command of the VM
+   agent's own log at a verbose level); what the command prints, which returns to the plugin in clear (below); a
+   crash between the upload and the deletion (the next marked command of the VM
    overwrites the same file and deletes it). The platform's own API `APIExecuteGuestVmCommandMsg` is not changed: its
    command text is still in the REST request log and its bus log (ZSTAC-93560). For a secret the guest must keep, or
    that must not be on its disk even for the run, use the key exchange: the guest creates a key pair and returns its
@@ -621,6 +649,20 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in thr
    the text the TRACE line and a timeout's error print instead of the body; it is called only for them (by default,
    on every call, as the line is written), and one that throws leaves the body in the line and `[protected request
    body omitted]` in the timeout's error.
+
+   A guest command marked secret also keeps its output out of the logs. The agent's reply of such a run names
+   `stdout` and `stderr` in `SENSITIVE_FIELDS` and the agent's own line of it shows them `*****`; the management
+   node prints them `*****` in every line and kept record of that reply ("Data for the agent part"), and the bus
+   lines of `GuestToolsExecuteCommandReply` print `result` as `*****` (the reply's `secret` is true). The output
+   returns to the caller in clear (`GuestToolsExecuteCommandReply.getResult()`): the plugin keeps it out of its own
+   logs and answers; a plugin's own agent hooks on the path receive it too. The platform API
+   `APIExecuteGuestVmCommandMsg` is unchanged (ZSTAC-93560). If the agent cannot add the names to its reply, the
+   reply goes out without them, the agent logs one WARN, and the management node logs the reply as any reply. A
+   marked command to a host whose recorded agent version is below the one it needs, or not recorded yet (a host not
+   yet pinged), is refused with `ORG_ZSTACK_GUESTTOOLS_10034` in every mode, before anything is sent; in a grayscale
+   upgrade whose switch was on at the management node's start the platform's own check may answer first
+   (`ORG_ZSTACK_CORE_UPGRADE_10000` or `10001`). Reconnecting the host upgrades its agent. The version compared is
+   the management node's schema version at the host's last connect, not the agent's build.
 
 ### Page slots
 

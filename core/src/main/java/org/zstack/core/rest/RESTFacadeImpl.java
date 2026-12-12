@@ -401,15 +401,17 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
             HttpEntity<String> entity = this.httpServletRequestToHttpEntity(req);
             if (taskUuid == null) {
                 rsp.sendError(HttpStatus.SC_BAD_REQUEST, "No 'taskUuid' found in the header");
-                logger.warn(String.format("Received a callback request, but no 'taskUuid' found in headers. request body: %s", entity.getBody()));
+                logger.warn(String.format("Received a callback request, but no 'taskUuid' found in headers. request body: %s",
+                        LogSafeGson.maskMarkedReply(entity.getBody())));
                 return;
             }
 
             AsyncHttpWrapper wrapper = wrappers.get(taskUuid);
             if (wrapper == null) {
                 rsp.sendError(HttpStatus.SC_NOT_FOUND, String.format("No callback found for taskUuid[%s]", taskUuid));
-                logger.warn(String.format("Received a callback request, but no 'callback found for taskUuid[%s]. request body: %s", taskUuid, entity.getBody()));
-                notifiedFailureHttpTasks.put(taskUuid, entity.getBody());
+                String logBody = LogSafeGson.maskMarkedReply(entity.getBody());
+                logger.warn(String.format("Received a callback request, but no 'callback found for taskUuid[%s]. request body: %s", taskUuid, logBody));
+                notifiedFailureHttpTasks.put(taskUuid, logBody);
                 return;
             }
 
@@ -720,16 +722,9 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
                         wrappers.remove(taskUuid);
                         cancelTimeout();
 
-                        if (logger.isTraceEnabled()) {
-                            List<String> hs = responseEntity.getHeaders().get(RESTConstant.TASK_UUID);
-                            String taskUuid = hs == null || hs.isEmpty() ? null : hs.get(0);
-
-                            if (taskUuid == null) {
-                                logger.trace(String.format("[http response(url: %s)] %s", url, responseEntity.getBody()));
-                            } else {
-                                logger.trace(String.format("[http response(url: %s, taskUuid: %s)] %s",
-                                        url, taskUuid, responseEntity.getBody()));
-                            }
+                        String responseLine = asyncReplyTraceLine(url, responseEntity);
+                        if (responseLine != null) {
+                            logger.trace(responseLine);
                         }
 
                         if (callback instanceof JsonAsyncRESTCallback) {
@@ -738,7 +733,7 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
                                 Object obj = JSONObjectUtil.toObject(responseEntity.getBody(), jcallback.getReturnClass());
                                 ErrorCode err = vf.validateErrorByErrorCode(obj);
                                 if (err != null) {
-                                    logger.warn(String.format("error response that causes validation failure: %s", responseEntity.getBody()));
+                                    logger.warn(validationFailureLine(responseEntity.getBody()));
                                     if (finalHttpSpan != null) {
                                         finalHttpSpan.setStatus(StatusCode.ERROR, err.getDetails());
                                     }
@@ -868,6 +863,30 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
 
         return String.format("json %s [%s], %s", method.toString(), url,
                 new HttpEntity<String>(printed, requestHeaders));
+    }
+
+    /**
+     * The TRACE line of an agent's answer to an async call, null when TRACE is off. Public as a test seam.
+     */
+    public static String asyncReplyTraceLine(String url, HttpEntity<String> responseEntity) {
+        if (!logger.isTraceEnabled()) {
+            return null;
+        }
+
+        List<String> hs = responseEntity.getHeaders().get(RESTConstant.TASK_UUID);
+        String taskUuid = hs == null || hs.isEmpty() ? null : hs.get(0);
+        String body = LogSafeGson.maskMarkedReply(responseEntity.getBody());
+        if (taskUuid == null) {
+            return String.format("[http response(url: %s)] %s", url, body);
+        }
+        return String.format("[http response(url: %s, taskUuid: %s)] %s", url, taskUuid, body);
+    }
+
+    /**
+     * The WARN line of an agent's answer whose error code fails validation. Public as a test seam.
+     */
+    public static String validationFailureLine(String body) {
+        return String.format("error response that causes validation failure: %s", LogSafeGson.maskMarkedReply(body));
     }
 
     /**
@@ -1044,7 +1063,7 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
         ResponseEntity<String> rsp = syncRawJson(req, http);
 
         if (logger.isTraceEnabled()) {
-            logger.trace(String.format("[http response(url: %s)] %s", http.getPath(), rsp.getBody()));
+            logger.trace(String.format("[http response(url: %s)] %s", http.getPath(), LogSafeGson.maskMarkedReply(rsp.getBody())));
         }
         return rsp;
     }
@@ -1171,13 +1190,13 @@ public class RESTFacadeImpl implements RESTFacade, FeaturePluginRuntimeExtension
 
         if (rsp.getBody() != null && returnClass != Void.class) {
             if (logger.isTraceEnabled()) {
-                logger.trace(String.format("[http response(url: %s)] %s", url, rsp.getBody()));
+                logger.trace(String.format("[http response(url: %s)] %s", url, LogSafeGson.maskMarkedReply(rsp.getBody())));
             }
 
             return JSONObjectUtil.toObject(rsp.getBody(), returnClass);
         } else {
             if (logger.isTraceEnabled()) {
-                logger.trace(String.format("[http response(url: %s)] %s", url, rsp.getBody()));
+                logger.trace(String.format("[http response(url: %s)] %s", url, LogSafeGson.maskMarkedReply(rsp.getBody())));
             }
             return null;
         }

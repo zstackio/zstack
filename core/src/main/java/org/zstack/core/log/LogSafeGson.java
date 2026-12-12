@@ -623,6 +623,120 @@ public class LogSafeGson {
         return tree.toString();
     }
 
+    /**
+     * The member of a host agent's reply naming the dotted paths of the fields its handler marked masked.
+     */
+    public static final String SENSITIVE_FIELDS = "SENSITIVE_FIELDS";
+    private static final String SENSITIVE_FIELDS_TEXT = "\"" + SENSITIVE_FIELDS + "\"";
+    private static final Pattern REPLY_FIELD_PATH = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
+
+    /**
+     * An agent's reply body as the logs print it: when it is a JSON object with a top-level SENSITIVE_FIELDS, the
+     * values at its paths masked as the agent masks them (each but null, false, zero, empty text, an empty array or
+     * object), written compact; else, or when nothing is masked, the very body given (a body without the member's
+     * text is not parsed). Never throws: on any failure the body given and one WARN naming no value.
+     */
+    public static String maskMarkedReply(String body) {
+        if (body == null || !body.contains(SENSITIVE_FIELDS_TEXT)) {
+            return body;
+        }
+
+        try {
+            JsonElement reply;
+            try {
+                reply = JsonParser.parseString(body);
+            } catch (JsonParseException e) {
+                // a text that is not JSON is no marked reply; a parser that ran out of stack or memory failed
+                if (e.getCause() instanceof Error) {
+                    throw (Error) e.getCause();
+                }
+                return body;
+            }
+            if (!reply.isJsonObject() || !reply.getAsJsonObject().has(SENSITIVE_FIELDS)) {
+                return body;
+            }
+            return maskMarked(reply.getAsJsonObject()) ? reply.toString() : body;
+        } catch (Throwable t) {
+            logger.warn(String.format("cannot mask the %s of an agent reply, it is logged as given: %s",
+                    SENSITIVE_FIELDS, t.getClass().getName()));
+            return body;
+        }
+    }
+
+    /**
+     * Masks in place the fields an agent's reply, in its JSON form, names in its top-level SENSITIVE_FIELDS, as
+     * {@link #maskMarkedReply(String)} does. Never throws.
+     */
+    public static void maskMarkedReply(JsonObject reply) {
+        try {
+            if (reply != null && reply.has(SENSITIVE_FIELDS)) {
+                maskMarked(reply);
+            }
+        } catch (Throwable t) {
+            logger.warn(String.format("cannot mask the %s of an agent reply, it is logged as given: %s",
+                    SENSITIVE_FIELDS, t.getClass().getName()));
+        }
+    }
+
+    // true when a value was masked; a member that is not a list of paths masks nothing
+    private static boolean maskMarked(JsonObject reply) {
+        JsonElement member = reply.get(SENSITIVE_FIELDS);
+        List<String> paths = new ArrayList<>();
+        if (member.isJsonArray()) {
+            for (JsonElement p : member.getAsJsonArray()) {
+                if (!p.isJsonPrimitive() || !p.getAsJsonPrimitive().isString()
+                        || !REPLY_FIELD_PATH.matcher(p.getAsString()).matches()) {
+                    paths = null;
+                    break;
+                }
+                paths.add(p.getAsString());
+            }
+        } else {
+            paths = null;
+        }
+        if (paths == null) {
+            logger.warn(String.format("the %s of an agent reply is not a list of field paths, nothing of the reply"
+                    + " is masked", SENSITIVE_FIELDS));
+            return false;
+        }
+
+        boolean masked = false;
+        for (String path : paths) {
+            String[] names = path.split("\\.");
+            JsonObject parent = reply;
+            for (int i = 0; parent != null && i < names.length - 1; i++) {
+                JsonElement next = parent.get(names[i]);
+                parent = next != null && next.isJsonObject() ? next.getAsJsonObject() : null;
+            }
+
+            String name = names[names.length - 1];
+            if (parent != null && isTruthy(parent.get(name))) {
+                parent.addProperty(name, "*****");
+                masked = true;
+            }
+        }
+        return masked;
+    }
+
+    // the agent's rule: masked unless missing, null, false, zero, empty text, an empty array or object
+    private static boolean isTruthy(JsonElement value) {
+        if (value == null || value.isJsonNull()) {
+            return false;
+        } else if (value.isJsonArray()) {
+            return value.getAsJsonArray().size() > 0;
+        } else if (value.isJsonObject()) {
+            return value.getAsJsonObject().size() > 0;
+        }
+
+        JsonPrimitive p = value.getAsJsonPrimitive();
+        if (p.isBoolean()) {
+            return p.getAsBoolean();
+        } else if (p.isNumber()) {
+            return p.getAsDouble() != 0;
+        }
+        return !p.getAsString().isEmpty();
+    }
+
     public static void registryTagHider(Function<String, String> hider) {
         tagInfoHider = hider;
     }

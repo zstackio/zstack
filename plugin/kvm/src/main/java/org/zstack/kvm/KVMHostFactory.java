@@ -1,5 +1,7 @@
 package org.zstack.kvm;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +15,7 @@ import org.zstack.core.ansible.AnsibleFacade;
 import org.zstack.core.ansible.AnsibleConstant;
 import org.zstack.core.jsonlabel.JsonLabel;
 import org.zstack.core.jsonlabel.JsonLabelInventory;
+import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusListCallBack;
 import org.zstack.core.cloudbus.CloudBusSteppingCallback;
@@ -117,6 +120,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -549,8 +553,22 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
         }
     }
 
+    // the bus logs print the agent's reply in a host call's reply with the fields it names in SENSITIVE_FIELDS
+    // masked; registered once at start, on the two platform reply classes (no API answers with either)
+    static void addHostCallReplyMaskers() {
+        Consumer<JsonObject> maskResponse = reply -> {
+            JsonElement response = reply.get("response");
+            if (response != null && response.isJsonObject()) {
+                LogSafeGson.maskMarkedReply(response.getAsJsonObject());
+            }
+        };
+        LogSafeGson.addMessageMasker(KVMHostAsyncHttpCallReply.class, maskResponse);
+        LogSafeGson.addMessageMasker(KVMHostSyncHttpCallReply.class, maskResponse);
+    }
+
     @Override
     public boolean start() {
+        addHostCallReplyMaskers();
         initLibvirtTlsCA();
         deployAnsibleModule();
         populateExtensions();
