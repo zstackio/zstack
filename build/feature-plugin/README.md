@@ -89,6 +89,14 @@ classes whose outermost class is a message, so that a plugin guarding its own se
 batch one too. With it comes one platform behaviour: a host whose kvmagent provides contract 1.2 keeps packet-filter
 rule counters across the agent's own restores of its tables.
 
+Contract 1.3 adds what a plugin needs to protect the secrets it is given and to talk to its pages: system tags of a
+plugin marked sensitive (`@SensitiveTag`, "System tags on existing operations"); a plugin's setting declared secret
+(`<secret>true</secret>` in its `globalConfig` XML, "Secrets"); the question whether the platform stores secrets
+encrypted (`PlatformEncryptionQuery` of `org.zstack.header.plugin.sdk`, "Secrets" 1); a guest command whose text is
+logged nowhere (`GuestToolsExecuteCommandMsg.secretCommand`, "Secrets" 3); a read with a body, the management node
+refusing as a read an API that is not a synchronous one ("Plugin pages call the management node"); and the outcome
+of the submit told to a `form.field` slot ("Page slots").
+
 A contract plugin never takes effect with a restart. It may reference only the platform classes of the contract; any
 other reference is refused (`contract-reference`), and so is a class the platform registers only at start
 (`contract-startup-registration`; a `@TagDefinition` class, an `@Inventory` class and a query API are not ones in
