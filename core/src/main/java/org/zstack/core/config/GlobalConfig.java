@@ -413,23 +413,25 @@ public class GlobalConfig {
         if (!isSecret()) {
             return;
         }
-        String stored = loadSecretValue();
-        if (stored != null) {
-            setValue(stored);
-            return;
-        }
-        if (SECRET_MARK.equals(value)) {
-            // a row holding the mark with no store row (left by a removal that kept the platform's row, or an
-            // ordinary value that was literally the mark) is not set: the rows say so too, one transaction
-            inOneTransaction(this::writeUnsetRows);
-        }
+        // a row holding the mark with no store row (left by a removal that kept the platform's row, or an ordinary value
+        // that was literally the mark) is not set: the rows say so too, one transaction under the setting's lock
+        inOneTransaction(this::writeUnsetRows);
         // a version that declares secret a setting holding an ordinary value is refused before this (holdsOrdinaryValue)
-        setValue("");
+        String stored = loadSecretValue();
+        setValue(stored == null ? "" : stored);
     }
 
-    // the global row and the per-resource rows that hold the mark with no store row back to the empty string
+    // under the setting's lock, the global row and, on their own, the per-resource rows that hold the mark with no
+    // store row back to the empty string
     void writeUnsetRows() {
-        writeSecretRow("");
+        lockSettingRow();
+        if (SECRET_MARK.equals(loadRowValue()) && loadSecretValue() == null) {
+            writeSecretRow("");
+        }
+        healResourceRows();
+    }
+
+    void healResourceRows() {
         SQL.New("update ResourceConfigVO r set r.value = '' where r.category = :category and r.name = :name" +
                 " and r.value = :mark and not exists (select s.uuid from PluginSecretConfigVO s where" +
                 " s.category = :category and s.name = :name and s.resourceKey = r.resourceUuid)")

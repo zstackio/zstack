@@ -30,6 +30,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -96,11 +97,10 @@ public class TestSecretPluginSettings {
             return rowValue;
         }
 
-        // the rows holding the mark with no store row back to empty, as the real statements do
+        // the per-resource rows holding the mark with no store row back to empty, as the real statement does
         @Override
-        void writeUnsetRows() {
-            writes.add("unset");
-            rowValue = "";
+        void healResourceRows() {
+            writes.add("heal");
             for (String[] r : resourceRows) {
                 if (SECRET_MARK.equals(r[3]) && !resourceStore.containsKey(r[1])) {
                     r[3] = "";
@@ -525,6 +525,28 @@ public class TestSecretPluginSettings {
         assertEquals("", config.rowValue);
         assertEquals("", config.resourceRows.get(0)[3]);
         assertEquals(GlobalConfig.SECRET_MARK, config.resourceRows.get(1)[3]);
+        // under the setting's lock
+        assertEquals("lock", config.writes.get(0));
+    }
+
+    @Test
+    public void theWriteBackOfAMarkChecksTheStoreUnderTheLockAndHealsResourcesOnTheirOwn() {
+        // another node set the value after this one merged the row: the store holds it, the row keeps the mark
+        config.rowValue = GlobalConfig.SECRET_MARK;
+        config.setValue(GlobalConfig.SECRET_MARK);
+        config.storeValue = "set-meanwhile";
+        config.loadValueFromStore();
+        assertEquals(GlobalConfig.SECRET_MARK, config.rowValue);
+        assertEquals("set-meanwhile", config.value());
+
+        // the global row holds no mark: a per-resource mark with no store row is healed all the same
+        Secret other = new Secret("probe", "key2");
+        other.wire(null, evtf);
+        other.rowValue = "";
+        other.resourceRows.add(new String[]{"row1", "res1", "VmInstance", GlobalConfig.SECRET_MARK});
+        other.loadValueFromStore();
+        assertEquals("", other.resourceRows.get(0)[3]);
+        assertEquals("", other.rowValue);
     }
 
     @Test
@@ -615,12 +637,121 @@ public class TestSecretPluginSettings {
     static class Facade extends GlobalConfigFacadeImpl {
         final java.util.Set<String> installed = new java.util.HashSet<>();
         int asked;
+        // the identities with a store row; how often the store was read for them
+        final java.util.Set<String> stored = new java.util.HashSet<>();
+        int storeRead;
+        // the configs of the platform's rows, as the start reads them; those started as undefined
+        final List<GlobalConfig> rows = new ArrayList<>();
+        final List<GlobalConfig> started = new ArrayList<>();
 
         @Override
         protected java.util.Set<String> installedPluginIds() {
             asked++;
             return installed;
         }
+
+        @Override
+        protected java.util.Set<String> storedSecretIdentities() {
+            storeRead++;
+            return stored;
+        }
+
+        @Override
+        protected List<GlobalConfig> rowConfigs(java.util.Set<String> categories) {
+            List<GlobalConfig> out = new ArrayList<>();
+            rows.stream().filter(c -> categories.contains(c.getCategory())).forEach(out::add);
+            return out;
+        }
+
+        @Override
+        protected void startUndefined(GlobalConfig c) {
+            started.add(c);
+        }
+    }
+
+    // the row of a plugin's setting as the start reads it: not secret, not defined; its store holds a value or not
+    private Secret row(String name, String storeValue) {
+        Secret r = new Secret("probe", name);
+        r.wire(null, evtf);
+        r.setSecret(false);
+        r.setValue(GlobalConfig.SECRET_MARK);
+        r.rowValue = GlobalConfig.SECRET_MARK;
+        r.storeValue = storeValue;
+        return r;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void afterAnUnloadItsSettingsStayKnownSoTheWayOutWorksAtOnce() throws Exception {
+        Facade facade = new Facade();
+        facade.installed.add("probe");
+        // the loaded version's secret setting
+        facade.getAllConfig().put(config.getIdentity(), config);
+        Map<String, java.util.Set<String>> loaded = field(facade, "pluginConfigs");
+        loaded.put("probe", new java.util.HashSet<>(Collections.singletonList(config.getIdentity())));
+        Secret kept = row("key", "kept");
+        facade.rows.add(kept);
+
+        // the unload (also the undo of an upgrade whose next load is refused): the row is known at once
+        facade.removePluginConfigs("probe");
+        assertSame(kept, facade.getAllConfig().get("probe.key"));
+        assertTrue(kept.isUndefined());
+        assertEquals(Collections.singletonList(kept), facade.started);
+        java.util.Set<String> undefined = field(facade, "undefinedAtStart");
+        assertTrue(undefined.contains("probe.key"));
+
+        // a value is refused as designed: by the global API (not loaded) and by the config itself (stored values)
+        assertEquals("probe", facade.notLoadedRefusal(kept, "typed-secret-2"));
+        try {
+            kept.updateValue("typed-secret-2");
+            throw new AssertionError("a value was taken");
+        } catch (GlobalConfigException e) {
+            assertFalse(e.getMessage(), e.getMessage().contains("typed-secret-2"));
+        }
+        // the removing write needs no restart: let through and it removes the store row with the row's content
+        assertNull(facade.notLoadedRefusal(kept, ""));
+        kept.updateValue("");
+        assertNull(kept.storeValue);
+        assertEquals("", kept.rowValue);
+    }
+
+    @Test
+    public void anOrdinarySettingOfAPluginNotLoadedTakesNoWriteAtAll() throws Exception {
+        Facade facade = new Facade();
+        facade.installed.add("probe");
+        Secret plain = row("plain", null);
+        plain.setUndefined(true);
+        facade.getAllConfig().put(plain.getIdentity(), plain);
+        java.util.Set<String> undefined = field(facade, "undefinedAtStart");
+        undefined.add(plain.getIdentity());
+        // no store row: an empty value is refused too, as every write
+        assertEquals("probe", facade.notLoadedRefusal(plain, ""));
+        assertEquals("probe", facade.notLoadedRefusal(plain, "v"));
+        assertFalse(facade.removableWithoutDefinition(plain));
+    }
+
+    @Test
+    public void aResetLeavesASettingWithStoredSecretsAndNoDefinitionAlone() throws Exception {
+        Facade facade = new Facade();
+        // uninstalled with its data kept: not installed, its store holds values; a second one holds none
+        Counting kept = new Counting("gone", "key");
+        kept.setUndefined(true);
+        Counting plain = new Counting("gone", "plain");
+        plain.setUndefined(true);
+        Counting platform = new Counting("vm", "count");
+        facade.getAllConfig().put(kept.getIdentity(), kept);
+        facade.getAllConfig().put(plain.getIdentity(), plain);
+        facade.getAllConfig().put(platform.getIdentity(), platform);
+        java.util.Set<String> undefined = field(facade, "undefinedAtStart");
+        undefined.add(kept.getIdentity());
+        undefined.add(plain.getIdentity());
+        facade.stored.add(kept.getIdentity());
+
+        facade.resetAll(null);
+        assertEquals(0, kept.resets);
+        assertEquals(1, plain.resets);
+        assertEquals(1, platform.resets);
+        assertEquals(1, facade.storeRead);
     }
 
     static class Counting extends GlobalConfig {

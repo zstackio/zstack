@@ -49,7 +49,7 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
         if (notLoaded != null) {
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10011,
                     "the resource config[category:%s, name:%s] belongs to the feature plugin %s, which is not loaded;" +
-                            " its values cannot be set before the plugin is loaded",
+                            " its values cannot be set or deleted before the plugin is loaded",
                     notLoaded.getCategory(), notLoaded.getName(), notLoaded.getCategory()));
         }
 
@@ -98,7 +98,10 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
      */
     GlobalConfig notLoadedPluginConfig(APIMessage msg) {
         GlobalConfigFacadeImpl configs = (GlobalConfigFacadeImpl) gcf;
-        return valueWrites(msg).stream().filter(c -> configs.notLoadedPluginOf(c) != null).findFirst().orElse(null);
+        // a delete of a setting whose store holds values only removes them, the way out (deletesWithoutDefinition)
+        boolean delete = msg instanceof APIDeleteResourceConfigMsg;
+        return adminWrites(msg).stream().filter(c -> configs.notLoadedPluginOf(c) != null)
+                .filter(c -> !delete || !configs.takesNoValue(c)).findFirst().orElse(null);
     }
 
     /**
@@ -113,7 +116,12 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
 
     // the settings an admin's update or batch update gives a value; none for another session or a delete
     private List<GlobalConfig> valueWrites(APIMessage msg) {
-        if (msg instanceof APIDeleteResourceConfigMsg || !AccountConstant.isAdminPermission(msg.getSession())) {
+        return msg instanceof APIDeleteResourceConfigMsg ? Collections.emptyList() : adminWrites(msg);
+    }
+
+    // the settings an admin's update, batch update or delete writes; none for another session
+    private List<GlobalConfig> adminWrites(APIMessage msg) {
+        if (!AccountConstant.isAdminPermission(msg.getSession())) {
             return Collections.emptyList();
         }
         return writtenIdentities(msg).stream().map(gcf.getAllConfig()::get).filter(Objects::nonNull)

@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.persistence.Tuple;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -174,13 +175,18 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
     // resets every global config, except those of installed feature plugins that are not loaded (notLoadedPluginOf)
     void resetAll(SessionInventory session) {
         List<String> skipped = new ArrayList<>();
-        // the plugin table is read once, and only when a config without a definition is met
+        // the plugin table and the store are each read once, and only when a config without a definition is met
         Set<String>[] installed = new Set[1];
         Supplier<Set<String>> installedOnce = () -> installed[0] == null ? installed[0] = installedPluginIds()
                 : installed[0];
+        Set<String>[] stored = new Set[1];
         for(GlobalConfig globalConfig: allConfig.values()) {
-            if (notLoadedPluginOf(globalConfig, installedOnce) != null
-                    || globalConfig.refusesValue(globalConfig.getDefaultValue())) {
+            boolean storedWithoutDefinition = globalConfig.isUndefined() && !globalConfig.isSecret()
+                    && (stored[0] == null ? stored[0] = storedSecretIdentities() : stored[0])
+                    .contains(globalConfig.getIdentity());
+            // a setting with stored secrets and no loaded definition is left entirely alone: neither its global nor
+            // its per-resource values go by a reset
+            if (notLoadedPluginOf(globalConfig, installedOnce) != null || storedWithoutDefinition) {
                 skipped.add(globalConfig.getIdentity());
                 continue;
             }
@@ -213,8 +219,16 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             return;
         }
 
-        // a write that only removes (an empty value) is allowed: it is the way out and shows no value
-        String notLoaded = msg.getValue() == null || msg.getValue().isEmpty() ? null : notLoadedPluginOf(globalConfig);
+        if (globalConfig.isUndefined() && globalConfig.reload() == null) {
+            // its row went with the plugin's data after its unload kept it known (keepAsUndefined)
+            allConfig.remove(msg.getIdentity(), globalConfig);
+            evt.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10000, "Unable to find GlobalConfig[category: %s, name: %s]",
+                    msg.getCategory(), msg.getName()));
+            bus.publish(evt);
+            return;
+        }
+
+        String notLoaded = notLoadedRefusal(globalConfig, msg.getValue());
         if (notLoaded != null) {
             evt.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10005, "the global config[category:%s, name:%s] belongs to the" +
                     " feature plugin %s, which is not loaded; it cannot be changed before the plugin is loaded",
@@ -1049,7 +1063,29 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
      * but not loaded, or the store holds its values. Removing shows no value and is the way out of either state.
      */
     public boolean removableWithoutDefinition(GlobalConfig config) {
-        return config.isUndefined() && (notLoadedPluginOf(config) != null || config.hasStoredSecret());
+        return config.isUndefined() && !config.isSecret() && config.hasStoredSecret();
+    }
+
+    /**
+     * The installed plugin not loaded whose setting this write may not change, null when it may: every write, but an
+     * empty value for a setting whose store holds values, which only removes them (the way out).
+     */
+    String notLoadedRefusal(GlobalConfig config, String value) {
+        String plugin = notLoadedPluginOf(config);
+        if (plugin == null || (value == null || value.isEmpty()) && takesNoValue(config)) {
+            return null;
+        }
+        return plugin;
+    }
+
+    // the identities (category.name) of the settings with a row in the secret store
+    protected Set<String> storedSecretIdentities() {
+        Set<String> ids = new HashSet<>();
+        for (Tuple t : SQL.New("select distinct s.category, s.name from PluginSecretConfigVO s", Tuple.class)
+                .<Tuple>list()) {
+            ids.add(GlobalConfig.produceIdentity(t.get(0, String.class), t.get(1, String.class)));
+        }
+        return ids;
     }
 
 
@@ -1166,8 +1202,43 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
     public synchronized void removePluginConfigs(String pluginId) {
         Set<String> identities = pluginConfigs.remove(pluginId);
         if (identities != null) {
-            identities.stream().map(allConfig::remove).filter(Objects::nonNull).forEach(GlobalConfig::dispose);
+            List<GlobalConfig> removed = identities.stream().map(allConfig::remove).filter(Objects::nonNull)
+                    .collect(Collectors.toList());
+            removed.forEach(GlobalConfig::dispose);
+            keepAsUndefined(identities, removed.stream().map(GlobalConfig::getCategory).collect(Collectors.toSet()));
         }
+    }
+
+    /**
+     * The database rows of the configs an unloaded plugin brought stay known to the node as configs without a
+     * definition, as after a start: the refusals answer as designed and the removing writes work at once, also when
+     * the plugin's next load is refused.
+     */
+    void keepAsUndefined(Set<String> identities, Set<String> categories) {
+        for (GlobalConfig c : rowConfigs(categories)) {
+            if (!identities.contains(c.getIdentity()) || allConfig.containsKey(c.getIdentity())) {
+                continue;
+            }
+            c.setUndefined(true);
+            startUndefined(c);
+            allConfig.put(c.getIdentity(), c);
+            undefinedAtStart.add(c.getIdentity());
+        }
+    }
+
+    // the configs of the GlobalConfigVO rows of these categories, as the start reads them
+    protected List<GlobalConfig> rowConfigs(Set<String> categories) {
+        if (categories.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return Q.New(GlobalConfigVO.class).in(GlobalConfigVO_.category, categories).<GlobalConfigVO>list().stream()
+                .map(GlobalConfig::valueOf).collect(Collectors.toList());
+    }
+
+    // as the start does with each config: wired, and listening to the updates other nodes make
+    protected void startUndefined(GlobalConfig c) {
+        c.wire(dbf, evtf);
+        c.init();
     }
 
     @Override

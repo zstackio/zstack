@@ -747,14 +747,18 @@ contract 1.2, the fourth from contract 1.3):
    row, the value in the store, no substitution), in the caller's transaction. Until the plugin that declares a
    setting is loaded (between the node's start and the plugin's load, or for good when its load fails), the node
    cannot tell whether the setting is secret: a setting whose category is the id of an installed plugin that is not
-   loaded takes no value (update, per-resource update), the API answering that the plugin is not loaded, and a reset
-   of all settings skips it and says so in its log; reads are unchanged. What the store holds decides too: a setting
+   loaded takes no write (update, per-resource update or delete), the API answering that the plugin is not loaded,
+   and a reset of all settings skips it and says so in its log; reads are unchanged. What the store holds decides
+   too: a setting
    with a value in `PluginSecretConfigVO` that no loaded definition declares secret (its plugin installed but not
    loaded, uninstalled with its data kept, or a loaded version that no longer declares it) takes no value through the
    global update, the per-resource update, the batch update or `updateValueInCurrentTransaction`, the refusal naming
-   the setting and the way out. A write that only removes is always allowed and shows no value: an empty global
-   value empties the row and removes the global store row (a reset of all settings does so too), and a delete of a
-   per-resource value removes its row and its store row. A plugin version that declares secret a setting which
+   the setting and the way out. For such a setting a write that only removes is always allowed and shows no value:
+   an empty global value empties the row and removes the global store row, and a delete of a per-resource value
+   removes its row and its store row. A reset of all settings leaves such a setting entirely alone. After a plugin
+   is unloaded, or its load is refused, its settings stay known to every node as settings without a definition, as
+   after a start, so these answers and the removing writes work at once, with no restart. A plugin version that
+   declares secret a setting which
    holds an ordinary value (a value in its global row or in a per-resource row that is neither empty nor `*****`,
    with no value in the store) fails to load, naming the setting, and writes nothing: its value would stay in clear
    in the rows. An empty value or `*****` (an ordinary value that was literally the mark is taken as not set) is no
@@ -762,8 +766,12 @@ contract 1.2, the fourth from contract 1.3):
    author, declare a new secret setting and move the value in the plugin's own start code through the settings
    interface. A version that declares ordinary a setting that holds secret values fails to load too, naming the
    setting (its values would become clear). Either refusal fails the upgrade, which goes back to the former version
-   on rows and a store that were never touched; to upgrade, the administrator removes the values with the former
-   version loaded (an empty global value, a delete of each per-resource value), then upgrades again.
+   on rows and a store that were never touched. What the administrator does in each case: a setting newly declared
+   secret holds an ordinary value — with the former version loaded, empty that value, upgrade, set it again; a
+   setting newly declared ordinary holds secret values — with the former version loaded, empty its global value and
+   delete each per-resource value, then upgrade; a plugin installed but not loaded (its load failed) — its secret
+   values can only be removed (empty value, delete) until a version loads; a plugin uninstalled with its data kept —
+   remove its secret values the same way, or install a version that declares them secret again.
    Every API that reads a setting answers a secret setting's value as `*****`,
    never in clear (the global query and ZQL, the resource get, the update and reset answers and their inventories; a
    resource that falls back to the global value is answered the mark, or the empty string when none is set); the

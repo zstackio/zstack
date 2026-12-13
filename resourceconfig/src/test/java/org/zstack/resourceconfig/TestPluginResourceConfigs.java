@@ -105,7 +105,13 @@ public class TestPluginResourceConfigs {
         }
     };
 
-    private final GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+    // no database here: an unload keeps no row known as a config without a definition
+    private final GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl() {
+        @Override
+        protected List<GlobalConfig> rowConfigs(Set<String> categories) {
+            return Collections.emptyList();
+        }
+    };
 
     // the configs each plugin declares, as GlobalConfigFacadeImpl records them when it loads the plugin's configs
     @Before

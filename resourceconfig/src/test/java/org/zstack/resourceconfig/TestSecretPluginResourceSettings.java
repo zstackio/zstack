@@ -631,7 +631,7 @@ public class TestSecretPluginResourceSettings {
 
         @Override
         public boolean removableWithoutDefinition(GlobalConfig config) {
-            return storedWithoutDefinition.contains(config.getIdentity()) || notLoadedPluginOf(config) != null;
+            return storedWithoutDefinition.contains(config.getIdentity());
         }
     }
 
@@ -666,13 +666,18 @@ public class TestSecretPluginResourceSettings {
         batch.setResourceUuid("res1");
         batch.setResourceConfigs(Collections.singletonList(item("key", "s3cr3t")));
         assertEquals(row, check.notLoadedPluginConfig(batch));
-        // a delete only removes: let through, also past the missing binding
+        // an ordinary setting of a plugin not loaded takes no write at all, a delete included
         APIDeleteResourceConfigMsg delete = by(ADMIN, new APIDeleteResourceConfigMsg());
         delete.setCategory("probe");
         delete.setName("key");
         delete.setResourceUuid("res1");
+        assertEquals(row, check.notLoadedPluginConfig(delete));
+        assertFalse(check.deletesWithoutDefinition(delete, row));
+        // with values in the store the delete only removes them: let through, also past the missing binding
+        gcf.storedWithoutDefinition.add(row.getIdentity());
         assertNull(check.notLoadedPluginConfig(delete));
         assertTrue(check.deletesWithoutDefinition(delete, row));
+        gcf.storedWithoutDefinition.clear();
         // another session gets the answer it got before: the checks after the admin check do not name the plugin
         assertNull(check.notLoadedPluginConfig(updateBy(TENANT, "probe", "key")));
         assertFalse(check.deletesWithoutDefinition(by(TENANT, delete), row));
