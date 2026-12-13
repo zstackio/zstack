@@ -337,7 +337,8 @@ paths and skips the expressions. It masks by the member whenever the reply holds
 names a member of its own `SENSITIVE_FIELDS` without marking has those fields masked too; a member that is not a
 list of such paths masks nothing and is logged with one WARN, and a reply whose masking fails is printed as it came
 with one WARN; neither names a value. Not covered: the error texts that quote a reply answered with an HTTP error
-status (a marked reply is answered 200); the bus lines of the carrier replies of other agents (virtual router,
+status (a marked reply is answered 200); a marked reply whose typed parse fails, whose exception text, in a WARN and
+in the error's details, can quote a value; the bus lines of the carrier replies of other agents (virtual router,
 appliance VMs), while the `RESTFacadeImpl` lines above mask any agent's marked reply; and the plugin's own lines.
 An older agent or management node does not mask: both sides need contract 1.3.
 
@@ -718,8 +719,10 @@ contract 1.2, the fourth from contract 1.3):
    lines of `GuestToolsExecuteCommandReply` print `result` as `*****` (the reply's `secret` is true). The output
    returns to the caller in clear (`GuestToolsExecuteCommandReply.getResult()`): the plugin keeps it out of its own
    logs and answers; a plugin's own agent hooks on the path receive it too. On the host the agent masks
-   `secretFileContent` (the script's text) in its upload request log and never puts the guest agent call's arguments
-   into an error; a marked run that fails answers the management node `run a secret command on vm <uuid> failed:
+   `secretFileContent` (the script's text) in its upload request log, so every upload's DEBUG request line, marked
+   or not, is parsed and written again (its spacing and escapes can differ from what was sent), and never puts the
+   guest agent call's arguments into an error; a marked run that fails answers the management node `run a secret command
+   on vm <uuid> failed:
    <cause>`, naming no output. A plugin's own before or after command hook on the upload path
    (`/vm/guesttools/upload_file`) receives the command, the secret content with it, in clear. The platform API
    `APIExecuteGuestVmCommandMsg` is unchanged (ZSTAC-93560). If the agent cannot add the names to its reply, the
@@ -733,7 +736,10 @@ contract 1.2, the fourth from contract 1.3):
    it `<secret>true</secret>`, of type `java.lang.String`, in a hot loaded plugin only (a platform setting, or a
    restart-taking plugin's setting, marked so fails the start, and the packer refuses it), with no default or value
    in the package (which would hold them in clear). The administrator sets the value; the declaring plugin reads it
-   in clear through the settings interface. The value is kept in the platform table `PluginSecretConfigVO`, apart
+   in clear through the settings interface. So can any plugin's code in the same management node (by the setting's
+   identity through `GlobalConfigFacade` or `ResourceConfigFacade`, or by SQL on `PluginSecretConfigVO`): the
+   mark keeps the value out of the platform's answers, events and logs, not away from code that runs in the node. The
+   value is kept in the platform table `PluginSecretConfigVO`, apart
    from the platform's own setting rows and through the platform's password converter, so it is encrypted when the
    platform encrypts stored passwords (`enable.password.encrypt`) and, with encryption off (the default), is in
    clear in that table and so in every database dump (`dump_mysql`, the upgrade's backup, `collect_log`), exactly as
@@ -764,7 +770,8 @@ contract 1.2, the fourth from contract 1.3):
    in the rows. An empty value or `*****` (an ordinary value that was literally the mark is taken as not set) is no
    obstacle. The two ways on: empty its global value and each per-resource value (an empty value or a delete) before
    the upgrade and set them again after it; or, as the plugin's author, declare a new secret setting and move the
-   value in the plugin's own start code through the settings interface. The refusals' texts name these steps. A version that declares ordinary a setting that holds secret values fails to load too, naming the
+   value in the plugin's own start code through the settings interface. The refusals' texts name these steps.
+   A version that declares ordinary a setting that holds secret values fails to load too, naming the
    setting (its values would become clear). Either refusal fails the upgrade, which goes back to the former version
    on rows and a store that were never touched. What the administrator does in each case: a setting newly declared
    secret holds an ordinary value — with the former version loaded, empty that value, upgrade, set it again; a
@@ -785,7 +792,8 @@ contract 1.2, the fourth from contract 1.3):
    is reported by the config's name, not by the value, so neither the API error nor the WARN that logs it holds the
    secret. The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
    bus and WARN dumps of their messages and the stored request that follows, and in the configs' own update log
-   lines. They print `*****` too for a setting no loaded definition declares (its plugin not loaded or uninstalled,
+   lines; the legacy `POST /zstack/api` prints a body it logs on a failure (and answers it) through the same
+   maskers. They print `*****` too for a setting no loaded definition declares (its plugin not loaded or uninstalled,
    or the setting dropped) and for one that does not exist: the value, refused there, may be the secret meant for
    it. A defined ordinary setting's value is logged unchanged. A value written to an orphan ordinary setting (its
    plugin uninstalled, nothing in the store) is masked in the request logs but kept in clear in its row, its update
@@ -796,9 +804,17 @@ contract 1.2, the fourth from contract 1.3):
    submit; it writes a per-resource secret setting through the page channel with `sensitive: true` (see way 2). The
    platform ships that page part for a per-resource secret setting as `FeaturePluginSecretSetting`
    (`@zstack/design-biz-cloud`, `feature-plugin/secret-setting.tsx`); not covered there, as for every password
-   field: the value as the administrator types it in the browser (its memory and the network tab). A plugin's
+   field: the value as the administrator types it in the browser (its memory and the network tab). It shows "set"
+   when a value is in effect for the resource, its own or one it inherits (the global value), it offers no way to
+   clear a value (clearing is the per-resource delete, through the API), and its `category` must equal the plugin's
+   id. A plugin's
    global secret setting has no UI write path through the page channel: it is set on the management node. Not
-   covered: a plugin's own error or page that echoes the value its administrator just typed. An uninstall removes
+   covered: a plugin's own error or page that echoes the value its administrator just typed; zstack-cli's command
+   history (`~/.zstack/cli/command_history`), which keeps each command as typed and strips only `password=`
+   parameters, so a secret is set from the plugin's page or through the API, not typed into zstack-cli; the
+   uninstall's backup files (the `feature-plugins` folder beside `dump_mysql`'s backups), which hold the store's
+   rows as stored (in clear while the platform does not encrypt stored passwords), mode 600, and which the platform
+   never deletes. An uninstall removes
    the plugin's `PluginSecretConfigVO` rows with its other data (below).
 
 ### Page slots
@@ -901,12 +917,16 @@ path of the management node, as `useFeaturePluginQuery` does, with `params` as t
 `read({pluginId, method: "PUT" | "POST", path, body?})` calls the plugin's own read API (an `APISyncCallMessage`,
 path under `/<pluginId>/`) with a body; the management node refuses an API that is not synchronous before it runs
 (`X-Read-Only: true`; a GET carries no such header). Either form resolves with the API's answer and rejects with
-its error text. A body with GET, or params with PUT or POST, is a type error; another method is refused. Unlike
+a `FeaturePluginApiError` (below). A body with GET, or params with PUT or POST, is a type error; another method is
+refused. Unlike
 `useFeaturePluginQuery`, the function may be called after the component that took it has left the page.
 
-A page gets only the error's text from a read (`useFeaturePluginRead`, `useFeaturePluginQuery`) or a call
-(`useFeaturePluginAction`), not its code: the page server passes on the management node's `details` (else its
-`description`, else its code) as the message.
+A read (`useFeaturePluginRead`, `useFeaturePluginQuery`) or a call (`useFeaturePluginAction`) that fails rejects
+with `FeaturePluginApiError` (`@zstack/design-biz-cloud`): `message`, the text for showing, in the caller's
+language; `code`, the management node's global error code (else the error's code); `args`, the text's arguments;
+`causes`, for a list refusal, each with its `code`, `message` and `args`, one level deep. A refusal of the channel
+itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and no causes. A page decides by
+`code`, `causes[].code` and `args`, never by the text, which changes with the console's language.
 
 ### Licensed platform capabilities
 
@@ -983,8 +1003,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 - Order: the in-use checks (a refusal changes nothing) → a backup (a backup that cannot be written or lacks data
   refuses the uninstall, nothing has changed) → the plugin leaves the desired state and every running management
   node unloads it → then, only when every one of them could, `zstack-ctl plugin remove-data <id> --sha256 <the
-  installed package>`: a second backup of exactly what is left, `lifecycle.cleanup`, the tables (the last created
-  first), the config values and timeouts, their per-resource values, the schema history table last. Both steps take
+  installed package>`: a second backup of exactly what is left, the values of its secret settings (right after that
+  verified backup; a failed delete of them stops the removal with nothing deleted, the backup and the removal record
+  kept, and running the same command again finishes it), `lifecycle.cleanup`, the tables (the last created first), the
+  config values and timeouts, their per-resource values, the schema history table last. Both steps take
   what goes from the same installed package, so the removal never goes beyond what the warning listed and the first
   backup holds, and the uninstall refuses first, changing nothing, in every case the removal would refuse (its
   schema files cannot be read exactly, another installed plugin's package is missing, the schema history does not
@@ -1002,7 +1024,9 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   <parent> WHERE <parent's condition>)`, nested per level); only tables holding such rows are dumped. The removal
   deletes nothing if that backup cannot be written or lacks an `INSERT` of each such table, if a cascade goes
   deeper than 8 levels (a cycle included) or uses a key of more than one column: the refusal names the statement
-  and the table. The uninstall's warning names each statement's table with the count of its rows and of the rows
+  and the table, and the way out (upgrade to a package whose cleanup statements the backup can hold, or uninstall
+  with `--rollback`, which keeps the data). The uninstall's warning names each statement's table with the count of its
+  rows and of the rows
   its cascade reaches. Not covered: rows an `ON DELETE SET NULL` or `SET DEFAULT` key changes (they stay, changed,
   out of the backup), a `RESTRICT` or `NO ACTION` key (the statement fails, is logged, and the removal goes on: the
   rows stay), triggers, a non-deterministic condition (`NOW()` and the like, `RAND()`, `UUID()`, a user variable),
@@ -1012,9 +1036,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   which keeps its data.
 - When the package of an installed hot loaded plugin is missing from the plugin repository, its tables and config
   values cannot be identified and are kept. If the plugin declares `lifecycle.cleanup` statements (in the installed
-  package or the one a node laid out), the uninstall is refused (`... its lifecycle.cleanup statements would delete
-  data without a backup. Add that package to the plugin repository again, then uninstall the plugin again`), because
-  nothing would back up what they delete; with the package back the uninstall backs up and removes as usual.
+  package or the one a node laid out), the uninstall is refused, nothing removed (`plugin <id> is not uninstalled: its
+  package <version> sha256 <sha256> is not in the plugin repository, and the package is needed to know what the
+  plugin created (the rows its lifecycle.cleanup statements name) and to back it up before it is removed; nothing is
+  removed. Add that package to the plugin repository again, then uninstall the plugin again, or uninstall it with
+  --rollback, which keeps its data`); with the package back the uninstall backs up and removes as usual.
   Without cleanup statements the uninstall goes on, deleting nothing, and checks "in use" again after the
   confirmation. `zstack-ctl plugin uninstall <id> --rollback` (the management node's undo of an install that failed
   to load, and the recovery by hand) keeps all of a hot loaded plugin's data, its rows in platform tables included:
@@ -1170,8 +1196,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   run as root at install and at erase; what they do is the plugin author's responsibility. A package the plugin
   installed stays on the host, also across the plugin's upgrades, until the plugin's uninstall erases it
   (`rpm -e`): a connected host erases it at the uninstall, a host that was not connected at its next deploy, and one
-  that another package still needs is logged and left, erased at a later uninstall or deploy. The plugin's folder on
-  the host is replaced at each upgrade: a plugin keeps no data there.
+  that another package still needs is logged and left, erased at a later uninstall or deploy. A host deploy that
+  runs with a management node's older index while an install applies can erase the packages of a plugin the host
+  has just loaded; the plugin then runs without them until that host's next deploy. The plugin's folder on the host
+  is replaced at each upgrade: a plugin keeps no data there.
 - An install, upgrade or uninstall answers once the connected hosts it pushed to have answered, or after at most 15
   seconds per management node: each node waits for its own hosts, and the other nodes are asked one after another,
   so the answer can come up to 15 seconds later for each of them. After an install or upgrade, a host that has not
