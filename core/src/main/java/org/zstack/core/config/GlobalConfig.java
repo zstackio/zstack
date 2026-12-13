@@ -645,19 +645,34 @@ public class GlobalConfig {
 
         notifyBeforeUpdate(origin, newValue, localUpdate);
 
-        value = newValue;
-
-        if (localUpdate) {
-            if (isSecret()) {
+        if (isSecret()) {
+            if (localUpdate) {
                 // one transaction: the mark into the platform's row, the clear value into the store
                 persistSecretValue(newValue);
-            } else {
+            }
+            // after the commit, the store's row: a peer's write committed after this one, or a peer's event read
+            // while this write waited for the setting's lock, may not leave this node serving another value
+            takeStoredValue();
+        } else {
+            value = newValue;
+
+            if (localUpdate) {
                 vo.setValue(newValue);
                 dbf.update(vo);
             }
         }
 
         notifyUpdate(origin, newValue, localUpdate);
+    }
+
+    /**
+     * Sets a secret setting's in-memory value to the store's committed row (the empty string when none), read and
+     * set as one step on this node: its own write and the update events of other nodes' writes each end with this,
+     * so the last of them on the node reads the row the last commit left.
+     */
+    synchronized void takeStoredValue() {
+        String stored = loadSecretValue();
+        value = stored == null ? "" : stored;
     }
 
     private void notifyBeforeUpdate(GlobalConfig origin, String newValue, boolean localUpdate) {
@@ -781,7 +796,7 @@ public class GlobalConfig {
         notifyBeforeUpdate(origin, newValue, true);
         writeSecretValue(newValue);
         afterCommit(() -> {
-            value = newValue;
+            takeStoredValue();
             notifyUpdate(origin, newValue, true);
         });
     }

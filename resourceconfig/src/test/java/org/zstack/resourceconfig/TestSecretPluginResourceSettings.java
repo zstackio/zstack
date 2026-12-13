@@ -414,10 +414,14 @@ public class TestSecretPluginResourceSettings {
 
     // the private inner getter, built with the outer instance and a parent SQL
     private Object getter(List<String> parentSql) throws Exception {
+        return getter(rc, parentSql);
+    }
+
+    private static Object getter(ResourceConfig owner, List<String> parentSql) throws Exception {
         Class<?> gc = Class.forName("org.zstack.resourceconfig.ResourceConfig$ResourceConfigGetter");
         Constructor<?> ctor = gc.getDeclaredConstructor(ResourceConfig.class);
         ctor.setAccessible(true);
-        Object g = ctor.newInstance(rc);
+        Object g = ctor.newInstance(owner);
         Field f = gc.getDeclaredField("parentTypeSql");
         f.setAccessible(true);
         f.set(g, parentSql);
@@ -614,6 +618,37 @@ public class TestSecretPluginResourceSettings {
         assertTrue(err, err.contains("is the mark the setting answers"));
         updateLocally(rc, "res1", "trialmark-0123456789abcdef0123");
         assertEquals("trialmark-0123456789abcdef0123", rc.store.get("res1"));
+    }
+
+    @Test
+    public void twoNodesWritingOneResourceAtOnceBothReadTheStoresRow() throws Exception {
+        // a per-resource secret is held in no node's memory: every read goes to the store's committed row. Node 2
+        // over the same database; its write waits for the lock while node 1's commits and node 1's event reaches it,
+        // then commits, and its event reaches node 1. The rows are the one database's, written by the one double.
+        SecretRc node2 = new SecretRc() {
+            @Override
+            protected String readSecretStoreValue(String resourceUuid) {
+                return rc.store.get(resourceUuid);
+            }
+        };
+        node2.globalConfig = rc.globalConfig;
+        node2.wire(null, evtf);
+        Method remote = ResourceConfig.class.getDeclaredMethod("updateValue", String.class, String.class,
+                String.class, boolean.class);
+        remote.setAccessible(true);
+
+        updateLocally(rc, "res1", "fromNode1");
+        remote.invoke(node2, "res1", "VmInstance", rc.store.get("res1"), false);
+        updateLocally(rc, "res1", "fromNode2");
+        remote.invoke(rc, "res1", "VmInstance", rc.store.get("res1"), false);
+        assertEquals("fromNode2", single(getter(Collections.emptyList()), "res1"));
+        Object node2Getter = getter(node2, Collections.emptyList());
+        assertEquals("fromNode2", single(node2Getter, "res1"));
+
+        // a clear committed last: both read no value of the resource, so the global value
+        updateLocally(rc, "res1", "");
+        assertEquals("clearGlobal", single(getter(Collections.emptyList()), "res1"));
+        assertEquals("clearGlobal", single(node2Getter, "res1"));
     }
 
     @Test

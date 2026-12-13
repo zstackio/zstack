@@ -60,11 +60,20 @@ public class TestSecretPluginSettings {
 
         @Override
         String loadSecretValue() {
+            return storeRead();
+        }
+
+        // the global store row as this double keeps it; another node's double may share one
+        String storeRead() {
             return storeValue;
         }
 
+        void storeWrite(String value) {
+            storeValue = value;
+        }
+
         // the store row is written by the real code, in the transaction this stand-in opens and holds
-        final OneTransactionStore db = new OneTransactionStore(key -> storeValue, (key, value) -> storeValue = value);
+        final OneTransactionStore db = new OneTransactionStore(key -> storeRead(), (key, value) -> storeWrite(value));
 
         @Override
         void wire(org.zstack.core.db.DatabaseFacade dbf, EventFacade evtf) {
@@ -155,7 +164,7 @@ public class TestSecretPluginSettings {
 
         @Override
         void deleteSecretStoreValue() {
-            storeValue = null;
+            storeWrite(null);
         }
 
         // no management node id is loaded in a unit test; the fired path is irrelevant to these assertions
@@ -1418,5 +1427,171 @@ public class TestSecretPluginSettings {
                 GlobalConfigFacadeImpl.secretConfigLoadError("probe.key", "java.lang.String", "", "v", true));
         // a hot-loaded String secret config with no default or value is accepted
         assertNull(GlobalConfigFacadeImpl.secretConfigLoadError("probe.key", "java.lang.String", "", "", true));
+    }
+
+    // ---- two nodes write one global secret at once: every node ends serving the store's committed row ----
+
+    // the global store row the nodes' database holds; with encryption on its column holds the converted form, as the
+    // platform's password converter writes it, and a read gives the clear value back
+    static class SharedStore {
+        final boolean encrypted;
+        String column;
+
+        SharedStore(boolean encrypted) {
+            this.encrypted = encrypted;
+        }
+
+        String read() {
+            if (column == null || !encrypted) {
+                return column;
+            }
+            return new StringBuilder(column.substring("enc:".length())).reverse().toString();
+        }
+
+        void write(String clear) {
+            column = clear == null || !encrypted ? clear : "enc:" + new StringBuilder(clear).reverse();
+        }
+    }
+
+    // one management node's config of the setting, over the store the nodes share
+    static class Node extends Secret {
+        final SharedStore shared;
+        // what the other node does while this node's write waits for the setting's lock, before its transaction
+        Runnable whileWaiting;
+        // a thread whose second read of the store pauses after reading, until released
+        Thread paused;
+        int pausedReads;
+        final java.util.concurrent.CountDownLatch reading = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch released = new java.util.concurrent.CountDownLatch(1);
+
+        Node(SharedStore shared) {
+            super("probe", "key");
+            this.shared = shared;
+        }
+
+        @Override
+        String storeRead() {
+            return shared.read();
+        }
+
+        @Override
+        void storeWrite(String value) {
+            shared.write(value);
+        }
+
+        @Override
+        String loadSecretValue() {
+            String v = storeRead();
+            if (Thread.currentThread() == paused && ++pausedReads == 2) {
+                reading.countDown();
+                try {
+                    released.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            }
+            return v;
+        }
+
+        @Override
+        void inOneTransaction(Runnable runnable) {
+            Runnable r = whileWaiting;
+            whileWaiting = null;
+            if (r != null) {
+                r.run();
+            }
+            super.inOneTransaction(runnable);
+        }
+
+        // the other node's update event reaching this one (its listener, past the own-node guard)
+        void event() {
+            applyRemoteUpdate();
+        }
+    }
+
+    private Node node(SharedStore store, String value) {
+        Node n = new Node(store);
+        n.wire(null, evtf);
+        n.setValue(value);
+        return n;
+    }
+
+    private static void assertBothServeTheStore(String what, SharedStore store, Node n1, Node n2) {
+        String stored = store.read() == null ? "" : store.read();
+        assertEquals(what + ": node 1", stored, n1.value());
+        assertEquals(what + ": node 2", stored, n2.value());
+        if (store.encrypted && store.column != null) {
+            assertFalse(what, store.column.equals(stored));
+        }
+    }
+
+    // node 1 writes a, node 2 writes b, from the value both hold; each order of the two commits and the two update
+    // events, including either event read while the receiving node's own write waits for the lock
+    private void raceInEveryOrder(String held, String a, String b) {
+        for (boolean encrypted : new boolean[]{false, true}) {
+            String[] orders = {"s1 e1 s2 e2", "s1 s2 e1 e2", "s1 s2 e2 e1", "s2(s1 e1) e2", "s1(s2 e2) e1"};
+            for (String order : orders) {
+                SharedStore store = new SharedStore(encrypted);
+                store.write(held.isEmpty() ? null : held);
+                Node n1 = node(store, held);
+                Node n2 = node(store, held);
+                switch (order) {
+                    case "s1 e1 s2 e2":
+                        n1.updateValue(a); n2.event(); n2.updateValue(b); n1.event();
+                        break;
+                    case "s1 s2 e1 e2":
+                        n1.updateValue(a); n2.updateValue(b); n2.event(); n1.event();
+                        break;
+                    case "s1 s2 e2 e1":
+                        n1.updateValue(a); n2.updateValue(b); n1.event(); n2.event();
+                        break;
+                    case "s2(s1 e1) e2":
+                        // node 2's write waits for the lock while node 1's commits and its event reaches node 2
+                        n2.whileWaiting = () -> { n1.updateValue(a); n2.event(); };
+                        n2.updateValue(b); n1.event();
+                        break;
+                    default:
+                        n1.whileWaiting = () -> { n2.updateValue(b); n1.event(); };
+                        n1.updateValue(a); n2.event();
+                }
+                assertBothServeTheStore(order + (encrypted ? ", encrypted" : ""), store, n1, n2);
+            }
+        }
+    }
+
+    @Test
+    public void twoNodesFirstSetsWithDifferentValuesEndOnTheStoresRow() {
+        raceInEveryOrder("", "fromNode1", "fromNode2");
+    }
+
+    @Test
+    public void aSetAgainstAClearOnTwoNodesEndsOnTheStoresRow() {
+        raceInEveryOrder("held", "fromNode1", "");
+        raceInEveryOrder("held", "", "fromNode2");
+    }
+
+    @Test
+    public void aPeersEventReadDuringThisNodesOwnWriteDoesNotOverwriteIt() throws Exception {
+        // node 2's event thread reads the store (node 1's value) before node 2's own write commits, and is slow to set
+        // what it read; node 2's write commits and sets its value meanwhile: the older read may not be set last
+        SharedStore store = new SharedStore(false);
+        store.write("fromNode1");
+        Node n2 = node(store, "");
+        Thread event = new Thread(n2::event);
+        n2.paused = event;
+        event.start();
+        assertTrue(n2.reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        Thread write = new Thread(() -> n2.updateValue("fromNode2"));
+        write.start();
+        long deadline = System.currentTimeMillis() + 10000;
+        while (write.getState() != Thread.State.BLOCKED && write.getState() != Thread.State.TERMINATED
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5);
+        }
+        n2.released.countDown();
+        event.join(10000);
+        write.join(10000);
+        assertEquals("fromNode2", store.read());
+        assertEquals("fromNode2", n2.value());
     }
 }
