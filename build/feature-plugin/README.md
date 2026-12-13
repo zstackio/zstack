@@ -1071,6 +1071,18 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   uninstall answers the same error, naming that node. An uninstall again whose first part ran elsewhere (by hand
   on another node) brings the answering node's own records to the desired state first, so that it unloads the
   plugin too.
+- Typed by hand (without `--json`), `zstack-ctl plugin remove-data <id>` and, for a hot loaded plugin, `zstack-ctl
+  plugin uninstall <id> --rollback` cannot ask the nodes and are refused, with nothing changed (nothing backed up,
+  deleted or taken out of the plugin list), while a management node may still run the plugin: this node while it
+  runs with the plugin laid out in `<dataDir>/feature-plugins/mn/<id>` (the folder goes once the node has unloaded
+  the plugin, or when the node is next started), and every other running node. The refusal names each node and
+  the ways out: an uninstall through the platform (the License page or the API: it unloads the plugin on every
+  management node, then removes its data after a backup), or stopping those management nodes, running the command
+  again and starting them. `remove-data` offers the uninstall through the platform only when that uninstall would
+  find the data (the plugin has a removal record or a schema history table, below); otherwise it offers only
+  stopping the nodes and says why. It checks after its lookups, which only read (a plugin with nothing known to be
+  left gets that answer), and before any backup or deletion. With `--json` (the management node, or a script)
+  neither command makes this check: the caller has, as the management node does above before it calls them.
 - The uninstall records which package's data is still to be removed: the plugin's id, version and package checksum
   in the table `FeaturePluginRemovalVO`, written as the plugin leaves the desired state with its data to go (not by
   `--rollback`, nor for an `R` plugin or a module package). An uninstall again, or `zstack-ctl plugin remove-data
@@ -1100,8 +1112,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   created them is in the repository.
 - A rerun, with a record or by content, is refused, naming the package, while another installed plugin's package
   is missing (below). By hand: `zstack-ctl plugin uninstall <id>` backs up, takes the plugin out, records the
-  package and prints the `remove-data` command with the package's checksum; run it after the management nodes
-  restart.
+  package and prints the `remove-data` command with the package's checksum. The plugin's code stays loaded on the
+  running management nodes until they restart: on a single management node, run the command after it restarts
+  (its start removes the plugin's folder); while another management node runs, the command is refused (above),
+  also after a restart: uninstall the plugin again through the platform (License page or API), which unloads it
+  on every node and then removes the data, or stop the management nodes, run the command, then start them.
 - The tables an uninstall takes are those the plugin's schema history marks: the history must record the installed
   package's schema files as they are (else the uninstall is refused, nothing changed). After an upgrade that ran
   its migrations and was undone (a node could not load the new version), the history records the newer version's
@@ -1157,6 +1172,14 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   table that exists already, and the uninstall or data removal of a plugin with tables or API timeouts, are
   refused naming that package: bring the package back (`zstack-ctl plugin add`) first. So is an uninstall whose
   own schema files, or the platform's schema or config files in the war, cannot be read.
+- Storing a package in the upload repository (`~zstack/plugin-repo`) under a file name it already holds replaces
+  that file when its content differs and is not a package an installed plugin, this node's records or the boot
+  records of its plugins taking effect with a restart refer to; otherwise the store is refused (`package <name>
+  already exists in <folder>`; at an install, `another package named <name> already exists in <folder>`). This
+  holds for `zstack-ctl plugin add` (which the API's upload and a node's sync from a peer run, under the uploaded
+  file's name) and for an install (which keeps the installed package as `<id>-<version>.zpkg`). A replaced file may
+  be the package a removal still needs (the one a removal record names, or the one whose data a rollback kept):
+  that removal is then refused until those bytes are in the repository again.
 - When a node cannot load a newly installed plugin, the management node undoes the install: `zstack-ctl plugin
   uninstall <id> --rollback` (the plugin leaves the desired state; a hot loaded plugin's data is kept, no cleanup
   statement runs), every running node unloads it, and then `remove-data <id> --sha256 <the package installed>
@@ -1178,11 +1201,11 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   --created <the names sent>`; a plugin without them says the data is kept, with zstack-ctl's error.
 - `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps a hot loaded plugin's data and
   runs none of its cleanup statements (above); for a plugin taking effect with a restart and a module package it
-  keeps the tables and config values and runs only the cleanup. Run by hand on an installed hot loaded plugin, it
-  takes the plugin out of the plugin list at once and leaves its code loaded in the management nodes, its APIs
-  answering, until the next plugin operation or node restart: restart the management nodes (`zstack-ctl
-  restart_node`; `zsha2 start-node` on a zsha2 pair) to unload it. The data it keeps is removed by `zstack-ctl
-  plugin remove-data <id> --sha256 <sha256>`, as its output says.
+  keeps the tables and config values and runs only the cleanup. zstack-ctl cannot unload a hot loaded plugin from
+  a running management node, so by hand its rollback is refused, with nothing changed, while a management node
+  may still run the plugin (above): uninstall the plugin through the platform instead, or stop those management
+  nodes, run the rollback again, then start them. The data it keeps is removed by `zstack-ctl plugin remove-data
+  <id> --sha256 <sha256>`, as its output says, once no management node runs the plugin.
 
 ## Hosts that refuse or fail a plugin's kvmagent part
 
@@ -1309,8 +1332,9 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   stops it, puts those plugins back to what the nodes ran (the package each booted with, or no plugin; tables and
   data stay) and starts all nodes without them; `apply-result.json` and the License page name the changes undone.
   A node started otherwise that cannot start with a plugin is recovered from the command line:
-  `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared), then `zstack-ctl start_node`
-  (`zsha2 start-node` on a zsha2 pair) on each node.
+  `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared; for a hot loaded plugin it
+  is refused while a management node may still run the plugin, see the uninstall section), then `zstack-ctl
+  start_node` (`zsha2 start-node` on a zsha2 pair) on each node.
 
 ## Module packages
 
