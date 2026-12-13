@@ -219,6 +219,49 @@ public class MemoryWritebackManagerCallbackTest {
     }
 
     @Test
+    public void aDisconnectedHostRefusesThePreparationWithoutLeavingAnUnconfirmedTask() throws Exception {
+        Capture capture = new Capture();
+        MemoryOptimizationManager manager = manager(capture);
+        AtomicInteger tasksStarted = new AtomicInteger();
+        set(manager, "repository", new MemoryRepository() {
+            @Override public boolean isConnected(String host) { return false; }
+            @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
+                return Collections.emptyMap();
+            }
+            @Override public Planned plan(String host, String control, String action, String actor, License license, Origin origin) {
+                return new Planned(7L, null);
+            }
+            @Override public String startTask(String host, String action, String actor, long generation) {
+                tasksStarted.incrementAndGet(); return "11111111111111111111111111111111";
+            }
+        });
+        Method prepare = MemoryOptimizationManager.class.getDeclaredMethod("prepareBackend", String.class, String.class,
+                String.class, long.class, Consumer.class);
+        prepare.setAccessible(true);
+        try {
+            // A reconnecting Host answers the read-only preflight, but the KVM Host refuses the prepare itself.
+            prepare.invoke(manager, HOST, "candidate:" + String.join("", Collections.nCopies(64, "a")), "account:user",
+                    System.currentTimeMillis() + 60_000L, (Consumer<String>) ignored -> fail("the request must be refused"));
+            fail("a disconnected Host must refuse the preparation");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            MemoryOperationException refused = (MemoryOperationException) e.getCause();
+            assertEquals("MEMORY_BACKEND_PREPARATION_INVALID", refused.getCode());
+            assertTrue(String.valueOf(refused.getErrorCode()), String.valueOf(refused.getErrorCode()).contains("HOST_DISCONNECTED"));
+        }
+        assertEquals("no task is left to hold the Host after it reconnects", 0, tasksStarted.get());
+        assertEquals("nothing is sent to the Agent", 0, capture.sends.get());
+        // The Host is free for the next preparation once it is connected.
+        try {
+            prepare.invoke(manager, HOST, "candidate:" + String.join("", Collections.nCopies(64, "a")), "account:user",
+                    System.currentTimeMillis() + 60_000L, (Consumer<String>) ignored -> fail("the request must be refused"));
+            fail("a disconnected Host must refuse the preparation again");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            assertEquals("not held by the refused request", "MEMORY_BACKEND_PREPARATION_INVALID",
+                    ((MemoryOperationException) e.getCause()).getCode());
+        }
+    }
+
+    @Test
     public void aLostPrepareReplyStaysRunningUntilTheSameTasksAppliedReceiptIsRead() throws Exception {
         Capture capture = new Capture();
         MemoryOptimizationManager manager = manager(capture);
