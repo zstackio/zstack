@@ -8,7 +8,9 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Configurator;
 import org.apache.logging.log4j.core.config.Property;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.zstack.core.cloudbus.AbstractEventFacadeCallback;
 import org.zstack.core.cloudbus.AutoOffEventCallback;
 import org.zstack.core.cloudbus.EventCallback;
@@ -18,6 +20,10 @@ import org.zstack.core.config.GlobalConfigCanonicalEvents.UpdateEvent;
 import org.zstack.core.convert.PasswordConverter;
 
 import javax.persistence.Convert;
+import javax.xml.bind.JAXBContext;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -31,6 +37,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -563,6 +570,139 @@ public class TestSecretPluginSettings {
         // pin: an ordinary setting's refusal names the value, as before
         err = refusal(withPlatformValidator(false, "[0-9]+"), "s3cr3t");
         assertTrue(err, err.contains("s3cr3t"));
+    }
+
+    // ---- a value pattern declared in XML: applied to a plugin's settings, a platform XML's left as upstream ----
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    // a plugin's classes/globalConfig XML declaring one setting of the category probe
+    private File pluginXml(String name, String defaultValue, boolean secret, String regex) throws Exception {
+        File f = tmp.newFile(name + ".xml");
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<globalConfig xmlns=\"http://zstack.org/schema/zstack\"><config>"
+                + "<category>probe</category><name>" + name + "</name><type>java.lang.String</type>"
+                + (defaultValue == null ? "" : "<defaultValue>" + defaultValue + "</defaultValue>")
+                + (secret ? "<secret>true</secret>" : "")
+                + "<validatorRegularExpression>" + regex + "</validatorRegularExpression>"
+                + "</config></globalConfig>";
+        Files.write(f.toPath(), xml.getBytes(StandardCharsets.UTF_8));
+        return f;
+    }
+
+    // the config loader of a feature plugin's load (pluginId) or of the node's start (null)
+    private static Object initializer(String pluginId) throws Exception {
+        Class<?> ic = Class.forName("org.zstack.core.config.GlobalConfigFacadeImpl$GlobalConfigInitializer");
+        GlobalConfigFacadeImpl facade = new GlobalConfigFacadeImpl();
+        java.lang.reflect.Field context = GlobalConfigFacadeImpl.class.getDeclaredField("context");
+        context.setAccessible(true);
+        context.set(facade, JAXBContext.newInstance("org.zstack.core.config.schema"));
+        if (pluginId == null) {
+            java.lang.reflect.Constructor<?> ctor = ic.getDeclaredConstructor(GlobalConfigFacadeImpl.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(facade);
+        }
+        java.lang.reflect.Constructor<?> ctor = ic.getDeclaredConstructor(GlobalConfigFacadeImpl.class, String.class,
+                List.class, java.util.Collection.class, List.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(facade, pluginId, Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList());
+    }
+
+    private static Object step(Object init, String method, Object... args) throws Exception {
+        for (java.lang.reflect.Method m : init.getClass().getDeclaredMethods()) {
+            if (m.getName().equals(method) && m.getParameterCount() == args.length) {
+                m.setAccessible(true);
+                try {
+                    return m.invoke(init, args);
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    throw (Exception) e.getCause();
+                }
+            }
+        }
+        throw new NoSuchMethodException(method);
+    }
+
+    // the configs a load makes of these XML files, through the checks it runs before it writes anything: each file
+    // parsed, the validators installed, the values of the XML checked
+    private static Map<String, GlobalConfig> loaded(Object init, File... files) throws Exception {
+        for (File f : files) {
+            step(init, "parseConfig", f);
+        }
+        step(init, "createValidatorForBothXmlAndDatabase");
+        step(init, "validateConfigFromXml");
+        return configs(init);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, GlobalConfig> configs(Object init) throws Exception {
+        java.lang.reflect.Field configs = init.getClass().getDeclaredField("configsFromXml");
+        configs.setAccessible(true);
+        return (Map<String, GlobalConfig>) configs.get(init);
+    }
+
+    @Test
+    public void aPatternInAPluginsXmlChecksItsOrdinarySetting() throws Exception {
+        GlobalConfig c = loaded(initializer("probe"), pluginXml("plain", "trialmark-0", false,
+                "^trialmark-[0-9]+$")).get("probe.plain");
+        c.validate("trialmark-42");
+        String err = refusal(c, "trialrefused-42");
+        // the refusal of a pattern declared by annotation, naming the ordinary value as before
+        assertTrue(err, err.contains("trialrefused-42") && err.contains("^trialmark-[0-9]+$"));
+    }
+
+    @Test
+    public void aPatternInAPluginsXmlChecksItsSecretSettingWithoutQuotingTheValue() throws Exception {
+        GlobalConfig c = loaded(initializer("probe"), pluginXml("key", null, true,
+                "^trialmark-[0-9a-f]{20}$")).get("probe.key");
+        c.validate("trialmark-0123456789abcdef0123");
+        String err = refusal(c, "trialrefused-0123456789abcdef0123");
+        assertEquals(GlobalConfigFacadeImpl.secretRegexMismatchError("probe", "key", "^trialmark-[0-9a-f]{20}$"), err);
+        assertFalse(err, err.contains("trialrefused"));
+        // the mark is still refused as what the setting answers
+        err = refusal(c, GlobalConfig.SECRET_MARK);
+        assertTrue(err, err.contains("is the mark the setting answers"));
+    }
+
+    @Test
+    public void aPatternInAPlatformXmlStaysUnappliedAsUpstream() throws Exception {
+        // upstream's primaryStorage.xml declares ^/(.*) for a setting whose default is 86400: the start loads it,
+        // its value kept, and the setting takes what it takes today
+        Map<String, GlobalConfig> configs = loaded(initializer(null),
+                new File("../conf/globalConfig/primaryStorage.xml"),
+                new File("../conf/globalConfig/nfsPrimaryStorage.xml"));
+        GlobalConfig interval = configs.get("primaryStorage.imageCache.garbageCollector.interval");
+        assertEquals("86400", interval.value());
+        interval.validate("86400");
+        interval.validate("3600");
+        GlobalConfig mountBase = configs.get("nfsPrimaryStorage.mount.base");
+        assertEquals("/opt/zstack/nfsprimarystorage", mountBase.value());
+        mountBase.validate("/mnt/nfs");
+        mountBase.validate("relative/nfs");
+    }
+
+    @Test
+    public void aPluginWhoseValueDoesNotMatchItsPatternIsRefusedNamingTheSetting() throws Exception {
+        // its own default: the load is refused before anything is written, the text naming the setting
+        File xml = pluginXml("interval", "86400", false, "^/(.*)");
+        Exception e = assertThrows(GlobalConfigException.class, () -> loaded(initializer("probe"), xml));
+        assertTrue(e.getMessage(), e.getMessage().contains("category:probe, name:interval"));
+
+        // a value stored by a version without the pattern: refused as for a pattern declared by annotation, by the
+        // check of the merged values; a secret's text names no value
+        Object init = initializer("probe");
+        Map<String, GlobalConfig> configs = loaded(init, pluginXml("key", null, true, "^trialmark-[0-9]+$"),
+                pluginXml("plain", "trialmark-0", false, "^trialmark-[0-9]+$"));
+        configs.get("probe.key").setValue("stored-before");
+        e = assertThrows(IllegalArgumentException.class, () -> step(init, "validateAll"));
+        assertTrue(e.getMessage(), e.getMessage().contains("\"name\":\"key\""));
+        assertFalse(e.getMessage(), e.getMessage().contains("stored-before"));
+        assertFalse(e.getCause().getMessage(), e.getCause().getMessage().contains("stored-before"));
+        configs.get("probe.key").setValue("trialmark-1");
+        configs.get("probe.plain").setValue("stored-before");
+        e = assertThrows(IllegalArgumentException.class, () -> step(init, "validateAll"));
+        assertTrue(e.getMessage(), e.getMessage().contains("\"name\":\"plain\""));
     }
 
     @Test

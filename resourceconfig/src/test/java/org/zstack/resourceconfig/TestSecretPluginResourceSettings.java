@@ -8,13 +8,16 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Configurator;
 import org.apache.logging.log4j.core.config.Property;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.zstack.core.cloudbus.AbstractEventFacadeCallback;
 import org.zstack.core.cloudbus.AutoOffEventCallback;
 import org.zstack.core.cloudbus.EventCallback;
 import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.cloudbus.EventRunnable;
 import org.zstack.core.config.GlobalConfig;
+import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.config.PluginSecretConfigVO;
 import org.zstack.header.identity.AccountConstant;
@@ -25,9 +28,13 @@ import org.zstack.utils.gson.JSONObjectUtil;
 
 import javax.persistence.Tuple;
 import javax.persistence.TupleElement;
+import javax.xml.bind.JAXBContext;
+import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -533,6 +540,80 @@ public class TestSecretPluginResourceSettings {
         // the batch's check does not run validators on an empty secret value either
         rc.validateNewValue("res1", "");
         assertTrue(validated.isEmpty());
+    }
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    // the setting a feature plugin's load makes of its classes/globalConfig XML, with the validators the load
+    // installs (GlobalConfigFacadeImpl's config loader, through the checks it runs before it writes anything)
+    @SuppressWarnings("unchecked")
+    private GlobalConfig loadedFromPluginXml(String name, String defaultValue, boolean secret, String regex)
+            throws Exception {
+        File f = tmp.newFile(name + ".xml");
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<globalConfig xmlns=\"http://zstack.org/schema/zstack\"><config>"
+                + "<category>probe</category><name>" + name + "</name><type>java.lang.String</type>"
+                + (defaultValue == null ? "" : "<defaultValue>" + defaultValue + "</defaultValue>")
+                + (secret ? "<secret>true</secret>" : "")
+                + "<validatorRegularExpression>" + regex + "</validatorRegularExpression>"
+                + "</config></globalConfig>";
+        Files.write(f.toPath(), xml.getBytes(StandardCharsets.UTF_8));
+
+        GlobalConfigFacadeImpl facade = new GlobalConfigFacadeImpl();
+        Field context = GlobalConfigFacadeImpl.class.getDeclaredField("context");
+        context.setAccessible(true);
+        context.set(facade, JAXBContext.newInstance("org.zstack.core.config.schema"));
+        Class<?> ic = Class.forName("org.zstack.core.config.GlobalConfigFacadeImpl$GlobalConfigInitializer");
+        Constructor<?> ctor = ic.getDeclaredConstructor(GlobalConfigFacadeImpl.class, String.class, List.class,
+                java.util.Collection.class, List.class);
+        ctor.setAccessible(true);
+        Object init = ctor.newInstance(facade, "probe", Collections.singletonList(f), Collections.emptyList(),
+                Collections.emptyList());
+        Method parse = ic.getDeclaredMethod("parseConfig", File.class);
+        parse.setAccessible(true);
+        parse.invoke(init, f);
+        Method validators = ic.getDeclaredMethod("createValidatorForBothXmlAndDatabase");
+        validators.setAccessible(true);
+        validators.invoke(init);
+        Field configs = ic.getDeclaredField("configsFromXml");
+        configs.setAccessible(true);
+        return ((Map<String, GlobalConfig>) configs.get(init)).get("probe." + name);
+    }
+
+    private static String refusal(Runnable write) {
+        try {
+            write.run();
+        } catch (GlobalConfigException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("the value was not refused");
+    }
+
+    @Test
+    public void aPatternInAPluginsXmlChecksTheResourceValue() throws Exception {
+        // the batch's and the APIs' check, and the local update, refuse a value the pattern does not match, before
+        // anything is written, the refusal naming the setting, never the value; the mark is still refused (an
+        // ordinary per-resource value is checked by the same validators of its setting: core's tests)
+        rc.globalConfig = loadedFromPluginXml("key", null, true, "^trialmark-[0-9a-f]{20}$");
+        rc.validateNewValue("res1", "trialmark-0123456789abcdef0123");
+        String err = refusal(() -> rc.validateNewValue("res1", "trialrefused-0123456789abcdef0123"));
+        assertTrue(err, err.contains("probe.key"));
+        assertFalse(err, err.contains("trialrefused"));
+        err = refusal(() -> {
+            try {
+                updateLocally(rc, "res1", "trialrefused-0123456789abcdef0123");
+            } catch (Exception e) {
+                throw (RuntimeException) e;
+            }
+        });
+        assertFalse(err, err.contains("trialrefused"));
+        assertTrue(rc.writes.isEmpty());
+        assertTrue(rc.store.isEmpty());
+        err = refusal(() -> rc.validateNewValue("res1", GlobalConfig.SECRET_MARK));
+        assertTrue(err, err.contains("is the mark the setting answers"));
+        updateLocally(rc, "res1", "trialmark-0123456789abcdef0123");
+        assertEquals("trialmark-0123456789abcdef0123", rc.store.get("res1"));
     }
 
     @Test

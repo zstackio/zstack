@@ -789,6 +789,12 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                     }
                 }
                 GlobalConfig config = GlobalConfig.valueOf(c);
+                if (pluginId != null && c.getValidatorRegularExpression() != null
+                        && !"".equals(c.getValidatorRegularExpression())) {
+                    // a feature plugin's value pattern is applied as a platform field's @GlobalConfigDef one is; a
+                    // platform XML's is not (as upstream: one there does not match its own default)
+                    config.setValidatorRegularExpression(c.getValidatorRegularExpression());
+                }
                 if (configsFromXml.containsKey(config.getIdentity())) {
                     throw new IllegalArgumentException(String.format("duplicate GlobalConfig[category: %s, name: %s]", config.getCategory(), config.getName()));
                 }
