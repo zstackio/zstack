@@ -16,6 +16,7 @@ import org.zstack.utils.TypeUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.LockModeType;
 import javax.persistence.Tuple;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -579,11 +580,23 @@ public class ResourceConfig {
 
     // the mark into the ResourceConfigVO row, the clear value into the store; called in updateValueInDb's transaction
     protected void writeSecretResourceValue(String resourceUuid, String resourceType, String clearValue) {
+        lockSettingRow();
         writeSecretResourceRow(resourceUuid, resourceType, GlobalConfig.SECRET_MARK);
         writeSecretResourceStoreValue(resourceUuid, resourceType, clearValue);
     }
 
     // the ResourceConfigVO row of a secret setting: it holds the mark, never the value
+    /**
+     * Locks the setting's GlobalConfigVO row, first in a secret write's transaction (as GlobalConfig does for the
+     * global value): two nodes writing the setting at once take turns, so the second finds the first's store row.
+     */
+    protected void lockSettingRow() {
+        dbf.getEntityManager().createQuery("select c from GlobalConfigVO c where c.category = :category" +
+                " and c.name = :name", GlobalConfigVO.class)
+                .setParameter("category", globalConfig.getCategory()).setParameter("name", globalConfig.getName())
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+    }
+
     protected void writeSecretResourceRow(String resourceUuid, String resourceType, String rowValue) {
         ResourceConfigVO vo = loadConfig(resourceUuid);
         if (vo != null) {
@@ -603,12 +616,13 @@ public class ResourceConfig {
         dbf.getEntityManager().persist(vo);
     }
 
+    // under the setting's lock (lockSettingRow); the row is read locked, so the latest committed one is seen
     protected void writeSecretResourceStoreValue(String resourceUuid, String resourceType, String clearValue) {
-        PluginSecretConfigVO vo = Q.New(PluginSecretConfigVO.class)
-                .eq(PluginSecretConfigVO_.name, globalConfig.getName())
-                .eq(PluginSecretConfigVO_.category, globalConfig.getCategory())
-                .eq(PluginSecretConfigVO_.resourceUuid, resourceUuid)
-                .find();
+        List<PluginSecretConfigVO> rows = dbf.getEntityManager().createQuery("select s from PluginSecretConfigVO s" +
+                " where s.category = :category and s.name = :name and s.resourceKey = :key", PluginSecretConfigVO.class)
+                .setParameter("category", globalConfig.getCategory()).setParameter("name", globalConfig.getName())
+                .setParameter("key", resourceUuid).setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+        PluginSecretConfigVO vo = rows.isEmpty() ? null : rows.get(0);
         if (vo != null) {
             vo.setValue(clearValue);
             dbf.getEntityManager().merge(vo);

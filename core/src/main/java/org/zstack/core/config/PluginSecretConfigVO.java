@@ -11,13 +11,15 @@ import java.sql.Timestamp;
 /**
  * The value of a feature plugin's setting declared secret, kept apart from the platform's own setting rows
  * (GlobalConfigVO, ResourceConfigVO), whose row of a secret setting holds only the mark. A global secret setting's
- * value has resourceUuid NULL; a per-resource one's has the resource's uuid. The value column is converted by the
+ * value has resourceUuid NULL; a per-resource one's has the resource's uuid. resourceKey, never NULL, is the resource's
+ * uuid or the empty string for the global value: the unique key (category, name, resourceKey) allows one row per
+ * setting and resource, the global one included, which a NULL resourceUuid in the key would not bind. The value column is converted by the
  * platform's PasswordConverter, so it is encrypted when the platform encrypts stored passwords and kept in clear
  * otherwise, exactly as the platform's own secrets are. A platform entity the start scan finds, keyed by uuid, so its
  * column is converted with the platform's own.
  */
 @Entity
-@Table(uniqueConstraints = @UniqueConstraint(columnNames = {"category", "name", "resourceUuid"}))
+@Table(uniqueConstraints = @UniqueConstraint(columnNames = {"category", "name", "resourceKey"}))
 public class PluginSecretConfigVO {
     @Id
     @Column
@@ -33,6 +35,9 @@ public class PluginSecretConfigVO {
     @ForeignKey(parentEntityClass = ResourceVO.class, parentKey = "uuid", onDeleteAction = ForeignKey.ReferenceOption.CASCADE)
     private String resourceUuid;
 
+    @Column(updatable = false)
+    private String resourceKey;
+
     @Column
     private String resourceType;
 
@@ -46,6 +51,11 @@ public class PluginSecretConfigVO {
 
     @Column
     private Timestamp lastOpDate;
+
+    @PrePersist
+    private void prePersist() {
+        resourceKey = resourceUuid == null ? "" : resourceUuid;
+    }
 
     @PreUpdate
     private void preUpdate() {

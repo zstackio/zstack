@@ -102,8 +102,16 @@ public class TestSecretPluginResourceSettings {
         // whatever the real write decides to put into the ResourceConfigVO row is recorded, and read back by loadConfig
         final Map<String, String> rowValues = new HashMap<>();
 
+        final List<String> writes = new ArrayList<>();
+
+        @Override
+        protected void lockSettingRow() {
+            writes.add("lock");
+        }
+
         @Override
         protected void writeSecretResourceRow(String resourceUuid, String resourceType, String rowValue) {
+            writes.add("row");
             markedRow = rowValue;
             rowValues.put(resourceUuid, rowValue);
             rows.add(resourceUuid);
@@ -125,6 +133,7 @@ public class TestSecretPluginResourceSettings {
 
         @Override
         protected void writeSecretResourceStoreValue(String resourceUuid, String resourceType, String clearValue) {
+            writes.add("store");
             storedClear = clearValue;
             store.put(resourceUuid, clearValue);
         }
@@ -246,6 +255,14 @@ public class TestSecretPluginResourceSettings {
         rc.writeSecretResourceValue("res1", "VmInstance", "s3cr3t");
         assertEquals(GlobalConfig.SECRET_MARK, rc.markedRow);  // the ResourceConfigVO row: the mark
         assertEquals("s3cr3t", rc.storedClear);               // the store: the clear value
+    }
+
+    @Test
+    public void aSecretResourceWriteLocksItsSettingBeforeTheStore() {
+        // a per-resource write takes the lock on its setting's GlobalConfigVO row first in its transaction, so two
+        // nodes setting the same resource at once do not both add a store row
+        rc.writeSecretResourceValue("res1", "VmInstance", "s3cr3t");
+        assertEquals(Arrays.asList("lock", "row", "store"), rc.writes);
     }
 
     @Test

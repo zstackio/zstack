@@ -19,6 +19,7 @@ import org.zstack.core.convert.PasswordConverter;
 
 import javax.persistence.Convert;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -59,9 +60,18 @@ public class TestSecretPluginSettings {
             runnable.run();
         }
 
+        // the order of the writes: the setting's row lock, the platform's row, the store
+        final List<String> writes = new ArrayList<>();
+
+        @Override
+        void lockSettingRow() {
+            writes.add("lock");
+        }
+
         // whatever the real code decides to write into the platform's row is recorded here
         @Override
         void writeSecretRow(String value) {
+            writes.add("row");
             rowValue = value;
         }
 
@@ -70,6 +80,7 @@ public class TestSecretPluginSettings {
 
         @Override
         void writeSecretStoreValue(String resourceUuid, String resourceType, String clearValue) {
+            writes.add("store");
             if (resourceUuid == null) {
                 storeValue = clearValue;
             } else {
@@ -672,6 +683,52 @@ public class TestSecretPluginSettings {
             Configurator.setLevel(loggerName, level);
         }
         return logged;
+    }
+
+    // ---- one store row per secret setting ----
+
+    @Test
+    public void theStoreKeysAGlobalValueSoItIsUnique() throws Exception {
+        // the unique key binds (category, name, resourceKey): resourceKey is never NULL, the empty string for the
+        // global value, so a second global row of the same setting is impossible (a NULL resourceUuid binds nothing)
+        javax.persistence.Table table = PluginSecretConfigVO.class.getAnnotation(javax.persistence.Table.class);
+        assertEquals(Arrays.asList("category", "name", "resourceKey"),
+                Arrays.asList(table.uniqueConstraints()[0].columnNames()));
+        java.lang.reflect.Method prePersist = Arrays.stream(PluginSecretConfigVO.class.getDeclaredMethods())
+                .filter(m -> m.isAnnotationPresent(javax.persistence.PrePersist.class)).findFirst()
+                .orElseThrow(() -> new AssertionError("no @PrePersist"));
+        prePersist.setAccessible(true);
+        java.lang.reflect.Field key = PluginSecretConfigVO.class.getDeclaredField("resourceKey");
+        key.setAccessible(true);
+
+        PluginSecretConfigVO global = new PluginSecretConfigVO();
+        prePersist.invoke(global);
+        assertEquals("", key.get(global));
+        PluginSecretConfigVO perResource = new PluginSecretConfigVO();
+        perResource.setResourceUuid("res1");
+        prePersist.invoke(perResource);
+        assertEquals("res1", key.get(perResource));
+
+        // the table the upgrade creates says the same
+        String sql = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
+                "../conf/db/upgrade/V5.5.48.5__schema.sql")), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(sql, sql.matches("(?s).*`resourceKey`\\s+VARCHAR\\(32\\)\\s+NOT NULL.*"));
+        assertTrue(sql, sql.contains("UNIQUE (`category`, `name`, `resourceKey`)"));
+        assertFalse(sql, sql.contains("UNIQUE (`category`, `name`, `resourceUuid`)"));
+    }
+
+    @Test
+    public void aSecretWriteLocksItsSettingBeforeTheStore() {
+        // two nodes writing the same setting at once are serialized by the lock on its GlobalConfigVO row, taken
+        // first in the write's transaction, so the second finds the first's store row instead of adding another
+        config.updateValue("s3cr3t");
+        assertEquals("lock", config.writes.get(0));
+        config.writes.clear();
+        config.resetValue();
+        assertEquals("lock", config.writes.get(0));
+        config.writes.clear();
+        config.moveValuesIntoStore("clear");
+        assertEquals("lock", config.writes.get(0));
     }
 
     @Test

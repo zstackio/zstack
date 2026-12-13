@@ -422,7 +422,7 @@ public class GlobalConfig {
         return Q.New(PluginSecretConfigVO.class).select(PluginSecretConfigVO_.value)
                 .eq(PluginSecretConfigVO_.category, category)
                 .eq(PluginSecretConfigVO_.name, name)
-                .isNull(PluginSecretConfigVO_.resourceUuid)
+                .eq(PluginSecretConfigVO_.resourceKey, "")
                 .findValue();
     }
 
@@ -435,6 +435,7 @@ public class GlobalConfig {
 
     // the writes of persistSecretValue, in the transaction the caller runs
     void writeSecretValue(String clearValue) {
+        lockSettingRow();
         if (clearValue == null || clearValue.isEmpty()) {
             writeSecretRow("");
             deleteSecretStoreValue();
@@ -442,6 +443,17 @@ public class GlobalConfig {
             writeSecretRow(SECRET_MARK);
             writeSecretStoreValue(clearValue);
         }
+    }
+
+    /**
+     * Locks this setting's GlobalConfigVO row, first in a secret write's transaction: two nodes writing the setting (its
+     * global value or a resource's) at once take turns, so the second finds the store row the first added.
+     */
+    void lockSettingRow() {
+        dbf.getEntityManager().createQuery("select c from GlobalConfigVO c where c.category = :category" +
+                " and c.name = :name", GlobalConfigVO.class)
+                .setParameter("category", category).setParameter("name", name)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
     }
 
     void inOneTransaction(final Runnable runnable) {
@@ -467,7 +479,7 @@ public class GlobalConfig {
         SQL.New(PluginSecretConfigVO.class)
                 .eq(PluginSecretConfigVO_.category, category)
                 .eq(PluginSecretConfigVO_.name, name)
-                .isNull(PluginSecretConfigVO_.resourceUuid)
+                .eq(PluginSecretConfigVO_.resourceKey, "")
                 .delete();
     }
 
@@ -476,12 +488,14 @@ public class GlobalConfig {
     }
 
     // the store row of this setting: the global one (resourceUuid null) or a resource's, written or replaced
+    // under the setting's lock (lockSettingRow); the row is read locked, so the latest committed one is seen
     void writeSecretStoreValue(String resourceUuid, String resourceType, String clearValue) {
-        Q q = Q.New(PluginSecretConfigVO.class)
-                .eq(PluginSecretConfigVO_.category, category)
-                .eq(PluginSecretConfigVO_.name, name);
-        PluginSecretConfigVO vo = (resourceUuid == null ? q.isNull(PluginSecretConfigVO_.resourceUuid)
-                : q.eq(PluginSecretConfigVO_.resourceUuid, resourceUuid)).find();
+        List<PluginSecretConfigVO> rows = dbf.getEntityManager().createQuery("select s from PluginSecretConfigVO s" +
+                " where s.category = :category and s.name = :name and s.resourceKey = :key", PluginSecretConfigVO.class)
+                .setParameter("category", category).setParameter("name", name)
+                .setParameter("key", resourceUuid == null ? "" : resourceUuid)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+        PluginSecretConfigVO vo = rows.isEmpty() ? null : rows.get(0);
         if (vo == null) {
             vo = new PluginSecretConfigVO();
             vo.setUuid(Platform.getUuid());
@@ -507,6 +521,7 @@ public class GlobalConfig {
             return;
         }
         inOneTransaction(() -> {
+            lockSettingRow();
             if (rowValue != null && !rowValue.isEmpty() && !SECRET_MARK.equals(rowValue)) {
                 writeSecretStoreValue(rowValue);
                 writeSecretRow(SECRET_MARK);
