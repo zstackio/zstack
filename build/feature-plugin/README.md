@@ -1218,10 +1218,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   and, when that removal deleted something, what was removed, naming the backup file and the management node it is
   on; when nothing was left to remove, it adds nothing. Before that removal it makes the same check of every running
   node as an uninstall (above). If that removal cannot run (a node could not unload the plugin, still lists it,
-  still has it loaded or does not answer) the data stays and the install's error says so: for a plugin with cleanup
-  statements it quotes the rollback's ways (the platform's API uninstall when it finds the data, or `zstack-ctl
-  plugin remove-data <id> --sha256 <sha256>` with every management node stopped); for one without, it
-  says to uninstall the plugin again, which finds the data only when the plugin has a schema history table. If the
+  still has it loaded or does not answer) the data stays and the install's error says so, naming those nodes and
+  why, and gives the undo's own removal: stop every management node, run `zstack-ctl plugin remove-data <id>
+  --sha256 <sha256> --created <the names sent>`, then start them (`zsha2 stop-node` and `zsha2 start-node` on a
+  zsha2 pair); not an uninstall through the platform (below). If the
   removal runs and fails (its backup refused, a statement failed), a plugin with cleanup statements' error says its
   data may be partly removed (the statements run after the backup and before the tables are dropped), quotes
   zstack-ctl's error and gives the way that finishes it: stop every management node, run `zstack-ctl plugin
