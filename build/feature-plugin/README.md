@@ -234,7 +234,9 @@ callback that raises or runs past its bound is logged `feature plugin <id>: libv
 and the next callback runs. A call past its bound cannot be stopped: its thread is left running, and until it ends
 the callback is not called again (each event is logged `feature plugin <id>: libvirt event <id> skipped: an
 earlier call has not finished`). So a hung callback holds at most one thread of the agent, not one per event. A
-plugin's callbacks go with it when it is unloaded.
+plugin's callbacks go with it when it is unloaded. The agent delivers two events to plugins' callbacks:
+`VIR_DOMAIN_EVENT_ID_LIFECYCLE` and `VIR_DOMAIN_EVENT_ID_REBOOT` (`vm_plugin.py` `register_libvirt_callbacks`). A
+callback registered for another event id is accepted, with no error or warning, and never called.
 
 ### Host connect check
 
@@ -299,7 +301,8 @@ its handler and waits for its agent's report is not waited for, and a report tha
 next version registers the path, is answered 404 (`no handler found for the command path`) and its body is logged at
 WARN. A plugin whose operations wait for their agent's reports longer than that can keep itself from being
 uninstalled while they run by recording them for its `lifecycle.inUseQueries`, which run at an uninstall (not at an
-upgrade's unload) and read the plugin's own tables. A load that fails at any point, while its context is built
+upgrade's unload); such a query should read the plugin's own tables (the platform requires only one `SELECT`).
+A load that fails at any point, while its context is built
 included, leaves no handler its class loader defined, so a corrected package registers the same path at once. The
 platform's handlers and other
 plugins' stay.
@@ -619,9 +622,10 @@ contract 1.2, the fourth from contract 1.3):
    value cannot be written), the management node log says so at WARN naming the plugin, the entity and the column, and
    its values keep the form they had (see below). A plugin's columns join the conversions when the plugin loads and
    leave them when it is unloaded; an unload that comes while the plugins' columns are converted waits for that to end.
-   A conversion driven from inside a caller's own open transaction (`updateValueInCurrentTransaction`, which no caller
-   in the repository uses) would wait on its own row lock and convert no plugin column; the platform's own conversion,
-   run on its own, stands.
+   A conversion driven from inside a caller's own open transaction (`updateValueInCurrentTransaction` of
+   `enable.password.encrypt`; no caller updates that setting this way: premium calls the method for another
+   setting, `DEFAULT_KEY_PROVIDER_UUID`) would wait on its own row lock and convert no plugin column; the platform's
+   own conversion, run on its own, stands.
    The conversion names the entity and the table by the class's simple name and finds the rows by `uuid`: it takes a
    column declared by the entity class itself (not by a mapped super class), annotated `@Entity` and `@Table` without
    another name, with a `uuid` field; any other encrypted column is left out, with a warning in the management node log
@@ -763,8 +767,10 @@ contract 1.2, the fourth from contract 1.3):
    `APIGetResourceBindableConfig` add a `secret` field (`true` for a setting declared secret, absent otherwise): a
    plugin's own page uses it (or the mark in the read value) to show the setting as set ("已设置") or not set
    ("未设置") and to offer a password input that starts empty and never shows the stored value, refusing an empty
-   submit;
-   it writes a per-resource secret setting through the page channel with `sensitive: true` (see way 2). A plugin's
+   submit; it writes a per-resource secret setting through the page channel with `sensitive: true` (see way 2). The
+   platform ships that page part for a per-resource secret setting as `FeaturePluginSecretSetting`
+   (`@zstack/design-biz-cloud`, `feature-plugin/secret-setting.tsx`); not covered there, as for every password
+   field: the value as the administrator types it in the browser (its memory and the network tab). A plugin's
    global secret setting has no UI write path through the page channel: it is set on the management node. Not
    covered: a plugin's own error or page that echoes the value its administrator just typed. An uninstall removes
    the plugin's `PluginSecretConfigVO` rows with its other data (below).
@@ -926,8 +932,8 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 - Uninstalling a hot loaded (`H`) plugin deletes its data: the tables its schema files (`db/*.sql`) create, its
   schema history table `plugin_<id>_schema_version`, the values in `GlobalConfigVO` of the global configs its
   `classes/globalConfig/*.xml` declare in the category of its id and their per-resource values (`ResourceConfigVO`
-  rows of the same configs), the secret values its settings declared secret kept (`PluginSecretConfigVO` rows of
-  the category of its id), and the API timeouts the platform generated for its messages (`apiTimeout` rows named
+  rows of the same configs), the values of the settings it declares secret (`PluginSecretConfigVO` rows of the
+  category of its id), and the API timeouts the platform generated for its messages (`apiTimeout` rows named
   after the classes its `classes/serviceConfig/*.xml` declare and its own `lib/` jars hold). A table of the platform
   or of another installed plugin, a config the platform's own `globalConfig/*.xml` declares, and the timeout of a
   class the war holds or another installed plugin declares are never dumped, dropped or deleted, whatever a package
@@ -973,8 +979,9 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   and the table. The uninstall's warning names each statement's table with the count of its rows and of the rows
   its cascade reaches. Not covered: rows an `ON DELETE SET NULL` or `SET DEFAULT` key changes (they stay, changed,
   out of the backup), a `RESTRICT` or `NO ACTION` key (the statement fails, is logged, and the removal goes on: the
-  rows stay), triggers, a condition on the current time, and rows a condition matches that are inserted between the
-  backup and the delete. A package stored before this rule whose statements are of another form is refused at its
+  rows stay), triggers, a non-deterministic condition (`NOW()` and the like, `RAND()`, `UUID()`, a user variable),
+  and rows a condition matches that are inserted between the backup and the delete. A package stored before this
+  rule whose statements are of another form is refused at its
   removal: upgrade the plugin to a package in the form and uninstall it then, or uninstall it with `--rollback`,
   which keeps its data.
 - When the package of an installed hot loaded plugin is missing from the plugin repository, its tables and config
@@ -987,8 +994,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   to load, and the recovery by hand) keeps all of a hot loaded plugin's data, its rows in platform tables included:
   it runs no cleanup statement, makes no backup and writes no removal record, and says so. The management node's
   undo of a first install then removes what the install created with `remove-data --created`, which backs up first
-  and runs the cleanup statements after the backup; data a rollback by hand keeps is removed, with a backup, by an
-  uninstall again once the package is back.
+  and runs the cleanup statements after the backup. Data a rollback by hand keeps is removed, with a backup, by
+  `zstack-ctl plugin remove-data <id> --sha256 <sha256>`, as the rollback's output says, with the package in the
+  plugin repository and once no management node runs the plugin (an uninstall again finds that data only for a
+  plugin that has a schema history table).
 - If a management node cannot unload the plugin (it does not answer, its reconcile fails), nothing is removed: the
   plugin is uninstalled and unloaded where it could be, its data and the first backup stay. The uninstall answers
   with an error saying so; uninstalling the plugin again (License page or API; it needs no install) unloads it on
@@ -1085,22 +1094,31 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   refused naming that package: bring the package back (`zstack-ctl plugin add`) first. So is an uninstall whose
   own schema files, or the platform's schema or config files in the war, cannot be read.
 - When a node cannot load a newly installed plugin, the management node undoes the install: `zstack-ctl plugin
-  uninstall <id> --rollback` (the plugin leaves the desired state, its cleanup runs), every running node unloads
-  it, and then `remove-data <id> --sha256 <the package installed> --created ...` removes, after a backup, what
-  that very install created: the tables and schema history its migrations created and the config values and
-  timeouts that did not exist before, each checked again to be that package's own. An install over what an earlier
-  install left (the schema history exists) reports nothing created and its undo removes nothing; the undo of an
-  upgrade (back to the version installed before) removes nothing. The install's error says the install is undone
-  and, when that removal deleted something, that the data the install created was removed, naming the backup
-  file and the management node it is on; when nothing was left to remove, it adds nothing. Before that removal it
-  makes the same check of every running node as an uninstall (above). If that removal cannot run (a node could not
-  unload the plugin, still lists it, still has it loaded or does not answer; the backup fails) the data stays and
-  the install's error says so; an uninstall again removes it later, by content (above).
-- `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps tables and config values: only
-  the cleanup runs. Run by hand on an installed hot loaded plugin, it takes the plugin out of the plugin list at
-  once, runs its `lifecycle.cleanup` statements, which may delete rows of its tables, without a backup, and leaves
-  its code loaded in the management nodes, its APIs answering, until the next plugin operation or node restart:
-  restart the management nodes (`zstack-ctl restart_node`; `zsha2 start-node` on a zsha2 pair) to unload it.
+  uninstall <id> --rollback` (the plugin leaves the desired state; a hot loaded plugin's data is kept, no cleanup
+  statement runs), every running node unloads it, and then `remove-data <id> --sha256 <the package installed>
+  --created ...` removes, after a backup, what that very install created: the tables and schema history its
+  migrations created and the config values and timeouts that did not exist before, each checked again to be that
+  package's own, and, for a plugin with `lifecycle.cleanup` statements, the rows they delete (what its load made in
+  platform tables). An install over what an earlier install left (the schema history exists) reports nothing
+  created: its undo removes nothing but those rows of a plugin with cleanup statements (`--created ''`); the undo of
+  an upgrade (back to the version installed before) removes nothing. The install's error says the install is undone
+  and, when that removal deleted something, what was removed, naming the backup file and the management node it is
+  on; when nothing was left to remove, it adds nothing. Before that removal it makes the same check of every running
+  node as an uninstall (above). If that removal cannot run (a node could not unload the plugin, still lists it,
+  still has it loaded or does not answer) the data stays and the install's error says so: for a plugin with cleanup
+  statements it quotes the rollback's `zstack-ctl plugin remove-data <id> --sha256 <sha256>`; for one without, it
+  says to uninstall the plugin again, which finds the data only when the plugin has a schema history table. If the
+  removal runs and fails (its backup refused, a statement failed), a plugin with cleanup statements' error says its
+  data may be partly removed (the statements run after the backup and before the tables are dropped), quotes
+  zstack-ctl's error and gives the command that finishes it, `zstack-ctl plugin remove-data <id> --sha256 <sha256>
+  --created <the names sent>`; a plugin without them says the data is kept, with zstack-ctl's error.
+- `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps a hot loaded plugin's data and
+  runs none of its cleanup statements (above); for a plugin taking effect with a restart and a module package it
+  keeps the tables and config values and runs only the cleanup. Run by hand on an installed hot loaded plugin, it
+  takes the plugin out of the plugin list at once and leaves its code loaded in the management nodes, its APIs
+  answering, until the next plugin operation or node restart: restart the management nodes (`zstack-ctl
+  restart_node`; `zsha2 start-node` on a zsha2 pair) to unload it. The data it keeps is removed by `zstack-ctl
+  plugin remove-data <id> --sha256 <sha256>`, as its output says.
 
 ## Hosts that refuse or fail a plugin's kvmagent part
 
