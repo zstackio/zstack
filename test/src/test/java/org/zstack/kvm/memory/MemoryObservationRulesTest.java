@@ -201,6 +201,45 @@ public class MemoryObservationRulesTest {
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, policy, null, now).size());
     }
 
+    @SuppressWarnings("unchecked")
+    @Test public void aLostWritebackDiskIsAWritebackFailureReportedOnceAndRecoversWhenServedAgain() {
+        long now = OffsetDateTime.parse("2026-10-13T00:00:00Z").toInstant().toEpochMilli();
+        MemoryAgentResponse response = writebackObservation(now);
+        MemoryStateVO policy = desired("{\"control\":\"active\",\"zram\":{\"enabled\":true},\"writeback\":{\"enabled\":true}}");
+        ((Map<String, Object>) response.state.get("zram")).put("serviceState", "active");
+        Map<String, Object> backend = new LinkedHashMap<>();
+        backend.put("resource_uuid", "0123456789abcdef0123456789abcdef"); backend.put("state", "ACTIVE"); backend.put("active", true);
+        status(response).put("backend_resource", backend);
+        String active = JSONObjectUtil.toJsonString(response.state);
+        assertEquals("", swapEvents(response, policy, active, now));
+        // Detached with pages still written back to it: the service can no longer confirm the disk it owns.
+        backend.put("state", "UNKNOWN"); backend.put("active", false); backend.put("reason", "BACKEND_IDENTITY_NOT_CONFIRMED");
+        assertEquals("zram-writeback Failed BACKEND_IDENTITY_NOT_CONFIRMED", swapEvents(response, policy, active, now));
+        String lost = JSONObjectUtil.toJsonString(response.state);
+        assertEquals("", swapEvents(response, policy, lost, now));
+        assertEquals("", swapEvents(response, desired("{\"control\":\"active\",\"zram\":{\"enabled\":true},"
+                + "\"writeback\":{\"enabled\":false}}"), active, now));
+        // The same disk serves the pool again.
+        backend.put("state", "ACTIVE"); backend.put("active", true); backend.put("reason", null);
+        assertEquals("zram-writeback Recovered WRITEBACK_BACKEND_ACTIVE", swapEvents(response, policy, lost, now));
+        assertEquals("", swapEvents(response, policy, active, now));
+        // Drained and prepared again: recovered once, when the new disk serves the pool.
+        response.state.put("control", "drained");
+        assertEquals("", swapEvents(response, policy, lost, now));
+        String drained = JSONObjectUtil.toJsonString(response.state);
+        response.state.put("control", "active"); backend.put("state", "PREPARED"); backend.put("active", false);
+        assertEquals("", swapEvents(response, policy, drained, now));
+        String prepared = JSONObjectUtil.toJsonString(response.state);
+        backend.put("state", "ACTIVE"); backend.put("active", true);
+        assertEquals("zram-writeback Recovered WRITEBACK_BACKEND_ACTIVE", swapEvents(response, policy, prepared, now));
+        // A first activation is reported the same way; with no open alarm it clears nothing.
+        backend.put("state", "NOT_CONFIGURED"); backend.put("active", false);
+        String notConfigured = JSONObjectUtil.toJsonString(response.state);
+        assertEquals("a disk not prepared yet is not lost", "", swapEvents(response, policy, active, now));
+        backend.put("state", "ACTIVE"); backend.put("active", true);
+        assertEquals("zram-writeback Recovered WRITEBACK_BACKEND_ACTIVE", swapEvents(response, policy, notConfigured, now));
+    }
+
     @Test public void writebackAlertsUseHostRelativeNativeAgeUnderFastAndSlowHostClocks() {
         long receiveTime = OffsetDateTime.parse("2026-10-13T00:00:00Z").toInstant().toEpochMilli();
         MemoryStateVO policy = desired("{\"control\":\"active\",\"zram\":{\"enabled\":true},\"writeback\":{\"enabled\":true}}");
