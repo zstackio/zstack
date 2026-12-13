@@ -175,13 +175,20 @@ public class GlobalConfig {
 
     /**
      * Re-reads the new value a remote node wrote and applies it to the in-memory value, writing no database row. For a
-     * secret setting the clear value is re-read from the store, as the row holds only the mark; otherwise from the row.
+     * secret setting the clear value is re-read from the store, as the row holds only the mark (no store row, after a
+     * clear or a reset: the empty string, as the writing node and a node that loads later hold); otherwise from the row.
      */
     void applyRemoteUpdate() {
-        String newValue = isSecret() ? loadSecretValue() : Q.New(GlobalConfigVO.class).select(GlobalConfigVO_.value)
-                .eq(GlobalConfigVO_.category, category)
-                .eq(GlobalConfigVO_.name, name)
-                .findValue();
+        String newValue;
+        if (isSecret()) {
+            String stored = loadSecretValue();
+            newValue = stored == null ? "" : stored;
+        } else {
+            newValue = Q.New(GlobalConfigVO.class).select(GlobalConfigVO_.value)
+                    .eq(GlobalConfigVO_.category, category)
+                    .eq(GlobalConfigVO_.name, name)
+                    .findValue();
+        }
         update(newValue, false);
     }
 

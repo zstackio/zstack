@@ -579,13 +579,18 @@ public class ResourceConfig {
     }
 
     // the mark into the ResourceConfigVO row, the clear value into the store; called in updateValueInDb's transaction
+    // an empty value clears, as the global path does: the row empty ("not set") and the store row removed
     protected void writeSecretResourceValue(String resourceUuid, String resourceType, String clearValue) {
         lockSettingRow();
+        if (clearValue == null || clearValue.isEmpty()) {
+            writeSecretResourceRow(resourceUuid, resourceType, "");
+            deleteSecretResourceStore(resourceUuid);
+            return;
+        }
         writeSecretResourceRow(resourceUuid, resourceType, GlobalConfig.SECRET_MARK);
         writeSecretResourceStoreValue(resourceUuid, resourceType, clearValue);
     }
 
-    // the ResourceConfigVO row of a secret setting: it holds the mark, never the value
     /**
      * Locks the setting's GlobalConfigVO row, first in a secret write's transaction (as GlobalConfig does for the
      * global value): two nodes writing the setting at once take turns, so the second finds the first's store row.
@@ -597,6 +602,7 @@ public class ResourceConfig {
                 .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
     }
 
+    // the ResourceConfigVO row of a secret setting: the mark when a value is set, the empty string when not
     protected void writeSecretResourceRow(String resourceUuid, String resourceType, String rowValue) {
         ResourceConfigVO vo = loadConfig(resourceUuid);
         if (vo != null) {

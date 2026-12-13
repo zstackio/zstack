@@ -238,6 +238,24 @@ public class TestSecretPluginSettings {
     }
 
     @Test
+    public void aSecondNodeReadsAClearedSecretAsEmpty() {
+        // node 1 cleared or reset the value: the store holds no row; node 2 had the old clear value
+        config.storeValue = "old";
+        config.loadValueFromStore();
+        config.storeValue = null;
+        List<String> seen = new ArrayList<>();
+        // a plugin's validator and listener that use the new value as a string
+        config.installValidateExtension((category, name, oldValue, newValue) -> seen.add("valid:" + newValue.length()));
+        config.installUpdateExtension((oldConfig, newConfig) -> seen.add(oldConfig.value() + "->" + newConfig.value()));
+
+        config.applyRemoteUpdate();
+
+        // the empty string, as node 1 and a node that loads later hold, never null
+        assertEquals("", config.value());
+        assertEquals(Arrays.asList("valid:0", "old->"), seen);
+    }
+
+    @Test
     public void aDollarBraceInASecretIsKept() {
         System.setProperty("secretTestProp", "SUBSTITUTED");
         try {

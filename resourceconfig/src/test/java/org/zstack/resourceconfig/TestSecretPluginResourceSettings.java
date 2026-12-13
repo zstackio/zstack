@@ -267,6 +267,17 @@ public class TestSecretPluginResourceSettings {
     }
 
     @Test
+    public void anEmptyPerResourceSecretClears() {
+        // as the global path: an empty value is "not set" — the row empty, the store row gone — never "set, empty"
+        rc.store.put("res1", "s3cr3t");
+        rc.rowValues.put("res1", GlobalConfig.SECRET_MARK);
+        rc.writeSecretResourceValue("res1", "VmInstance", "");
+        assertEquals("", rc.rowValues.get("res1"));
+        assertFalse(rc.store.containsKey("res1"));
+        assertEquals("lock", rc.writes.get(0));
+    }
+
+    @Test
     public void theUpdateListenersGetClearValues() throws Exception {
         // a resource whose own clear value is in the store; on a remote node's update the listener re-reads clear
         rc.store.put("res1", "old");
