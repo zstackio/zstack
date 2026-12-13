@@ -38,6 +38,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -720,6 +721,77 @@ public class TestSecretPluginResourceSettings {
         // the admin check first: another session's write gets the answer it got before
         assertNull(check.storedSecretConfig(updateBy(TENANT, "probe", "key")));
         assertNull(check.pluginConfigRefused(updateBy(TENANT, "probe", "key")));
+    }
+
+    // the facade whose registry the request-log and bus maskers read, registered once as the facade's start does
+    private static ResourceConfigFacadeImpl maskingFacade;
+
+    @SuppressWarnings("unchecked")
+    private static synchronized ResourceConfigFacadeImpl maskingFacade() throws Exception {
+        if (maskingFacade == null) {
+            GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+            // probe.gone: known from its row alone (its plugin not loaded, uninstalled, or the setting dropped)
+            GlobalConfig gone = globalWith("probe", "gone", GlobalConfig.SECRET_MARK, false);
+            GlobalConfig plain = globalWith("probe", "plain", "v", false);
+            gcf.getAllConfig().put(gone.getIdentity(), gone);
+            gcf.getAllConfig().put(plain.getIdentity(), plain);
+            Field u = GlobalConfigFacadeImpl.class.getDeclaredField("undefinedAtStart");
+            u.setAccessible(true);
+            ((java.util.Set<String>) u.get(gcf)).add(gone.getIdentity());
+            maskingFacade = new ResourceConfigFacadeImpl();
+            Field g = ResourceConfigFacadeImpl.class.getDeclaredField("gcf");
+            g.setAccessible(true);
+            g.set(maskingFacade, gcf);
+            ResourceConfigFacadeImpl.registerSecretLogMaskers(maskingFacade::isSecretSetting);
+        }
+        return maskingFacade;
+    }
+
+    private static String requestBody(String name, String value) {
+        Map<String, String> path = new HashMap<>();
+        path.put("category", "probe");
+        path.put("name", name);
+        return org.zstack.core.log.LogSafeGson.maskRequestBody(org.zstack.core.config.APIUpdateGlobalConfigMsg.class,
+                "updateGlobalConfig", path, "{\"updateGlobalConfig\":{\"value\":\"" + value + "\"}}");
+    }
+
+    @Test
+    public void aValueForASettingWithoutADefinitionIsMaskedInTheLogs() throws Exception {
+        maskingFacade();
+        // the request log's body, for a setting without a loaded definition and for one that does not exist
+        String gone = requestBody("gone", "typed-secret-3");
+        assertFalse(gone, gone.contains("typed-secret-3"));
+        assertTrue(gone, gone.contains(GlobalConfig.SECRET_MARK));
+        String missing = requestBody("nothing", "typed-secret-3");
+        assertFalse(missing, missing.contains("typed-secret-3"));
+
+        // the bus and WARN dumps (and the stored request, which follows them) of the three messages
+        APIUpdateResourceConfigMsg resource = new APIUpdateResourceConfigMsg();
+        resource.setCategory("probe");
+        resource.setName("gone");
+        resource.setResourceUuid("res1");
+        resource.setValue("typed-secret-3");
+        String dump = org.zstack.core.cloudbus.CloudBusGson.toLogSafeJson(resource);
+        assertFalse(dump, dump.contains("typed-secret-3"));
+        APIUpdateResourceConfigsMsg batch = new APIUpdateResourceConfigsMsg();
+        batch.setResourceUuid("res1");
+        batch.setResourceConfigs(Arrays.asList(item("gone", "typed-secret-3"), item("plain", "plain-v")));
+        dump = org.zstack.core.cloudbus.CloudBusGson.toLogSafeJson(batch);
+        assertFalse(dump, dump.contains("typed-secret-3"));
+        assertTrue(dump, dump.contains("plain-v"));
+
+        // pin: a defined ordinary setting's body is the very string given, its message printed as given
+        String body = "{\"updateGlobalConfig\":{\"value\":\"plain-v\"}}";
+        Map<String, String> path = new HashMap<>();
+        path.put("category", "probe");
+        path.put("name", "plain");
+        assertSame(body, org.zstack.core.log.LogSafeGson.maskRequestBody(
+                org.zstack.core.config.APIUpdateGlobalConfigMsg.class, "updateGlobalConfig", path, body));
+        org.zstack.core.config.APIUpdateGlobalConfigMsg ordinary = new org.zstack.core.config.APIUpdateGlobalConfigMsg();
+        ordinary.setCategory("probe");
+        ordinary.setName("plain");
+        ordinary.setValue("plain-v");
+        assertTrue(org.zstack.core.cloudbus.CloudBusGson.toLogSafeJson(ordinary).contains("plain-v"));
     }
 
     private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;

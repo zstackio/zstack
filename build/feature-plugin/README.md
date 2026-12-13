@@ -781,7 +781,9 @@ contract 1.2, the fourth from contract 1.3):
    is reported by the config's name, not by the value, so neither the API error nor the WARN that logs it holds the
    secret. The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
    bus and WARN dumps of their messages and the stored request that follows, and in the configs' own update log
-   lines; an ordinary setting's value is logged unchanged. `APIGetGlobalConfigOptions` and
+   lines. They print `*****` too for a setting no loaded definition declares (its plugin not loaded or uninstalled,
+   or the setting dropped) and for one that does not exist: the value, refused there, may be the secret meant for
+   it. A defined ordinary setting's value is logged unchanged. `APIGetGlobalConfigOptions` and
    `APIGetResourceBindableConfig` add a `secret` field (`true` for a setting declared secret, absent otherwise): a
    plugin's own page uses it (or the mark in the read value) to show the setting as set ("已设置") or not set
    ("未设置") and to offer a password input that starts empty and never shows the stored value, refusing an empty

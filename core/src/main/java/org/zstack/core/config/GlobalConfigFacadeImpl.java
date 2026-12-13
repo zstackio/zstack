@@ -1062,6 +1062,13 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
      * Whether a per-resource value of a config with no loaded definition may still be deleted: its plugin is installed
      * but not loaded, or the store holds its values. Removing shows no value and is the way out of either state.
      */
+    /**
+     * Whether the node knows this config from its database row alone: no loaded definition says whether it is secret.
+     */
+    public boolean hasNoDefinition(GlobalConfig config) {
+        return undefinedAtStart.contains(config.getIdentity());
+    }
+
     public boolean removableWithoutDefinition(GlobalConfig config) {
         return config.isUndefined() && !config.isSecret() && config.hasStoredSecret();
     }

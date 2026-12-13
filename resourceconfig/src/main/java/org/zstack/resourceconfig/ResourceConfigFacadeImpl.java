@@ -257,11 +257,13 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
         return true;
     }
 
-    // whether the setting of this category and name is declared secret: a per-resource setting is a global setting
-    // bound with @BindResourceConfig, so the flag read here from the config registry covers both forms
-    private boolean isSecretSetting(String category, String name) {
+    // whether a value of the setting of this category and name is masked: it is declared secret (a per-resource
+    // setting is a global setting bound with @BindResourceConfig, so the flag covers both forms), or no loaded
+    // definition says whether it is (its plugin not loaded, uninstalled, or the setting dropped), or it does not
+    // exist; a value refused for such a setting may be the secret meant for it. A defined ordinary setting: false
+    boolean isSecretSetting(String category, String name) {
         GlobalConfig c = gcf.getAllConfig().get(GlobalConfig.produceIdentity(category, name));
-        return c != null && c.isSecret();
+        return c == null || c.isSecret() || ((GlobalConfigFacadeImpl) gcf).hasNoDefinition(c);
     }
 
     /**
