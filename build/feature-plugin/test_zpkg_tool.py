@@ -410,6 +410,19 @@ DROP PROCEDURE IF EXISTS addTpm;
         self.assertEqual([], self.run_check(global_configs={
             'tpm.xml': self._secret_config(type='java.lang.Integer', default='3', value='5', secret='false')}))
 
+        # the element is read as the node's XML reader reads an xsd:boolean: '1' (and ' 1 ') is true, so a
+        # restart-taking plugin's '<secret>1</secret>' is refused here, not at the node's start
+        problems, activation, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'],
+                                                global_configs={'tpm.xml': self._secret_config(secret='1')})
+        self.assertEqual('R', activation)
+        self.assertIn('config-secret: tpm.xml: the config tpm.key is declared secret;'
+                      " only a hot-loaded plugin's config may be", problems)
+        self.assertEqual([msg], self.run_check(global_configs={'tpm.xml': self._secret_config(default='x',
+                                                                                              secret=' 1 ')}))
+        # and, as the node, 'TRUE' is not true: such a config is an ordinary one
+        self.assertEqual([], self.run_check(global_configs={
+            'tpm.xml': self._secret_config(type='java.lang.Integer', default='3', value='5', secret='TRUE')}))
+
     def test_undeclared_entity(self):
         classes = {'org.zstack.tpm.VmTpmVO': ('Ljavax/persistence/Entity;',),
                    'org.zstack.tpm.TpmKeyVO': ('Ljavax/persistence/Entity;',)}

@@ -1149,7 +1149,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
             category = fields.get('category')
             if category is not None and category != desc['id']:
                 problems.append('config-category: %s: %s' % (os.path.basename(path), category))
-            if fields.get('secret', '').lower() == 'true':
+            # read as the node's XML reader reads an xsd:boolean: 'true' or '1', whitespace aside, nothing else
+            if fields.get('secret', '') in ('true', '1'):
                 problems += config_secret_problems(os.path.basename(path), category, fields, activation)
 
     # an uninstall check's message is one text or the text in each page locale, as zstack-ctl takes it; a check
