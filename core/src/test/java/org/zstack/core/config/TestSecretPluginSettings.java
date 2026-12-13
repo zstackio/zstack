@@ -59,19 +59,64 @@ public class TestSecretPluginSettings {
             runnable.run();
         }
 
+        // whatever the real code decides to write into the platform's row is recorded here
         @Override
-        void writeSecretRowMark() {
-            rowValue = SECRET_MARK;
+        void writeSecretRow(String value) {
+            rowValue = value;
+        }
+
+        final Map<String, String> resourceStore = new java.util.HashMap<>();   // per-resource store rows
+        final List<String[]> resourceRows = new ArrayList<>();   // ResourceConfigVO rows: {uuid, res, type, value}
+
+        @Override
+        void writeSecretStoreValue(String resourceUuid, String resourceType, String clearValue) {
+            if (resourceUuid == null) {
+                storeValue = clearValue;
+            } else {
+                resourceStore.put(resourceUuid, clearValue);
+            }
         }
 
         @Override
-        void writeSecretStoreValue(String clearValue) {
-            storeValue = clearValue;
+        List<String[]> loadResourceValuesToMove() {
+            List<String[]> out = new ArrayList<>();
+            for (String[] r : resourceRows) {
+                if (!SECRET_MARK.equals(r[3])) {
+                    out.add(r.clone());
+                }
+            }
+            return out;
         }
 
         @Override
-        void writeSecretRowEmpty() {
-            rowValue = "";
+        void writeResourceRowMark(String rowUuid) {
+            for (String[] r : resourceRows) {
+                if (r[0].equals(rowUuid)) {
+                    r[3] = SECRET_MARK;
+                }
+            }
+        }
+
+        // a transactional update's row, locked by its caller; what the real code merges into it; the commit
+        final GlobalConfigVO lockedVo = new GlobalConfigVO();
+        final List<Runnable> afterCommit = new ArrayList<>();
+
+        @Override
+        GlobalConfigVO lockedRow() {
+            lockedVo.setCategory(getCategory());
+            lockedVo.setName(getName());
+            lockedVo.setValue(rowValue);
+            return lockedVo;
+        }
+
+        @Override
+        void mergeRow(GlobalConfigVO vo) {
+            rowValue = vo.getValue();
+        }
+
+        @Override
+        void afterCommit(Runnable runnable) {
+            afterCommit.add(runnable);
         }
 
         @Override
@@ -205,23 +250,29 @@ public class TestSecretPluginSettings {
     // ---- 25b: a secret setting is answered only as the mark; the events, the error and the options ----
 
     // the platform's GlobalConfigVO row of a secret setting, as an update leaves it, read back as a query/ZQL answer
-    private static GlobalConfigInventory answerFromRow(Secret s) {
+    private static GlobalConfigVO answerRow(Secret s) {
         GlobalConfigVO vo = new GlobalConfigVO();
         vo.setCategory(s.getCategory());
         vo.setName(s.getName());
         vo.setValue(s.rowValue);
-        return GlobalConfigInventory.valueOf(vo);
+        return vo;
+    }
+
+    private static GlobalConfigInventory answerFromRow(Secret s) {
+        return GlobalConfigInventory.valueOf(answerRow(s));
     }
 
     @Test
     public void aSecretSettingIsAnsweredAsTheMarkByQueryAndZql() {
         config.updateValue("s3cr3t");
 
-        // R1: the query/ZQL answer reads GlobalConfigVO.value, which holds the mark, so a ZQL condition on the value
-        // can never match the clear secret — it finds nothing
-        GlobalConfigInventory inv = answerFromRow(config);
+        // R1: the query/ZQL answer reads GlobalConfigVO.value, here what the real update path wrote into the row (the
+        // double records it, it does not decide it): a condition on the clear value finds no row, the answer is the mark
+        List<GlobalConfigVO> rows = Collections.singletonList(answerRow(config));
+        assertTrue(rows.stream().noneMatch(r -> "s3cr3t".equals(r.getValue())));
+        GlobalConfigInventory inv = GlobalConfigInventory.valueOf(rows.get(0));
         assertEquals(GlobalConfig.SECRET_MARK, inv.getValue());
-        assertFalse("s3cr3t".equals(inv.getValue()));
+        assertFalse(inv.toString(), JSONObjectUtil.toJsonString(inv).contains("s3cr3t"));
     }
 
     @Test
@@ -435,6 +486,192 @@ public class TestSecretPluginSettings {
         // pin: an ordinary setting's refusal still names the refused value, as before
         err = refusal(linked("PLAIN_CHOICE", false), "s3cr3t");
         assertTrue(err, err.contains("s3cr3t"));
+    }
+
+    // ---- before its plugin loads, upgrades that change secrecy, the caller's transaction, the mark ----
+
+    @Test
+    public void aMarkWithoutAStoreRowIsNotSet() {
+        // the merge put the row's mark into memory; the store holds nothing (a removal kept the platform's row)
+        config.setValue(GlobalConfig.SECRET_MARK);
+        config.loadValueFromStore();
+        assertEquals("", config.value());
+        assertFalse(config.toString().contains(GlobalConfig.SECRET_MARK));
+    }
+
+    @Test
+    public void theMarkIsRefusedAsASubmittedValue() throws Exception {
+        String err = refusal(withPlatformValidator(true, null), GlobalConfig.SECRET_MARK);
+        assertTrue(err, err.contains("probe.key"));
+        assertFalse(err, err.contains(GlobalConfig.SECRET_MARK));
+        // pin: an ordinary setting may hold the text
+        withPlatformValidator(false, null).validate(GlobalConfig.SECRET_MARK);
+    }
+
+    @Test
+    public void anUpdateInTheCallersTransactionKeepsASecretInTheStore() {
+        config.storeValue = "old";
+        config.loadValueFromStore();
+        List<String> seen = new ArrayList<>();
+        config.installUpdateExtension((oldConfig, newConfig) -> seen.add(oldConfig.value() + "->" + newConfig.value()));
+        System.setProperty("secretTestProp", "SUBSTITUTED");
+        try {
+            config.updateValueInCurrentTransaction("${secretTestProp}-new");
+        } finally {
+            System.clearProperty("secretTestProp");
+        }
+
+        // in the caller's transaction: the mark into the row, the clear value (not substituted) into the store
+        assertEquals(GlobalConfig.SECRET_MARK, config.rowValue);
+        assertEquals("${secretTestProp}-new", config.storeValue);
+        assertTrue(seen.isEmpty());
+        // after the commit: the clear value in memory and for the listeners, the event carries the mark
+        config.afterCommit.forEach(Runnable::run);
+        assertEquals("${secretTestProp}-new", config.value());
+        assertEquals(Collections.singletonList("old->${secretTestProp}-new"), seen);
+        UpdateEvent evt = (UpdateEvent) firedData.get(firedData.size() - 1);
+        assertEquals(GlobalConfig.SECRET_MARK, evt.getNewValue());
+        assertEquals(GlobalConfig.SECRET_MARK, evt.getOldValue());
+    }
+
+    @Test
+    public void anOrdinarySettingTurnedSecretHasItsValuesMovedAtTheLoad() {
+        // the rows as an ordinary setting left them: the global value and two resources' values in clear, a third
+        // resource already holding the mark with its store row
+        config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", "clearA"});
+        config.resourceRows.add(new String[]{"row2", "res2", "VmInstance", "clearB"});
+        config.resourceRows.add(new String[]{"row3", "res3", "VmInstance", GlobalConfig.SECRET_MARK});
+        config.resourceStore.put("res3", "kept");
+
+        config.moveValuesIntoStore("clearG");
+
+        assertEquals("clearG", config.storeValue);
+        assertEquals(GlobalConfig.SECRET_MARK, config.rowValue);
+        assertEquals("clearA", config.resourceStore.get("res1"));
+        assertEquals("clearB", config.resourceStore.get("res2"));
+        assertEquals("kept", config.resourceStore.get("res3"));
+        for (String[] r : config.resourceRows) {
+            assertEquals(GlobalConfig.SECRET_MARK, r[3]);
+        }
+
+        // a row holding the mark (already moved) or nothing is left alone
+        Secret again = new Secret("probe", "key3");
+        again.wire(null, evtf);
+        again.storeValue = "kept";
+        again.rowValue = GlobalConfig.SECRET_MARK;
+        again.moveValuesIntoStore(GlobalConfig.SECRET_MARK);
+        assertEquals("kept", again.storeValue);
+        again.moveValuesIntoStore("");
+        assertEquals("kept", again.storeValue);
+        assertEquals(GlobalConfig.SECRET_MARK, again.rowValue);
+    }
+
+    @Test
+    public void aSecretSettingTurnedOrdinaryFailsTheLoad() {
+        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
+        c.setCategory("probe");
+        c.setName("key");
+        c.setType(String.class.getName());
+        c.setValue("");
+        GlobalConfig ordinaryNow = GlobalConfig.valueOf(c);
+        List<GlobalConfig> configs = Collections.singletonList(ordinaryNow);
+
+        String err = GlobalConfigFacadeImpl.noLongerSecretError(configs, "probe", Collections.singleton("key"));
+        assertNotNull(err);
+        assertTrue(err, err.contains("probe.key"));
+        // no secret value stored, or still declared secret: the load goes on
+        assertNull(GlobalConfigFacadeImpl.noLongerSecretError(configs, "probe", Collections.emptySet()));
+        assertNull(GlobalConfigFacadeImpl.noLongerSecretError(Collections.singletonList(config), "probe",
+                Collections.singleton("key")));
+    }
+
+    // GlobalConfigFacadeImpl with the installed plugins of the platform's plugin table stood in for
+    static class Facade extends GlobalConfigFacadeImpl {
+        final java.util.Set<String> installed = new java.util.HashSet<>();
+        int asked;
+
+        @Override
+        protected java.util.Set<String> installedPluginIds() {
+            asked++;
+            return installed;
+        }
+    }
+
+    static class Counting extends GlobalConfig {
+        int resets;
+
+        Counting(String category, String name) {
+            super(category, name);
+        }
+
+        @Override
+        public void resetValue() {
+            resets++;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T field(Object o, String name) throws Exception {
+        java.lang.reflect.Field f = GlobalConfigFacadeImpl.class.getDeclaredField(name);
+        f.setAccessible(true);
+        return (T) f.get(o);
+    }
+
+    @Test
+    public void aSettingOfAPluginNotLoadedIsNotWritten() throws Exception {
+        Facade facade = new Facade();
+        facade.installed.add("probe");
+        // probe.key: taken from its database row alone at start, its plugin installed but not loaded
+        Counting pluginRow = new Counting("probe", "key");
+        Counting platform = new Counting("vm", "count");
+        facade.getAllConfig().put(pluginRow.getIdentity(), pluginRow);
+        facade.getAllConfig().put(platform.getIdentity(), platform);
+        java.util.Set<String> undefined = field(facade, "undefinedAtStart");
+        undefined.add(pluginRow.getIdentity());
+
+        assertEquals("probe", facade.notLoadedPluginOf(pluginRow));
+        // a platform setting asks nothing of the plugin table and is written as before
+        facade.asked = 0;
+        assertNull(facade.notLoadedPluginOf(platform));
+        assertEquals(0, facade.asked);
+
+        // a reset of all settings skips it and says so
+        List<String> logs = facadeLogsOf(() -> facade.resetAll(null));
+        assertEquals(0, pluginRow.resets);
+        assertEquals(1, platform.resets);
+        assertTrue(logs.toString(), logs.stream().anyMatch(l -> l.contains("probe.key") && l.contains("not loaded")));
+
+        // once the plugin is loaded, or when it is not installed, the row is an ordinary one again
+        Map<String, java.util.Set<String>> loaded = field(facade, "pluginConfigs");
+        loaded.put("probe", Collections.emptySet());
+        assertNull(facade.notLoadedPluginOf(pluginRow));
+        loaded.clear();
+        facade.installed.clear();
+        assertNull(facade.notLoadedPluginOf(pluginRow));
+    }
+
+    private static List<String> facadeLogsOf(Runnable call) {
+        List<String> logged = Collections.synchronizedList(new ArrayList<>());
+        String loggerName = GlobalConfigFacadeImpl.class.getName();
+        org.apache.logging.log4j.core.Logger logger =
+                (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-logs-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                logged.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.DEBUG);
+        try {
+            call.run();
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+        return logged;
     }
 
     @Test

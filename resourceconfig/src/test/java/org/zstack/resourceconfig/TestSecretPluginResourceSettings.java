@@ -99,9 +99,28 @@ public class TestSecretPluginResourceSettings {
             return parents.get(resourceUuid);
         }
 
+        // whatever the real write decides to put into the ResourceConfigVO row is recorded, and read back by loadConfig
+        final Map<String, String> rowValues = new HashMap<>();
+
         @Override
-        protected void writeSecretResourceRowMark(String resourceUuid, String resourceType) {
-            markedRow = GlobalConfig.SECRET_MARK;
+        protected void writeSecretResourceRow(String resourceUuid, String resourceType, String rowValue) {
+            markedRow = rowValue;
+            rowValues.put(resourceUuid, rowValue);
+            rows.add(resourceUuid);
+        }
+
+        @Override
+        ResourceConfigVO loadConfig(String resourceUuid) {
+            if (!rowValues.containsKey(resourceUuid)) {
+                return null;
+            }
+            ResourceConfigVO vo = new ResourceConfigVO();
+            vo.setCategory(globalConfig.getCategory());
+            vo.setName(globalConfig.getName());
+            vo.setResourceUuid(resourceUuid);
+            vo.setResourceType("VmInstance");
+            vo.setValue(rowValues.get(resourceUuid));
+            return vo;
         }
 
         @Override
@@ -275,21 +294,24 @@ public class TestSecretPluginResourceSettings {
 
     // ---- 25b: a secret resource setting is answered only as the mark; the events, the delete, the describe field ----
 
-    // the ResourceConfigVO row of a secret resource setting, as a write leaves it, read back as a get/query answer
-    private static ResourceConfigInventory answerFromRow(String value) {
-        ResourceConfigVO vo = new ResourceConfigVO();
-        vo.setCategory("probe");
-        vo.setName("key");
-        vo.setResourceUuid("res1");
-        vo.setResourceType("VmInstance");
-        vo.setValue(value);
-        return ResourceConfigInventory.valueOf(vo);
+    // the effective configs a get answers for a resource, by the real getter (no parent here)
+    @SuppressWarnings("unchecked")
+    private List<ResourceConfigInventory> effective(String uuid) throws Exception {
+        Object g = getter(Collections.emptyList());
+        Method m = g.getClass().getDeclaredMethod("getConnectedResourceConfigs", String.class);
+        m.setAccessible(true);
+        return (List<ResourceConfigInventory>) m.invoke(g, uuid);
     }
 
     @Test
-    public void aSecretResourceSettingIsAnsweredAsTheMarkByEveryGet() {
-        // R3: a resource with its own value — the effective config and the value answer the mark, read from the row
-        assertEquals(GlobalConfig.SECRET_MARK, answerFromRow(GlobalConfig.SECRET_MARK).getValue());
+    public void aSecretResourceSettingIsAnsweredAsTheMarkByEveryGet() throws Exception {
+        // R3: a resource with its own value, written by the real update path — the effective config the get answers is
+        // read from the row the write left: the mark, never the clear value
+        rc.updateValueInDb("res1", "VmInstance", "s3cr3t");
+        List<ResourceConfigInventory> configs = effective("res1");
+        assertEquals(1, configs.size());
+        assertEquals(GlobalConfig.SECRET_MARK, configs.get(0).getValue());
+        assertFalse(JSONObjectUtil.toJsonString(configs).contains("s3cr3t"));
 
         // R3: a resource with none of its own, falling back to the global value — the answer is the mark when a global
         // value is set, never the clear global value
@@ -302,12 +324,17 @@ public class TestSecretPluginResourceSettings {
     }
 
     @Test
-    public void theUpdateAnswersInventoriesCarryTheMark() {
-        // R4: APIUpdateResourceConfigEvent.inventory is a ResourceConfigInventory of the updated row, which holds
-        // the mark
-        ResourceConfigInventory inv = answerFromRow(GlobalConfig.SECRET_MARK);
+    public void theUpdateAnswersInventoriesCarryTheMark() throws Exception {
+        // R4: APIUpdateResourceConfigEvent.inventory is ResourceConfigInventory.valueOf(rc.loadConfig(uuid)) after
+        // the real local update: the row it reads holds what that update wrote
+        Method update = ResourceConfig.class.getDeclaredMethod("updateValue", String.class, String.class,
+                String.class, boolean.class);
+        update.setAccessible(true);
+        update.invoke(rc, "res1", "VmInstance", "s3cr3t", true);
+
+        ResourceConfigInventory inv = ResourceConfigInventory.valueOf(rc.loadConfig("res1"));
         assertEquals(GlobalConfig.SECRET_MARK, inv.getValue());
-        assertFalse("s3cr3t".equals(inv.getValue()));
+        assertFalse(JSONObjectUtil.toJsonString(inv).contains("s3cr3t"));
     }
 
     @Test
@@ -566,6 +593,52 @@ public class TestSecretPluginResourceSettings {
         String plainLine = logs.stream().filter(l -> l.contains("plainKey")).findFirst()
                 .orElseThrow(() -> new AssertionError("no failure line: " + logs));
         assertTrue(plainLine, plainLine.contains("plain-v"));
+    }
+
+    // GlobalConfigFacadeImpl with the installed plugins of the platform's plugin table stood in for
+    static class Facade extends GlobalConfigFacadeImpl {
+        final java.util.Set<String> installed = new java.util.HashSet<>();
+
+        @Override
+        protected java.util.Set<String> installedPluginIds() {
+            return installed;
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aSettingOfAPluginNotLoadedIsNotWrittenPerResource() throws Exception {
+        Facade gcf = new Facade();
+        gcf.installed.add("probe");
+        // probe.key, as the node took it from its database row at start: no definition, so not known to be secret
+        GlobalConfig row = global("*****", false);
+        gcf.getAllConfig().put(row.getIdentity(), row);
+        Field u = GlobalConfigFacadeImpl.class.getDeclaredField("undefinedAtStart");
+        u.setAccessible(true);
+        ((java.util.Set<String>) u.get(gcf)).add(row.getIdentity());
+
+        ResourceConfigApiInterceptor check = new ResourceConfigApiInterceptor();
+        Field g = ResourceConfigApiInterceptor.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(check, gcf);
+
+        // the admin's update, delete and batch update are all refused, naming the setting
+        assertEquals(row, check.notLoadedPluginConfig(updateBy(ADMIN, "probe", "key")));
+        APIDeleteResourceConfigMsg delete = new APIDeleteResourceConfigMsg();
+        delete.setCategory("probe");
+        delete.setName("key");
+        delete.setResourceUuid("res1");
+        assertEquals(row, check.notLoadedPluginConfig(delete));
+        APIUpdateResourceConfigsMsg batch = new APIUpdateResourceConfigsMsg();
+        batch.setResourceUuid("res1");
+        batch.setResourceConfigs(Collections.singletonList(item("key", "s3cr3t")));
+        assertEquals(row, check.notLoadedPluginConfig(batch));
+
+        // once the plugin is loaded the check lets it through to the usual rules
+        Field pc = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
+        pc.setAccessible(true);
+        ((Map<String, java.util.Set<String>>) pc.get(gcf)).put("probe", Collections.emptySet());
+        assertNull(check.notLoadedPluginConfig(updateBy(ADMIN, "probe", "key")));
     }
 
     private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;

@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.function.BiConsumer;
 
 import javax.persistence.LockModeType;
+import javax.persistence.Tuple;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.CollectionDSL.e;
@@ -404,16 +405,16 @@ public class GlobalConfig {
 
     /**
      * Sets the in-memory value of a secret setting to the clear value kept in the store, at the node's start and at the
-     * plugin's load. An ordinary setting does nothing; a secret one with no stored value keeps the merged default.
+     * plugin's load. An ordinary setting does nothing; a secret one with no stored value is not set (the empty string).
      */
     void loadValueFromStore() {
         if (!isSecret()) {
             return;
         }
+        // a row holding the mark with no store row (left by a removal that kept the platform's row) is not set: its
+        // value is the empty string, never the mark
         String stored = loadSecretValue();
-        if (stored != null) {
-            setValue(stored);
-        }
+        setValue(stored == null ? "" : stored);
     }
 
     // the clear value of this global secret setting from the store (resourceUuid NULL), null when none is set
@@ -429,15 +430,18 @@ public class GlobalConfig {
     // new value (a reset of all settings, or an explicit clear) instead takes the row back to the empty string and
     // removes the store row, so nothing secret is left to read in clear
     void persistSecretValue(final String clearValue) {
-        inOneTransaction(() -> {
-            if (clearValue == null || clearValue.isEmpty()) {
-                writeSecretRowEmpty();
-                deleteSecretStoreValue();
-            } else {
-                writeSecretRowMark();
-                writeSecretStoreValue(clearValue);
-            }
-        });
+        inOneTransaction(() -> writeSecretValue(clearValue));
+    }
+
+    // the writes of persistSecretValue, in the transaction the caller runs
+    void writeSecretValue(String clearValue) {
+        if (clearValue == null || clearValue.isEmpty()) {
+            writeSecretRow("");
+            deleteSecretStoreValue();
+        } else {
+            writeSecretRow(SECRET_MARK);
+            writeSecretStoreValue(clearValue);
+        }
     }
 
     void inOneTransaction(final Runnable runnable) {
@@ -449,20 +453,12 @@ public class GlobalConfig {
         }.execute();
     }
 
-    void writeSecretRowMark() {
+    // the platform's GlobalConfigVO row of a secret setting: the mark when a value is set, the empty string when not
+    void writeSecretRow(String rowValue) {
         SQL.New(GlobalConfigVO.class)
                 .eq(GlobalConfigVO_.category, category)
                 .eq(GlobalConfigVO_.name, name)
-                .set(GlobalConfigVO_.value, SECRET_MARK)
-                .update();
-    }
-
-    // takes the platform's GlobalConfigVO row back to the empty string, as a setting with no value set holds
-    void writeSecretRowEmpty() {
-        SQL.New(GlobalConfigVO.class)
-                .eq(GlobalConfigVO_.category, category)
-                .eq(GlobalConfigVO_.name, name)
-                .set(GlobalConfigVO_.value, "")
+                .set(GlobalConfigVO_.value, rowValue)
                 .update();
     }
 
@@ -476,22 +472,69 @@ public class GlobalConfig {
     }
 
     void writeSecretStoreValue(String clearValue) {
-        PluginSecretConfigVO vo = Q.New(PluginSecretConfigVO.class)
+        writeSecretStoreValue(null, null, clearValue);
+    }
+
+    // the store row of this setting: the global one (resourceUuid null) or a resource's, written or replaced
+    void writeSecretStoreValue(String resourceUuid, String resourceType, String clearValue) {
+        Q q = Q.New(PluginSecretConfigVO.class)
                 .eq(PluginSecretConfigVO_.category, category)
-                .eq(PluginSecretConfigVO_.name, name)
-                .isNull(PluginSecretConfigVO_.resourceUuid)
-                .find();
+                .eq(PluginSecretConfigVO_.name, name);
+        PluginSecretConfigVO vo = (resourceUuid == null ? q.isNull(PluginSecretConfigVO_.resourceUuid)
+                : q.eq(PluginSecretConfigVO_.resourceUuid, resourceUuid)).find();
         if (vo == null) {
             vo = new PluginSecretConfigVO();
             vo.setUuid(Platform.getUuid());
             vo.setCategory(category);
             vo.setName(name);
+            vo.setResourceUuid(resourceUuid);
+            vo.setResourceType(resourceType);
             vo.setValue(clearValue);
             dbf.persist(vo);
         } else {
             vo.setValue(clearValue);
             dbf.update(vo);
         }
+    }
+
+    /**
+     * A plugin upgrade that declares an ordinary setting secret: at the plugin's load its existing values, the global
+     * row's (rowValue) and each per-resource row's, go into the store and their rows get the mark, in one transaction,
+     * before the setting can be read. A row holding the mark or nothing is left alone.
+     */
+    void moveValuesIntoStore(final String rowValue) {
+        if (!isSecret()) {
+            return;
+        }
+        inOneTransaction(() -> {
+            if (rowValue != null && !rowValue.isEmpty() && !SECRET_MARK.equals(rowValue)) {
+                writeSecretStoreValue(rowValue);
+                writeSecretRow(SECRET_MARK);
+            }
+            for (String[] row : loadResourceValuesToMove()) {
+                writeSecretStoreValue(row[1], row[2], row[3]);
+                writeResourceRowMark(row[0]);
+            }
+        });
+    }
+
+    // the per-resource rows of this setting holding a value, not the mark: {row uuid, resourceUuid, resourceType,
+    // value}. ResourceConfigVO is the resourceconfig module's entity, named here by its entity name
+    List<String[]> loadResourceValuesToMove() {
+        List<Tuple> rows = SQL.New("select r.uuid, r.resourceUuid, r.resourceType, r.value from ResourceConfigVO r" +
+                " where r.category = :category and r.name = :name and r.value <> :mark", Tuple.class)
+                .param("category", category).param("name", name).param("mark", SECRET_MARK).list();
+        List<String[]> values = new ArrayList<>();
+        for (Tuple t : rows) {
+            values.add(new String[]{t.get(0, String.class), t.get(1, String.class), t.get(2, String.class),
+                    t.get(3, String.class)});
+        }
+        return values;
+    }
+
+    void writeResourceRowMark(String rowUuid) {
+        SQL.New("update ResourceConfigVO r set r.value = :mark where r.uuid = :uuid")
+                .param("mark", SECRET_MARK).param("uuid", rowUuid).execute();
     }
 
     private void update(String newValue, boolean localUpdate) {
@@ -619,24 +662,59 @@ public class GlobalConfig {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void updateValueInCurrentTransaction(Object val) {
+        if (isSecret()) {
+            updateSecretInCurrentTransaction(val == null ? null : val.toString());
+            return;
+        }
+
         final String newValue = StringTemplate.substitute(val == null ? null : val.toString(), propertiesMap);
+        GlobalConfigVO vo = lockedRow();
+        final GlobalConfig origin = valueOf(vo);
+        validate(newValue);
+        notifyBeforeUpdate(origin, newValue, true);
+        vo.setValue(newValue);
+        mergeRow(vo);
+        afterCommit(() -> {
+            value = newValue;
+            notifyUpdate(origin, newValue, true);
+        });
+    }
+
+    // a secret setting updated in the caller's transaction as the ordinary update path does it: no substitution, the
+    // mark (or nothing) into the row and the clear value into the store, the listeners given the clear values
+    private void updateSecretInCurrentTransaction(final String newValue) {
+        lockedRow();
+        final GlobalConfig origin = valueOf(this);
+        validate(newValue);
+        notifyBeforeUpdate(origin, newValue, true);
+        writeSecretValue(newValue);
+        afterCommit(() -> {
+            value = newValue;
+            notifyUpdate(origin, newValue, true);
+        });
+    }
+
+    // the setting's GlobalConfigVO row, which the caller of a transactional update must have locked
+    GlobalConfigVO lockedRow() {
         GlobalConfigVO vo = Q.New(GlobalConfigVO.class)
                 .eq(GlobalConfigVO_.category, category)
                 .eq(GlobalConfigVO_.name, name).find();
         if (vo == null || dbf.getEntityManager().getLockMode(vo) != LockModeType.PESSIMISTIC_WRITE) {
             throw new CloudRuntimeException("global config row must be locked before a transactional update");
         }
-        final GlobalConfig origin = valueOf(vo);
-        validate(newValue);
-        notifyBeforeUpdate(origin, newValue, true);
-        vo.setValue(newValue);
+        return vo;
+    }
+
+    void mergeRow(GlobalConfigVO vo) {
         dbf.getEntityManager().merge(vo);
         dbf.getEntityManager().flush();
+    }
+
+    void afterCommit(final Runnable runnable) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronizationAdapter() {
             @Override
             public void afterCommit() {
-                value = newValue;
-                notifyUpdate(origin, newValue, true);
+                runnable.run();
             }
         });
     }

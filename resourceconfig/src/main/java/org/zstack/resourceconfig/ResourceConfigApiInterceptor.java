@@ -37,6 +37,14 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
 
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
+        GlobalConfig notLoaded = notLoadedPluginConfig(msg);
+        if (notLoaded != null) {
+            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10011,
+                    "the resource config[category:%s, name:%s] belongs to the feature plugin %s, which is not loaded;" +
+                            " its values cannot be set or deleted before the plugin is loaded",
+                    notLoaded.getCategory(), notLoaded.getName(), notLoaded.getCategory()));
+        }
+
         GlobalConfig refused = pluginConfigRefused(msg);
         if (refused != null) {
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10010,
@@ -64,14 +72,7 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
      * settings keep their rules. A batch with any such setting is refused as a whole.
      */
     GlobalConfig pluginConfigRefused(APIMessage msg) {
-        List<String> identities = new ArrayList<>();
-        if (msg instanceof APIUpdateResourceConfigMsg || msg instanceof APIDeleteResourceConfigMsg) {
-            identities.add(((ResourceConfigMessage) msg).getIdentity());
-        } else if (msg instanceof APIUpdateResourceConfigsMsg) {
-            for (APIUpdateResourceConfigsMsg.ResourceConfigAO ao : ((APIUpdateResourceConfigsMsg) msg).getResourceConfigs()) {
-                identities.add(GlobalConfig.produceIdentity(ao.getCategory(), ao.getName()));
-            }
-        }
+        List<String> identities = writtenIdentities(msg);
 
         if (identities.isEmpty() || AccountConstant.isAdminPermission(msg.getSession())) {
             return null;
@@ -80,6 +81,29 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
         GlobalConfigFacadeImpl configs = (GlobalConfigFacadeImpl) gcf;
         return identities.stream().filter(configs::isPluginConfig).map(gcf.getAllConfig()::get)
                 .filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /**
+     * The setting the message sets or deletes that belongs to an installed feature plugin whose definitions are not
+     * loaded (GlobalConfigFacadeImpl.notLoadedPluginOf), null otherwise: nothing is written for it, whoever asks.
+     */
+    GlobalConfig notLoadedPluginConfig(APIMessage msg) {
+        GlobalConfigFacadeImpl configs = (GlobalConfigFacadeImpl) gcf;
+        return writtenIdentities(msg).stream().map(gcf.getAllConfig()::get).filter(Objects::nonNull)
+                .filter(c -> configs.notLoadedPluginOf(c) != null).findFirst().orElse(null);
+    }
+
+    // the identities of the settings an update, a batch update or a delete writes
+    private static List<String> writtenIdentities(APIMessage msg) {
+        List<String> identities = new ArrayList<>();
+        if (msg instanceof APIUpdateResourceConfigMsg || msg instanceof APIDeleteResourceConfigMsg) {
+            identities.add(((ResourceConfigMessage) msg).getIdentity());
+        } else if (msg instanceof APIUpdateResourceConfigsMsg) {
+            for (APIUpdateResourceConfigsMsg.ResourceConfigAO ao : ((APIUpdateResourceConfigsMsg) msg).getResourceConfigs()) {
+                identities.add(GlobalConfig.produceIdentity(ao.getCategory(), ao.getName()));
+            }
+        }
+        return identities;
     }
 
     private void validate(APIUpdateResourceConfigsMsg msg) {

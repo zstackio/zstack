@@ -735,7 +735,22 @@ contract 1.2, the fourth from contract 1.3):
    clear in that table and so in every database dump (`dump_mysql`, the upgrade's backup, `collect_log`), exactly as
    the platform's own secrets are then; a secret value is never passed through system-property substitution, so a
    `${` in it is kept as typed. The `GlobalConfigVO`/`ResourceConfigVO` row holds only the mark `*****` when a value
-   is set and the empty string when not. Every API that reads a setting answers a secret setting's value as `*****`,
+   is set and the empty string when not; a row holding the mark with no value in `PluginSecretConfigVO` (left by a
+   removal that kept the platform's row) is not set: the plugin reads the empty string, never `*****`. The mark
+   submitted as a value is refused, by the setting's name: it is what the setting answers, not a value.
+   `GlobalConfig.updateValueInCurrentTransaction` treats a secret setting as the update API does (the mark in the
+   row, the value in the store, no substitution), in the caller's transaction. Until the plugin that declares a
+   setting is loaded (between the node's start and the plugin's load, or for good when its load fails), the node
+   cannot tell whether the setting is secret: a setting whose category is the id of an installed plugin that is not
+   loaded cannot be written (update, per-resource update or delete), the API answering that the plugin is not loaded,
+   and a reset of all settings skips it and says so in its log; reads are unchanged. A plugin version that declares
+   an existing ordinary setting secret has, at its load, the setting's values (the global one and each per-resource
+   one) moved into `PluginSecretConfigVO` and their rows set to the mark, in one transaction per setting, before
+   anything reads them: the plugin reads the same values as before. A version that declares ordinary a setting that
+   holds secret values fails to load, naming the setting (its values would become clear), and the upgrade goes back
+   to the former version: there the administrator resets the setting and deletes its per-resource values, then
+   upgrades again.
+   Every API that reads a setting answers a secret setting's value as `*****`,
    never in clear (the global query and ZQL, the resource get, the update and reset answers and their inventories; a
    resource that falls back to the global value is answered the mark, or the empty string when none is set); the
    canonical update and delete events, on the bus and the web hooks, carry `*****`, so a second management node

@@ -579,14 +579,15 @@ public class ResourceConfig {
 
     // the mark into the ResourceConfigVO row, the clear value into the store; called in updateValueInDb's transaction
     protected void writeSecretResourceValue(String resourceUuid, String resourceType, String clearValue) {
-        writeSecretResourceRowMark(resourceUuid, resourceType);
+        writeSecretResourceRow(resourceUuid, resourceType, GlobalConfig.SECRET_MARK);
         writeSecretResourceStoreValue(resourceUuid, resourceType, clearValue);
     }
 
-    protected void writeSecretResourceRowMark(String resourceUuid, String resourceType) {
+    // the ResourceConfigVO row of a secret setting: it holds the mark, never the value
+    protected void writeSecretResourceRow(String resourceUuid, String resourceType, String rowValue) {
         ResourceConfigVO vo = loadConfig(resourceUuid);
         if (vo != null) {
-            vo.setValue(GlobalConfig.SECRET_MARK);
+            vo.setValue(rowValue);
             dbf.getEntityManager().merge(vo);
             return;
         }
@@ -595,7 +596,7 @@ public class ResourceConfig {
         vo.setUuid(Platform.getUuid());
         vo.setCategory(globalConfig.getCategory());
         vo.setName(globalConfig.getName());
-        vo.setValue(GlobalConfig.SECRET_MARK);
+        vo.setValue(rowValue);
         vo.setDescription(globalConfig.getDescription());
         vo.setResourceUuid(resourceUuid);
         vo.setResourceType(resourceType);

@@ -26,6 +26,7 @@ import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.managementnode.ManagementNodeVO_;
+import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
 import org.zstack.utils.BeanUtils;
@@ -165,11 +166,22 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
     private void handle(APIResetGlobalConfigMsg msg) {
         APIResetGlobalConfigEvent evt = new APIResetGlobalConfigEvent(msg.getId());
+        resetAll(msg.getSession());
+        bus.publish(evt);
+    }
 
+    // resets every global config, except those of installed feature plugins that are not loaded (notLoadedPluginOf)
+    void resetAll(SessionInventory session) {
+        List<String> skipped = new ArrayList<>();
         for(GlobalConfig globalConfig: allConfig.values()) {
+            if (notLoadedPluginOf(globalConfig) != null) {
+                skipped.add(globalConfig.getIdentity());
+                continue;
+            }
+
             try {
                 for (GlobalConfigBeforeResetExtensionPoint ext : globalConfig.getBeforeResetExtensions()) {
-                    ext.beforeResetExtensionPoint(msg.getSession());
+                    ext.beforeResetExtensionPoint(session);
                 }
             } catch (SkipResetGlobalConfigException ignored) {
                 continue;
@@ -178,8 +190,11 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             globalConfig.resetValue();
         }
 
+        if (!skipped.isEmpty()) {
+            logger.info(String.format("Did not reset the global configurations %s: their feature plugins are" +
+                    " installed but not loaded", skipped));
+        }
         logger.info("Reset all the system global configurations.");
-        bus.publish(evt);
     }
 
     private void handle(APIUpdateGlobalConfigMsg msg) {
@@ -188,6 +203,15 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         if (globalConfig == null) {
             ErrorCode err = argerr(ORG_ZSTACK_CORE_CONFIG_10000, "Unable to find GlobalConfig[category: %s, name: %s]", msg.getCategory(), msg.getName());
             evt.setError(err);
+            bus.publish(evt);
+            return;
+        }
+
+        String notLoaded = notLoadedPluginOf(globalConfig);
+        if (notLoaded != null) {
+            evt.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10005, "the global config[category:%s, name:%s] belongs to the" +
+                    " feature plugin %s, which is not loaded; it cannot be changed before the plugin is loaded",
+                    msg.getCategory(), msg.getName(), notLoaded));
             bus.publish(evt);
             return;
         }
@@ -273,11 +297,13 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 loadConfigFromJava();
                 loadConfigFromAutoGeneration();
                 checkPluginConfigs();
+                refuseSettingsNoLongerSecret();
                 loadConfigFromDatabase();
                 createValidatorForBothXmlAndDatabase();
                 validateConfigFromXml();
                 validateConfigFromDatabase();
                 persistConfigInXmlButNotInDatabase();
+                moveValuesOfSettingsTurnedSecret();
                 mergeXmlDatabase();
                 loadSecretValues();
                 link();
@@ -410,6 +436,40 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         private void loadSecretValues() {
             for (GlobalConfig c : configsFromXml.values()) {
                 c.loadValueFromStore();
+            }
+        }
+
+        /**
+         * A plugin upgrade may not declare ordinary a setting that holds secret values (they would become clear): the
+         * load is refused, naming the setting, before anything is written.
+         */
+        private void refuseSettingsNoLongerSecret() {
+            if (pluginId == null) {
+                return;
+            }
+            String err = noLongerSecretError(configsFromXml.values(), pluginId, secretStoreNames(pluginId));
+            if (err != null) {
+                throw new IllegalArgumentException(err);
+            }
+        }
+
+        /**
+         * A plugin upgrade that declares an existing ordinary setting secret: its values go into the store before the
+         * setting can be read (GlobalConfig.moveValuesIntoStore), and the merge then takes the mark from its row.
+         */
+        private void moveValuesOfSettingsTurnedSecret() {
+            if (pluginId == null) {
+                return;
+            }
+            for (GlobalConfig x : configsFromXml.values()) {
+                GlobalConfig db = configsFromDatabase.get(x.getIdentity());
+                if (!x.isSecret() || db == null) {
+                    continue;
+                }
+                x.moveValuesIntoStore(db.value());
+                if (db.value() != null && !db.value().isEmpty()) {
+                    db.setValue(GlobalConfig.SECRET_MARK);
+                }
             }
         }
 
@@ -596,6 +656,12 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
                 @Override
                 public void validateGlobalConfig(String category, String name, String oldValue, String newValue) throws GlobalConfigException {
+                    if (g.isSecret() && GlobalConfig.SECRET_MARK.equals(newValue)) {
+                        // the mark is what a secret setting answers, a page's echo, not a value
+                        throw new GlobalConfigException(String.format("the value submitted for the secret config %s" +
+                                " is the mark the setting answers, not a value", g.getIdentity()));
+                    }
+
                     if (typeClassValueOfMethod != null) {
                         try {
                             typeClassValueOfMethod.invoke(typeClass, newValue);
@@ -911,6 +977,45 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         boolean timeout = ApiTimeoutManagerImpl.APITIMEOUT_GLOBAL_CONFIG_TYPE.equals(row.getCategory())
                 || ApiTimeoutManagerImpl.CONFIGURABLE_TIMEOUT_GLOBAL_CONFIG_TYPE.equals(row.getCategory());
         return !timeout || installedPlugins.isEmpty() || Objects.equals(row.value(), row.getDefaultValue());
+    }
+
+    /**
+     * Why a plugin's load is refused because a setting it declares ordinary was secret and holds secret values (the
+     * names of its store rows, storedNames): those values would become clear. Null when no such setting.
+     */
+    static String noLongerSecretError(Collection<GlobalConfig> configs, String pluginId, Set<String> storedNames) {
+        for (GlobalConfig c : configs) {
+            if (pluginId.equals(c.getCategory()) && !c.isSecret() && storedNames.contains(c.getName())) {
+                return String.format("the config %s was declared secret and holds secret values, which a version" +
+                        " declaring it ordinary would make clear; reset the setting before this version is loaded",
+                        c.getIdentity());
+            }
+        }
+        return null;
+    }
+
+    // the names of the settings of this category with a row in the secret store
+    protected Set<String> secretStoreNames(String category) {
+        return new HashSet<>(Q.New(PluginSecretConfigVO.class).select(PluginSecretConfigVO_.name)
+                .eq(PluginSecretConfigVO_.category, category).listValues());
+    }
+
+    /**
+     * The installed feature plugin a global config belongs to when that plugin's definitions are not loaded, null
+     * otherwise: a config the node took from its database row alone at start whose category is the id of an installed
+     * plugin (a plugin's config category is its id) not loaded yet, or whose load failed. Such a config is not written
+     * (update, reset, per-resource update or delete): the node does not know whether it is secret. A config with a
+     * definition is never one, and asks nothing of the database.
+     */
+    public String notLoadedPluginOf(GlobalConfig config) {
+        if (!undefinedAtStart.contains(config.getIdentity()) || pluginConfigs.containsKey(config.getCategory())) {
+            return null;
+        }
+        return installedPluginIds().contains(config.getCategory()) ? config.getCategory() : null;
+    }
+
+    protected Set<String> installedPluginIds() {
+        return new HashSet<>(Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id).listValues());
     }
 
     /**
