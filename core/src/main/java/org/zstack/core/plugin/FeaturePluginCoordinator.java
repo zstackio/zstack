@@ -616,8 +616,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      * of an upgrade removes nothing.
      *
      * @return what the caller's refusal adds: that the data was removed and where its backup is, why it is kept and
-     * how zstack-ctl's rollback says to remove it, that it may be partly removed and the command that finishes it,
-     * or why the undo did not finish; null if nothing
+     * the undo's own removal that removes it, that it may be partly removed and the command that finishes it, or why
+     * the undo did not finish; null if nothing
      */
     String undoInstall(String pluginId, FeaturePluginVO previous, String sha256, List<String> created) {
         boolean createdData = previous == null && created != null && !created.isEmpty();
@@ -628,11 +628,12 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 ? "the data the install created and the data the plugin made in platform tables"
                 : "the data the plugin made in platform tables";
         Map<String, String> failures;
-        String kept = null;
         try {
             String packagePath = null;
             if (previous == null) {
-                kept = (String) runCtlJson(String.format("uninstall %s --json --rollback", pluginId)).get("dataKept");
+                // its dataKept is for a rollback by hand: its ways take the whole package's data, the undo only what
+                // the install created
+                runCtlJson(String.format("uninstall %s --json --rollback", pluginId));
             } else {
                 String path = packages().stream().filter(p -> previous.getSha256().equals(p.getSha256()))
                         .map(FeaturePluginPackageInventory::getPath).findFirst()
@@ -670,14 +671,17 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             // by state, as an uninstall
             failures = nodesRunning(pluginId);
         }
-        if (!failures.isEmpty()) {
-            // nothing was backed up or deleted; for a cleanup plugin zstack-ctl's rollback names how to remove it
-            return String.format("%s is kept: management nodes %s could not unload the plugin: %s; %s", what,
-                    failures.keySet(), failures, cleanup && kept != null ? String.format("zstack-ctl's rollback: %s", kept)
-                            : "uninstall the plugin again to delete it once those nodes have unloaded it or are stopped");
-        }
         // an empty list: only what the cleanup statements delete
         String createdArg = createdData ? String.join(",", created) : "''";
+        if (!failures.isEmpty()) {
+            // nothing was backed up or deleted. The undo's own removal, by hand with every node stopped (zstack-ctl
+            // cannot ask a running node): an uninstall again takes the whole package's data, also what an earlier
+            // install left and this undo keeps
+            return String.format("%s is kept: management nodes %s could not unload the plugin: %s; to remove it, stop"
+                    + " every management node, run zstack-ctl plugin remove-data %s --sha256 %s --created %s, then start"
+                    + " them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)", what, failures.keySet(), failures,
+                    pluginId, sha256, createdArg);
+        }
         try {
             String backup = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s",
                     pluginId, sha256, createdArg)).get("backup");

@@ -405,7 +405,8 @@ public class TestFeaturePluginCoordinator {
         c.stubLoader.loaded.put("net", FeaturePlugins.pluginDir("net", SHA_NEW));
         String kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
         assertTrue(kept, kept.contains("the data the install created is kept") && kept.contains("[10.0.0.1]")
-                && kept.contains("still has the plugin loaded") && kept.contains("uninstall the plugin again"));
+                && kept.contains("still has the plugin loaded") && kept.contains("stop every management node")
+                && kept.contains("--created table:NetTaskVO"));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
 
         // the other node still lists it
@@ -623,13 +624,15 @@ public class TestFeaturePluginCoordinator {
 
     @Test
     public void theUndoSaysTheDataIsKeptWhenANodeDidNotUnload() throws Exception {
-        // in zstack-ctl's words how to remove it, as its rollback gives them
+        // the undo's own removal with every node stopped, not zstack-ctl's rollback advice: both of its ways take the
+        // whole package's data, also what an earlier install left and this undo keeps
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.descriptor = WITH_CLEANUP;
         c.answers.put("uninstall net --json --rollback", KEPT_ANSWER);
         c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
         assertEquals("the data the plugin made in platform tables is kept: management nodes [10.0.0.2] could not unload"
-                + " the plugin: {10.0.0.2=timeout}; zstack-ctl's rollback: " + KEPT,
+                + " the plugin: {10.0.0.2=timeout}; to remove it, stop every management node, run zstack-ctl plugin"
+                + " remove-data net --sha256 " + SHA_NEW + " --created '', then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
                 c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
 
@@ -638,8 +641,9 @@ public class TestFeaturePluginCoordinator {
         c.descriptor = WITH_CLEANUP;
         c.stubLoader.loaded.put("net", FeaturePlugins.pluginDir("net", SHA_NEW));
         assertEquals("the data the plugin made in platform tables is kept: management nodes [10.0.0.1] could not unload"
-                + " the plugin: {10.0.0.1=it still has the plugin loaded}; uninstall the plugin again to delete it once"
-                + " those nodes have unloaded it or are stopped", c.undoInstall("net", null, SHA_NEW, null));
+                + " the plugin: {10.0.0.1=it still has the plugin loaded}; to remove it, stop every management node,"
+                + " run zstack-ctl plugin remove-data net --sha256 " + SHA_NEW + " --created '', then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
+                c.undoInstall("net", null, SHA_NEW, null));
 
         // the removal refused or failed: its cleanup statements may have run (a DROP TABLE after them failed), so the
         // answer says the data may be partly removed, quotes zstack-ctl and gives the command that finishes it, with
@@ -697,8 +701,8 @@ public class TestFeaturePluginCoordinator {
 
     @Test
     public void theCreatedPathWithoutCleanupKeepsTodaysAnswer() throws Exception {
-        // a hot plugin without cleanup that created something gives exactly the answer it gave before this task, even
-        // with a zstack-ctl whose rollback now reports dataKept: no "; zstack-ctl's rollback: …" suffix
+        // a hot plugin without cleanup that created something: no "; zstack-ctl's rollback: …" suffix even with a
+        // zstack-ctl whose rollback reports dataKept, and a node that did not unload gets the undo's own removal
         String noCleanup = "{\"id\": \"net\", \"activation\": \"H\"}";
         // a node did not unload
         ScriptedCoordinator c = new ScriptedCoordinator();
@@ -706,8 +710,9 @@ public class TestFeaturePluginCoordinator {
         c.answers.put("uninstall net --json --rollback", KEPT_ANSWER);
         c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
         assertEquals("the data the install created is kept: management nodes [10.0.0.2] could not unload the plugin:"
-                + " {10.0.0.2=timeout}; uninstall the plugin again to delete it once those nodes have unloaded it or"
-                + " are stopped", c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
+                + " {10.0.0.2=timeout}; to remove it, stop every management node, run zstack-ctl plugin remove-data net"
+                + " --sha256 " + SHA_NEW + " --created table:NetTaskVO, then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
+                c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
 
         // the removal threw
         c = new ScriptedCoordinator();
