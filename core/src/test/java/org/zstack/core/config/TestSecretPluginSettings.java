@@ -610,7 +610,8 @@ public class TestSecretPluginSettings {
         assertNotNull(err);
         assertTrue(err, err.contains("probe.key"));
         assertFalse(err, err.contains("clearOld"));
-        assertTrue(err, err.contains("clear the value") && err.contains("new secret setting"));
+        assertTrue(err, err.contains("empty its global value and each per-resource value")
+                && err.contains("new secret setting"));
         assertTrue(config.writes.toString(), config.writes.isEmpty());
         assertEquals("clearOld", config.rowValue);
         assertNull(config.storeValue);
@@ -630,6 +631,50 @@ public class TestSecretPluginSettings {
         config.storeValue = "kept";
         assertNull(GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe"));
         assertTrue(config.writes.toString(), config.writes.isEmpty());
+    }
+
+    @Test
+    public void theWayOutTheTurnedSecretRefusalNamesMakesTheLoadPass() {
+        // the steps the text names, done with the former (ordinary) version: empty the global value, empty or delete
+        // each per-resource value; then this version loads
+        config.rowValue = "clearOld";
+        config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", "clearA"});
+        config.resourceRows.add(new String[]{"row2", "res2", "VmInstance", "clearB"});
+        assertNotNull(GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe"));
+        config.rowValue = "";
+        config.resourceRows.get(0)[3] = "";
+        config.resourceRows.remove(1);
+        assertNull(GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe"));
+    }
+
+    @Test
+    public void theWayOutTheNoLongerSecretRefusalNamesMakesTheLoadPass() {
+        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
+        c.setCategory("probe");
+        c.setName("key");
+        c.setType(String.class.getName());
+        c.setValue("");
+        List<GlobalConfig> ordinaryVersion = Collections.singletonList(GlobalConfig.valueOf(c));
+        // the version that declares it secret holds a global and a per-resource value
+        config.updateValue("s3cr3t");
+        config.resourceStore.put("res1", "clearA");
+        String err = GlobalConfigFacadeImpl.noLongerSecretError(ordinaryVersion, "probe", storedNames(config));
+        assertNotNull(err);
+        // the text names no reset (the only reset API resets every platform setting and no per-resource value)
+        assertFalse(err, err.contains("reset"));
+        assertTrue(err, err.contains("empty its global value") && err.contains("delete each of its per-resource values"));
+
+        // its steps: the empty global value removes the global store row; each per-resource delete removes that
+        // resource's store row (ResourceConfig.deleteRows, TestSecretPluginResourceSettings.aDeleteRemovesTheStoreRow)
+        config.updateValue("");
+        config.resourceStore.remove("res1");
+        assertNull(GlobalConfigFacadeImpl.noLongerSecretError(ordinaryVersion, "probe", storedNames(config)));
+    }
+
+    // the names secretStoreNames reads from the store, for the double's store rows
+    private static java.util.Set<String> storedNames(Secret s) {
+        return s.storeValue != null || !s.resourceStore.isEmpty() ? Collections.singleton(s.getName())
+                : Collections.emptySet();
     }
 
     @Test

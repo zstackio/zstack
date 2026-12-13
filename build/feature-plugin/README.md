@@ -762,9 +762,9 @@ contract 1.2, the fourth from contract 1.3):
    holds an ordinary value (a value in its global row or in a per-resource row that is neither empty nor `*****`,
    with no value in the store) fails to load, naming the setting, and writes nothing: its value would stay in clear
    in the rows. An empty value or `*****` (an ordinary value that was literally the mark is taken as not set) is no
-   obstacle. The two ways on: clear the value before the upgrade and set it again after it; or, as the plugin's
-   author, declare a new secret setting and move the value in the plugin's own start code through the settings
-   interface. A version that declares ordinary a setting that holds secret values fails to load too, naming the
+   obstacle. The two ways on: empty its global value and each per-resource value (an empty value or a delete) before
+   the upgrade and set them again after it; or, as the plugin's author, declare a new secret setting and move the
+   value in the plugin's own start code through the settings interface. The refusals' texts name these steps. A version that declares ordinary a setting that holds secret values fails to load too, naming the
    setting (its values would become clear). Either refusal fails the upgrade, which goes back to the former version
    on rows and a store that were never touched. What the administrator does in each case: a setting newly declared
    secret holds an ordinary value — with the former version loaded, empty that value, upgrade, set it again; a

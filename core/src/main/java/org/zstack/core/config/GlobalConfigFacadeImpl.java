@@ -997,8 +997,9 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         for (GlobalConfig c : configs) {
             if (pluginId.equals(c.getCategory()) && !c.isSecret() && storedNames.contains(c.getName())) {
                 return String.format("the config %s was declared secret and holds secret values, which a version" +
-                        " declaring it ordinary would make clear; reset the setting before this version is loaded",
-                        c.getIdentity());
+                        " declaring it ordinary would make clear; empty its global value and delete each of its" +
+                        " per-resource values (with the version that declares it secret loaded, or with none loaded)," +
+                        " then load this version", c.getIdentity());
             }
         }
         return null;
@@ -1012,9 +1013,10 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         for (GlobalConfig c : configs) {
             if (pluginId.equals(c.getCategory()) && c.isSecret() && c.holdsOrdinaryValue()) {
                 return String.format("the config %s is declared secret but holds an ordinary value, which would stay in" +
-                        " clear; clear the value before this version is loaded and set it again after, or declare a new" +
-                        " secret setting and move the value in the plugin's own start code through the settings" +
-                        " interface", c.getIdentity());
+                        " clear; empty its global value and each per-resource value (an empty value or a delete) with" +
+                        " the former version loaded, load this version and set them again, or declare a new secret" +
+                        " setting and move the value in the plugin's own start code through the settings interface",
+                        c.getIdentity());
             }
         }
         return null;
@@ -1052,10 +1054,6 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         return config.isUndefined() && !config.isSecret() && config.hasStoredSecret();
     }
 
-    /**
-     * Whether a per-resource value of a config with no loaded definition may still be deleted: its plugin is installed
-     * but not loaded, or the store holds its values. Removing shows no value and is the way out of either state.
-     */
     /**
      * The config of this identity the node knows, null when none: a config without a definition whose row is gone (the
      * plugin's data removed after its unload kept it known, keepAsUndefined) is dropped from memory and is none.
@@ -1101,6 +1099,10 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         return undefinedAtStart.contains(config.getIdentity());
     }
 
+    /**
+     * Whether a per-resource value of a config with no loaded definition may still be deleted: the store holds its
+     * values. Removing shows no value and is the way out.
+     */
     public boolean removableWithoutDefinition(GlobalConfig config) {
         return config.isUndefined() && !config.isSecret() && config.hasStoredSecret();
     }
