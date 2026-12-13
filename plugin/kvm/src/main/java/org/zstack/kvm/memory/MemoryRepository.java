@@ -1071,6 +1071,10 @@ public class MemoryRepository {
             }
             reason = code == null || "".equals(code) ? "ZRAM_UNSUPPORTED" : "ZRAM_UNSUPPORTED: " + code;
         }
+        if (reason == null) {
+            // A lost writeback disk is a fault of the running Host, not of the delivered configuration.
+            reason = MemoryObservationRules.writebackBackendFault(desired, observed);
+        }
         row.setReason(trim(reason));
         row.setFeatureState(featureState(observed, zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE));
         row.setZramState(zramState(observed, desired, row.getStatus()));

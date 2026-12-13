@@ -309,6 +309,23 @@ public class MemoryRepositoryRulesTest {
         assertFalse(publicState.getAllowedActions().contains("drain"));
     }
 
+    @Test public void aLostWritebackDiskIsTheReasonOfAnAppliedHost() {
+        stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":true},"
+                + "\"writeback\":{\"enabled\":true}}");
+        stored.setLastSampleTime(System.currentTimeMillis());
+        String sample = "{\"control\":\"active\",\"zram\":{\"serviceState\":\"active\",\"poolGeneration\":\"pool-1\","
+                + "\"efficiencyEnabled\":true,\"mode\":\"reclaim\",\"status\":{\"backend_resource\":{"
+                + "\"resource_uuid\":\"0123456789abcdef0123456789abcdef\",\"state\":\"%s\"%s}}}}";
+        stored.setState(String.format(sample, "ACTIVE", ""));
+        assertTrue(repository.refreshHostState(em, stored, null));
+        assertNull(publicState.getReason());
+
+        stored.setState(String.format(sample, "UNKNOWN", ",\"reason\":\"BACKEND_IDENTITY_NOT_CONFIRMED\""));
+        assertTrue(repository.refreshHostState(em, stored, publicState));
+        assertEquals("Applied", publicState.getStatus());
+        assertEquals("BACKEND_IDENTITY_NOT_CONFIRMED", publicState.getReason());
+    }
+
     @Test public void theHostStateShowsWhatColdPageDirectMigrationTheHostCanDo() {
         stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":true}}");
         stored.setLastSampleTime(System.currentTimeMillis());

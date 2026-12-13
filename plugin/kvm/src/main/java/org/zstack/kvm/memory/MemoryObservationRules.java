@@ -81,8 +81,19 @@ public final class MemoryObservationRules {
             Map<?, ?> health = map(status.get("backend_health"));
             Map<?, ?> previousStatus = map(field(previous == null ? null : previous.get("zram"), "status"));
             Map<?, ?> previousHealth = previousStatus == null ? null : map(previousStatus.get("backend_health"));
-            if (writebackFailed(health) && !writebackFailed(previousHealth)) {
+            String lost = writebackBackendFault(desired, state);
+            if (lost != null) {
+                if (writebackBackendFault(desired, previous) == null) {
+                    result.add(serviceEvent(host, "zram-writeback", "Failed", lost));
+                }
+            } else if (writebackFailed(health) && !writebackFailed(previousHealth)) {
                 result.add(serviceEvent(host, "zram-writeback", "Failed", "NATIVE_BACKEND_IO_ERROR_BACKOFF"));
+            } else if (!writebackFailed(health) && "ACTIVE".equals(field(status.get("backend_resource"), "state"))
+                    && !"ACTIVE".equals(field(field(previousStatus, "backend_resource"), "state"))) {
+                // A lost disk recovers once the service serves the pool from its owned disk again: after
+                // the same disk returns, or after a drain and a new preparation. Without an open alarm it
+                // clears nothing.
+                result.add(serviceEvent(host, "zram-writeback", "Recovered", "WRITEBACK_BACKEND_ACTIVE"));
             } else if (health != null && writebackRecovered(status, health)
                     && !(previousHealth != null && writebackRecovered(previousStatus, previousHealth))) {
                 result.add(serviceEvent(host, "zram-writeback", "Recovered", "WRITEBACK_IO_SUCCEEDED_AFTER_BACKOFF"));
@@ -148,6 +159,25 @@ public final class MemoryObservationRules {
         HostMemoryOptimizationServiceStateChangedData result = new HostMemoryOptimizationServiceStateChangedData();
         result.setHostUuid(host); result.setService(service); result.setStatus(status); result.setReason(reason);
         return result;
+    }
+
+    /**
+     * Why the writeback disk the ZRAM service owns can no longer be confirmed, for example because it was
+     * detached with pages still written back to it; null when it is confirmed or none is configured.
+     */
+    static String writebackBackendFault(Map<?, ?> desired, Map<?, ?> state) {
+        if (desired == null || state == null || !"active".equals(state.get("control"))
+                || !Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
+                || !Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"))
+                || !"active".equals(field(state.get("zram"), "serviceState"))) {
+            return null;
+        }
+        Object backend = field(field(state.get("zram"), "status"), "backend_resource");
+        if (!"UNKNOWN".equals(field(backend, "state"))) {
+            return null;
+        }
+        Object reason = field(backend, "reason");
+        return reason instanceof String && !((String) reason).isEmpty() ? (String) reason : "BACKEND_IDENTITY_NOT_CONFIRMED";
     }
 
     private static boolean writebackFailed(Map<?, ?> health) {
