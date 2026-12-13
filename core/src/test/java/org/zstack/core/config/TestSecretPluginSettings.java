@@ -671,6 +671,30 @@ public class TestSecretPluginSettings {
         static GlobalConfig NUMBER = new GlobalConfig("probe", "number");
         @GlobalConfigValidation(validValues = {"a", "b"})
         static GlobalConfig PLAIN_CHOICE = new GlobalConfig("probe", "plainChoice");
+        // a plugin's definition fields of a secret and an ordinary setting, as a plugin declares them: no validation
+        static GlobalConfig UNVALIDATED_SECRET = new GlobalConfig("probe", "unvalidatedSecret");
+        static GlobalConfig UNVALIDATED_PLAIN = new GlobalConfig("probe", "unvalidatedPlain");
+        @GlobalConfigValidation(inNumberRange = {1, 5})
+        static GlobalConfig PLATFORM_RANGE = new GlobalConfig("vm", "range");
+    }
+
+    @Test
+    public void theOptionsOfASettingWhoseFieldHasNoValidationAnswer() throws Exception {
+        // a secret setting declared in a plugin's XML, its definition field without @GlobalConfigValidation
+        GlobalConfigOptions options = linked("UNVALIDATED_SECRET", true).getOptions();
+        assertEquals(Boolean.TRUE, options.getSecret());
+        assertNull(options.getValidValue());
+        // an ordinary one: no options, as a setting no definition field links
+        assertNull(linked("UNVALIDATED_PLAIN", false).getOptions());
+
+        // pins: an ordinary plugin setting and a platform setting with validation answer as before, not secret
+        GlobalConfigOptions choice = linked("PLAIN_CHOICE", false).getOptions();
+        assertEquals(Arrays.asList("a", "b"), choice.getValidValue());
+        assertNull(choice.getSecret());
+        GlobalConfigOptions range = linked("PLATFORM_RANGE", false).getOptions();
+        assertEquals(Long.valueOf(1), range.getNumberGreaterThanOrEqual());
+        assertEquals(Long.valueOf(5), range.getNumberLessThanOrEqual());
+        assertNull(range.getSecret());
     }
 
     // the config the start's link() makes of a definition field and its XML config, with the validators its

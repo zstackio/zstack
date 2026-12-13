@@ -929,40 +929,41 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                         }
                     });
                 }
-            }
 
-            boolean isInteger = Integer.class.getName().equals(config.getType());
-            config.installQueryExtension(new GlobalConfigQueryExtensionPoint() {
-                @Override
-                public GlobalConfigOptions getConfigOptions() {
-                    GlobalConfigOptions options = new GlobalConfigOptions();
+                // the options describe the validation, so a field without it has none, as a setting no field links
+                boolean isInteger = Integer.class.getName().equals(config.getType());
+                config.installQueryExtension(new GlobalConfigQueryExtensionPoint() {
+                    @Override
+                    public GlobalConfigOptions getConfigOptions() {
+                        GlobalConfigOptions options = new GlobalConfigOptions();
 
-                    if (at.validValues().length > 0) {
-                        options.setValidValue(Arrays.asList(at.validValues()));
-                    } else if (at.inNumberRange().length == 2){
-                        options.setNumberLessThanOrEqual(at.inNumberRange()[1]);
-                        options.setNumberGreaterThanOrEqual(at.inNumberRange()[0]);
-                    } else if (at.numberLessThan() != Long.MAX_VALUE || at.numberGreaterThan() != Long.MIN_VALUE) {
-                        if (isInteger) {
-                            options.setNumberLessThanOrEqual((long) Integer.MAX_VALUE);
-                            options.setNumberGreaterThanOrEqual((long) Integer.MIN_VALUE);
-                        } else {
-                            options.setNumberLessThanOrEqual(Long.MAX_VALUE);
-                            options.setNumberGreaterThanOrEqual(Long.MIN_VALUE);
+                        if (at.validValues().length > 0) {
+                            options.setValidValue(Arrays.asList(at.validValues()));
+                        } else if (at.inNumberRange().length == 2){
+                            options.setNumberLessThanOrEqual(at.inNumberRange()[1]);
+                            options.setNumberGreaterThanOrEqual(at.inNumberRange()[0]);
+                        } else if (at.numberLessThan() != Long.MAX_VALUE || at.numberGreaterThan() != Long.MIN_VALUE) {
+                            if (isInteger) {
+                                options.setNumberLessThanOrEqual((long) Integer.MAX_VALUE);
+                                options.setNumberGreaterThanOrEqual((long) Integer.MIN_VALUE);
+                            } else {
+                                options.setNumberLessThanOrEqual(Long.MAX_VALUE);
+                                options.setNumberGreaterThanOrEqual(Long.MIN_VALUE);
+                            }
                         }
-                    }
 
-                    if (at.numberLessThan() != Long.MAX_VALUE) {
-                        options.setNumberLessThanOrEqual(at.numberLessThan());
-                    }
+                        if (at.numberLessThan() != Long.MAX_VALUE) {
+                            options.setNumberLessThanOrEqual(at.numberLessThan());
+                        }
 
-                    if (at.numberGreaterThan() != Long.MIN_VALUE) {
-                        options.setNumberGreaterThanOrEqual(at.numberGreaterThan());
-                    }
+                        if (at.numberGreaterThan() != Long.MIN_VALUE) {
+                            options.setNumberGreaterThanOrEqual(at.numberGreaterThan());
+                        }
 
-                    return options;
-                }
-            });
+                        return options;
+                    }
+                });
+            }
 
             config.setConfigDef(field.getAnnotation(GlobalConfigDef.class));
             config.setLinked(true);
