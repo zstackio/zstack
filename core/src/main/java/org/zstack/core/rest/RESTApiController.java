@@ -1,5 +1,7 @@
 package org.zstack.core.rest;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import org.apache.commons.lang.StringUtils;
 import org.apache.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -10,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.zstack.core.errorcode.GlobalErrorCodeI18nService;
 import org.zstack.core.errorcode.LocaleUtils;
+import org.zstack.core.log.LogSafeGson;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.APISyncCallMessage;
 import org.zstack.header.message.APIEvent;
@@ -29,6 +32,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.util.Collections;
 
 @Controller
 public class RESTApiController {
@@ -103,10 +107,30 @@ public class RESTApiController {
         } catch (Throwable t) {
             StringBuilder sb = new StringBuilder(String.format("Error when calling %s", request.getRequestURI()));
             sb.append(String.format("\nheaders: %s", entity.getHeaders().toString()));
-            sb.append(String.format("\nbody: %s", entity.getBody()));
+            sb.append(String.format("\nbody: %s", loggedBody(entity.getBody())));
             sb.append(String.format("\nexception message: %s", t.getMessage()));
             logger.debug(sb.toString(), t);
             response.sendError(HttpStatus.SC_INTERNAL_SERVER_ERROR, sb.toString());
+        }
+    }
+
+    /**
+     * The body of a call to this controller as its error line and answer show it: for the message class it names
+     * ({"<class>": {...}}), through the message maskers already registered for that class, so a secret setting's value
+     * shows as the mark; the very text given when nothing is masked, no class is named or it is not JSON.
+     */
+    public static String loggedBody(String body) {
+        try {
+            JsonElement e = JsonParser.parseString(body);
+            if (!e.isJsonObject() || e.getAsJsonObject().size() != 1) {
+                return body;
+            }
+            String name = e.getAsJsonObject().keySet().iterator().next();
+            // the class is not initialized here; an unknown name leaves the body as given
+            Class<?> clz = Class.forName(name, false, RESTApiController.class.getClassLoader());
+            return LogSafeGson.maskRequestBody(clz, name, Collections.emptyMap(), body);
+        } catch (Throwable t) {
+            return body;
         }
     }
 

@@ -805,6 +805,26 @@ public class TestSecretPluginResourceSettings {
         assertTrue(org.zstack.core.cloudbus.CloudBusGson.toLogSafeJson(ordinary).contains("plain-v"));
     }
 
+    @Test
+    public void theLegacyApiControllersErrorLineMasksTheValue() throws Exception {
+        maskingFacade();
+        // POST /zstack/api carries {"<message class>": {...}}; its error line and answer print the body
+        String secret = "{\"org.zstack.resourceconfig.APIUpdateResourceConfigMsg\":{\"category\":\"probe\","
+                + "\"name\":\"gone\",\"resourceUuid\":\"res1\",\"value\":\"typed-secret-4\"}}";
+        String logged = org.zstack.core.rest.RESTApiController.loggedBody(secret);
+        assertFalse(logged, logged.contains("typed-secret-4"));
+        assertTrue(logged, logged.contains(GlobalConfig.SECRET_MARK));
+
+        // pin: an ordinary message's body, a body naming no class and one that is no JSON are the very text given
+        String plain = "{\"org.zstack.resourceconfig.APIUpdateResourceConfigMsg\":{\"category\":\"probe\","
+                + "\"name\":\"plain\",\"resourceUuid\":\"res1\",\"value\":\"plain-v\"}}";
+        assertSame(plain, org.zstack.core.rest.RESTApiController.loggedBody(plain));
+        String unknown = "{\"org.zstack.NoSuchMsg\":{\"value\":\"x\"}}";
+        assertSame(unknown, org.zstack.core.rest.RESTApiController.loggedBody(unknown));
+        String notJson = "value=typed";
+        assertSame(notJson, org.zstack.core.rest.RESTApiController.loggedBody(notJson));
+    }
+
     private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;
     private static final String TENANT = "1f2e3d4c5b6a49788796a5b4c3d2e1f0";
 
