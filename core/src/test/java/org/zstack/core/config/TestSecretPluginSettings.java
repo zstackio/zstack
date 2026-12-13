@@ -126,6 +126,14 @@ public class TestSecretPluginSettings {
             }
         }
 
+        int storeAsked;
+
+        @Override
+        boolean hasStoredSecret() {
+            storeAsked++;
+            return storeValue != null || !resourceStore.isEmpty();
+        }
+
         // a transactional update's row, locked by its caller; what the real code merges into it; the commit
         final GlobalConfigVO lockedVo = new GlobalConfigVO();
         final List<Runnable> afterCommit = new ArrayList<>();
@@ -692,6 +700,56 @@ public class TestSecretPluginSettings {
     }
 
     @Test
+    public void aSettingWithStoredSecretsAndNoDefinitionTakesNoValue() {
+        // a setting the node knows from its row alone (uninstalled with its data kept, or no longer declared by the
+        // loaded version) while the store holds its values
+        Secret row = new Secret("probe", "gone");
+        row.wire(null, evtf);
+        row.setSecret(false);
+        row.setUndefined(true);
+        row.setValue(GlobalConfig.SECRET_MARK);
+        row.rowValue = GlobalConfig.SECRET_MARK;
+        row.storeValue = "kept";
+
+        for (Runnable write : Arrays.<Runnable>asList(() -> row.updateValue("typed-secret-1"),
+                () -> row.updateValueInCurrentTransaction("typed-secret-1"))) {
+            try {
+                write.run();
+                throw new AssertionError("a value was taken");
+            } catch (GlobalConfigException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("probe.gone"));
+                assertFalse(e.getMessage(), e.getMessage().contains("typed-secret-1"));
+            }
+        }
+        assertEquals(GlobalConfig.SECRET_MARK, row.rowValue);
+        assertEquals("kept", row.storeValue);
+        assertTrue(firedData.isEmpty());
+
+        // an empty value only removes: the store row goes with the row's content, no event shows anything
+        row.updateValue("");
+        assertNull(row.storeValue);
+        assertEquals("", row.rowValue);
+        assertEquals("", row.value());
+
+        // the same in the caller's transaction
+        Secret again = new Secret("probe", "gone2");
+        again.wire(null, evtf);
+        again.setSecret(false);
+        again.setUndefined(true);
+        again.rowValue = GlobalConfig.SECRET_MARK;
+        again.storeValue = "kept";
+        again.updateValueInCurrentTransaction("");
+        assertNull(again.storeValue);
+        assertEquals("", again.rowValue);
+
+        // a config with a definition asks nothing of the store
+        Secret defined = new Secret("vm", "count");
+        defined.setSecret(false);
+        assertFalse(defined.refusesValue("3"));
+        assertEquals(0, defined.storeAsked);
+    }
+
+    @Test
     public void aSecretSettingTurnedOrdinaryFailsTheLoad() {
         org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
         c.setCategory("probe");
@@ -748,11 +806,14 @@ public class TestSecretPluginSettings {
         facade.installed.add("probe");
         // probe.key: taken from its database row alone at start, its plugin installed but not loaded
         Counting pluginRow = new Counting("probe", "key");
+        Counting pluginRow2 = new Counting("probe", "key2");
         Counting platform = new Counting("vm", "count");
         facade.getAllConfig().put(pluginRow.getIdentity(), pluginRow);
+        facade.getAllConfig().put(pluginRow2.getIdentity(), pluginRow2);
         facade.getAllConfig().put(platform.getIdentity(), platform);
         java.util.Set<String> undefined = field(facade, "undefinedAtStart");
         undefined.add(pluginRow.getIdentity());
+        undefined.add(pluginRow2.getIdentity());
 
         assertEquals("probe", facade.notLoadedPluginOf(pluginRow));
         // a platform setting asks nothing of the plugin table and is written as before
@@ -760,9 +821,12 @@ public class TestSecretPluginSettings {
         assertNull(facade.notLoadedPluginOf(platform));
         assertEquals(0, facade.asked);
 
-        // a reset of all settings skips it and says so
+        // a reset of all settings skips it and says so, reading the plugin table once
+        facade.asked = 0;
         List<String> logs = facadeLogsOf(() -> facade.resetAll(null));
+        assertEquals(1, facade.asked);
         assertEquals(0, pluginRow.resets);
+        assertEquals(0, pluginRow2.resets);
         assertEquals(1, platform.resets);
         assertTrue(logs.toString(), logs.stream().anyMatch(l -> l.contains("probe.key") && l.contains("not loaded")));
 

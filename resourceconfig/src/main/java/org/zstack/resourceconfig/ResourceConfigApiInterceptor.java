@@ -37,19 +37,28 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
 
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
-        GlobalConfig notLoaded = notLoadedPluginConfig(msg);
-        if (notLoaded != null) {
-            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10011,
-                    "the resource config[category:%s, name:%s] belongs to the feature plugin %s, which is not loaded;" +
-                            " its values cannot be set or deleted before the plugin is loaded",
-                    notLoaded.getCategory(), notLoaded.getName(), notLoaded.getCategory()));
-        }
-
         GlobalConfig refused = pluginConfigRefused(msg);
         if (refused != null) {
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10010,
                     "the resource config[category:%s, name:%s] belongs to a feature plugin, only the admin can" +
                             " set or delete its value", refused.getCategory(), refused.getName()));
+        }
+
+        // after the admin check: another session gets the answers it got before (the config cannot bind a resource)
+        GlobalConfig notLoaded = notLoadedPluginConfig(msg);
+        if (notLoaded != null) {
+            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10011,
+                    "the resource config[category:%s, name:%s] belongs to the feature plugin %s, which is not loaded;" +
+                            " its values cannot be set before the plugin is loaded",
+                    notLoaded.getCategory(), notLoaded.getName(), notLoaded.getCategory()));
+        }
+
+        GlobalConfig stored = storedSecretConfig(msg);
+        if (stored != null) {
+            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10012,
+                    "the resource config[category:%s, name:%s] holds secret values but no loaded feature plugin declares" +
+                            " it secret, so it takes no value: delete its per-resource values and empty its global value," +
+                            " or load a plugin version that declares it secret", stored.getCategory(), stored.getName()));
         }
 
         if (msg instanceof ResourceConfigMessage) {
@@ -89,8 +98,26 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
      */
     GlobalConfig notLoadedPluginConfig(APIMessage msg) {
         GlobalConfigFacadeImpl configs = (GlobalConfigFacadeImpl) gcf;
+        return valueWrites(msg).stream().filter(c -> configs.notLoadedPluginOf(c) != null).findFirst().orElse(null);
+    }
+
+    /**
+     * The setting an admin's update or batch update gives a value that holds secret values in the store while no
+     * loaded definition declares it secret (GlobalConfigFacadeImpl.takesNoValue), null otherwise. A delete only
+     * removes and is let through.
+     */
+    GlobalConfig storedSecretConfig(APIMessage msg) {
+        GlobalConfigFacadeImpl configs = (GlobalConfigFacadeImpl) gcf;
+        return valueWrites(msg).stream().filter(configs::takesNoValue).findFirst().orElse(null);
+    }
+
+    // the settings an admin's update or batch update gives a value; none for another session or a delete
+    private List<GlobalConfig> valueWrites(APIMessage msg) {
+        if (msg instanceof APIDeleteResourceConfigMsg || !AccountConstant.isAdminPermission(msg.getSession())) {
+            return Collections.emptyList();
+        }
         return writtenIdentities(msg).stream().map(gcf.getAllConfig()::get).filter(Objects::nonNull)
-                .filter(c -> configs.notLoadedPluginOf(c) != null).findFirst().orElse(null);
+                .collect(Collectors.toList());
     }
 
     // the identities of the settings an update, a batch update or a delete writes
@@ -146,11 +173,20 @@ public class ResourceConfigApiInterceptor implements ApiMessageInterceptor {
             }
 
             ResourceConfig rc = rcf.getResourceConfig(gc.getIdentity());
-            if (rc == null) {
+            if (rc == null && !deletesWithoutDefinition(msg, gc)) {
                 throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_RESOURCECONFIG_10007, "global config[category:%s, name:%s] cannot bind resource",
                         msg.getCategory(), identity));
             }
         }
+    }
+
+    /**
+     * Whether the message is an admin's delete of a per-resource value of a setting with no loaded definition whose
+     * plugin is installed but not loaded or whose store holds values: removing is always allowed, the way out.
+     */
+    boolean deletesWithoutDefinition(ResourceConfigMessage msg, GlobalConfig gc) {
+        return msg instanceof APIDeleteResourceConfigMsg && AccountConstant.isAdminPermission(((APIMessage) msg).getSession())
+                && ((GlobalConfigFacadeImpl) gcf).removableWithoutDefinition(gc);
     }
 
     private void validate(APIGetResourceConfigMsg msg) {

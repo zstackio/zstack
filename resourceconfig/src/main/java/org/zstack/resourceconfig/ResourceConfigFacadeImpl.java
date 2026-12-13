@@ -11,6 +11,8 @@ import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
+import org.zstack.core.config.PluginSecretConfigVO;
+import org.zstack.core.config.PluginSecretConfigVO_;
 import org.zstack.core.db.*;
 import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
@@ -84,7 +86,12 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
 
     private void handle(APIDeleteResourceConfigMsg msg) {
         ResourceConfig rc = getResourceConfig(msg.getIdentity());
-        rc.deleteValue(msg.getResourceUuid());
+        if (rc == null) {
+            // a setting with no loaded definition the interceptor let through (deletesWithoutDefinition)
+            deleteWithoutDefinition(msg.getCategory(), msg.getName(), msg.getResourceUuid());
+        } else {
+            rc.deleteValue(msg.getResourceUuid());
+        }
         bus.publish(new APIDeleteResourceConfigEvent(msg.getId()));
     }
 
@@ -131,6 +138,24 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
             }
         }
         return identities;
+    }
+
+    /**
+     * Deletes a resource's value of a setting with no loaded definition: its ResourceConfigVO row and its store row,
+     * in one transaction. It removes only, so it shows no value.
+     */
+    void deleteWithoutDefinition(String category, String name, String resourceUuid) {
+        new SQLBatch() {
+            @Override
+            protected void scripts() {
+                sql(ResourceConfigVO.class).eq(ResourceConfigVO_.category, category).eq(ResourceConfigVO_.name, name)
+                        .eq(ResourceConfigVO_.resourceUuid, resourceUuid).delete();
+                sql(PluginSecretConfigVO.class).eq(PluginSecretConfigVO_.category, category)
+                        .eq(PluginSecretConfigVO_.name, name).eq(PluginSecretConfigVO_.resourceKey, resourceUuid).delete();
+            }
+        }.execute();
+        logger.debug(String.format("deleted the value of resource config[resourceUuid:%s, category:%s, name:%s], which no" +
+                " loaded definition declares", resourceUuid, category, name));
     }
 
     /**

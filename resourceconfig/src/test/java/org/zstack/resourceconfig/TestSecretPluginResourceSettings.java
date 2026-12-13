@@ -631,13 +631,33 @@ public class TestSecretPluginResourceSettings {
     // GlobalConfigFacadeImpl with the installed plugins of the platform's plugin table stood in for
     static class Facade extends GlobalConfigFacadeImpl {
         final java.util.Set<String> installed = new java.util.HashSet<>();
+        // the identities whose store holds values while no loaded definition declares them secret (decided and
+        // tested in core: GlobalConfig.refusesValue)
+        final java.util.Set<String> storedWithoutDefinition = new java.util.HashSet<>();
 
         @Override
         protected java.util.Set<String> installedPluginIds() {
             return installed;
         }
+
+        @Override
+        public boolean takesNoValue(GlobalConfig config) {
+            return storedWithoutDefinition.contains(config.getIdentity());
+        }
+
+        @Override
+        public boolean removableWithoutDefinition(GlobalConfig config) {
+            return storedWithoutDefinition.contains(config.getIdentity()) || notLoadedPluginOf(config) != null;
+        }
     }
 
+    private static <T extends org.zstack.header.message.APIMessage> T by(String account, T msg) {
+        SessionInventory session = new SessionInventory();
+        session.setAccountUuid(account);
+        session.setUserUuid(account);
+        msg.setSession(session);
+        return msg;
+    }
 
     @Test
     @SuppressWarnings("unchecked")
@@ -656,23 +676,61 @@ public class TestSecretPluginResourceSettings {
         g.setAccessible(true);
         g.set(check, gcf);
 
-        // the admin's update, delete and batch update are all refused, naming the setting
+        // the admin's update and batch update, which carry a value, are refused, naming the setting
         assertEquals(row, check.notLoadedPluginConfig(updateBy(ADMIN, "probe", "key")));
-        APIDeleteResourceConfigMsg delete = new APIDeleteResourceConfigMsg();
-        delete.setCategory("probe");
-        delete.setName("key");
-        delete.setResourceUuid("res1");
-        assertEquals(row, check.notLoadedPluginConfig(delete));
-        APIUpdateResourceConfigsMsg batch = new APIUpdateResourceConfigsMsg();
+        APIUpdateResourceConfigsMsg batch = by(ADMIN, new APIUpdateResourceConfigsMsg());
         batch.setResourceUuid("res1");
         batch.setResourceConfigs(Collections.singletonList(item("key", "s3cr3t")));
         assertEquals(row, check.notLoadedPluginConfig(batch));
+        // a delete only removes: let through, also past the missing binding
+        APIDeleteResourceConfigMsg delete = by(ADMIN, new APIDeleteResourceConfigMsg());
+        delete.setCategory("probe");
+        delete.setName("key");
+        delete.setResourceUuid("res1");
+        assertNull(check.notLoadedPluginConfig(delete));
+        assertTrue(check.deletesWithoutDefinition(delete, row));
+        // another session gets the answer it got before: the checks after the admin check do not name the plugin
+        assertNull(check.notLoadedPluginConfig(updateBy(TENANT, "probe", "key")));
+        assertFalse(check.deletesWithoutDefinition(by(TENANT, delete), row));
 
         // once the plugin is loaded the check lets it through to the usual rules
         Field pc = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
         pc.setAccessible(true);
         ((Map<String, java.util.Set<String>>) pc.get(gcf)).put("probe", Collections.emptySet());
         assertNull(check.notLoadedPluginConfig(updateBy(ADMIN, "probe", "key")));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aSettingWithStoredSecretsAndNoDefinitionTakesNoValuePerResource() throws Exception {
+        Facade gcf = new Facade();
+        // probe.gone: the loaded version no longer declares it, or its plugin was uninstalled with its data kept,
+        // while the store holds its values
+        GlobalConfig row = global("*****", false);
+        gcf.getAllConfig().put(row.getIdentity(), row);
+        gcf.storedWithoutDefinition.add(row.getIdentity());
+
+        ResourceConfigApiInterceptor check = new ResourceConfigApiInterceptor();
+        Field g = ResourceConfigApiInterceptor.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(check, gcf);
+
+        // the admin's update and batch update are refused
+        assertEquals(row, check.storedSecretConfig(updateBy(ADMIN, "probe", "key")));
+        APIUpdateResourceConfigsMsg batch = by(ADMIN, new APIUpdateResourceConfigsMsg());
+        batch.setResourceUuid("res1");
+        batch.setResourceConfigs(Collections.singletonList(item("key", "s3cr3t")));
+        assertEquals(row, check.storedSecretConfig(batch));
+        // a delete is let through, and removes the store row with the platform's row (deleteWithoutDefinition)
+        APIDeleteResourceConfigMsg delete = by(ADMIN, new APIDeleteResourceConfigMsg());
+        delete.setCategory("probe");
+        delete.setName("key");
+        delete.setResourceUuid("res1");
+        assertNull(check.storedSecretConfig(delete));
+        assertTrue(check.deletesWithoutDefinition(delete, row));
+        // the admin check first: another session's write gets the answer it got before
+        assertNull(check.storedSecretConfig(updateBy(TENANT, "probe", "key")));
+        assertNull(check.pluginConfigRefused(updateBy(TENANT, "probe", "key")));
     }
 
     @Test

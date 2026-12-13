@@ -50,6 +50,7 @@ import java.lang.reflect.Modifier;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -174,8 +175,13 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
     // resets every global config, except those of installed feature plugins that are not loaded (notLoadedPluginOf)
     void resetAll(SessionInventory session) {
         List<String> skipped = new ArrayList<>();
+        // the plugin table is read once, and only when a config without a definition is met
+        Set<String>[] installed = new Set[1];
+        Supplier<Set<String>> installedOnce = () -> installed[0] == null ? installed[0] = installedPluginIds()
+                : installed[0];
         for(GlobalConfig globalConfig: allConfig.values()) {
-            if (notLoadedPluginOf(globalConfig) != null) {
+            if (notLoadedPluginOf(globalConfig, installedOnce) != null
+                    || globalConfig.refusesValue(globalConfig.getDefaultValue())) {
                 skipped.add(globalConfig.getIdentity());
                 continue;
             }
@@ -193,7 +199,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
         if (!skipped.isEmpty()) {
             logger.info(String.format("Did not reset the global configurations %s: their feature plugins are" +
-                    " installed but not loaded", skipped));
+                    " installed but not loaded, or no loaded plugin declares secret the values they hold", skipped));
         }
         logger.info("Reset all the system global configurations.");
     }
@@ -208,7 +214,8 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             return;
         }
 
-        String notLoaded = notLoadedPluginOf(globalConfig);
+        // a write that only removes (an empty value) is allowed: it is the way out and shows no value
+        String notLoaded = msg.getValue() == null || msg.getValue().isEmpty() ? null : notLoadedPluginOf(globalConfig);
         if (notLoaded != null) {
             evt.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10005, "the global config[category:%s, name:%s] belongs to the" +
                     " feature plugin %s, which is not loaded; it cannot be changed before the plugin is loaded",
@@ -460,6 +467,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                     configsFromXml.put(g.getIdentity(), g);
                     if (pluginId == null) {
                         undefinedAtStart.add(g.getIdentity());
+                        g.setUndefined(true);
                     }
                 } else {
                     x.setValue(g.value());
@@ -988,10 +996,30 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
      * definition is never one, and asks nothing of the database.
      */
     public String notLoadedPluginOf(GlobalConfig config) {
+        return notLoadedPluginOf(config, this::installedPluginIds);
+    }
+
+    private String notLoadedPluginOf(GlobalConfig config, Supplier<Set<String>> installed) {
         if (!undefinedAtStart.contains(config.getIdentity()) || pluginConfigs.containsKey(config.getCategory())) {
             return null;
         }
-        return installedPluginIds().contains(config.getCategory()) ? config.getCategory() : null;
+        return installed.get().contains(config.getCategory()) ? config.getCategory() : null;
+    }
+
+    /**
+     * Whether a config takes no value (GlobalConfig.refusesValue): no loaded definition declares it secret while the
+     * store holds its values. For a config with a definition it answers false and asks nothing.
+     */
+    public boolean takesNoValue(GlobalConfig config) {
+        return config.isUndefined() && !config.isSecret() && config.hasStoredSecret();
+    }
+
+    /**
+     * Whether a per-resource value of a config with no loaded definition may still be deleted: its plugin is installed
+     * but not loaded, or the store holds its values. Removing shows no value and is the way out of either state.
+     */
+    public boolean removableWithoutDefinition(GlobalConfig config) {
+        return config.isUndefined() && (notLoadedPluginOf(config) != null || config.hasStoredSecret());
     }
 
     /**

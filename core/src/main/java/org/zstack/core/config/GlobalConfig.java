@@ -65,6 +65,8 @@ public class GlobalConfig {
     // declared by a hot-loaded plugin's XML (<secret>true</secret>): the value is kept in PluginSecretConfigVO and the
     // platform's GlobalConfigVO/ResourceConfigVO row holds only the mark. false for every platform and ordinary setting
     private boolean secret;
+    // taken by the node from its database row alone at start: no loaded definition says whether it is secret
+    private transient boolean undefined;
     private transient List<GlobalConfigUpdateExtensionPoint> updateExtensions = new ArrayList<>();
     private transient List<GlobalConfigBeforeUpdateExtensionPoint> beforeUpdateExtensions = new ArrayList<>();
     private transient List<GlobalConfigBeforeResetExtensionPoint> beforeResetExtensions = new ArrayList<>();
@@ -580,7 +582,55 @@ public class GlobalConfig {
                 .param("mark", SECRET_MARK).param("uuid", rowUuid).execute();
     }
 
+    boolean isUndefined() {
+        return undefined;
+    }
+
+    void setUndefined(boolean undefined) {
+        this.undefined = undefined;
+    }
+
+    // whether the store holds a value of this setting, global or per-resource
+    boolean hasStoredSecret() {
+        return Q.New(PluginSecretConfigVO.class)
+                .eq(PluginSecretConfigVO_.category, category)
+                .eq(PluginSecretConfigVO_.name, name)
+                .isExists();
+    }
+
+    /**
+     * Whether this config takes no value: no loaded definition declares it secret (the node knows it from its row
+     * alone) while the store holds its values. A write that only removes (an empty value) is not refused. Asks the
+     * database only for such a config with a value.
+     */
+    boolean refusesValue(String newValue) {
+        return undefined && !isSecret() && newValue != null && !newValue.isEmpty() && hasStoredSecret();
+    }
+
+    // an empty value for a config with no loaded definition whose store holds values: it removes them
+    private boolean removesStoredValue(String newValue) {
+        return undefined && !isSecret() && (newValue == null || newValue.isEmpty()) && hasStoredSecret();
+    }
+
+    static String storedSecretRefusal(String category, String name) {
+        return String.format("the config %s.%s holds secret values but no loaded feature plugin declares it secret, so it" +
+                " takes no value: remove its values (an empty global value, a delete of each per-resource value) or load" +
+                " a plugin version that declares it secret", category, name);
+    }
+
     private void update(String newValue, boolean localUpdate) {
+        if (localUpdate && refusesValue(newValue)) {
+            throw new GlobalConfigException(storedSecretRefusal(category, name));
+        }
+        if (localUpdate && removesStoredValue(newValue)) {
+            // the global store row goes with the row's content, and nothing secret is shown
+            persistSecretValue("");
+            value = "";
+            logger.debug(String.format("removed the stored secret value of global config[category:%s, name:%s]",
+                    category, name));
+            return;
+        }
+
         if (!isSecret()) {
             // a secret value is never passed through system-property substitution, so a ${ in it is kept as typed
             newValue = StringTemplate.substitute(newValue, propertiesMap);
@@ -710,7 +760,18 @@ public class GlobalConfig {
             return;
         }
 
-        final String newValue = StringTemplate.substitute(val == null ? null : val.toString(), propertiesMap);
+        final String given = val == null ? null : val.toString();
+        if (refusesValue(given)) {
+            throw new GlobalConfigException(storedSecretRefusal(category, name));
+        }
+        if (removesStoredValue(given)) {
+            lockedRow();
+            writeSecretValue("");
+            afterCommit(() -> value = "");
+            return;
+        }
+
+        final String newValue = StringTemplate.substitute(given, propertiesMap);
         GlobalConfigVO vo = lockedRow();
         final GlobalConfig origin = valueOf(vo);
         validate(newValue);

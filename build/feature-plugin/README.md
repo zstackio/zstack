@@ -747,8 +747,14 @@ contract 1.2, the fourth from contract 1.3):
    row, the value in the store, no substitution), in the caller's transaction. Until the plugin that declares a
    setting is loaded (between the node's start and the plugin's load, or for good when its load fails), the node
    cannot tell whether the setting is secret: a setting whose category is the id of an installed plugin that is not
-   loaded cannot be written (update, per-resource update or delete), the API answering that the plugin is not loaded,
-   and a reset of all settings skips it and says so in its log; reads are unchanged. A plugin version that declares
+   loaded takes no value (update, per-resource update), the API answering that the plugin is not loaded, and a reset
+   of all settings skips it and says so in its log; reads are unchanged. What the store holds decides too: a setting
+   with a value in `PluginSecretConfigVO` that no loaded definition declares secret (its plugin installed but not
+   loaded, uninstalled with its data kept, or a loaded version that no longer declares it) takes no value through the
+   global update, the per-resource update, the batch update or `updateValueInCurrentTransaction`, the refusal naming
+   the setting and the way out. A write that only removes is always allowed and shows no value: an empty global
+   value empties the row and removes the global store row (a reset of all settings does so too), and a delete of a
+   per-resource value removes its row and its store row. A plugin version that declares
    an existing ordinary setting secret reads the setting's values from their rows as before until the install or
    upgrade can no longer fail: as its last step, once every running management node has loaded it, the values (the
    global one and each per-resource one) move into `PluginSecretConfigVO` and their rows get the mark, in one
