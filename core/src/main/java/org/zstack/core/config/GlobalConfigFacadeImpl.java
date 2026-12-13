@@ -16,7 +16,6 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.GLock;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
-import org.zstack.core.db.SQLBatch;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.workflow.FlowChainBuilder;
 import org.zstack.header.AbstractService;
@@ -306,6 +305,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 loadConfigFromAutoGeneration();
                 checkPluginConfigs();
                 refuseSettingsNoLongerSecret();
+                refuseSettingsTurnedSecret();
                 loadConfigFromDatabase();
                 createValidatorForBothXmlAndDatabase();
                 validateConfigFromXml();
@@ -455,6 +455,20 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 return;
             }
             String err = noLongerSecretError(configsFromXml.values(), pluginId, secretStoreNames(pluginId));
+            if (err != null) {
+                throw new IllegalArgumentException(err);
+            }
+        }
+
+        /**
+         * A plugin version may not declare secret a setting that holds an ordinary value (it would stay in clear in
+         * the rows): the load is refused, naming the setting, before anything is written.
+         */
+        private void refuseSettingsTurnedSecret() {
+            if (pluginId == null) {
+                return;
+            }
+            String err = turnedSecretError(configsFromXml.values(), pluginId);
             if (err != null) {
                 throw new IllegalArgumentException(err);
             }
@@ -982,6 +996,22 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         return null;
     }
 
+    /**
+     * Why a plugin's load is refused because a setting it declares secret holds an ordinary value
+     * (GlobalConfig.holdsOrdinaryValue), with the two ways on; null when none does. Reads only.
+     */
+    static String turnedSecretError(Collection<GlobalConfig> configs, String pluginId) {
+        for (GlobalConfig c : configs) {
+            if (pluginId.equals(c.getCategory()) && c.isSecret() && c.holdsOrdinaryValue()) {
+                return String.format("the config %s is declared secret but holds an ordinary value, which would stay in" +
+                        " clear; clear the value before this version is loaded and set it again after, or declare a new" +
+                        " secret setting and move the value in the plugin's own start code through the settings" +
+                        " interface", c.getIdentity());
+            }
+        }
+        return null;
+    }
+
     // the names of the settings of this category with a row in the secret store
     protected Set<String> secretStoreNames(String category) {
         return new HashSet<>(Q.New(PluginSecretConfigVO.class).select(PluginSecretConfigVO_.name)
@@ -1022,28 +1052,6 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         return config.isUndefined() && (notLoadedPluginOf(config) != null || config.hasStoredSecret());
     }
 
-    /**
-     * The last step of an install or upgrade of a feature plugin, once every running management node has loaded it,
-     * and at a node's start for an installed plugin: the values its settings declared secret still hold in their rows
-     * (settings that were ordinary before) go into the store, in one transaction for all of its settings. A failure
-     * moves nothing.
-     */
-    public void moveSecretValues(String pluginId) {
-        List<GlobalConfig> secrets = getPluginConfigs(pluginId).stream().map(allConfig::get).filter(Objects::nonNull)
-                .filter(GlobalConfig::isSecret).collect(Collectors.toList());
-        if (!secrets.isEmpty()) {
-            inOneTransaction(() -> secrets.forEach(GlobalConfig::moveValuesIntoStore));
-        }
-    }
-
-    void inOneTransaction(Runnable runnable) {
-        new SQLBatch() {
-            @Override
-            protected void scripts() {
-                runnable.run();
-            }
-        }.execute();
-    }
 
     protected Set<String> installedPluginIds() {
         return new HashSet<>(Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id).listValues());

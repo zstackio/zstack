@@ -754,17 +754,16 @@ contract 1.2, the fourth from contract 1.3):
    global update, the per-resource update, the batch update or `updateValueInCurrentTransaction`, the refusal naming
    the setting and the way out. A write that only removes is always allowed and shows no value: an empty global
    value empties the row and removes the global store row (a reset of all settings does so too), and a delete of a
-   per-resource value removes its row and its store row. A plugin version that declares
-   an existing ordinary setting secret reads the setting's values from their rows as before until the install or
-   upgrade can no longer fail: as its last step, once every running management node has loaded it, the values (the
-   global one and each per-resource one) move into `PluginSecretConfigVO` and their rows get the mark, in one
-   transaction for all of the plugin's settings. A failure there moves nothing and undoes the upgrade like a failed
-   load, so the former version loads again on the rows and the store as they were. A node that starts later moves
-   what an interrupted install left in the rows. An empty value is not moved (it stays not set), and an ordinary
-   value that was literally `*****` is taken as not set. A version that declares ordinary a setting that
-   holds secret values fails to load, naming the setting (its values would become clear), and the upgrade goes back
-   to the former version: there the administrator resets the setting and deletes its per-resource values, then
-   upgrades again.
+   per-resource value removes its row and its store row. A plugin version that declares secret a setting which
+   holds an ordinary value (a value in its global row or in a per-resource row that is neither empty nor `*****`,
+   with no value in the store) fails to load, naming the setting, and writes nothing: its value would stay in clear
+   in the rows. An empty value or `*****` (an ordinary value that was literally the mark is taken as not set) is no
+   obstacle. The two ways on: clear the value before the upgrade and set it again after it; or, as the plugin's
+   author, declare a new secret setting and move the value in the plugin's own start code through the settings
+   interface. A version that declares ordinary a setting that holds secret values fails to load too, naming the
+   setting (its values would become clear). Either refusal fails the upgrade, which goes back to the former version
+   on rows and a store that were never touched; to upgrade, the administrator removes the values with the former
+   version loaded (an empty global value, a delete of each per-resource value), then upgrades again.
    Every API that reads a setting answers a secret setting's value as `*****`,
    never in clear (the global query and ZQL, the resource get, the update and reset answers and their inventories; a
    resource that falls back to the global value is answered the mark, or the empty string when none is set); the

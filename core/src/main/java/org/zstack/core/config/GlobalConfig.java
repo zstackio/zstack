@@ -422,12 +422,9 @@ public class GlobalConfig {
             // a row holding the mark with no store row (left by a removal that kept the platform's row, or an
             // ordinary value that was literally the mark) is not set: the rows say so too, one transaction
             inOneTransaction(this::writeUnsetRows);
-            setValue("");
-        } else if (value == null) {
-            setValue("");
         }
-        // otherwise the row still holds the value of the setting before it was declared secret: read from the row as
-        // before, until the install or upgrade that declared it secret moves it (moveValuesIntoStore)
+        // a version that declares secret a setting holding an ordinary value is refused before this (holdsOrdinaryValue)
+        setValue("");
     }
 
     // the global row and the per-resource rows that hold the mark with no store row back to the empty string
@@ -505,17 +502,12 @@ public class GlobalConfig {
                 .delete();
     }
 
+    // the global store row of this setting, written or replaced under the setting's lock (lockSettingRow); the row
+    // is read locked, so the latest committed one is seen
     void writeSecretStoreValue(String clearValue) {
-        writeSecretStoreValue(null, null, clearValue);
-    }
-
-    // the store row of this setting: the global one (resourceUuid null) or a resource's, written or replaced
-    // under the setting's lock (lockSettingRow); the row is read locked, so the latest committed one is seen
-    void writeSecretStoreValue(String resourceUuid, String resourceType, String clearValue) {
         List<PluginSecretConfigVO> rows = dbf.getEntityManager().createQuery("select s from PluginSecretConfigVO s" +
                 " where s.category = :category and s.name = :name and s.resourceKey = :key", PluginSecretConfigVO.class)
-                .setParameter("category", category).setParameter("name", name)
-                .setParameter("key", resourceUuid == null ? "" : resourceUuid)
+                .setParameter("category", category).setParameter("name", name).setParameter("key", "")
                 .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
         PluginSecretConfigVO vo = rows.isEmpty() ? null : rows.get(0);
         if (vo == null) {
@@ -523,35 +515,11 @@ public class GlobalConfig {
             vo.setUuid(Platform.getUuid());
             vo.setCategory(category);
             vo.setName(name);
-            vo.setResourceUuid(resourceUuid);
-            vo.setResourceType(resourceType);
             vo.setValue(clearValue);
             dbf.persist(vo);
         } else {
             vo.setValue(clearValue);
             dbf.update(vo);
-        }
-    }
-
-    /**
-     * An install or upgrade that declares an ordinary setting secret, once it can no longer fail: the setting's values
-     * still in its rows, the global row's and each per-resource row's, go into the store and their rows get the mark.
-     * Runs in the caller's transaction (GlobalConfigFacadeImpl.moveSecretValues, one for all of a plugin's settings).
-     * A row holding the mark (moved already, or set through the secret path) or nothing is left alone.
-     */
-    void moveValuesIntoStore() {
-        if (!isSecret()) {
-            return;
-        }
-        lockSettingRow();
-        String rowValue = loadRowValue();
-        if (rowValue != null && !rowValue.isEmpty() && !SECRET_MARK.equals(rowValue)) {
-            writeSecretStoreValue(rowValue);
-            writeSecretRow(SECRET_MARK);
-        }
-        for (String[] row : loadResourceValuesToMove()) {
-            writeSecretStoreValue(row[1], row[2], row[3]);
-            writeResourceRowMark(row[0]);
         }
     }
 
@@ -563,23 +531,27 @@ public class GlobalConfig {
                 .findValue();
     }
 
-    // the per-resource rows of this setting holding a value, neither the mark nor empty: {row uuid, resourceUuid,
-    // resourceType, value}. ResourceConfigVO is the resourceconfig module's entity, named here by its entity name
-    List<String[]> loadResourceValuesToMove() {
-        List<Tuple> rows = SQL.New("select r.uuid, r.resourceUuid, r.resourceType, r.value from ResourceConfigVO r" +
-                " where r.category = :category and r.name = :name and r.value <> :mark and r.value <> ''", Tuple.class)
-                .param("category", category).param("name", name).param("mark", SECRET_MARK).list();
-        List<String[]> values = new ArrayList<>();
-        for (Tuple t : rows) {
-            values.add(new String[]{t.get(0, String.class), t.get(1, String.class), t.get(2, String.class),
-                    t.get(3, String.class)});
+    /**
+     * Whether this setting, declared secret by the version being loaded, holds an ordinary value: a value in its
+     * global row or in a per-resource row that is neither empty nor the mark, with no store row. Such a version is
+     * refused at its load (GlobalConfigFacadeImpl.turnedSecretError); this reads only.
+     */
+    boolean holdsOrdinaryValue() {
+        String row = loadRowValue();
+        if (row != null && !row.isEmpty() && !SECRET_MARK.equals(row) && loadSecretValue() == null) {
+            return true;
         }
-        return values;
+        return countOrdinaryResourceValues() > 0;
     }
 
-    void writeResourceRowMark(String rowUuid) {
-        SQL.New("update ResourceConfigVO r set r.value = :mark where r.uuid = :uuid")
-                .param("mark", SECRET_MARK).param("uuid", rowUuid).execute();
+    // the per-resource rows of this setting holding a value, neither empty nor the mark, with no store row.
+    // ResourceConfigVO is the resourceconfig module's entity, named here by its entity name
+    long countOrdinaryResourceValues() {
+        Long count = SQL.New("select count(r) from ResourceConfigVO r where r.category = :category and r.name = :name" +
+                " and r.value <> :mark and r.value <> '' and not exists (select s.uuid from PluginSecretConfigVO s" +
+                " where s.category = :category and s.name = :name and s.resourceKey = r.resourceUuid)", Long.class)
+                .param("category", category).param("name", name).param("mark", SECRET_MARK).find();
+        return count == null ? 0 : count;
     }
 
     boolean isUndefined() {

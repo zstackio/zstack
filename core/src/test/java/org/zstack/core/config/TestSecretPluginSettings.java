@@ -79,34 +79,16 @@ public class TestSecretPluginSettings {
         final List<String[]> resourceRows = new ArrayList<>();   // ResourceConfigVO rows: {uuid, res, type, value}
 
         @Override
-        void writeSecretStoreValue(String resourceUuid, String resourceType, String clearValue) {
+        void writeSecretStoreValue(String clearValue) {
             writes.add("store");
-            if (resourceUuid == null) {
-                storeValue = clearValue;
-            } else {
-                resourceStore.put(resourceUuid, clearValue);
-            }
+            storeValue = clearValue;
         }
 
+        // as the statement counts: per-resource rows neither empty nor the mark, with no store row
         @Override
-        List<String[]> loadResourceValuesToMove() {
-            List<String[]> out = new ArrayList<>();
-            for (String[] r : resourceRows) {
-                // as the statement selects: neither the mark nor empty
-                if (!SECRET_MARK.equals(r[3]) && !r[3].isEmpty()) {
-                    out.add(r.clone());
-                }
-            }
-            return out;
-        }
-
-        @Override
-        void writeResourceRowMark(String rowUuid) {
-            for (String[] r : resourceRows) {
-                if (r[0].equals(rowUuid)) {
-                    r[3] = SECRET_MARK;
-                }
-            }
+        long countOrdinaryResourceValues() {
+            return resourceRows.stream().filter(r -> !SECRET_MARK.equals(r[3]) && !r[3].isEmpty()
+                    && !resourceStore.containsKey(r[1])).count();
         }
 
         @Override
@@ -546,32 +528,6 @@ public class TestSecretPluginSettings {
     }
 
     @Test
-    public void theLoadMovesNothingSoAFailedUpgradeLeavesRowsAndStore() {
-        // an upgrade declares the ordinary setting probe.key secret; its config load (the same on each node) reads the
-        // value from the row as before and writes nothing, so when a later step or a second node fails, the former
-        // version (ordinary) loads again on the rows and the store as they were
-        config.rowValue = "clearOld";
-        config.setValue("clearOld");
-        config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", "clearA"});
-        config.loadValueFromStore();
-        assertEquals("clearOld", config.value());
-        assertEquals("clearOld", config.rowValue);
-        assertNull(config.storeValue);
-        assertEquals("clearA", config.resourceRows.get(0)[3]);
-        assertTrue(config.resourceStore.isEmpty());
-        assertTrue(config.writes.toString(), config.writes.isEmpty());
-
-        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
-        c.setCategory("probe");
-        c.setName("key");
-        c.setType(String.class.getName());
-        c.setValue("");
-        // the store holds no name of the plugin: the former version is not refused
-        assertNull(GlobalConfigFacadeImpl.noLongerSecretError(Collections.singletonList(GlobalConfig.valueOf(c)),
-                "probe", Collections.emptySet()));
-    }
-
-    @Test
     public void theMarkIsRefusedAsASubmittedValue() throws Exception {
         String err = refusal(withPlatformValidator(true, null), GlobalConfig.SECRET_MARK);
         assertTrue(err, err.contains("probe.key"));
@@ -607,146 +563,33 @@ public class TestSecretPluginSettings {
     }
 
     @Test
-    public void theMoveAsTheLastStepMovesEveryValueOfThePlugin() {
-        // the rows as an ordinary setting left them: the global value and two resources' values in clear, a third
-        // resource already holding the mark with its store row, a fourth empty (not set: not moved)
-        config.rowValue = "clearG";
+    public void aVersionDeclaringSecretASettingWithAnOrdinaryValueIsRefused() {
+        // the global row holds an ordinary value: refused, naming the setting and the ways on, nothing written
+        config.rowValue = "clearOld";
+        String err = GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe");
+        assertNotNull(err);
+        assertTrue(err, err.contains("probe.key"));
+        assertFalse(err, err.contains("clearOld"));
+        assertTrue(err, err.contains("clear the value") && err.contains("new secret setting"));
+        assertTrue(config.writes.toString(), config.writes.isEmpty());
+        assertEquals("clearOld", config.rowValue);
+        assertNull(config.storeValue);
+
+        // only a per-resource row holds one: refused too
+        config.rowValue = "";
         config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", "clearA"});
-        config.resourceRows.add(new String[]{"row2", "res2", "VmInstance", "clearB"});
-        config.resourceRows.add(new String[]{"row3", "res3", "VmInstance", GlobalConfig.SECRET_MARK});
-        config.resourceRows.add(new String[]{"row4", "res4", "VmInstance", ""});
-        config.resourceStore.put("res3", "kept");
-        Secret other = new Secret("probe", "key2");
-        other.wire(null, evtf);
-        other.rowValue = "clearH";
+        assertNotNull(GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe"));
 
-        MoveFacade facade = new MoveFacade(config, other);
-        facade.moveSecretValues("probe");
-
-        // one transaction for all of the plugin's settings
-        assertEquals(1, facade.transactions);
-        assertEquals("clearG", config.storeValue);
-        assertEquals(GlobalConfig.SECRET_MARK, config.rowValue);
-        assertEquals("clearA", config.resourceStore.get("res1"));
-        assertEquals("clearB", config.resourceStore.get("res2"));
-        assertEquals("kept", config.resourceStore.get("res3"));
-        assertFalse(config.resourceStore.containsKey("res4"));
-        assertEquals("", config.resourceRows.get(3)[3]);
-        assertEquals("clearH", other.storeValue);
-        assertEquals(GlobalConfig.SECRET_MARK, other.rowValue);
-
-        // a row holding the mark (already moved) or nothing is left alone
-        Secret again = new Secret("probe", "key3");
-        again.wire(null, evtf);
-        again.storeValue = "kept";
-        again.rowValue = GlobalConfig.SECRET_MARK;
-        again.moveValuesIntoStore();
-        assertEquals("kept", again.storeValue);
-        again.rowValue = "";
-        again.moveValuesIntoStore();
-        assertEquals("kept", again.storeValue);
-    }
-
-    @Test
-    public void aFailureInTheMoveMovesNoneAndFailsTheStep() throws Exception {
-        // the second setting's move fails: the failure leaves the one transaction (rolled back by the database, the
-        // double keeps what the first wrote only inside it), and the coordinator's last step reports it
-        Secret failing = new Secret("probe", "key2") {
-            @Override
-            String loadRowValue() {
-                throw new RuntimeException("database error");
-            }
-        };
-        config.rowValue = "clearG";
-        MoveFacade facade = new MoveFacade(config, failing);
-        try {
-            facade.moveSecretValues("probe");
-            throw new AssertionError("the failure did not leave the move");
-        } catch (RuntimeException e) {
-            assertEquals("database error", e.getMessage());
-        }
-        assertEquals(1, facade.transactions);
-        assertNull(facade.committed);
-    }
-
-    // GlobalConfigFacadeImpl whose plugin "probe" declared the given secret configs; its transaction counts and records
-    // what committed (null after a failure)
-    static class MoveFacade extends GlobalConfigFacadeImpl {
-        int transactions;
-        String committed;
-
-        @SuppressWarnings("unchecked")
-        MoveFacade(GlobalConfig... configs) throws RuntimeException {
-            java.util.Set<String> ids = new java.util.HashSet<>();
-            for (GlobalConfig c : configs) {
-                getAllConfig().put(c.getIdentity(), c);
-                ids.add(c.getIdentity());
-            }
-            try {
-                java.lang.reflect.Field f = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
-                f.setAccessible(true);
-                ((Map<String, java.util.Set<String>>) f.get(this)).put("probe", ids);
-            } catch (ReflectiveOperationException e) {
-                throw new RuntimeException(e);
-            }
-        }
-
-        @Override
-        void inOneTransaction(Runnable runnable) {
-            transactions++;
-            runnable.run();
-            committed = "yes";
-        }
-    }
-
-    @Test
-    public void aSettingWithStoredSecretsAndNoDefinitionTakesNoValue() {
-        // a setting the node knows from its row alone (uninstalled with its data kept, or no longer declared by the
-        // loaded version) while the store holds its values
-        Secret row = new Secret("probe", "gone");
-        row.wire(null, evtf);
-        row.setSecret(false);
-        row.setUndefined(true);
-        row.setValue(GlobalConfig.SECRET_MARK);
-        row.rowValue = GlobalConfig.SECRET_MARK;
-        row.storeValue = "kept";
-
-        for (Runnable write : Arrays.<Runnable>asList(() -> row.updateValue("typed-secret-1"),
-                () -> row.updateValueInCurrentTransaction("typed-secret-1"))) {
-            try {
-                write.run();
-                throw new AssertionError("a value was taken");
-            } catch (GlobalConfigException e) {
-                assertTrue(e.getMessage(), e.getMessage().contains("probe.gone"));
-                assertFalse(e.getMessage(), e.getMessage().contains("typed-secret-1"));
-            }
-        }
-        assertEquals(GlobalConfig.SECRET_MARK, row.rowValue);
-        assertEquals("kept", row.storeValue);
-        assertTrue(firedData.isEmpty());
-
-        // an empty value only removes: the store row goes with the row's content, no event shows anything
-        row.updateValue("");
-        assertNull(row.storeValue);
-        assertEquals("", row.rowValue);
-        assertEquals("", row.value());
-
-        // the same in the caller's transaction
-        Secret again = new Secret("probe", "gone2");
-        again.wire(null, evtf);
-        again.setSecret(false);
-        again.setUndefined(true);
-        again.rowValue = GlobalConfig.SECRET_MARK;
-        again.storeValue = "kept";
-        again.updateValueInCurrentTransaction("");
-        assertNull(again.storeValue);
-        assertEquals("", again.rowValue);
-
-        // a config with a definition asks nothing of the store
-        Secret defined = new Secret("vm", "count");
-        defined.setSecret(false);
-        assertFalse(defined.refusesValue("3"));
-        assertEquals(0, defined.storeAsked);
+        // empty values and the mark (with or without a store row) are no ordinary values: accepted
+        config.resourceRows.clear();
+        config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", ""});
+        config.resourceRows.add(new String[]{"row2", "res2", "VmInstance", GlobalConfig.SECRET_MARK});
+        assertNull(GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe"));
+        config.rowValue = GlobalConfig.SECRET_MARK;
+        assertNull(GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe"));
+        config.storeValue = "kept";
+        assertNull(GlobalConfigFacadeImpl.turnedSecretError(Collections.singletonList(config), "probe"));
+        assertTrue(config.writes.toString(), config.writes.isEmpty());
     }
 
     @Test
@@ -903,10 +746,6 @@ public class TestSecretPluginSettings {
         assertEquals("lock", config.writes.get(0));
         config.writes.clear();
         config.resetValue();
-        assertEquals("lock", config.writes.get(0));
-        config.writes.clear();
-        config.rowValue = "clear";
-        config.moveValuesIntoStore();
         assertEquals("lock", config.writes.get(0));
     }
 

@@ -525,16 +525,10 @@ public class ResourceConfig {
     }
 
     private String loadConfigValue(String resourceUuid) {
-        // for a secret setting the clear value lives in the store; the ResourceConfigVO row holds only the mark, or
-        // still the value it held before the setting was declared secret, until the install that did so moves it
+        // for a secret setting the clear value lives in the store; the ResourceConfigVO row holds only the mark
         if (globalConfig.isSecret()) {
-            String stored = readSecretStoreValue(resourceUuid);
-            return stored != null ? stored : unmoved(readRowValue(resourceUuid));
+            return readSecretStoreValue(resourceUuid);
         }
-        return readRowValue(resourceUuid);
-    }
-
-    protected String readRowValue(String resourceUuid) {
         return Q.New(ResourceConfigVO.class).select(ResourceConfigVO_.value)
                 .eq(ResourceConfigVO_.name, globalConfig.getName())
                 .eq(ResourceConfigVO_.category, globalConfig.getCategory())
@@ -542,25 +536,10 @@ public class ResourceConfig {
                 .findValue();
     }
 
-    // a secret setting's row value not moved into the store yet, null for the mark or nothing (not set)
-    private static String unmoved(String rowValue) {
-        return rowValue == null || rowValue.isEmpty() || GlobalConfig.SECRET_MARK.equals(rowValue) ? null : rowValue;
-    }
-
     private List<Tuple> loadResourceUuidsAndValues(List<String> resourceUuids) {
         if (globalConfig.isSecret()) {
-            List<Tuple> values = new ArrayList<>(readSecretStoreValues(resourceUuids));
-            Set<String> stored = values.stream().map(t -> t.get(0, String.class)).collect(Collectors.toSet());
-            List<String> rest = resourceUuids.stream().filter(u -> !stored.contains(u)).collect(Collectors.toList());
-            if (!rest.isEmpty()) {
-                readRowValues(rest).stream().filter(t -> unmoved(t.get(1, String.class)) != null).forEach(values::add);
-            }
-            return values;
+            return readSecretStoreValues(resourceUuids);
         }
-        return readRowValues(resourceUuids);
-    }
-
-    protected List<Tuple> readRowValues(List<String> resourceUuids) {
         return Q.New(ResourceConfigVO.class)
                 .select(ResourceConfigVO_.resourceUuid, ResourceConfigVO_.value)
                 .eq(ResourceConfigVO_.name, globalConfig.getName())

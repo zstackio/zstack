@@ -756,11 +756,6 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             // every management node loads the plugin now, the install holds only when all of them could
             Map<String, String> failures = coordinator.applyOnAllNodes((String) ret.get("package"),
                     FeaturePluginCoordinator.agentChanged(ret), pkg.getId());
-            if (failures.isEmpty()) {
-                // the last step, when no load can fail the install any more: a failure here moved nothing and
-                // undoes the install as a failed load does
-                failures = coordinator.settleSecretSettings(pkg.getId());
-            }
             if (!failures.isEmpty()) {
                 // what a first install created is known in this operation only, its undo removes it
                 @SuppressWarnings("unchecked")

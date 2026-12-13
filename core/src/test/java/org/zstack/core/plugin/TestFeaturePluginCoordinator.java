@@ -134,35 +134,6 @@ public class TestFeaturePluginCoordinator {
     }
 
     @Test
-    public void theLastStepOfAnInstallMovesTheSecretValuesAndAFailureFailsIt() throws Exception {
-        // once every node has loaded the plugin: the values its settings declared secret go into the store
-        ScriptedCoordinator c = new ScriptedCoordinator();
-        assertTrue(c.settleSecretSettings("net").isEmpty());
-        assertEquals(Collections.singletonList("net"), c.moved);
-
-        // the move fails (nothing moved, one transaction): the step answers a failure, which undoes the install as a
-        // failed load does
-        c = new ScriptedCoordinator();
-        c.moveFailure = "database error";
-        assertEquals(Collections.singletonMap("10.0.0.1", "the values of its settings declared secret could not be"
-                + " moved into the secret store, nothing was moved: database error"), c.settleSecretSettings("net"));
-        assertTrue(c.moved.isEmpty());
-    }
-
-    @Test
-    public void aNodeThatStartsMovesTheSecretValuesLeftUnmoved() throws Exception {
-        // an install that stopped between every node's load and its last step: the next node to start moves them
-        record("p", "1.0.0", SHA_NEW);
-        ScriptedCoordinator c = new ScriptedCoordinator();
-        Field rgty = FeaturePluginCoordinator.class.getDeclaredField("pluginRgty");
-        rgty.setAccessible(true);
-        rgty.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
-                (proxy, method, args) -> method.getReturnType() == List.class ? new ArrayList<>() : null));
-        c.loadInstalledPlugins();
-        assertEquals(Collections.singletonList("p"), c.moved);
-    }
-
-    @Test
     public void aPluginBackOnItsOldVersionAfterARefusedUpgradeIsLoaded() throws Exception {
         record("p", "0.9.0", SHA_OLD);
         assertTrue(coordinator.apply().isEmpty());
@@ -270,18 +241,6 @@ public class TestFeaturePluginCoordinator {
 
         // the descriptor zstack-ctl recorded for the install, null: none
         String descriptor;
-
-        // the plugins whose secret values were moved; a failure of the move, null: none
-        final List<String> moved = new ArrayList<>();
-        String moveFailure;
-
-        @Override
-        void moveSecretValues(String pluginId) {
-            if (moveFailure != null) {
-                throw new CloudRuntimeException(moveFailure);
-            }
-            moved.add(pluginId);
-        }
 
         @Override
         String recordedDescriptor(String pluginId) {

@@ -3,8 +3,6 @@ package org.zstack.core.plugin;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.FileUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.zstack.core.config.GlobalConfigFacade;
-import org.zstack.core.config.GlobalConfigFacadeImpl;
 import org.zstack.core.Platform;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.core.cloudbus.CloudBus;
@@ -61,8 +59,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     private PluginRegistry pluginRgty;
     @Autowired
     private FeaturePluginLoader loader;
-    @Autowired
-    private GlobalConfigFacade gcf;
 
     // how long the plugin list waits for each of the other management nodes
     private static final long PEER_QUERY_SECONDS = 10;
@@ -273,37 +269,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     public void loadInstalledPlugins() {
         try {
             apply().forEach((id, error) -> logger.warn(String.format("feature plugin %s is not loaded: %s", id, error)));
-            // an install or upgrade that stopped between every node's load and its last step left values unmoved
-            for (String id : loader.loadedIds()) {
-                settleSecretSettings(id).values().forEach(logger::warn);
-            }
         } catch (Throwable t) {
             logger.warn("failed to load feature plugins", t);
         }
-    }
-
-    /**
-     * The last step of an install or upgrade, once every running management node has loaded the plugin, so that it
-     * can no longer fail for a load: the values the plugin's settings declared secret still hold in their rows go into
-     * the secret store, in one transaction (GlobalConfigFacadeImpl.moveSecretValues). Until then the plugin read them
-     * from the rows, and an undo found the rows and the store as they were.
-     *
-     * @return this node -&gt; why the values could not be moved (nothing was moved), empty when done
-     */
-    Map<String, String> settleSecretSettings(String pluginId) {
-        try {
-            moveSecretValues(pluginId);
-            return Collections.emptyMap();
-        } catch (Throwable t) {
-            logger.warn(String.format("failed to move the values of the secret settings of feature plugin %s",
-                    pluginId), t);
-            return Collections.singletonMap(managementNodeIp(), String.format("the values of its settings declared" +
-                    " secret could not be moved into the secret store, nothing was moved: %s", t.getMessage()));
-        }
-    }
-
-    void moveSecretValues(String pluginId) {
-        ((GlobalConfigFacadeImpl) gcf).moveSecretValues(pluginId);
     }
 
     String managementNodeIp() {
