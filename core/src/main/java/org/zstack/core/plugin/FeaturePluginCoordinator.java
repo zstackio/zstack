@@ -616,7 +616,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      * of an upgrade removes nothing.
      *
      * @return what the caller's refusal adds: that the data was removed and where its backup is, why it is kept and
-     * how zstack-ctl's rollback says to remove it, or why the undo did not finish; null if nothing
+     * how zstack-ctl's rollback says to remove it, that it may be partly removed and the command that finishes it,
+     * or why the undo did not finish; null if nothing
      */
     String undoInstall(String pluginId, FeaturePluginVO previous, String sha256, List<String> created) {
         boolean createdData = previous == null && created != null && !created.isEmpty();
@@ -675,17 +676,24 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     failures.keySet(), failures, cleanup && kept != null ? String.format("zstack-ctl's rollback: %s", kept)
                             : "uninstall the plugin again to delete it once those nodes have unloaded it or are stopped");
         }
+        // an empty list: only what the cleanup statements delete
+        String createdArg = createdData ? String.join(",", created) : "''";
         try {
-            // an empty list: only what the cleanup statements delete
             String backup = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s",
-                    pluginId, sha256, createdData ? String.join(",", created) : "''")).get("backup");
+                    pluginId, sha256, createdArg)).get("backup");
             // no backup: nothing of it was left to remove
             return backup == null ? null : String.format("%s was removed, backed up to %s on management node %s",
                     what, backup, managementNodeIp());
         } catch (OperationFailureException e) {
-            // the removal ran and failed: its own error says what state the data is in, no rollback suffix (which
-            // would say nothing was backed up or deleted)
-            return String.format("%s is kept: %s", what, e.getErrorCode().getDetails());
+            if (!cleanup) {
+                // the removal ran and failed: its own error says what state the data is in
+                return String.format("%s is kept: %s", what, e.getErrorCode().getDetails());
+            }
+            // the cleanup statements run after the backup and before the drops, so a later failure leaves the data
+            // partly removed (backed up): zstack-ctl's error, a backup it names, and the command that finishes it
+            return String.format("%s may be partly removed: zstack-ctl plugin remove-data failed: %s; to finish it run"
+                    + " zstack-ctl plugin remove-data %s --sha256 %s --created %s once no management node runs the"
+                    + " plugin", what, e.getErrorCode().getDetails(), pluginId, sha256, createdArg);
         }
     }
 

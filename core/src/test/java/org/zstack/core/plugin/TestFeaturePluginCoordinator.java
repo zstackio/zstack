@@ -636,19 +636,30 @@ public class TestFeaturePluginCoordinator {
                 + " the plugin: {10.0.0.1=it still has the plugin loaded}; uninstall the plugin again to delete it once"
                 + " those nodes have unloaded it or are stopped", c.undoInstall("net", null, SHA_NEW, null));
 
-        // the removal refused or failed: nothing was deleted
+        // the removal refused or failed: its cleanup statements may have run (a DROP TABLE after them failed), so the
+        // answer says the data may be partly removed, quotes zstack-ctl and gives the command that finishes it, with
+        // no rollback suffix (which would say nothing was backed up or deleted)
         c = new ScriptedCoordinator();
         c.descriptor = WITH_CLEANUP;
         c.answers.put("uninstall net --json --rollback", "{\"id\": \"net\", \"dataKept\": \"" + KEPT + "\"}");
-        c.refused.put(CLEANUP_ONLY, "the cascade of the cleanup statement DELETE FROM ResourceVO WHERE uuid = 'p' reaches"
-                + " table T deeper than 8 levels: the backup cannot hold it, nothing is removed");
-        // the removal ran and failed: its own error stands, with no rollback suffix (which would say nothing was
-        // backed up or deleted, false after a failure that follows the cleanup)
-        assertEquals("the data the plugin made in platform tables is kept: the cascade of the cleanup statement DELETE"
-                + " FROM ResourceVO WHERE uuid = 'p' reaches table T deeper than 8 levels: the backup cannot hold it,"
-                + " nothing is removed", c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+        c.refused.put(CLEANUP_ONLY, "query failed: DROP TABLE IF EXISTS `NetTaskVO`: ERROR 1051");
+        assertEquals("the data the plugin made in platform tables may be partly removed: zstack-ctl plugin remove-data"
+                + " failed: query failed: DROP TABLE IF EXISTS `NetTaskVO`: ERROR 1051; to finish it run zstack-ctl"
+                + " plugin remove-data net --sha256 " + SHA_NEW + " --created '' once no management node runs the"
+                + " plugin", c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null", CLEANUP_ONLY),
                 c.calls);
+
+        // the same with what the install created: the command sends the same names again
+        c = new ScriptedCoordinator();
+        c.descriptor = WITH_CLEANUP;
+        String both = "remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO,config:tickInterval";
+        c.refused.put(both, "cannot back up the data of plugin net, nothing is removed: disk full");
+        assertEquals("the data the install created and the data the plugin made in platform tables may be partly"
+                + " removed: zstack-ctl plugin remove-data failed: cannot back up the data of plugin net, nothing is"
+                + " removed: disk full; to finish it run zstack-ctl plugin remove-data net --sha256 " + SHA_NEW
+                + " --created table:NetTaskVO,config:tickInterval once no management node runs the plugin",
+                c.undoInstall("net", null, SHA_NEW, Arrays.asList("table:NetTaskVO", "config:tickInterval")));
 
         // no package checksum: nothing is put on the command line
         c = new ScriptedCoordinator();
