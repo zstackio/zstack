@@ -118,6 +118,22 @@ public class TestSecretPluginResourceSettings {
         }
 
         @Override
+        protected String readRowValue(String resourceUuid) {
+            return rowValues.get(resourceUuid);
+        }
+
+        @Override
+        protected List<Tuple> readRowValues(List<String> resourceUuids) {
+            List<Tuple> out = new ArrayList<>();
+            for (String u : resourceUuids) {
+                if (rowValues.containsKey(u)) {
+                    out.add(new Row(u, rowValues.get(u)));
+                }
+            }
+            return out;
+        }
+
+        @Override
         ResourceConfigVO loadConfig(String resourceUuid) {
             if (!rowValues.containsKey(resourceUuid)) {
                 return null;
@@ -622,6 +638,7 @@ public class TestSecretPluginResourceSettings {
         }
     }
 
+
     @Test
     @SuppressWarnings("unchecked")
     public void aSettingOfAPluginNotLoadedIsNotWrittenPerResource() throws Exception {
@@ -656,6 +673,27 @@ public class TestSecretPluginResourceSettings {
         pc.setAccessible(true);
         ((Map<String, java.util.Set<String>>) pc.get(gcf)).put("probe", Collections.emptySet());
         assertNull(check.notLoadedPluginConfig(updateBy(ADMIN, "probe", "key")));
+    }
+
+    @Test
+    public void aSecretResourceValueNotMovedYetIsReadFromItsRow() throws Exception {
+        // between an upgrade's load and its last step the new version reads the value the row still holds; a row
+        // holding the mark or nothing is not set
+        rc.rowValues.put("res1", "clearA");
+        rc.rowValues.put("res2", GlobalConfig.SECRET_MARK);
+        rc.rowValues.put("res3", "");
+        rc.store.put("res4", "stored");
+        rc.rowValues.put("res4", GlobalConfig.SECRET_MARK);
+        Object g = getter(Collections.emptyList());
+        assertEquals("clearA", single(g, "res1"));
+        assertEquals("clearGlobal", single(g, "res2"));
+        assertEquals("clearGlobal", single(g, "res3"));
+        assertEquals("stored", single(g, "res4"));
+        Map<String, String> values = batch(g, new ArrayList<>(Arrays.asList("res1", "res2", "res3", "res4")));
+        assertEquals("clearA", values.get("res1"));
+        assertEquals("clearGlobal", values.get("res2"));
+        assertEquals("clearGlobal", values.get("res3"));
+        assertEquals("stored", values.get("res4"));
     }
 
     private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;

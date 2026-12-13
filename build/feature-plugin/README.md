@@ -740,7 +740,8 @@ contract 1.2, the fourth from contract 1.3):
    the platform's own secrets are then; a secret value is never passed through system-property substitution, so a
    `${` in it is kept as typed. The `GlobalConfigVO`/`ResourceConfigVO` row holds only the mark `*****` when a value
    is set and the empty string when not; a row holding the mark with no value in `PluginSecretConfigVO` (left by a
-   removal that kept the platform's row) is not set: the plugin reads the empty string, never `*****`. The mark
+   removal that kept the platform's row) is not set: at the plugin's load the row goes back to the empty string, the
+   global one and each per-resource one, and the plugin reads the empty string, never `*****`. The mark
    submitted as a value is refused, by the setting's name: it is what the setting answers, not a value.
    `GlobalConfig.updateValueInCurrentTransaction` treats a secret setting as the update API does (the mark in the
    row, the value in the store, no substitution), in the caller's transaction. Until the plugin that declares a
@@ -748,9 +749,13 @@ contract 1.2, the fourth from contract 1.3):
    cannot tell whether the setting is secret: a setting whose category is the id of an installed plugin that is not
    loaded cannot be written (update, per-resource update or delete), the API answering that the plugin is not loaded,
    and a reset of all settings skips it and says so in its log; reads are unchanged. A plugin version that declares
-   an existing ordinary setting secret has, at its load, the setting's values (the global one and each per-resource
-   one) moved into `PluginSecretConfigVO` and their rows set to the mark, in one transaction per setting, before
-   anything reads them: the plugin reads the same values as before. A version that declares ordinary a setting that
+   an existing ordinary setting secret reads the setting's values from their rows as before until the install or
+   upgrade can no longer fail: as its last step, once every running management node has loaded it, the values (the
+   global one and each per-resource one) move into `PluginSecretConfigVO` and their rows get the mark, in one
+   transaction for all of the plugin's settings. A failure there moves nothing and undoes the upgrade like a failed
+   load, so the former version loads again on the rows and the store as they were. A node that starts later moves
+   what an interrupted install left in the rows. An empty value is not moved (it stays not set), and an ordinary
+   value that was literally `*****` is taken as not set. A version that declares ordinary a setting that
    holds secret values fails to load, naming the setting (its values would become clear), and the upgrade goes back
    to the former version: there the administrator resets the setting and deletes its per-resource values, then
    upgrades again.

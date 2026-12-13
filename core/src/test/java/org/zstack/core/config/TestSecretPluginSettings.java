@@ -92,7 +92,8 @@ public class TestSecretPluginSettings {
         List<String[]> loadResourceValuesToMove() {
             List<String[]> out = new ArrayList<>();
             for (String[] r : resourceRows) {
-                if (!SECRET_MARK.equals(r[3])) {
+                // as the statement selects: neither the mark nor empty
+                if (!SECRET_MARK.equals(r[3]) && !r[3].isEmpty()) {
                     out.add(r.clone());
                 }
             }
@@ -104,6 +105,23 @@ public class TestSecretPluginSettings {
             for (String[] r : resourceRows) {
                 if (r[0].equals(rowUuid)) {
                     r[3] = SECRET_MARK;
+                }
+            }
+        }
+
+        @Override
+        String loadRowValue() {
+            return rowValue;
+        }
+
+        // the rows holding the mark with no store row back to empty, as the real statements do
+        @Override
+        void writeUnsetRows() {
+            writes.add("unset");
+            rowValue = "";
+            for (String[] r : resourceRows) {
+                if (SECRET_MARK.equals(r[3]) && !resourceStore.containsKey(r[1])) {
+                    r[3] = "";
                 }
             }
         }
@@ -503,11 +521,46 @@ public class TestSecretPluginSettings {
 
     @Test
     public void aMarkWithoutAStoreRowIsNotSet() {
-        // the merge put the row's mark into memory; the store holds nothing (a removal kept the platform's row)
+        // the merge put the row's mark into memory; the store holds nothing (a removal kept the platform's row, or an
+        // ordinary value was literally the mark); a resource's row holds the mark with no store row, another with one
+        config.rowValue = GlobalConfig.SECRET_MARK;
         config.setValue(GlobalConfig.SECRET_MARK);
+        config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", GlobalConfig.SECRET_MARK});
+        config.resourceRows.add(new String[]{"row2", "res2", "VmInstance", GlobalConfig.SECRET_MARK});
+        config.resourceStore.put("res2", "kept");
         config.loadValueFromStore();
         assertEquals("", config.value());
         assertFalse(config.toString().contains(GlobalConfig.SECRET_MARK));
+        // the rows say "not set" too, so the APIs and the pages do
+        assertEquals("", config.rowValue);
+        assertEquals("", config.resourceRows.get(0)[3]);
+        assertEquals(GlobalConfig.SECRET_MARK, config.resourceRows.get(1)[3]);
+    }
+
+    @Test
+    public void theLoadMovesNothingSoAFailedUpgradeLeavesRowsAndStore() {
+        // an upgrade declares the ordinary setting probe.key secret; its config load (the same on each node) reads the
+        // value from the row as before and writes nothing, so when a later step or a second node fails, the former
+        // version (ordinary) loads again on the rows and the store as they were
+        config.rowValue = "clearOld";
+        config.setValue("clearOld");
+        config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", "clearA"});
+        config.loadValueFromStore();
+        assertEquals("clearOld", config.value());
+        assertEquals("clearOld", config.rowValue);
+        assertNull(config.storeValue);
+        assertEquals("clearA", config.resourceRows.get(0)[3]);
+        assertTrue(config.resourceStore.isEmpty());
+        assertTrue(config.writes.toString(), config.writes.isEmpty());
+
+        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
+        c.setCategory("probe");
+        c.setName("key");
+        c.setType(String.class.getName());
+        c.setValue("");
+        // the store holds no name of the plugin: the former version is not refused
+        assertNull(GlobalConfigFacadeImpl.noLongerSecretError(Collections.singletonList(GlobalConfig.valueOf(c)),
+                "probe", Collections.emptySet()));
     }
 
     @Test
@@ -546,35 +599,96 @@ public class TestSecretPluginSettings {
     }
 
     @Test
-    public void anOrdinarySettingTurnedSecretHasItsValuesMovedAtTheLoad() {
+    public void theMoveAsTheLastStepMovesEveryValueOfThePlugin() {
         // the rows as an ordinary setting left them: the global value and two resources' values in clear, a third
-        // resource already holding the mark with its store row
+        // resource already holding the mark with its store row, a fourth empty (not set: not moved)
+        config.rowValue = "clearG";
         config.resourceRows.add(new String[]{"row1", "res1", "VmInstance", "clearA"});
         config.resourceRows.add(new String[]{"row2", "res2", "VmInstance", "clearB"});
         config.resourceRows.add(new String[]{"row3", "res3", "VmInstance", GlobalConfig.SECRET_MARK});
+        config.resourceRows.add(new String[]{"row4", "res4", "VmInstance", ""});
         config.resourceStore.put("res3", "kept");
+        Secret other = new Secret("probe", "key2");
+        other.wire(null, evtf);
+        other.rowValue = "clearH";
 
-        config.moveValuesIntoStore("clearG");
+        MoveFacade facade = new MoveFacade(config, other);
+        facade.moveSecretValues("probe");
 
+        // one transaction for all of the plugin's settings
+        assertEquals(1, facade.transactions);
         assertEquals("clearG", config.storeValue);
         assertEquals(GlobalConfig.SECRET_MARK, config.rowValue);
         assertEquals("clearA", config.resourceStore.get("res1"));
         assertEquals("clearB", config.resourceStore.get("res2"));
         assertEquals("kept", config.resourceStore.get("res3"));
-        for (String[] r : config.resourceRows) {
-            assertEquals(GlobalConfig.SECRET_MARK, r[3]);
-        }
+        assertFalse(config.resourceStore.containsKey("res4"));
+        assertEquals("", config.resourceRows.get(3)[3]);
+        assertEquals("clearH", other.storeValue);
+        assertEquals(GlobalConfig.SECRET_MARK, other.rowValue);
 
         // a row holding the mark (already moved) or nothing is left alone
         Secret again = new Secret("probe", "key3");
         again.wire(null, evtf);
         again.storeValue = "kept";
         again.rowValue = GlobalConfig.SECRET_MARK;
-        again.moveValuesIntoStore(GlobalConfig.SECRET_MARK);
+        again.moveValuesIntoStore();
         assertEquals("kept", again.storeValue);
-        again.moveValuesIntoStore("");
+        again.rowValue = "";
+        again.moveValuesIntoStore();
         assertEquals("kept", again.storeValue);
-        assertEquals(GlobalConfig.SECRET_MARK, again.rowValue);
+    }
+
+    @Test
+    public void aFailureInTheMoveMovesNoneAndFailsTheStep() throws Exception {
+        // the second setting's move fails: the failure leaves the one transaction (rolled back by the database, the
+        // double keeps what the first wrote only inside it), and the coordinator's last step reports it
+        Secret failing = new Secret("probe", "key2") {
+            @Override
+            String loadRowValue() {
+                throw new RuntimeException("database error");
+            }
+        };
+        config.rowValue = "clearG";
+        MoveFacade facade = new MoveFacade(config, failing);
+        try {
+            facade.moveSecretValues("probe");
+            throw new AssertionError("the failure did not leave the move");
+        } catch (RuntimeException e) {
+            assertEquals("database error", e.getMessage());
+        }
+        assertEquals(1, facade.transactions);
+        assertNull(facade.committed);
+    }
+
+    // GlobalConfigFacadeImpl whose plugin "probe" declared the given secret configs; its transaction counts and records
+    // what committed (null after a failure)
+    static class MoveFacade extends GlobalConfigFacadeImpl {
+        int transactions;
+        String committed;
+
+        @SuppressWarnings("unchecked")
+        MoveFacade(GlobalConfig... configs) throws RuntimeException {
+            java.util.Set<String> ids = new java.util.HashSet<>();
+            for (GlobalConfig c : configs) {
+                getAllConfig().put(c.getIdentity(), c);
+                ids.add(c.getIdentity());
+            }
+            try {
+                java.lang.reflect.Field f = GlobalConfigFacadeImpl.class.getDeclaredField("pluginConfigs");
+                f.setAccessible(true);
+                ((Map<String, java.util.Set<String>>) f.get(this)).put("probe", ids);
+            } catch (ReflectiveOperationException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        @Override
+        void inOneTransaction(Runnable runnable) {
+            transactions++;
+            runnable.run();
+            committed = "yes";
+        }
     }
 
     @Test
@@ -727,7 +841,8 @@ public class TestSecretPluginSettings {
         config.resetValue();
         assertEquals("lock", config.writes.get(0));
         config.writes.clear();
-        config.moveValuesIntoStore("clear");
+        config.rowValue = "clear";
+        config.moveValuesIntoStore();
         assertEquals("lock", config.writes.get(0));
     }
 

@@ -16,6 +16,7 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.GLock;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
+import org.zstack.core.db.SQLBatch;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.workflow.FlowChainBuilder;
 import org.zstack.header.AbstractService;
@@ -303,7 +304,6 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 validateConfigFromXml();
                 validateConfigFromDatabase();
                 persistConfigInXmlButNotInDatabase();
-                moveValuesOfSettingsTurnedSecret();
                 mergeXmlDatabase();
                 loadSecretValues();
                 link();
@@ -450,26 +450,6 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             String err = noLongerSecretError(configsFromXml.values(), pluginId, secretStoreNames(pluginId));
             if (err != null) {
                 throw new IllegalArgumentException(err);
-            }
-        }
-
-        /**
-         * A plugin upgrade that declares an existing ordinary setting secret: its values go into the store before the
-         * setting can be read (GlobalConfig.moveValuesIntoStore), and the merge then takes the mark from its row.
-         */
-        private void moveValuesOfSettingsTurnedSecret() {
-            if (pluginId == null) {
-                return;
-            }
-            for (GlobalConfig x : configsFromXml.values()) {
-                GlobalConfig db = configsFromDatabase.get(x.getIdentity());
-                if (!x.isSecret() || db == null) {
-                    continue;
-                }
-                x.moveValuesIntoStore(db.value());
-                if (db.value() != null && !db.value().isEmpty()) {
-                    db.setValue(GlobalConfig.SECRET_MARK);
-                }
             }
         }
 
@@ -1012,6 +992,29 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             return null;
         }
         return installedPluginIds().contains(config.getCategory()) ? config.getCategory() : null;
+    }
+
+    /**
+     * The last step of an install or upgrade of a feature plugin, once every running management node has loaded it,
+     * and at a node's start for an installed plugin: the values its settings declared secret still hold in their rows
+     * (settings that were ordinary before) go into the store, in one transaction for all of its settings. A failure
+     * moves nothing.
+     */
+    public void moveSecretValues(String pluginId) {
+        List<GlobalConfig> secrets = getPluginConfigs(pluginId).stream().map(allConfig::get).filter(Objects::nonNull)
+                .filter(GlobalConfig::isSecret).collect(Collectors.toList());
+        if (!secrets.isEmpty()) {
+            inOneTransaction(() -> secrets.forEach(GlobalConfig::moveValuesIntoStore));
+        }
+    }
+
+    void inOneTransaction(Runnable runnable) {
+        new SQLBatch() {
+            @Override
+            protected void scripts() {
+                runnable.run();
+            }
+        }.execute();
     }
 
     protected Set<String> installedPluginIds() {
