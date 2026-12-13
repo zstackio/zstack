@@ -11,6 +11,7 @@ import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
+import org.zstack.core.config.GlobalConfigVO;
 import org.zstack.core.config.PluginSecretConfigVO;
 import org.zstack.core.config.PluginSecretConfigVO_;
 import org.zstack.core.db.*;
@@ -25,6 +26,7 @@ import org.zstack.utils.BeanUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.LockModeType;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -150,6 +152,13 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
         new SQLBatch() {
             @Override
             protected void scripts() {
+                // the setting's GlobalConfigVO row (it is known from that row) locked first, as every write of a
+                // secret setting locks it: a node still holding the definition, while the plugin loads or unloads
+                // node by node, cannot add a store row after this delete
+                databaseFacade.getEntityManager().createQuery("select c from GlobalConfigVO c where" +
+                        " c.category = :category and c.name = :name", GlobalConfigVO.class)
+                        .setParameter("category", category).setParameter("name", name)
+                        .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
                 sql(ResourceConfigVO.class).eq(ResourceConfigVO_.category, category).eq(ResourceConfigVO_.name, name)
                         .eq(ResourceConfigVO_.resourceUuid, resourceUuid).delete();
                 sql(PluginSecretConfigVO.class).eq(PluginSecretConfigVO_.category, category)

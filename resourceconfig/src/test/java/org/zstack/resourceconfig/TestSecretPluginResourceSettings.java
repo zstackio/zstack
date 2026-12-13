@@ -72,12 +72,14 @@ public class TestSecretPluginResourceSettings {
 
         @Override
         protected void deleteResourceRow(String resourceUuid) {
+            writes.add("deleteRow");
             rows.remove(resourceUuid);
             rowValues.remove(resourceUuid);
         }
 
         @Override
         protected void deleteSecretResourceStore(String resourceUuid) {
+            writes.add("deleteStore");
             store.remove(resourceUuid);
         }
 
@@ -622,6 +624,26 @@ public class TestSecretPluginResourceSettings {
         assertFalse(rc.store.containsKey("res1"));
         // deleteInDb is @Transactional so the two deletes also roll back together on a partial failure; that
         // atomicity-on-failure is provable only live
+    }
+
+    @Test
+    public void aSecretResourceDeleteLocksItsSettingBeforeItRemovesAnything() throws Exception {
+        // as every write of the setting: its GlobalConfigVO row locked first, so a delete on one node and a set of the
+        // same resource on another take turns and leave no store row without its ResourceConfigVO row
+        rc.rows.add("res1");
+        rc.rowValues.put("res1", GlobalConfig.SECRET_MARK);
+        rc.store.put("res1", "s3cr3t");
+        Method delete = ResourceConfig.class.getDeclaredMethod("deleteValue", String.class, String.class, boolean.class);
+        delete.setAccessible(true);
+        delete.invoke(rc, "res1", "VmInstance", true);
+        assertEquals(Arrays.asList("lock", "deleteRow", "deleteStore"), rc.writes);
+
+        // pin: an ordinary setting's delete takes no lock and touches no store, as before
+        SecretRc ord = new SecretRc();
+        ord.globalConfig = global("v", false);
+        ord.rows.add("res1");
+        ord.deleteRows("res1");
+        assertEquals(Collections.singletonList("deleteRow"), ord.writes);
     }
 
     @Test

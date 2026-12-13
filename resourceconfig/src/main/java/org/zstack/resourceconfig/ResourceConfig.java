@@ -474,6 +474,11 @@ public class ResourceConfig {
     }
 
     void deleteRows(String resourceUuid) {
+        if (globalConfig.isSecret()) {
+            // first, as every write of a secret setting: a set of the same resource on another node waits, so it
+            // cannot add a store row after this delete without its ResourceConfigVO row
+            lockSettingRow();
+        }
         deleteResourceRow(resourceUuid);
         if (globalConfig.isSecret()) {
             deleteSecretResourceStore(resourceUuid);
