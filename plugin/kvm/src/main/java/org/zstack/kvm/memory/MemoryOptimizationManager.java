@@ -721,6 +721,11 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY",
                     "A writeback backend preparation on this Host still has an unconfirmed result"));
         }
+        // A Host that is not connected refuses the prepare request before the Agent gets it. The Agent then keeps
+        // no receipt of it, so its task could never be confirmed and would hold the Host after it reconnects.
+        if (!repository.isConnected(host)) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", "HOST_DISCONNECTED"));
+        }
         long generation = repository.plan(host, null, "connect", actor, License.VALID, Origin.SYSTEM).generation;
         String task = repository.startTask(host, MemoryBackendPreparationRules.ACTION, actor, generation);
         AtomicBoolean answered = new AtomicBoolean();
