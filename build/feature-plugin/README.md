@@ -796,7 +796,10 @@ contract 1.2, the fourth from contract 1.3):
    re-reads the clear value from the store and never trusts the event. Resetting all global settings clears a secret
    setting (its stored value is removed and its row returns to empty). A value a secret setting's validator refuses
    is reported by the config's name, not by the value, so neither the API error nor the WARN that logs it holds the
-   secret. The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
+   secret. The value pattern a hot loaded plugin's XML declares for a setting, secret or ordinary
+   (`<validatorRegularExpression>`), checks every value written to it, global or per resource, as a platform setting's
+   pattern does; a default, or a value stored by an earlier version, that does not match fails the plugin's load,
+   naming the setting (a pattern in the platform's own `globalConfig` XML stays unapplied, as before). The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
    bus and WARN dumps of their messages and the stored request that follows, and in the configs' own update log
    lines; the legacy `POST /zstack/api` prints a body it logs on a failure (and answers it) through the same
    maskers. They print `*****` too for a setting no loaded definition declares (its plugin not loaded or uninstalled,
