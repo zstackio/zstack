@@ -512,7 +512,9 @@ public class GlobalConfig {
     }
 
     // the global store row of this setting, written or replaced under the setting's lock (lockSettingRow); the row
-    // is read locked, so the latest committed one is seen
+    // is read locked, so the latest committed one is seen. Written through the caller's entity manager, in its
+    // transaction (as ResourceConfig writes a resource's): DatabaseFacade's persist and update run in a transaction
+    // of their own, which would wait on the lock this transaction holds on the row
     void writeSecretStoreValue(String clearValue) {
         List<PluginSecretConfigVO> rows = dbf.getEntityManager().createQuery("select s from PluginSecretConfigVO s" +
                 " where s.category = :category and s.name = :name and s.resourceKey = :key", PluginSecretConfigVO.class)
@@ -521,15 +523,20 @@ public class GlobalConfig {
         PluginSecretConfigVO vo = rows.isEmpty() ? null : rows.get(0);
         if (vo == null) {
             vo = new PluginSecretConfigVO();
-            vo.setUuid(Platform.getUuid());
+            vo.setUuid(newStoreRowUuid());
             vo.setCategory(category);
             vo.setName(name);
             vo.setValue(clearValue);
-            dbf.persist(vo);
+            dbf.getEntityManager().persist(vo);
         } else {
             vo.setValue(clearValue);
-            dbf.update(vo);
+            dbf.getEntityManager().merge(vo);
         }
+    }
+
+    // the uuid of a new store row
+    String newStoreRowUuid() {
+        return Platform.getUuid();
     }
 
     // the value of this setting's GlobalConfigVO row

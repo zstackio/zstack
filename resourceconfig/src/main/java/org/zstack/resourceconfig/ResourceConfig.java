@@ -645,13 +645,18 @@ public class ResourceConfig {
         }
 
         vo = new PluginSecretConfigVO();
-        vo.setUuid(Platform.getUuid());
+        vo.setUuid(newStoreRowUuid());
         vo.setCategory(globalConfig.getCategory());
         vo.setName(globalConfig.getName());
         vo.setResourceUuid(resourceUuid);
         vo.setResourceType(resourceType);
         vo.setValue(clearValue);
         dbf.getEntityManager().persist(vo);
+    }
+
+    // the uuid of a new store row
+    protected String newStoreRowUuid() {
+        return Platform.getUuid();
     }
 
     protected void deleteSecretResourceStore(String resourceUuid) {

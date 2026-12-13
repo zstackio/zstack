@@ -16,6 +16,7 @@ import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.cloudbus.EventRunnable;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
+import org.zstack.core.config.PluginSecretConfigVO;
 import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.resourceconfig.ResourceConfigCanonicalEvents.DeleteEvent;
@@ -133,23 +134,38 @@ public class TestSecretPluginResourceSettings {
             return vo;
         }
 
-        @Override
-        protected void writeSecretResourceStoreValue(String resourceUuid, String resourceType, String clearValue) {
+        // the store row is written by the real code, in the transaction this stand-in opens and holds
+        final OneTransactionStore db = new OneTransactionStore(store::get, (resourceUuid, value) -> {
             writes.add("store");
-            storedClear = clearValue;
-            store.put(resourceUuid, clearValue);
+            storedClear = value;
+            if (value == null) {
+                store.remove(resourceUuid);
+            } else {
+                store.put(resourceUuid, value);
+            }
+        });
+
+        @Override
+        void wire(org.zstack.core.db.DatabaseFacade dbf, EventFacade evtf) {
+            super.wire(db.dbf(), evtf);
         }
 
-        // the real updateValueInDb/deleteInDb are @Transactional (woven); the stub runs the secret write and the row
-        // and store deletes directly, as the production path does inside its one transaction
+        // Platform, which makes uuids, is not started in a unit test
+        @Override
+        protected String newStoreRowUuid() {
+            return "storeRowUuid";
+        }
+
+        // the real updateValueInDb/deleteInDb are @Transactional (woven), with no transaction manager in a unit test:
+        // the stand-in opens the transaction they run in
         @Override
         protected void updateValueInDb(String resourceUuid, String resourceType, String newValue) {
-            writeSecretResourceValue(resourceUuid, resourceType, newValue);
+            db.inTransaction(() -> super.updateValueInDb(resourceUuid, resourceType, newValue));
         }
 
         @Override
         protected void deleteInDb(String resourceUuid) {
-            deleteRows(resourceUuid);
+            db.inTransaction(() -> super.deleteInDb(resourceUuid));
         }
 
         // no management node id is loaded in a unit test; the fired path is irrelevant to these assertions
@@ -164,6 +180,192 @@ public class TestSecretPluginResourceSettings {
         }
     }
 
+    /**
+     * The store's rows (PluginSecretConfigVO, by resourceKey) as the database treats the writes of a transaction a
+     * caller opened: the transaction's entity manager reads a row locked (SELECT ... FOR UPDATE; under READ COMMITTED
+     * a row that does not exist locks nothing) and writes in that transaction. A DatabaseFacade write (persist,
+     * update, remove, ...) runs in a transaction of its own (REQUIRES_NEW): while the caller's transaction is open it
+     * waits on a row that transaction locked and fails as MySQL does after its lock wait (here at once, with the
+     * PessimisticLockException); on any other row it commits apart from its caller, and the test fails when the
+     * caller's transaction ends, as a later failure of the caller would leave that row behind.
+     */
+    static class OneTransactionStore {
+        private final java.util.function.Function<String, String> read;
+        private final java.util.function.BiConsumer<String, String> write;
+        private int depth;
+        private final java.util.Set<String> locked = new java.util.HashSet<>();
+        private final List<String> committedApart = new ArrayList<>();
+        private final javax.persistence.EntityManager em;
+        private final org.zstack.core.db.DatabaseFacade dbf;
+
+        // read: the clear value of a resourceKey, null when no row; write: a resourceKey's value, null removes the row
+        OneTransactionStore(java.util.function.Function<String, String> read,
+                            java.util.function.BiConsumer<String, String> write) {
+            this.read = read;
+            this.write = write;
+            this.em = proxy(javax.persistence.EntityManager.class, this::entityManagerCall);
+            this.dbf = proxy(org.zstack.core.db.DatabaseFacade.class, this::databaseFacadeCall);
+            quietEncryptColumnAspect();
+        }
+
+        org.zstack.core.db.DatabaseFacade dbf() {
+            return dbf;
+        }
+
+        // the caller's transaction; a nested one joins it
+        void inTransaction(Runnable runnable) {
+            depth++;
+            try {
+                runnable.run();
+            } finally {
+                if (--depth == 0) {
+                    locked.clear();
+                }
+            }
+            if (depth == 0 && !committedApart.isEmpty()) {
+                String ops = committedApart.toString();
+                committedApart.clear();
+                throw new AssertionError("DatabaseFacade " + ops + " committed a store row in a transaction of its own,"
+                        + " apart from its caller's");
+            }
+        }
+
+        private static String key(Object entity) {
+            String resourceUuid = ((PluginSecretConfigVO) entity).getResourceUuid();
+            return resourceUuid == null ? "" : resourceUuid;
+        }
+
+        private void requireTransaction(String what) {
+            if (depth == 0) {
+                throw new javax.persistence.TransactionRequiredException(what + " needs a transaction");
+            }
+        }
+
+        private Object databaseFacadeCall(java.lang.reflect.Method m, Object[] args) {
+            switch (m.getName()) {
+                case "getEntityManager":
+                    return em;
+                case "persist":
+                case "persistAndRefresh":
+                case "update":
+                case "updateAndRefresh":
+                case "remove":
+                    String key = key(args[0]);
+                    if (depth > 0) {
+                        if (locked.contains(key)) {
+                            throw new javax.persistence.PessimisticLockException("Lock wait timeout exceeded;"
+                                    + " DatabaseFacade." + m.getName() + " runs in a transaction of its own and waits"
+                                    + " on the store row its caller's open transaction locked");
+                        }
+                        committedApart.add(m.getName());
+                    }
+                    write.accept(key, "remove".equals(m.getName()) ? null
+                            : ((PluginSecretConfigVO) args[0]).getValue());
+                    return args[0];
+                default:
+                    throw new UnsupportedOperationException("DatabaseFacade." + m.getName());
+            }
+        }
+
+        private Object entityManagerCall(java.lang.reflect.Method m, Object[] args) {
+            switch (m.getName()) {
+                case "createQuery":
+                    if (!((String) args[0]).contains("PluginSecretConfigVO")) {
+                        throw new UnsupportedOperationException("a query of " + args[0]);
+                    }
+                    return query();
+                case "persist":
+                    requireTransaction("persist");
+                    if (read.apply(key(args[0])) != null) {
+                        throw new javax.persistence.EntityExistsException("a second store row of " + key(args[0]));
+                    }
+                    write.accept(key(args[0]), ((PluginSecretConfigVO) args[0]).getValue());
+                    return null;
+                case "merge":
+                    requireTransaction("merge");
+                    write.accept(key(args[0]), ((PluginSecretConfigVO) args[0]).getValue());
+                    return args[0];
+                default:
+                    throw new UnsupportedOperationException("EntityManager." + m.getName());
+            }
+        }
+
+        private javax.persistence.TypedQuery<?> query() {
+            Map<String, Object> params = new java.util.HashMap<>();
+            javax.persistence.LockModeType[] lock = {javax.persistence.LockModeType.NONE};
+            javax.persistence.TypedQuery<?>[] self = new javax.persistence.TypedQuery<?>[1];
+            self[0] = proxy(javax.persistence.TypedQuery.class, (m, args) -> {
+                switch (m.getName()) {
+                    case "setParameter":
+                        params.put((String) args[0], args[1]);
+                        return self[0];
+                    case "setLockMode":
+                        lock[0] = (javax.persistence.LockModeType) args[0];
+                        return self[0];
+                    case "getResultList":
+                        String key = (String) params.get("key");
+                        if (lock[0] == javax.persistence.LockModeType.PESSIMISTIC_WRITE) {
+                            requireTransaction("a locked read");
+                        }
+                        String value = read.apply(key);
+                        if (value == null) {
+                            return Collections.emptyList();
+                        }
+                        if (lock[0] == javax.persistence.LockModeType.PESSIMISTIC_WRITE) {
+                            locked.add(key);
+                        }
+                        PluginSecretConfigVO vo = new PluginSecretConfigVO();
+                        vo.setCategory((String) params.get("category"));
+                        vo.setName((String) params.get("name"));
+                        vo.setResourceUuid(key.isEmpty() ? null : key);
+                        vo.setValue(value);
+                        return Collections.singletonList(vo);
+                    default:
+                        throw new UnsupportedOperationException("TypedQuery." + m.getName());
+                }
+            });
+            return self[0];
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> T proxy(Class<T> type,
+                                   java.util.function.BiFunction<java.lang.reflect.Method, Object[], Object> calls) {
+            return (T) java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
+                    (p, m, args) -> {
+                        switch (m.getName()) {
+                            case "toString":
+                                return "stand-in " + type.getSimpleName();
+                            case "hashCode":
+                                return System.identityHashCode(p);
+                            case "equals":
+                                return p == args[0];
+                            default:
+                                return calls.apply(m, args);
+                        }
+                    });
+        }
+
+        // EncryptColumnAspect runs after every EntityManager persist and merge and asks the platform's plugin registry,
+        // which a unit test has not got: an empty one stands in
+        private static void quietEncryptColumnAspect() {
+            try {
+                java.lang.reflect.Field f = org.zstack.core.aspect.EncryptColumnAspect.class
+                        .getDeclaredField("pluginRegistry");
+                f.setAccessible(true);
+                Object aspect = org.zstack.core.aspect.EncryptColumnAspect.aspectOf();
+                if (f.get(aspect) == null) {
+                    f.set(aspect, proxy(org.zstack.core.componentloader.PluginRegistry.class, (m, args) -> {
+                        if ("getExtensionList".equals(m.getName())) {
+                            return Collections.emptyList();
+                        }
+                        throw new UnsupportedOperationException("PluginRegistry." + m.getName());
+                    }));
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
     // captures the canonical events the update and delete paths fire
     private final List<Object> firedData = new ArrayList<>();
     private final EventFacade evtf = new EventFacade() {
@@ -254,7 +456,7 @@ public class TestSecretPluginResourceSettings {
 
     @Test
     public void theResourceRowHoldsTheMarkAndTheStoreTheClearValue() {
-        rc.writeSecretResourceValue("res1", "VmInstance", "s3cr3t");
+        rc.db.inTransaction(() -> rc.writeSecretResourceValue("res1", "VmInstance", "s3cr3t"));
         assertEquals(GlobalConfig.SECRET_MARK, rc.markedRow);  // the ResourceConfigVO row: the mark
         assertEquals("s3cr3t", rc.storedClear);               // the store: the clear value
     }
@@ -263,7 +465,7 @@ public class TestSecretPluginResourceSettings {
     public void aSecretResourceWriteLocksItsSettingBeforeTheStore() {
         // a per-resource write takes the lock on its setting's GlobalConfigVO row first in its transaction, so two
         // nodes setting the same resource at once do not both add a store row
-        rc.writeSecretResourceValue("res1", "VmInstance", "s3cr3t");
+        rc.db.inTransaction(() -> rc.writeSecretResourceValue("res1", "VmInstance", "s3cr3t"));
         assertEquals(Arrays.asList("lock", "row", "store"), rc.writes);
     }
 
@@ -275,8 +477,32 @@ public class TestSecretPluginResourceSettings {
         try {
             update.invoke(rc, resourceUuid, "VmInstance", value, true);
         } catch (java.lang.reflect.InvocationTargetException e) {
+            if (e.getCause() instanceof Error) {
+                throw (Error) e.getCause();
+            }
             throw (Exception) e.getCause();
         }
+    }
+
+    @Test
+    public void aResourceSecretIsSetReplacedClearedAndSetAgainInItsCallersTransaction() throws Exception {
+        // every store write is made in the transaction that locked the setting and writes the resource's row: the
+        // insert, the replace of a row that transaction read locked, the delete of an emptied value
+        updateLocally(rc, "res1", "first");
+        assertEquals("first", rc.store.get("res1"));
+        assertEquals(GlobalConfig.SECRET_MARK, rc.loadConfig("res1").getValue());
+
+        updateLocally(rc, "res1", "second");
+        assertEquals("second", rc.store.get("res1"));
+        assertEquals("second", single(getter(Collections.emptyList()), "res1"));
+
+        updateLocally(rc, "res1", "");
+        assertFalse(rc.store.containsKey("res1"));
+        assertNull(rc.loadConfig("res1"));
+
+        updateLocally(rc, "res1", "third");
+        assertEquals("third", rc.store.get("res1"));
+        assertEquals(GlobalConfig.SECRET_MARK, rc.loadConfig("res1").getValue());
     }
 
     @Test
