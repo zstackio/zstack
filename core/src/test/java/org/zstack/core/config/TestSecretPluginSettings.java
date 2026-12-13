@@ -1485,14 +1485,19 @@ public class TestSecretPluginSettings {
             shared.write(value);
         }
 
-        // the next read of the store fails, as a lost connection makes it
+        // the next read of the store fails, as a lost connection makes it; whileFailing is what happens elsewhere while
+        // that read is slow to fail
         RuntimeException failNextRead;
+        Runnable whileFailing;
 
         @Override
         String loadSecretValue() {
             if (failNextRead != null) {
                 RuntimeException e = failNextRead;
                 failNextRead = null;
+                if (whileFailing != null) {
+                    whileFailing.run();
+                }
                 throw e;
             }
             String v = storeRead();
@@ -1657,5 +1662,38 @@ public class TestSecretPluginSettings {
         UpdateEvent evt = (UpdateEvent) firedData.get(firedData.size() - 1);
         assertEquals(GlobalConfig.SECRET_MARK, evt.getNewValue());
         assertEquals("committed", n.value());
+    }
+
+    @Test
+    public void aSlowFailedReadBackDoesNotSetTheValueOverANewerRead() {
+        // node 1 commits A; its read back is slow to fail, and meanwhile node 2 commits B and node 2's event is read
+        // on node 1: node 1 serves B, the store's row, not the value it committed
+        SharedStore store = new SharedStore(false);
+        Node n1 = node(store, "");
+        n1.failNextRead = new RuntimeException("no connection in time");
+        n1.whileFailing = () -> {
+            store.write("fromNode2");
+            n1.event();
+        };
+        n1.updateValue("fromNode1");
+        assertEquals("fromNode2", store.read());
+        assertEquals("fromNode2", n1.value());
+    }
+
+    @Test
+    public void aFailedSecondReadAtTheLoadKeepsTheFirstAndTheLoadGoesOn() throws Exception {
+        SharedStore store = new SharedStore(false);
+        store.write("first");
+        Node n = node(store, "first");
+        n.failNextRead = new RuntimeException("the connection was lost");
+        GlobalConfigFacadeImpl facade = new GlobalConfigFacadeImpl();
+        java.lang.reflect.Field events = GlobalConfigFacadeImpl.class.getDeclaredField("evtf");
+        events.setAccessible(true);
+        events.set(facade, evtf);
+        Object init = initializer(facade, "probe");
+        configs(init).put(n.getIdentity(), n);
+        step(init, "initAllConfig");
+        assertTrue(n.listening);
+        assertEquals("first", n.value());
     }
 }

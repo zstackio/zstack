@@ -61,6 +61,8 @@ public class GlobalConfig {
     private String validatorRegularExpression;
     private String defaultValue;
     private volatile String value;
+    // the reads of a secret's store row that set its value on this node (takeStoredValue), counted under its monitor
+    private transient int storeReads;
     private boolean linked;
     // declared by a hot-loaded plugin's XML (<secret>true</secret>): the value is kept in PluginSecretConfigVO and the
     // platform's GlobalConfigVO/ResourceConfigVO row holds only the mark. false for every platform and ordinary setting
@@ -673,18 +675,26 @@ public class GlobalConfig {
     synchronized void takeStoredValue() {
         String stored = loadSecretValue();
         value = stored == null ? "" : stored;
+        storeReads++;
     }
 
     // takeStoredValue() after a commit. The value is committed whether the read back works or not: a failed read
     // does not fail the write or hold back its event (the peers re-read); this node serves what its own write
-    // committed (committed, null for a peer's update: it keeps its value) until its next read
+    // committed (committed, null for a peer's update: it keeps its value) until its next read, unless a read of the
+    // store set the value after this commit (a peer's event while the read back was slow to fail): that row is newer
     private void takeStoredValueAfterCommit(String committed) {
+        int readsBefore;
+        synchronized (this) {
+            readsBefore = storeReads;
+        }
         try {
             takeStoredValue();
         } catch (RuntimeException e) {
             if (committed != null) {
                 synchronized (this) {
-                    value = committed;
+                    if (storeReads == readsBefore) {
+                        value = committed;
+                    }
                 }
             }
             logger.warn(String.format("the stored value of global config[category:%s, name:%s] could not be read" +

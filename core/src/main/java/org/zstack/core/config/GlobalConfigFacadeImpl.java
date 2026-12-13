@@ -442,8 +442,15 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 config.init();
                 if (config.isSecret()) {
                     // read again once the listener exists: a peer's commit after loadSecretValues() and before
-                    // init() sent its event to no listener
-                    config.takeStoredValue();
+                    // init() sent its event to no listener. A failed read keeps the first one and the load goes on
+                    // (the listeners already registered would be left behind by a failed load)
+                    try {
+                        config.takeStoredValue();
+                    } catch (RuntimeException e) {
+                        logger.warn(String.format("the stored value of global config[category:%s, name:%s] could not"
+                                + " be read again at its load, it keeps the value read before",
+                                config.getCategory(), config.getName()), e);
+                    }
                 }
             }
         }
