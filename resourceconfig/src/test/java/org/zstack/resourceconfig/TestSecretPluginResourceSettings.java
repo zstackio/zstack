@@ -72,6 +72,7 @@ public class TestSecretPluginResourceSettings {
         @Override
         protected void deleteResourceRow(String resourceUuid) {
             rows.remove(resourceUuid);
+            rowValues.remove(resourceUuid);
         }
 
         @Override
@@ -266,15 +267,104 @@ public class TestSecretPluginResourceSettings {
         assertEquals(Arrays.asList("lock", "row", "store"), rc.writes);
     }
 
+    // the local update of a resource, as the APIs run it (the resource type looked up)
+    private static void updateLocally(ResourceConfig rc, String resourceUuid, String value) throws Exception {
+        Method update = ResourceConfig.class.getDeclaredMethod("updateValue", String.class, String.class,
+                String.class, boolean.class);
+        update.setAccessible(true);
+        try {
+            update.invoke(rc, resourceUuid, "VmInstance", value, true);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw (Exception) e.getCause();
+        }
+    }
+
     @Test
-    public void anEmptyPerResourceSecretClears() {
-        // as the global path: an empty value is "not set" — the row empty, the store row gone — never "set, empty"
-        rc.store.put("res1", "s3cr3t");
+    public void anEmptyPerResourceSecretIsADeleteAndTheAnswersAgree() throws Exception {
+        // the resource's own secret; the global value is set
+        rc.store.put("res1", "own");
         rc.rowValues.put("res1", GlobalConfig.SECRET_MARK);
-        rc.writeSecretResourceValue("res1", "VmInstance", "");
-        assertEquals("", rc.rowValues.get("res1"));
+        rc.rows.add("res1");
+        List<String> validated = new ArrayList<>();
+        rc.installValidatorExtension((uuid, oldValue, newValue) -> validated.add(newValue));
+
+        updateLocally(rc, "res1", "");
+
+        // the resource's row and store row are gone: it inherits again
+        assertNull(rc.loadConfig("res1"));
         assertFalse(rc.store.containsKey("res1"));
-        assertEquals("lock", rc.writes.get(0));
+        // a delete validates nothing, and its event is the delete event (what a second node acts on), not an update
+        assertTrue(validated.isEmpty());
+        assertTrue(firedData.get(firedData.size() - 1) instanceof DeleteEvent);
+        assertFalse(firedData.stream().anyMatch(e -> e instanceof UpdateEvent));
+        // the get answer and the plugin's getter agree: the inherited global value is in effect
+        assertTrue(effective("res1").isEmpty());
+        assertEquals(GlobalConfig.SECRET_MARK, ResourceConfigFacadeImpl.fallbackValue(rc));
+        assertEquals("clearGlobal", single(getter(Collections.emptyList()), "res1"));
+
+        // the batch's check does not run validators on an empty secret value either
+        rc.validateNewValue("res1", "");
+        assertTrue(validated.isEmpty());
+    }
+
+    @Test
+    public void aSecondNodeSeesTheEmptiedSecretAsADelete() throws Exception {
+        // node 2 gets the delete event and runs the delete's listeners, as for any delete; its getter inherits too
+        rc.store.put("res1", "own");
+        List<String> deleted = new ArrayList<>();
+        rc.installDeleteExtension((config, resourceUuid, resourceType, originValue) -> deleted.add(resourceUuid));
+        Method delete = ResourceConfig.class.getDeclaredMethod("deleteValue", String.class, String.class, boolean.class);
+        delete.setAccessible(true);
+        // the writing node's store row is gone before node 2 acts
+        rc.store.remove("res1");
+        delete.invoke(rc, "res1", "VmInstance", false);
+        assertEquals(Collections.singletonList("res1"), deleted);
+        assertEquals("clearGlobal", single(getter(Collections.emptyList()), "res1"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aBatchWithEmptyAndNonEmptySecretItems() throws Exception {
+        SecretRc emptied = batchSecret("emptied");
+        SecretRc set = batchSecret("set");
+        emptied.store.put("res1", "own");
+        emptied.rowValues.put("res1", GlobalConfig.SECRET_MARK);
+        GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+        gcf.getAllConfig().put(emptied.globalConfig.getIdentity(), emptied.globalConfig);
+        gcf.getAllConfig().put(set.globalConfig.getIdentity(), set.globalConfig);
+        ResourceConfigFacadeImpl facade = new ResourceConfigFacadeImpl();
+        Field g = ResourceConfigFacadeImpl.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(facade, gcf);
+        facade.resourceConfigs.put(emptied.globalConfig.getIdentity(), emptied);
+        facade.resourceConfigs.put(set.globalConfig.getIdentity(), set);
+
+        APIUpdateResourceConfigsMsg msg = new APIUpdateResourceConfigsMsg();
+        msg.setResourceUuid("res1");
+        msg.setResourceConfigs(Arrays.asList(item("emptied", ""), item("set", "s3cr3t")));
+        facade.updateEach(msg);
+
+        assertNull(emptied.loadConfig("res1"));
+        assertFalse(emptied.store.containsKey("res1"));
+        assertEquals(GlobalConfig.SECRET_MARK, set.loadConfig("res1").getValue());
+        assertEquals("s3cr3t", set.store.get("res1"));
+    }
+
+    // a secret resource config whose public update runs the local update with the resource's type
+    private SecretRc batchSecret(String name) {
+        SecretRc r = new SecretRc() {
+            @Override
+            public void updateValue(String resourceUuid, String newValue) {
+                try {
+                    updateLocally(this, resourceUuid, newValue);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        };
+        r.globalConfig = globalWith("probe", name, "clearGlobal", true);
+        r.wire(null, evtf);
+        return r;
     }
 
     @Test

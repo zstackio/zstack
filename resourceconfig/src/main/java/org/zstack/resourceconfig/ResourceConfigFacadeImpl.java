@@ -101,7 +101,9 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
 
         try {
             rc.updateValue(msg.getResourceUuid(), msg.getValue());
-            evt.setInventory(ResourceConfigInventory.valueOf(rc.loadConfig(msg.getResourceUuid())));
+            // no row after an empty secret value, which deletes the resource's value
+            ResourceConfigVO vo = rc.loadConfig(msg.getResourceUuid());
+            evt.setInventory(vo == null ? null : ResourceConfigInventory.valueOf(vo));
         } catch (GlobalConfigException e) {
             evt.setError(operr(ORG_ZSTACK_RESOURCECONFIG_10003, e.getMessage()));
         }

@@ -736,8 +736,10 @@ contract 1.2, the fourth from contract 1.3):
    it `<secret>true</secret>`, of type `java.lang.String`, in a hot loaded plugin only (a platform setting, or a
    restart-taking plugin's setting, marked so fails the start, and the packer refuses it), with no default or value
    in the package (which would hold them in clear). The administrator sets the value; the declaring plugin reads it
-   in clear through the settings interface. So can any plugin's code in the same management node (by the setting's
-   identity through `GlobalConfigFacade` or `ResourceConfigFacade`, or by SQL on `PluginSecretConfigVO`): the
+   in clear through the settings interface. So can any plugin's code in the same management node: through the
+   contract's `ResourceConfigFacade` (`getResourceConfig(identity)` gives any per-resource setting, whose getter reads
+   the clear value), through the platform's own `GlobalConfigFacade`, which is not in the contract but answers any
+   global setting by identity to code that looks its bean up, or by SQL on `PluginSecretConfigVO`: the
    mark keeps the value out of the platform's answers, events and logs, not away from code that runs in the node. The
    value is kept in the platform table `PluginSecretConfigVO`, apart
    from the platform's own setting rows and through the platform's password converter, so it is encrypted when the
@@ -747,7 +749,9 @@ contract 1.2, the fourth from contract 1.3):
    `${` in it is kept as typed. The `GlobalConfigVO`/`ResourceConfigVO` row holds only the mark `*****` when a value
    is set and the empty string when not; a row holding the mark with no value in `PluginSecretConfigVO` (left by a
    removal that kept the platform's row) is not set: at the plugin's load the row goes back to the empty string, the
-   global one and each per-resource one, and the plugin reads the empty string, never `*****`. The mark
+   global one and each per-resource one, and the plugin reads the empty string, never `*****`. An empty value for a
+   resource is a delete of that resource's value (by every update path): its row and store row go, and the resource
+   inherits again, its parent's or the global value. The mark
    submitted as a value is refused, by the setting's name: it is what the setting answers, not a value.
    `GlobalConfig.updateValueInCurrentTransaction` treats a secret setting as the update API does (the mark in the
    row, the value in the store, no substitution), in the caller's transaction. Until the plugin that declares a
@@ -770,7 +774,9 @@ contract 1.2, the fourth from contract 1.3):
    in the rows. An empty value or `*****` (an ordinary value that was literally the mark is taken as not set) is no
    obstacle. The two ways on: empty its global value and each per-resource value (an empty value or a delete) before
    the upgrade and set them again after it; or, as the plugin's author, declare a new secret setting and move the
-   value in the plugin's own start code through the settings interface. The refusals' texts name these steps.
+   value in the plugin's own start code through the settings interface. The refusals' texts name these steps. When
+   the former, ordinary version's validator refuses an empty value, the first way is closed and only the author's
+   route remains.
    A version that declares ordinary a setting that holds secret values fails to load too, naming the
    setting (its values would become clear). Either refusal fails the upgrade, which goes back to the former version
    on rows and a store that were never touched. What the administrator does in each case: a setting newly declared
@@ -814,7 +820,9 @@ contract 1.2, the fourth from contract 1.3):
    parameters, so a secret is set from the plugin's page or through the API, not typed into zstack-cli; the
    uninstall's backup files (the `feature-plugins` folder beside `dump_mysql`'s backups), which hold the store's
    rows as stored (in clear while the platform does not encrypt stored passwords), mode 600, and which the platform
-   never deletes. An uninstall removes
+   never deletes; the legacy `POST /zstack/api` controller, which logs and answers a failed request's body with the
+   platform's `@NoLogging` fields (passwords) in clear, as it did before this branch: this branch masks a secret
+   setting's value there and nothing else. An uninstall removes
    the plugin's `PluginSecretConfigVO` rows with its other data (below).
 
 ### Page slots
@@ -925,8 +933,10 @@ A read (`useFeaturePluginRead`, `useFeaturePluginQuery`) or a call (`useFeatureP
 with `FeaturePluginApiError` (`@zstack/design-biz-cloud`): `message`, the text for showing, in the caller's
 language; `code`, the management node's global error code (else the error's code); `args`, the text's arguments;
 `causes`, for a list refusal, each with its `code`, `message` and `args`, one level deep. A refusal of the channel
-itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and no causes. A page decides by
-`code`, `causes[].code` and `args`, never by the text, which changes with the console's language.
+itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and no causes; a network failure, or a
+call's operation that failed without a management node's error, carries no `code`. A page decides by `code`,
+`causes[].code` and `args`, and treats a failure without a code as an unknown one, never by the text, which changes
+with the console's language.
 
 ### Licensed platform capabilities
 
@@ -1022,10 +1032,12 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   (`mysqldump --no-create-info --insert-ignore --where=<its condition>`) and every row its deletion removes through
   an `ON DELETE CASCADE` key, read from the database then (each child `<key> IN (SELECT <referenced column> FROM
   <parent> WHERE <parent's condition>)`, nested per level); only tables holding such rows are dumped. The removal
-  deletes nothing if that backup cannot be written or lacks an `INSERT` of each such table, if a cascade goes
-  deeper than 8 levels (a cycle included) or uses a key of more than one column: the refusal names the statement
-  and the table, and the way out (upgrade to a package whose cleanup statements the backup can hold, or uninstall
-  with `--rollback`, which keeps the data). The uninstall's warning names each statement's table with the count of its
+  deletes nothing if that backup cannot be written (`cannot back up the data of plugin <id>, nothing is removed:
+  <cause>`) or lacks an `INSERT` of each such table (`the backup of plugin <id> is incomplete, nothing is removed:
+  <reason>; the unverified backup <path> is kept`), or if a cascade goes deeper than 8 levels (a cycle included) or
+  uses a key of more than one column: those two refusals name the statement and the table, and the way out
+  (upgrade to a package whose cleanup statements the backup can hold, or uninstall with `--rollback`, which keeps
+  the data). The uninstall's warning names each statement's table with the count of its
   rows and of the rows
   its cascade reaches. Not covered: rows an `ON DELETE SET NULL` or `SET DEFAULT` key changes (they stay, changed,
   out of the backup), a `RESTRICT` or `NO ACTION` key (the statement fails, is logged, and the removal goes on: the

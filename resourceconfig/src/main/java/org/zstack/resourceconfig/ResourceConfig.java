@@ -93,6 +93,10 @@ public class ResourceConfig {
     }
 
     public void validateNewValue(String resourceUuid, String newValue) {
+        if (emptiesSecret(newValue)) {
+            // a delete of the resource's value: nothing to validate
+            return;
+        }
         String originValue = loadConfigValue(resourceUuid);
         String oldValue = originValue == null ? globalConfig.value() : originValue;
 
@@ -201,7 +205,17 @@ public class ResourceConfig {
         }
     }
 
+    // an empty value of a secret setting is a delete of the resource's value: it inherits again
+    private boolean emptiesSecret(String newValue) {
+        return globalConfig.isSecret() && (newValue == null || newValue.isEmpty());
+    }
+
     private void updateValue(String resourceUuid, String resourceType, String newValue, boolean localUpdate) {
+        if (localUpdate && emptiesSecret(newValue)) {
+            deleteValue(resourceUuid, resourceType, true);
+            return;
+        }
+
         String originValue = loadConfigValue(resourceUuid);
         String oldValue = originValue == null ? globalConfig.value() : originValue;
 
@@ -579,14 +593,9 @@ public class ResourceConfig {
     }
 
     // the mark into the ResourceConfigVO row, the clear value into the store; called in updateValueInDb's transaction
-    // an empty value clears, as the global path does: the row empty ("not set") and the store row removed
+    // a value, never empty: an empty one is a delete (updateValue)
     protected void writeSecretResourceValue(String resourceUuid, String resourceType, String clearValue) {
         lockSettingRow();
-        if (clearValue == null || clearValue.isEmpty()) {
-            writeSecretResourceRow(resourceUuid, resourceType, "");
-            deleteSecretResourceStore(resourceUuid);
-            return;
-        }
         writeSecretResourceRow(resourceUuid, resourceType, GlobalConfig.SECRET_MARK);
         writeSecretResourceStoreValue(resourceUuid, resourceType, clearValue);
     }
