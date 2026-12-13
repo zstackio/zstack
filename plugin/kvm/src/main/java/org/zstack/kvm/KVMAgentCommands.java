@@ -3459,6 +3459,8 @@ public class KVMAgentCommands {
     }
 
     public static class VmHostFileTO {
+        // Plain UEFI migration identifies the variable store by VM. Other callers supply a path.
+        private String vmUuid;
         private String path;
         /**
          * maybe "NvRam" or "TpmState" ...
@@ -3482,6 +3484,14 @@ public class KVMAgentCommands {
         @NoLogging(type = NoLogging.Type.LongText)
         private String contentBase64;
         private String error;
+
+        public String getVmUuid() {
+            return vmUuid;
+        }
+
+        public void setVmUuid(String vmUuid) {
+            this.vmUuid = vmUuid;
+        }
 
         public String getPath() {
             return path;

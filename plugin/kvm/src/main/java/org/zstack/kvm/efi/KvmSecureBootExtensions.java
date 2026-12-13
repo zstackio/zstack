@@ -3,10 +3,12 @@ package org.zstack.kvm.efi;
 import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.compute.vm.VmGlobalConfig;
+import org.zstack.compute.vm.VmSystemTags;
 import org.zstack.compute.vm.devices.VmTpmManager;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
+import org.zstack.core.cloudbus.CloudBusListCallBack;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
@@ -20,6 +22,10 @@ import org.zstack.header.core.workflow.NoRollbackFlow;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.host.CheckFileOnHostMsg;
+import org.zstack.header.host.CheckFileOnHostReply;
+import org.zstack.header.host.HostConstant;
+import org.zstack.header.image.ImageArchitecture;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.tpm.entity.TpmVO;
 import org.zstack.header.tpm.entity.TpmVO_;
@@ -32,6 +38,7 @@ import org.zstack.header.vm.BeforeHaStartVmInstanceExtensionPoint;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.header.vm.VmInstanceMigrateExtensionPoint;
 import org.zstack.header.vm.VmInstanceSpec;
+import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstantiateResourceException;
 import org.zstack.header.vm.VmMigrationType;
 import org.zstack.header.vm.VmPreMigrationExtensionPoint;
@@ -61,6 +68,7 @@ import org.zstack.kvm.KVMGlobalConfig;
 import org.zstack.kvm.KVMHostInventory;
 import org.zstack.kvm.KVMStartVmExtensionPoint;
 import org.zstack.kvm.KVMSystemTags;
+import org.zstack.kvm.KVMVmFirmwareFlashCleanup;
 import org.zstack.kvm.KvmCommandSender;
 import org.zstack.kvm.KvmResponseWrapper;
 import org.zstack.kvm.VolumeTO;
@@ -76,6 +84,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -715,7 +724,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
 
     public void copyStoppedVmHostFiles(String vmUuid, String srcHostUuid, String destHostUuid, Completion completion) {
         Set<VmHostFileType> types = vmTpmManager.vmHostFileTypeToSaveForVm(vmUuid);
-        if (types.isEmpty()) {
+        if (types.isEmpty() && !canCopyPlainNvRam(vmUuid, types)) {
             completion.success();
             return;
         }
@@ -723,7 +732,60 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
             completion.fail(operr(ORG_ZSTACK_KVM_10165, "cannot locate the source host of required files for VM[uuid:%s]", vmUuid));
             return;
         }
+        if (types.isEmpty()) {
+            copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, completion);
+            return;
+        }
 
+        boolean hasTpm = types.contains(VmHostFileType.TpmState);
+        List<String> recordedTypes = hasTpm ? recordedMigrationFileTypes(vmUuid) : Collections.emptyList();
+        if (!hasTpm || recordedTypes.contains(VmHostFileType.TpmState.name())) {
+            copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, completion);
+            return;
+        }
+
+        // A TPM attached while stopped has no state directory until its first start.
+        String tpmPath = buildTpmStateFilePath(vmUuid);
+        String nvRamPath = buildNvramFilePath(vmUuid);
+        List<CheckFileOnHostMsg> checks = new ArrayList<>();
+        for (String hostUuid : list(srcHostUuid, destHostUuid)) {
+            CheckFileOnHostMsg check = new CheckFileOnHostMsg();
+            check.setHostUuid(hostUuid);
+            check.setPaths(list(tpmPath, nvRamPath));
+            bus.makeTargetServiceIdByResourceUuid(check, HostConstant.SERVICE_ID, hostUuid);
+            checks.add(check);
+        }
+        bus.send(checks, new CloudBusListCallBack(completion) {
+            @Override
+            public void run(List<MessageReply> replies) {
+                Set<String> existingPaths = new HashSet<>();
+                for (MessageReply reply : replies) {
+                    if (!reply.isSuccess()) {
+                        completion.fail(reply.getError());
+                        return;
+                    }
+                    existingPaths.addAll(((CheckFileOnHostReply) reply).getExistPaths().keySet());
+                }
+                if (!existingPaths.contains(tpmPath)) {
+                    types.remove(VmHostFileType.TpmState);
+                    boolean unregisteredNvRam = types.contains(NvRam) && !recordedTypes.contains(NvRam.name())
+                            && !existingPaths.contains(nvRamPath);
+                    if (unregisteredNvRam && canCopyPlainNvRam(vmUuid, types)) {
+                        copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, completion);
+                        return;
+                    }
+                }
+                copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, completion);
+            }
+        });
+    }
+
+    private void copyStoppedVmHostFiles(String vmUuid, String srcHostUuid, String destHostUuid,
+                                        Set<VmHostFileType> types, Completion completion) {
+        if (types.isEmpty()) {
+            completion.success();
+            return;
+        }
         syncMigrationFiles(vmUuid, srcHostUuid, types, PreMigration.reason(), new Completion(completion) {
             @Override
             public void success() {
@@ -747,21 +809,84 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                     file.setOperation(VmHostFileOperation.Write.toString());
                     files.add(file);
                 }
-                RewriteVmHostFilesContext context = new RewriteVmHostFilesContext();
-                context.hostUuid = destHostUuid;
-                context.hostFiles = files;
-                context.cleanupNewFilesOnFailure = true;
-                rewriteVmHostFiles(context, new Completion(completion) {
-                    @Override
-                    public void success() {
-                        syncMigrationFiles(vmUuid, destHostUuid, types, PostMigration.reason(), completion);
-                    }
+                writeMigrationFiles(vmUuid, destHostUuid, types, files, completion);
+            }
 
-                    @Override
-                    public void fail(ErrorCode errorCode) {
-                        completion.fail(errorCode);
-                    }
-                });
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
+    }
+
+    private void writeMigrationFiles(String vmUuid, String destHostUuid, Set<VmHostFileType> managedTypes,
+                                     List<VmHostFileTO> files, Completion completion) {
+        RewriteVmHostFilesContext context = new RewriteVmHostFilesContext();
+        context.hostUuid = destHostUuid;
+        context.hostFiles = files;
+        context.cleanupNewFilesOnFailure = true;
+        rewriteVmHostFiles(context, new Completion(completion) {
+            @Override
+            public void success() {
+                syncMigrationFiles(vmUuid, destHostUuid, managedTypes, PostMigration.reason(), completion);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> recordedMigrationFileTypes(String vmUuid) {
+        return databaseFacade.getEntityManager().createNativeQuery(
+                        "select type from VmHostFileVO where vmInstanceUuid = :vm " +
+                        "union select type from VmHostBackupFileVO where resourceUuid = :vm")
+                .setParameter("vm", vmUuid).getResultList();
+    }
+
+    private boolean canCopyPlainNvRam(String vmUuid, Set<VmHostFileType> managedTypes) {
+        // NvRam in the managed set already establishes UEFI for the newly attached TPM.
+        boolean plainUefi = managedTypes.contains(NvRam)
+                ? Boolean.FALSE.equals(resourceConfigFacade.getResourceConfigValue(
+                        VmGlobalConfig.ENABLE_UEFI_SECURE_BOOT, vmUuid, Boolean.class))
+                : isUefiBootMode(VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN));
+        if (!plainUefi) {
+            return false;
+        }
+        VmInstanceVO vm = databaseFacade.findByUuid(vmUuid, VmInstanceVO.class);
+        return vm != null && vm.getState() != VmInstanceState.Created
+                && ImageArchitecture.x86_64.toString().equals(vm.getArchitecture());
+    }
+
+    private void copyNvRamByVmUuid(String vmUuid, String srcHostUuid, String destHostUuid, Completion completion) {
+        VmHostFileTO file = new VmHostFileTO();
+        file.setVmUuid(vmUuid);
+        file.setType(NvRam.toString());
+        ReadVmHostFileContentCmd cmd = new ReadVmHostFileContentCmd();
+        cmd.setHostFiles(list(file));
+        new KvmCommandSender(srcHostUuid).send(cmd, READ_VM_HOST_FILE_PATH, wrapper -> {
+            ReadVmHostFileContentResponse rsp = wrapper.getResponse(ReadVmHostFileContentResponse.class);
+            if (!rsp.isSuccess()) {
+                return operr(ORG_ZSTACK_KVM_10165, "cannot read NVRAM for VM[uuid:%s] on host[uuid:%s]: %s",
+                        vmUuid, srcHostUuid, rsp.getError());
+            }
+            VmHostFileTO result = rsp.getHostFiles() != null && rsp.getHostFiles().size() == 1 ? rsp.getHostFiles().get(0) : null;
+            if (result == null || !vmUuid.equals(result.getVmUuid()) || StringUtils.isNotEmpty(result.getPath())
+                    || !file.getType().equals(result.getType())
+                    || result.getError() != null || StringUtils.isEmpty(result.getContentBase64())) {
+                return operr(ORG_ZSTACK_KVM_10165, "cannot read NVRAM for VM[uuid:%s] on host[uuid:%s]: %s",
+                        vmUuid, srcHostUuid, result != null && result.getError() != null ? result.getError() : "no content for requested file");
+            }
+            return null;
+        }, new ReturnValueCompletion<KvmResponseWrapper>(completion) {
+            @Override
+            public void success(KvmResponseWrapper wrapper) {
+                VmHostFileTO result = wrapper.getResponse(ReadVmHostFileContentResponse.class).getHostFiles().get(0);
+                result.setOperation(VmHostFileOperation.Write.toString());
+                KVMVmFirmwareFlashCleanup.recordFirmwareHosts(vmUuid, srcHostUuid, destHostUuid);
+                writeMigrationFiles(vmUuid, destHostUuid, Collections.emptySet(), list(result), completion);
             }
 
             @Override

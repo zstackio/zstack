@@ -45,6 +45,26 @@ public class MemoryReadApisTest {
         assertNull(MemoryOptimizationManager.supportedCapabilities(Collections.emptyMap()));
     }
 
+    @Test public void zramTagsStayWhileAStoppedServiceCannotQualifyZram() {
+        Map<String, Object> capabilities = new LinkedHashMap<>();
+        capabilities.put("supported", true); capabilities.put("ksm", true); capabilities.put("ksmZeroPages", false);
+        capabilities.put("zram", false); capabilities.put("writeback", false);
+        capabilities.put("zramReasonCode", "SERVICE_RECLAIM_CAPABILITY_UNKNOWN");
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("capabilities", capabilities);
+        Map<String, Boolean> unknown = new LinkedHashMap<>();
+        unknown.put("ksm", true); unknown.put("ksmZeroPages", false);
+        assertEquals("a drained Host whose service is stopped keeps its ZRAM and writeback tags",
+                unknown, MemoryOptimizationManager.capabilityTagChanges(state));
+        capabilities.put("zramReasonCode", "ZRAM_MODULE_MISSING");
+        Map<String, Boolean> unsupported = new LinkedHashMap<>(unknown);
+        unsupported.put("zram", false); unsupported.put("writeback", false);
+        assertEquals("a known ZRAM verdict still removes the tags",
+                unsupported, MemoryOptimizationManager.capabilityTagChanges(state));
+        capabilities.put("supported", null);
+        assertNull(MemoryOptimizationManager.capabilityTagChanges(state));
+    }
+
     @Test public void aHostReportedUnsupportedCannotRunZram() {
         Map<String, Object> capabilities = new LinkedHashMap<>();
         capabilities.put("supported", false); capabilities.put("reasonCode", "UNSUPPORTED_OS_RELEASE");

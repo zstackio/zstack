@@ -1619,17 +1619,28 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_STORAGE_ZBS_10023, "ensure at least one pool is configured"));
         }
 
+        if (current.getMdsUrls() == null && !CollectionUtils.isEmpty(old.getMdsUrls())) {
+            current.setMdsUrls(old.getMdsUrls());
+            return JSONObjectUtil.toJsonString(current);
+        }
         if (CollectionUtils.isEmpty(current.getMdsUrls())) {
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_STORAGE_ZBS_10024, "ensure at least one MDS is configured"));
         }
 
+        List<MdsInfo> oldMdsInfos = MdsInfo.valueOf(old.getMdsUrls());
+        Map<String, String> oldPasswordsByIp = new HashMap<>();
+        oldMdsInfos.forEach(mds -> oldPasswordsByIp.putIfAbsent(mds.getAddr(), mds.getPassword()));
         Map<String, String> mdsUrls = new LinkedHashMap<>();
         for (String mdsUrl : current.getMdsUrls()) {
+            MdsUri mds = new MdsUri(mdsUrl, true);
+            String password = oldPasswordsByIp.get(mds.getHostname());
+            if (mds.getPassword() == null && password != null) {
+                mdsUrl = mds.getUsername() + ":" + password + mdsUrl.substring(mdsUrl.lastIndexOf('@'));
+            }
             mdsUrls.putIfAbsent(MdsInfo.valueOf(mdsUrl).getAddr(), mdsUrl);
         }
         current.setMdsUrls(new ArrayList<>(mdsUrls.values()));
         List<MdsInfo> newMdsInfos = MdsInfo.valueOf(current.getMdsUrls());
-        List<MdsInfo> oldMdsInfos = MdsInfo.valueOf(old.getMdsUrls());
         List<MdsInfo> changedMdsInfos = newMdsInfos.stream().filter(n -> oldMdsInfos.stream().noneMatch(o -> o.equals(n))).collect(Collectors.toList());
         if (!changedMdsInfos.isEmpty() && !CoreGlobalProperty.UNIT_TEST_ON) {
             List<ZbsPrimaryStorageMdsBase> mdsList = CollectionUtils.transformToList(changedMdsInfos, ZbsPrimaryStorageMdsBase::new);
