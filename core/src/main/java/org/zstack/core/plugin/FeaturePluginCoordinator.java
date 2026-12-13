@@ -690,10 +690,13 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 return String.format("%s is kept: %s", what, e.getErrorCode().getDetails());
             }
             // the cleanup statements run after the backup and before the drops, so a later failure leaves the data
-            // partly removed (backed up): zstack-ctl's error, a backup it names, and the command that finishes it
-            return String.format("%s may be partly removed: zstack-ctl plugin remove-data failed: %s; to finish it run"
-                    + " zstack-ctl plugin remove-data %s --sha256 %s --created %s once no management node runs the"
-                    + " plugin", what, e.getErrorCode().getDetails(), pluginId, sha256, createdArg);
+            // partly removed (backed up): zstack-ctl's error, a backup it names, and the command that finishes it. By
+            // hand zstack-ctl cannot ask a running node, and an uninstall again takes the whole package's data, not
+            // what this install created, or finds nothing without a schema history: so every node stopped around it
+            return String.format("%s may be partly removed: zstack-ctl plugin remove-data failed: %s; to finish it,"
+                    + " stop every management node, run zstack-ctl plugin remove-data %s --sha256 %s --created %s, then"
+                    + " start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)", what,
+                    e.getErrorCode().getDetails(), pluginId, sha256, createdArg);
         }
     }
 
