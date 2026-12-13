@@ -181,6 +181,9 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 : installed[0];
         Set<String>[] stored = new Set[1];
         for(GlobalConfig globalConfig: allConfig.values()) {
+            if (droppedWithoutRow(globalConfig)) {
+                continue;
+            }
             boolean storedWithoutDefinition = globalConfig.isUndefined() && !globalConfig.isSecret()
                     && (stored[0] == null ? stored[0] = storedSecretIdentities() : stored[0])
                     .contains(globalConfig.getIdentity());
@@ -211,19 +214,10 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
     private void handle(APIUpdateGlobalConfigMsg msg) {
         APIUpdateGlobalConfigEvent evt = new APIUpdateGlobalConfigEvent(msg.getId());
-        GlobalConfig globalConfig = allConfig.get(msg.getIdentity());
+        GlobalConfig globalConfig = knownConfig(msg.getIdentity());
         if (globalConfig == null) {
             ErrorCode err = argerr(ORG_ZSTACK_CORE_CONFIG_10000, "Unable to find GlobalConfig[category: %s, name: %s]", msg.getCategory(), msg.getName());
             evt.setError(err);
-            bus.publish(evt);
-            return;
-        }
-
-        if (globalConfig.isUndefined() && globalConfig.reload() == null) {
-            // its row went with the plugin's data after its unload kept it known (keepAsUndefined)
-            allConfig.remove(msg.getIdentity(), globalConfig);
-            evt.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10000, "Unable to find GlobalConfig[category: %s, name: %s]",
-                    msg.getCategory(), msg.getName()));
             bus.publish(evt);
             return;
         }
@@ -253,7 +247,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
     private void handle(APIGetGlobalConfigOptionsMsg msg) {
         APIGetGlobalConfigOptionsReply reply = new APIGetGlobalConfigOptionsReply();
-        GlobalConfig globalConfig = allConfig.get(msg.getIdentity());
+        GlobalConfig globalConfig = knownConfig(msg.getIdentity());
         if (globalConfig == null) {
             ErrorCode err = argerr(ORG_ZSTACK_CORE_CONFIG_10002, "Unable to find GlobalConfig[category: %s, name: %s]", msg.getCategory(), msg.getName());
             reply.setError(err);
@@ -329,7 +323,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                 loadSecretValues();
                 link();
                 initAllConfig(); // don't run before link()
-                allConfig.putAll(configsFromXml);
+                putLoaded(configsFromXml);
                 if (pluginId != null) {
                     pluginConfigs.computeIfAbsent(pluginId, k -> ConcurrentHashMap.newKeySet()).addAll(configsFromXml.keySet());
                     undefinedAtStart.removeAll(configsFromXml.keySet());
@@ -1062,6 +1056,44 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
      * Whether a per-resource value of a config with no loaded definition may still be deleted: its plugin is installed
      * but not loaded, or the store holds its values. Removing shows no value and is the way out of either state.
      */
+    /**
+     * The config of this identity the node knows, null when none: a config without a definition whose row is gone (the
+     * plugin's data removed after its unload kept it known, keepAsUndefined) is dropped from memory and is none.
+     */
+    GlobalConfig knownConfig(String identity) {
+        GlobalConfig c = allConfig.get(identity);
+        return c == null || droppedWithoutRow(c) ? null : c;
+    }
+
+    // whether this is a config without a definition whose row is gone; such a one is dropped, its listener removed
+    boolean droppedWithoutRow(GlobalConfig c) {
+        if (!c.isUndefined() || rowExists(c)) {
+            return false;
+        }
+        if (allConfig.remove(c.getIdentity(), c)) {
+            undefinedAtStart.remove(c.getIdentity());
+            c.dispose();
+        }
+        return true;
+    }
+
+    protected boolean rowExists(GlobalConfig c) {
+        return c.reload() != null;
+    }
+
+    /**
+     * Puts the configs a start or a plugin's load made into memory; a config without a definition one of them replaces
+     * is disposed (its update listener removed), as an unload disposes a plugin's.
+     */
+    void putLoaded(Map<String, GlobalConfig> configs) {
+        configs.forEach((identity, c) -> {
+            GlobalConfig old = allConfig.put(identity, c);
+            if (old != null && old != c && old.isUndefined()) {
+                old.dispose();
+            }
+        });
+    }
+
     /**
      * Whether the node knows this config from its database row alone: no loaded definition says whether it is secret.
      */

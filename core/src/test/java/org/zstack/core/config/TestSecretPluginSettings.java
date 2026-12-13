@@ -667,6 +667,78 @@ public class TestSecretPluginSettings {
         protected void startUndefined(GlobalConfig c) {
             started.add(c);
         }
+
+        // the identities whose GlobalConfigVO row is gone (deleted with the plugin's data)
+        final java.util.Set<String> rowsGone = new java.util.HashSet<>();
+
+        @Override
+        protected boolean rowExists(GlobalConfig c) {
+            return !rowsGone.contains(c.getIdentity());
+        }
+    }
+
+    static class Disposing extends Counting {
+        int disposed;
+
+        Disposing(String category, String name) {
+            super(category, name);
+        }
+
+        @Override
+        void dispose() {
+            disposed++;
+        }
+    }
+
+    @Test
+    public void aRemovedPluginsSettingsLeaveTheNodesMemory() throws Exception {
+        // the uninstall's unload kept probe.key known; the removal then deleted its row underneath
+        Facade facade = new Facade();
+        Disposing gone = new Disposing("probe", "key");
+        gone.setUndefined(true);
+        Counting kept = new Counting("probe", "kept");
+        kept.setUndefined(true);
+        Counting platform = new Counting("vm", "count");
+        facade.getAllConfig().put(gone.getIdentity(), gone);
+        facade.getAllConfig().put(kept.getIdentity(), kept);
+        facade.getAllConfig().put(platform.getIdentity(), platform);
+        java.util.Set<String> undefined = field(facade, "undefinedAtStart");
+        undefined.add(gone.getIdentity());
+        undefined.add(kept.getIdentity());
+        facade.rowsGone.add(gone.getIdentity());
+
+        // the reset of all settings completes, resets the others and drops the one whose row is gone
+        facade.resetAll(null);
+        assertEquals(0, gone.resets);
+        assertEquals(1, kept.resets);
+        assertEquals(1, platform.resets);
+        assertFalse(facade.getAllConfig().containsKey(gone.getIdentity()));
+        assertFalse(undefined.contains(gone.getIdentity()));
+        assertEquals(1, gone.disposed);
+
+        // the options and update APIs find no such setting
+        Disposing again = new Disposing("probe", "key2");
+        again.setUndefined(true);
+        facade.getAllConfig().put(again.getIdentity(), again);
+        undefined.add(again.getIdentity());
+        facade.rowsGone.add(again.getIdentity());
+        assertNull(facade.knownConfig(again.getIdentity()));
+        assertFalse(facade.getAllConfig().containsKey(again.getIdentity()));
+        // a defined setting is found without asking for its row
+        assertSame(platform, facade.knownConfig(platform.getIdentity()));
+    }
+
+    @Test
+    public void anEntryReplacedAtAPluginsLoadIsDisposed() {
+        Facade facade = new Facade();
+        Disposing undefinedRow = new Disposing("probe", "key");
+        undefinedRow.setUndefined(true);
+        facade.getAllConfig().put(undefinedRow.getIdentity(), undefinedRow);
+        Map<String, GlobalConfig> loaded = new java.util.HashMap<>();
+        loaded.put(config.getIdentity(), config);
+        facade.putLoaded(loaded);
+        assertSame(config, facade.getAllConfig().get(config.getIdentity()));
+        assertEquals(1, undefinedRow.disposed);
     }
 
     // the row of a plugin's setting as the start reads it: not secret, not defined; its store holds a value or not

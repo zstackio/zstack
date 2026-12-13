@@ -771,7 +771,11 @@ contract 1.2, the fourth from contract 1.3):
    setting newly declared ordinary holds secret values — with the former version loaded, empty its global value and
    delete each per-resource value, then upgrade; a plugin installed but not loaded (its load failed) — its secret
    values can only be removed (empty value, delete) until a version loads; a plugin uninstalled with its data kept —
-   remove its secret values the same way, or install a version that declares them secret again.
+   remove its secret values the same way, or install a version that declares them secret again; an ordinary value
+   that reached a secret setting's row outside the APIs (a restore of an older database dump) — the plugin is refused
+   at every start and, not loaded, the setting takes no write: uninstall the plugin keeping its data, empty the
+   value, install the plugin again. Once a plugin's data is removed, its settings leave the node's memory as soon as
+   a reset of all settings, the options API or an update meets them.
    Every API that reads a setting answers a secret setting's value as `*****`,
    never in clear (the global query and ZQL, the resource get, the update and reset answers and their inventories; a
    resource that falls back to the global value is answered the mark, or the empty string when none is set); the
@@ -783,7 +787,9 @@ contract 1.2, the fourth from contract 1.3):
    bus and WARN dumps of their messages and the stored request that follows, and in the configs' own update log
    lines. They print `*****` too for a setting no loaded definition declares (its plugin not loaded or uninstalled,
    or the setting dropped) and for one that does not exist: the value, refused there, may be the secret meant for
-   it. A defined ordinary setting's value is logged unchanged. `APIGetGlobalConfigOptions` and
+   it. A defined ordinary setting's value is logged unchanged. A value written to an orphan ordinary setting (its
+   plugin uninstalled, nothing in the store) is masked in the request logs but kept in clear in its row, its update
+   log line and its event, as an ordinary setting's value is. `APIGetGlobalConfigOptions` and
    `APIGetResourceBindableConfig` add a `secret` field (`true` for a setting declared secret, absent otherwise): a
    plugin's own page uses it (or the mark in the read value) to show the setting as set ("已设置") or not set
    ("未设置") and to offer a password input that starts empty and never shows the stored value, refusing an empty
