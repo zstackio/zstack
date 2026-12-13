@@ -793,13 +793,17 @@ contract 1.2, the fourth from contract 1.3):
    never in clear (the global query and ZQL, the resource get, the update and reset answers and their inventories; a
    resource that falls back to the global value is answered the mark, or the empty string when none is set); the
    canonical update and delete events, on the bus and the web hooks, carry `*****`, so a second management node
-   re-reads the clear value from the store and never trusts the event. Resetting all global settings clears a secret
-   setting (its stored value is removed and its row returns to empty). A value a secret setting's validator refuses
-   is reported by the config's name, not by the value, so neither the API error nor the WARN that logs it holds the
-   secret. The value pattern a hot loaded plugin's XML declares for a setting, secret or ordinary
-   (`<validatorRegularExpression>`), checks every value written to it, global or per resource, as a platform setting's
-   pattern does; a default, or a value stored by an earlier version, that does not match fails the plugin's load,
-   naming the setting (a pattern in the platform's own `globalConfig` XML stays unapplied, as before). The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
+   re-reads the clear value from the store and never trusts the event. A global secret setting written through two
+   management nodes at the same moment ends with every node serving the value the store holds. Resetting all global
+   settings clears a secret setting (its stored value is removed and its row returns to empty). A value a secret
+   setting's validator refuses is reported by the config's name, not by the value, so neither the API error nor the
+   WARN that logs it holds the secret. The value pattern a hot loaded plugin's XML declares for a setting, secret or
+   ordinary (`<validatorRegularExpression>`), checks every value written to it, global or per resource, as a platform
+   setting's pattern does; a default, or a global value stored by an earlier version, that does not match fails the
+   plugin's load, naming the setting, while a per-resource value stored earlier is checked at its next write (a
+   pattern in the platform's own `globalConfig` XML, or in a plugin taking effect with a restart, stays unapplied, as
+   before).
+   The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
    bus and WARN dumps of their messages and the stored request that follows, and in the configs' own update log
    lines; the legacy `POST /zstack/api` prints a body it logs on a failure (and answers it) through the same
    maskers. They print `*****` too for a setting no loaded definition declares (its plugin not loaded or uninstalled,
@@ -887,7 +891,9 @@ its own listeners when it finishes). The listener runs after the dialog has clos
 the page: it must not set the field's React state, because the field may be gone. It may call the plugin's API,
 with the function of `useFeaturePluginRead` or `useFeaturePluginAction` the field took while it was mounted, or
 keep module state. A listener that needs to know which of its own records a failure concerns asks its plugin's
-API; it never parses `error`. A throwing listener is logged in the browser console; the platform's own result
+API; it never parses `error`. `error` carries the failure's text when the page records it; on a shell that never
+records it (the portal's), or for an error the page cannot read, the listener still hears the failure, once,
+after 5 s, without `error`. A throwing listener is logged in the browser console; the platform's own result
 display is unchanged. The resize data volume, resize root volume and expand block volume dialogs and the create VM
 wizard (standard tab) call the listeners; a field that never registers gets nothing.
 
@@ -1039,8 +1045,9 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   <cause>`) or lacks an `INSERT` of each such table (`the backup of plugin <id> is incomplete, nothing is removed:
   <reason>; the unverified backup <path> is kept`), or if a cascade goes deeper than 8 levels (a cycle included) or
   uses a key of more than one column: those two refusals name the statement and the table, and the way out
-  (upgrade to a package whose cleanup statements the backup can hold, or uninstall with `--rollback`, which keeps
-  the data; by hand, refused while a management node may still run the plugin, see below). The uninstall's
+  (upgrade to a package whose cleanup statements the backup can hold and uninstall it then, or, while the plugin
+  is installed, to keep its data, stop every management node, run `zstack-ctl plugin uninstall <id> --rollback`,
+  then start them, with `zsha2 stop-node` and `zsha2 start-node` on a zsha2 pair). The uninstall's
   warning names each statement's table with the count of its
   rows and of the rows
   its cascade reaches. Not covered: rows an `ON DELETE SET NULL` or `SET DEFAULT` key changes (they stay, changed,
@@ -1048,24 +1055,28 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   rows stay), triggers, a non-deterministic condition (`NOW()` and the like, `RAND()`, `UUID()`, a user variable),
   and rows a condition matches that are inserted between the backup and the delete. A package stored before this
   rule whose statements are of another form is refused at its
-  removal: upgrade the plugin to a package in the form and uninstall it then, or uninstall it with `--rollback`,
-  which keeps its data.
+  removal: upgrade the plugin to a package in the form and uninstall it then, or, while it is installed, to keep
+  its data, stop every management node, run `zstack-ctl plugin uninstall <id> --rollback`, then start them.
 - When the package of an installed hot loaded plugin is missing from the plugin repository, its tables and config
   values cannot be identified and are kept. If the plugin declares `lifecycle.cleanup` statements (in the installed
   package or the one a node laid out), the uninstall is refused, nothing removed (`plugin <id> is not uninstalled: its
   package <version> sha256 <sha256> is not in the plugin repository, and the package is needed to know what the
   plugin created (the rows its lifecycle.cleanup statements name) and to back it up before it is removed; nothing is
-  removed. Add that package to the plugin repository again, then uninstall the plugin again, or uninstall it with
-  --rollback, which keeps its data`); with the package back the uninstall backs up and removes as usual.
+  removed. Add that package to the plugin repository again, then uninstall the plugin again, or, to keep its data,
+  stop every management node, run zstack-ctl plugin uninstall <id> --rollback, then start them (zsha2 stop-node
+  and zsha2 start-node on a zsha2 pair)`); with the package back the uninstall backs up and removes as usual.
   Without cleanup statements the uninstall goes on, deleting nothing, and checks "in use" again after the
   confirmation. `zstack-ctl plugin uninstall <id> --rollback` (the management node's undo of an install that failed
   to load, and the recovery by hand) keeps all of a hot loaded plugin's data, its rows in platform tables included:
   it runs no cleanup statement, makes no backup and writes no removal record, and says so. The management node's
   undo of a first install then removes what the install created with `remove-data --created`, which backs up first
-  and runs the cleanup statements after the backup. Data a rollback by hand keeps is removed, with a backup, by
-  `zstack-ctl plugin remove-data <id> --sha256 <sha256>`, as the rollback's output says, with the package in the
-  plugin repository and once no management node runs the plugin (an uninstall again finds that data only for a
-  plugin that has a schema history table).
+  and runs the cleanup statements after the backup. Data a rollback by hand keeps is removed, with a backup, as
+  the rollback's output says: with the package in the plugin repository, by an uninstall through the platform's
+  API (`UninstallFeaturePlugin`, `PUT /zstack/v1/feature-plugins/<id>/actions` with `{"uninstallFeaturePlugin":
+  {}}`; the License page lists installed plugins only), offered only when it finds the data (a removal record or
+  the plugin's schema history table), or by stopping every management node, running `zstack-ctl plugin
+  remove-data <id> --sha256 <sha256>`, then starting them (`zsha2 stop-node` and `zsha2 start-node` on a zsha2
+  pair).
 - If a management node cannot unload the plugin (it does not answer, its reconcile fails), nothing is removed: the
   plugin is uninstalled and unloaded where it could be, its data and the first backup stay. The uninstall answers
   with an error saying so; uninstalling the plugin again (License page or API; it needs no install) unloads it on
@@ -1082,13 +1093,20 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   the uninstall through the platform, or when the node is next started), and every other running node. This node
   is the one whose `management.server.ip` (without one, its default address) the database lists; listed under
   another address, it counts as another node. The refusal names each node and
-  the ways out: an uninstall through the platform (the License page or the API: it unloads the plugin on every
-  management node, then removes its data after a backup), or stopping those management nodes, running the command
-  again and starting them. `remove-data` offers the uninstall through the platform only when that uninstall would
-  find the data (the plugin has a removal record or a schema history table, below); otherwise it offers only
-  stopping the nodes and says why. It checks after its lookups, which only read (a plugin with nothing known to be
-  left gets that answer), and before any backup or deletion. With `--json` (the management node, or a script)
-  neither command makes this check: the caller has, as the management node does above before it calls them.
+  the ways out: an uninstall through the platform (it unloads the plugin on every management node, then removes
+  its data after a backup), or stopping those management nodes, running the command again and starting them
+  (`zsha2 stop-node` and `zsha2 start-node` on a zsha2 pair). For the rollback, the plugin is installed and the
+  uninstall is the License page's or the API's; it is offered only when the uninstall's own checks pass (in use,
+  the package and data checks, the cleanup's cascade), otherwise the refusal offers only stopping the nodes and
+  says that an uninstall is refused now, or that its checks could not be made, and that `zstack-ctl plugin
+  uninstall <id>` says why. For `remove-data`, the plugin is no longer installed, so the uninstall is the
+  platform's API call (`UninstallFeaturePlugin`, `PUT /zstack/v1/feature-plugins/<id>/actions` with
+  `{"uninstallFeaturePlugin": {}}`; the License page lists installed plugins only), offered only when that
+  uninstall would find the data (the plugin has a removal record or a schema history table, below); otherwise it
+  offers only stopping the nodes and says why. It checks after its lookups, which only read (a plugin with
+  nothing known to be left gets that answer), and before any backup or deletion. With `--json` (the management
+  node, or a script) neither command makes this check: the caller has, as the management node does above before
+  it calls them.
 - The uninstall records which package's data is still to be removed: the plugin's id, version and package checksum
   in the table `FeaturePluginRemovalVO`, written as the plugin leaves the desired state with its data to go (not by
   `--rollback`, nor for an `R` plugin or a module package). An uninstall again, or `zstack-ctl plugin remove-data
@@ -1118,12 +1136,13 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   created them is in the repository.
 - A rerun, with a record or by content, is refused, naming the package, while another installed plugin's package
   is missing (below). By hand: `zstack-ctl plugin uninstall <id>` backs up, takes the plugin out, records the
-  package and prints the `remove-data` command with the package's checksum. The plugin's code stays loaded on the
-  running management nodes until they restart or the next plugin operation through the platform: on a single
-  management node, run the command after it restarts (its start removes the plugin's folder); while another
-  management node runs, the command is refused (above), also after a restart: uninstall the plugin again through
-  the platform (License page or API), which unloads it on every node and then removes the data, or stop the
-  management nodes, run the command, then start them.
+  package and prints the ways to remove the data: an uninstall through the platform's API (the call above; the
+  License page lists installed plugins only), which unloads the plugin on every node and then removes the data,
+  or stopping every management node, running `zstack-ctl plugin remove-data <id> --sha256 <sha256>`, then
+  starting them (`zsha2 stop-node` and `zsha2 start-node` on a zsha2 pair). The plugin's code stays loaded on the
+  running management nodes until they restart or the next plugin operation through the platform; while another
+  management node runs, that remove-data is refused (above), also after a restart; on a single management node
+  it runs after that node restarts (its start removes the plugin's folder).
 - The tables an uninstall takes are those the plugin's schema history marks: the history must record the installed
   package's schema files as they are (else the uninstall is refused, nothing changed). After an upgrade that ran
   its migrations and was undone (a node could not load the new version), the history records the newer version's
@@ -1200,20 +1219,26 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   on; when nothing was left to remove, it adds nothing. Before that removal it makes the same check of every running
   node as an uninstall (above). If that removal cannot run (a node could not unload the plugin, still lists it,
   still has it loaded or does not answer) the data stays and the install's error says so: for a plugin with cleanup
-  statements it quotes the rollback's `zstack-ctl plugin remove-data <id> --sha256 <sha256>`; for one without, it
+  statements it quotes the rollback's ways (the platform's API uninstall when it finds the data, or `zstack-ctl
+  plugin remove-data <id> --sha256 <sha256>` with every management node stopped); for one without, it
   says to uninstall the plugin again, which finds the data only when the plugin has a schema history table. If the
   removal runs and fails (its backup refused, a statement failed), a plugin with cleanup statements' error says its
   data may be partly removed (the statements run after the backup and before the tables are dropped), quotes
-  zstack-ctl's error and gives the command that finishes it, `zstack-ctl plugin remove-data <id> --sha256 <sha256>
-  --created <the names sent>`; a plugin without them says the data is kept, with zstack-ctl's error.
+  zstack-ctl's error and gives the way that finishes it: stop every management node, run `zstack-ctl plugin
+  remove-data <id> --sha256 <sha256> --created <the names sent>`, then start them (`zsha2 stop-node` and `zsha2
+  start-node` on a zsha2 pair); not an uninstall through the platform, which takes the whole package's data, not
+  only what the install created, and finds nothing without a schema history table. A plugin without them says the
+  data is kept, with zstack-ctl's error.
 - `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps a hot loaded plugin's data and
   runs none of its cleanup statements (above); for a plugin taking effect with a restart and a module package it
   keeps the tables and config values and runs only the cleanup. zstack-ctl cannot unload a hot loaded plugin from
   a running management node, so by hand its rollback is refused, with nothing changed, while a management node
   may still run the plugin (above): uninstall the plugin through the platform instead (which removes its data
-  after a backup), or, to keep the data, stop those management nodes, run the rollback again, then start them.
-  The data it keeps is removed by `zstack-ctl plugin remove-data <id> --sha256 <sha256>`, as its output says,
-  once no management node runs the plugin.
+  after a backup), or, to keep the data, stop those management nodes, run the rollback again, then start them
+  (`zsha2 stop-node` and `zsha2 start-node` on a zsha2 pair); the platform's uninstall is offered only when its
+  checks pass (above). The data it keeps is removed in one of the two ways its output names (above): the
+  platform's API uninstall when it finds the data, or `zstack-ctl plugin remove-data <id> --sha256 <sha256>` with
+  every management node stopped.
 
 ## Hosts that refuse or fail a plugin's kvmagent part
 
