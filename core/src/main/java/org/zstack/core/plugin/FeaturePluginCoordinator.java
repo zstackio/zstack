@@ -627,6 +627,16 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         String what = !cleanup ? "the data the install created" : createdData
                 ? "the data the install created and the data the plugin made in platform tables"
                 : "the data the plugin made in platform tables";
+        // the undo's own removal by hand, every node stopped (zstack-ctl cannot ask a running node): an uninstall
+        // again takes the whole package's data, also what an earlier install left and this undo keeps. A name or
+        // checksum zstack-ctl did not report is never put on the command line; an empty list: only what the cleanup
+        // statements delete
+        String createdArg = createdData ? String.join(",", created) : "''";
+        String stop = sha256 == null || !SHA256.matcher(sha256).matches() || createdData
+                && !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches()) ? null : String.format(
+                "stop every management node, run zstack-ctl plugin remove-data %s --sha256 %s --created %s, then start"
+                + " them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)", pluginId, sha256, createdArg);
+        boolean rolledBack = false;
         Map<String, String> failures;
         try {
             String packagePath = null;
@@ -634,6 +644,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 // its dataKept is for a rollback by hand: its ways take the whole package's data, the undo only what
                 // the install created
                 runCtlJson(String.format("uninstall %s --json --rollback", pluginId));
+                rolledBack = true;
             } else {
                 String path = packages().stream().filter(p -> previous.getSha256().equals(p.getSha256()))
                         .map(FeaturePluginPackageInventory::getPath).findFirst()
@@ -649,14 +660,15 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             logger.warn(String.format("failed to undo the install of feature plugin %s", pluginId), t);
             String why = t instanceof OperationFailureException ? ((OperationFailureException) t).getErrorCode().getDetails()
                     : t.getMessage();
-            return removes ? String.format("%s is kept, the undo did not finish: %s", what, why)
-                    : String.format("the undo did not finish: %s", why);
+            // a failed rollback may leave the plugin installed, and remove-data refuses an installed plugin
+            return !removes ? String.format("the undo did not finish: %s", why) : rolledBack && stop != null
+                    ? String.format("%s is kept, the undo did not finish: %s; to remove it, %s", what, why, stop)
+                    : String.format("%s is kept, the undo did not finish: %s", what, why);
         }
         if (!removes) {
             return null;
         }
-        // a plugin without cleanup statements gets exactly today's created-path answers; a name or checksum zstack-ctl
-        // did not report is never put on the command line, and nothing was backed up or deleted yet
+        // nothing was backed up or deleted yet
         if (createdData && !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches())) {
             return String.format("%s is kept: zstack-ctl reported names that are not tables, configs or timeouts: %s",
                     what, created);
@@ -671,16 +683,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             // by state, as an uninstall
             failures = nodesRunning(pluginId);
         }
-        // an empty list: only what the cleanup statements delete
-        String createdArg = createdData ? String.join(",", created) : "''";
         if (!failures.isEmpty()) {
-            // nothing was backed up or deleted. The undo's own removal, by hand with every node stopped (zstack-ctl
-            // cannot ask a running node): an uninstall again takes the whole package's data, also what an earlier
-            // install left and this undo keeps
-            return String.format("%s is kept: management nodes %s could not unload the plugin: %s; to remove it, stop"
-                    + " every management node, run zstack-ctl plugin remove-data %s --sha256 %s --created %s, then start"
-                    + " them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)", what, failures.keySet(), failures,
-                    pluginId, sha256, createdArg);
+            // nothing was backed up or deleted
+            return String.format("%s is kept: management nodes %s could not unload the plugin: %s; to remove it, %s",
+                    what, failures.keySet(), failures, stop);
         }
         try {
             String backup = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s",
@@ -690,17 +696,14 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     what, backup, managementNodeIp());
         } catch (OperationFailureException e) {
             if (!cleanup) {
-                // the removal ran and failed: its own error says what state the data is in
-                return String.format("%s is kept: %s", what, e.getErrorCode().getDetails());
+                // the removal ran and failed: its own error says what state the data is in; run again, the same
+                // removal finishes what a stopped one left
+                return String.format("%s is kept: %s; to remove it, %s", what, e.getErrorCode().getDetails(), stop);
             }
             // the cleanup statements run after the backup and before the drops, so a later failure leaves the data
-            // partly removed (backed up): zstack-ctl's error, a backup it names, and the command that finishes it. By
-            // hand zstack-ctl cannot ask a running node, and an uninstall again takes the whole package's data, not
-            // what this install created, or finds nothing without a schema history: so every node stopped around it
-            return String.format("%s may be partly removed: zstack-ctl plugin remove-data failed: %s; to finish it,"
-                    + " stop every management node, run zstack-ctl plugin remove-data %s --sha256 %s --created %s, then"
-                    + " start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)", what,
-                    e.getErrorCode().getDetails(), pluginId, sha256, createdArg);
+            // partly removed (backed up): zstack-ctl's error, a backup it names, and the removal that finishes it
+            return String.format("%s may be partly removed: zstack-ctl plugin remove-data failed: %s; to finish it, %s",
+                    what, e.getErrorCode().getDetails(), stop);
         }
     }
 

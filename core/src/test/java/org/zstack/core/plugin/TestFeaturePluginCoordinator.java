@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.util.*;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -163,6 +164,8 @@ public class TestFeaturePluginCoordinator {
         final Map<String, String> answers = new HashMap<>();
         final Map<String, String> refused = new HashMap<>();
         Map<String, String> applyFailures = new HashMap<>();
+        // what applying a change on all nodes throws, null: it returns applyFailures
+        RuntimeException applyError;
         // whether each change applied on all nodes deploys the agent parts
         final List<Boolean> agentChanges = new ArrayList<>();
         // what zstack-ctl changes on this node with a command
@@ -216,6 +219,9 @@ public class TestFeaturePluginCoordinator {
         Map<String, String> applyOnAllNodes(String packagePath, boolean agentChanged, String pluginId) {
             calls.add("APPLY " + packagePath);
             agentChanges.add(agentChanged);
+            if (applyError != null) {
+                throw applyError;
+            }
             return applyFailures;
         }
 
@@ -566,6 +572,16 @@ public class TestFeaturePluginCoordinator {
         c.refused.put("uninstall net --json --rollback", "database error: ERROR 2003");
         kept = c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO"));
         assertTrue(kept, kept != null && kept.contains("the data the install created is kept") && kept.contains("ERROR 2003"));
+        // a failed rollback may leave the plugin installed, where remove-data refuses: no way is named
+        assertFalse(kept, kept.contains("remove-data"));
+
+        // the rollback done, applying it throws: the plugin is no longer installed, the undo's own removal is named
+        c = new ScriptedCoordinator();
+        c.applyError = new CloudRuntimeException("bus timeout");
+        assertEquals("the data the install created is kept, the undo did not finish: bus timeout; to remove it, stop"
+                + " every management node, run zstack-ctl plugin remove-data net --sha256 " + SHA_NEW + " --created"
+                + " table:NetTaskVO, then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
+                c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
     }
 
     private static final String WITH_CLEANUP = "{\"id\": \"net\", \"activation\": \"H\", \"lifecycle\": {\"cleanup\":"
@@ -721,7 +737,9 @@ public class TestFeaturePluginCoordinator {
         String names = "remove-data net --json --sha256 " + SHA_NEW + " --created table:NetTaskVO";
         c.refused.put(names, "the backup of plugin net is incomplete, nothing is removed");
         assertEquals("the data the install created is kept: the backup of plugin net is incomplete, nothing is"
-                + " removed", c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
+                + " removed; to remove it, stop every management node, run zstack-ctl plugin remove-data net --sha256 "
+                + SHA_NEW + " --created table:NetTaskVO, then start them (zsha2 stop-node and zsha2 start-node on a"
+                + " zsha2 pair)", c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
 
         // a bad checksum
         c = new ScriptedCoordinator();
