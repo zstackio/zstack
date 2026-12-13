@@ -440,6 +440,11 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             for (GlobalConfig config : configsFromXml.values()) {
                 config.wire(dbf, evtf);
                 config.init();
+                if (config.isSecret()) {
+                    // read again once the listener exists: a peer's commit after loadSecretValues() and before
+                    // init() sent its event to no listener
+                    config.takeStoredValue();
+                }
             }
         }
 

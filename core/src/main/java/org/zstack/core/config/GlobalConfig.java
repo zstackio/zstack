@@ -652,7 +652,7 @@ public class GlobalConfig {
             }
             // after the commit, the store's row: a peer's write committed after this one, or a peer's event read
             // while this write waited for the setting's lock, may not leave this node serving another value
-            takeStoredValue();
+            takeStoredValueAfterCommit(localUpdate ? (newValue == null ? "" : newValue) : null);
         } else {
             value = newValue;
 
@@ -673,6 +673,23 @@ public class GlobalConfig {
     synchronized void takeStoredValue() {
         String stored = loadSecretValue();
         value = stored == null ? "" : stored;
+    }
+
+    // takeStoredValue() after a commit. The value is committed whether the read back works or not: a failed read
+    // does not fail the write or hold back its event (the peers re-read); this node serves what its own write
+    // committed (committed, null for a peer's update: it keeps its value) until its next read
+    private void takeStoredValueAfterCommit(String committed) {
+        try {
+            takeStoredValue();
+        } catch (RuntimeException e) {
+            if (committed != null) {
+                synchronized (this) {
+                    value = committed;
+                }
+            }
+            logger.warn(String.format("the stored value of global config[category:%s, name:%s] could not be read" +
+                    " back after its update", category, name), e);
+        }
     }
 
     private void notifyBeforeUpdate(GlobalConfig origin, String newValue, boolean localUpdate) {
@@ -796,7 +813,7 @@ public class GlobalConfig {
         notifyBeforeUpdate(origin, newValue, true);
         writeSecretValue(newValue);
         afterCommit(() -> {
-            takeStoredValue();
+            takeStoredValueAfterCommit(newValue == null ? "" : newValue);
             notifyUpdate(origin, newValue, true);
         });
     }

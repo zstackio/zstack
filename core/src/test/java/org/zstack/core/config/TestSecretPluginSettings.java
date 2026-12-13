@@ -602,8 +602,11 @@ public class TestSecretPluginSettings {
 
     // the config loader of a feature plugin's load (pluginId) or of the node's start (null)
     private static Object initializer(String pluginId) throws Exception {
+        return initializer(new GlobalConfigFacadeImpl(), pluginId);
+    }
+
+    private static Object initializer(GlobalConfigFacadeImpl facade, String pluginId) throws Exception {
         Class<?> ic = Class.forName("org.zstack.core.config.GlobalConfigFacadeImpl$GlobalConfigInitializer");
-        GlobalConfigFacadeImpl facade = new GlobalConfigFacadeImpl();
         java.lang.reflect.Field context = GlobalConfigFacadeImpl.class.getDeclaredField("context");
         context.setAccessible(true);
         context.set(facade, JAXBContext.newInstance("org.zstack.core.config.schema"));
@@ -626,6 +629,9 @@ public class TestSecretPluginSettings {
                 try {
                     return m.invoke(init, args);
                 } catch (java.lang.reflect.InvocationTargetException e) {
+                    if (e.getCause() instanceof Error) {
+                        throw (Error) e.getCause();
+                    }
                     throw (Exception) e.getCause();
                 }
             }
@@ -1479,8 +1485,16 @@ public class TestSecretPluginSettings {
             shared.write(value);
         }
 
+        // the next read of the store fails, as a lost connection makes it
+        RuntimeException failNextRead;
+
         @Override
         String loadSecretValue() {
+            if (failNextRead != null) {
+                RuntimeException e = failNextRead;
+                failNextRead = null;
+                throw e;
+            }
             String v = storeRead();
             if (Thread.currentThread() == paused && ++pausedReads == 2) {
                 reading.countDown();
@@ -1501,6 +1515,19 @@ public class TestSecretPluginSettings {
                 r.run();
             }
             super.inOneTransaction(runnable);
+        }
+
+        // what other nodes commit just before this node's listener is registered: their events reach no listener
+        Runnable beforeListening;
+        boolean listening;
+
+        // the listener's registration (the real one makes a callback, which needs the started Platform)
+        @Override
+        void init() {
+            if (beforeListening != null) {
+                beforeListening.run();
+            }
+            listening = true;
         }
 
         // the other node's update event reaching this one (its listener, past the own-node guard)
@@ -1584,8 +1611,10 @@ public class TestSecretPluginSettings {
         Thread write = new Thread(() -> n2.updateValue("fromNode2"));
         write.start();
         long deadline = System.currentTimeMillis() + 10000;
-        while (write.getState() != Thread.State.BLOCKED && write.getState() != Thread.State.TERMINATED
-                && System.currentTimeMillis() < deadline) {
+        // released only once node 2's write has committed and is held back from setting its read (it is never held
+        // without the monitor: it then ends, and the older read is set last)
+        while (!("fromNode2".equals(store.read()) && write.getState() == Thread.State.BLOCKED)
+                && write.getState() != Thread.State.TERMINATED && System.currentTimeMillis() < deadline) {
             Thread.sleep(5);
         }
         n2.released.countDown();
@@ -1593,5 +1622,40 @@ public class TestSecretPluginSettings {
         write.join(10000);
         assertEquals("fromNode2", store.read());
         assertEquals("fromNode2", n2.value());
+    }
+
+    @Test
+    public void aPeersCommitBeforeTheLoadRegistersTheListenerIsServed() throws Exception {
+        // the load read the store (loadSecretValues), then a peer committed a new value and fired its event before the
+        // load registered this node's listener (initAllConfig): no listener got the event
+        SharedStore store = new SharedStore(false);
+        store.write("old");
+        Node n = node(store, "old");
+        n.beforeListening = () -> store.write("committedMeanwhile");
+        GlobalConfigFacadeImpl facade = new GlobalConfigFacadeImpl();
+        java.lang.reflect.Field events = GlobalConfigFacadeImpl.class.getDeclaredField("evtf");
+        events.setAccessible(true);
+        events.set(facade, evtf);
+        Object init = initializer(facade, "probe");
+        configs(init).put(n.getIdentity(), n);
+        step(init, "initAllConfig");
+        assertTrue(n.listening);
+        assertEquals("committedMeanwhile", n.value());
+    }
+
+    @Test
+    public void aFailedReadBackAfterTheCommitStillSendsTheEventAndAnswersTheWrite() {
+        // the value is committed; the read of the store after the commit fails: the write is not answered as failed,
+        // the peers are told (they re-read), and this node serves the value it committed
+        SharedStore store = new SharedStore(false);
+        Node n = node(store, "");
+        n.failNextRead = new RuntimeException("the connection was lost");
+        int before = firedData.size();
+        n.updateValue("committed");
+        assertEquals("committed", store.read());
+        assertEquals(before + 1, firedData.size());
+        UpdateEvent evt = (UpdateEvent) firedData.get(firedData.size() - 1);
+        assertEquals(GlobalConfig.SECRET_MARK, evt.getNewValue());
+        assertEquals("committed", n.value());
     }
 }
