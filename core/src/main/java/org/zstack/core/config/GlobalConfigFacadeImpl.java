@@ -793,10 +793,10 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                                 long num = Long.parseLong(value);
                                 if (num > at.numberLessThan()) {
                                     throw new GlobalConfigException(String.format("%s should not greater than %s, but got %s",
-                                            config.getCanonicalName(), at.numberLessThan(), num));
+                                            config.getCanonicalName(), at.numberLessThan(), shown(config, String.valueOf(num))));
                                 }
                             } catch (NumberFormatException e) {
-                                throw new GlobalConfigException(String.format("%s is not a number or out of range of a Long type", value), e);
+                                throw new GlobalConfigException(String.format("%s is not a number or out of range of a Long type", shown(config, value)), e);
                             }
                         }
                     });
@@ -810,10 +810,10 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                                 long num = Long.parseLong(value);
                                 if (num < at.numberGreaterThan()) {
                                     throw new GlobalConfigException(String.format("%s should not less than %s, but got %s",
-                                            config.getCanonicalName(), at.numberGreaterThan(), num));
+                                            config.getCanonicalName(), at.numberGreaterThan(), shown(config, String.valueOf(num))));
                                 }
                             } catch (NumberFormatException e) {
-                                throw new GlobalConfigException(String.format("%s is not a number or out of range of a Long type", value), e);
+                                throw new GlobalConfigException(String.format("%s is not a number or out of range of a Long type", shown(config, value)), e);
                             }
                         }
                     });
@@ -835,7 +835,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                                             config.getCanonicalName(), lowBound, upBound));
                                 }
                             } catch (NumberFormatException e) {
-                                throw new GlobalConfigException(String.format("%s is not a number or out of range of a Long type", value), e);
+                                throw new GlobalConfigException(String.format("%s is not a number or out of range of a Long type", shown(config, value)), e);
                             }
                         }
                     });
@@ -848,7 +848,7 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                         @Override
                         public void validateGlobalConfig(String category, String name, String oldValue, String newValue) throws GlobalConfigException {
                             if (!validValues.contains(newValue)) {
-                                throw new GlobalConfigException(String.format("%s is not a valid value. Valid values are %s", newValue, validValues));
+                                throw new GlobalConfigException(String.format("%s is not a valid value. Valid values are %s", shown(config, newValue), validValues));
                             }
                         }
                     });
@@ -950,6 +950,14 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
                     " the package holds them in clear", identity);
         }
         return null;
+    }
+
+    /**
+     * A submitted value as an error text shows it: the value itself, or the mark for a secret setting, whose value never
+     * goes into an error (the API's answer, logged at WARN).
+     */
+    static String shown(GlobalConfig config, String value) {
+        return config.isSecret() ? GlobalConfig.SECRET_MARK : value;
     }
 
     private static boolean notBlank(String s) {

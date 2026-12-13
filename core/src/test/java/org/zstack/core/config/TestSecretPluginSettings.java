@@ -251,14 +251,35 @@ public class TestSecretPluginSettings {
         assertFalse("new".equals(evt.getNewValue()));
     }
 
+    // the platform validator the start installs on a config of the XML (createValidator), driven as an update does
+    private static GlobalConfig withPlatformValidator(boolean secret, String regex) throws Exception {
+        GlobalConfig c = new GlobalConfig("probe", secret ? "key" : "plain");
+        c.setType(String.class.getName());
+        c.setSecret(secret);
+        c.setValue("");
+        c.setDefaultValue(secret ? "" : "0");
+        c.setValidatorRegularExpression(regex);
+        Class<?> ic = Class.forName("org.zstack.core.config.GlobalConfigFacadeImpl$GlobalConfigInitializer");
+        java.lang.reflect.Constructor<?> ctor = ic.getDeclaredConstructor(GlobalConfigFacadeImpl.class);
+        ctor.setAccessible(true);
+        Object init = ctor.newInstance(new GlobalConfigFacadeImpl());
+        java.lang.reflect.Method create = ic.getDeclaredMethod("createValidator", GlobalConfig.class);
+        create.setAccessible(true);
+        create.invoke(init, c);
+        return c;
+    }
+
     @Test
-    public void aRefusedSecretValueIsNotInTheError() {
+    public void aRefusedSecretValueIsNotInTheError() throws Exception {
         // V: the platform's value-regex validator, refusing a secret value, names the config and the pattern, never
         // the refused value, so the error (the API's answer, logged at WARN) holds no secret
-        String err = GlobalConfigFacadeImpl.secretRegexMismatchError("probe", "key", "[0-9]+");
-        assertTrue(err.contains("probe"));
-        assertTrue(err.contains("key"));
-        assertFalse(err.contains("s3cr3t"));
+        String err = refusal(withPlatformValidator(true, "[0-9]+"), "s3cr3t");
+        assertFalse(err, err.contains("s3cr3t"));
+        assertTrue(err, err.contains("probe.key"));
+
+        // pin: an ordinary setting's refusal names the value, as before
+        err = refusal(withPlatformValidator(false, "[0-9]+"), "s3cr3t");
+        assertTrue(err, err.contains("s3cr3t"));
     }
 
     @Test
@@ -336,6 +357,84 @@ public class TestSecretPluginSettings {
         assertFalse(updated, updated.contains("old"));
         // both the old and the new value show the mark
         assertTrue(updated, updated.contains(GlobalConfig.SECRET_MARK + " to " + GlobalConfig.SECRET_MARK));
+    }
+
+    // ---- the value stays out of error texts: the config's text and the annotation validators' errors ----
+
+    @Test
+    public void theConfigsTextHoldsTheMarkNotTheValue() {
+        // toString() is the text of the load-time validation error (validateAll) and of the start's debug lines
+        config.updateValue("s3cr3t");
+        String text = config.toString();
+        assertFalse(text, text.contains("s3cr3t"));
+        assertTrue(text, text.contains(GlobalConfig.SECRET_MARK));
+
+        // an unset secret setting prints nothing for its value, not the mark
+        Secret unset = new Secret("probe", "key2");
+        assertFalse(unset.toString(), unset.toString().contains(GlobalConfig.SECRET_MARK));
+
+        // pin: an ordinary setting's text keeps its value
+        org.zstack.core.config.schema.GlobalConfig.Config c = new org.zstack.core.config.schema.GlobalConfig.Config();
+        c.setCategory("vm");
+        c.setName("count");
+        c.setValue("31415");
+        assertTrue(GlobalConfig.valueOf(c).toString().contains("31415"));
+    }
+
+    static class Annotated {
+        @GlobalConfigValidation(validValues = {"a", "b"})
+        static GlobalConfig CHOICE = new GlobalConfig("probe", "choice");
+        @GlobalConfigValidation(numberLessThan = 10)
+        static GlobalConfig NUMBER = new GlobalConfig("probe", "number");
+        @GlobalConfigValidation(validValues = {"a", "b"})
+        static GlobalConfig PLAIN_CHOICE = new GlobalConfig("probe", "plainChoice");
+    }
+
+    // the config the start's link() makes of a definition field and its XML config, with the validators its
+    // @GlobalConfigValidation installs
+    @SuppressWarnings("unchecked")
+    private static GlobalConfig linked(String fieldName, boolean secret) throws Exception {
+        java.lang.reflect.Field field = Annotated.class.getDeclaredField(fieldName);
+        GlobalConfig old = (GlobalConfig) field.get(null);
+        GlobalConfig xml = new GlobalConfig(old.getCategory(), old.getName());
+        xml.setType(String.class.getName());
+        xml.setSecret(secret);
+        xml.setValue("");
+        xml.setDefaultValue("");
+        Class<?> ic = Class.forName("org.zstack.core.config.GlobalConfigFacadeImpl$GlobalConfigInitializer");
+        java.lang.reflect.Constructor<?> ctor = ic.getDeclaredConstructor(GlobalConfigFacadeImpl.class);
+        ctor.setAccessible(true);
+        Object init = ctor.newInstance(new GlobalConfigFacadeImpl());
+        java.lang.reflect.Field xmlConfigs = ic.getDeclaredField("configsFromXml");
+        xmlConfigs.setAccessible(true);
+        ((Map<String, GlobalConfig>) xmlConfigs.get(init)).put(xml.getIdentity(), xml);
+        java.lang.reflect.Method link = ic.getDeclaredMethod("link", java.lang.reflect.Field.class, GlobalConfig.class);
+        link.setAccessible(true);
+        link.invoke(init, field, old);
+        return (GlobalConfig) field.get(null);
+    }
+
+    private static String refusal(GlobalConfig c, String value) {
+        try {
+            c.validate(value);
+        } catch (GlobalConfigException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("the value was not refused");
+    }
+
+    @Test
+    public void theAnnotationValidatorsNameTheConfigNotTheSecretValue() throws Exception {
+        String err = refusal(linked("CHOICE", true), "s3cr3t");
+        assertFalse(err, err.contains("s3cr3t"));
+        err = refusal(linked("NUMBER", true), "s3cr3t");
+        assertFalse(err, err.contains("s3cr3t"));
+        err = refusal(linked("NUMBER", true), "31415");
+        assertFalse(err, err.contains("31415"));
+
+        // pin: an ordinary setting's refusal still names the refused value, as before
+        err = refusal(linked("PLAIN_CHOICE", false), "s3cr3t");
+        assertTrue(err, err.contains("s3cr3t"));
     }
 
     @Test

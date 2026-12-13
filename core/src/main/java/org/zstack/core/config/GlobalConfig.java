@@ -102,6 +102,7 @@ public class GlobalConfig {
         this.evtf = evtf;
     }
 
+    // the text of error and debug lines: a secret setting's value is the mark when set, never the clear value
     @Override
     public String toString() {
         return JSONObjectUtil.toJsonString(map(
@@ -110,7 +111,7 @@ public class GlobalConfig {
                 e("type", type),
                 e("description", description),
                 e("defaultValue", defaultValue),
-                e("value", value),
+                e("value", isSecret() && value != null && !value.isEmpty() ? SECRET_MARK : value),
                 e("validatorRegularExpression", validatorRegularExpression)
         ));
     }

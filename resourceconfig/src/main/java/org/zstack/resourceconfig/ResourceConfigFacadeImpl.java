@@ -103,6 +103,16 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
     }
 
     private void handle(APIUpdateResourceConfigsMsg msg) {
+        List<String> identities = updateEach(msg);
+
+        APIUpdateResourceConfigsEvent evt = new APIUpdateResourceConfigsEvent(msg.getId());
+        evt.setInventories(batchUpdateInventories(identities, msg.getResourceUuid()));
+
+        bus.publish(evt);
+    }
+
+    // updates each item of a batch, an item that fails being logged and skipped; answers the identities of the items
+    List<String> updateEach(APIUpdateResourceConfigsMsg msg) {
         List<String> identities = new ArrayList<>();
         for (APIUpdateResourceConfigsMsg.ResourceConfigAO resourceConfigAO : msg.getResourceConfigs()) {
             String identity = GlobalConfig.produceIdentity(resourceConfigAO.getCategory(), resourceConfigAO.getName());
@@ -111,17 +121,16 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
             try {
                 rc.updateValue(msg.getResourceUuid(), resourceConfigAO.getValue());
             } catch (Exception e) {
+                // a secret item's value is printed as the mark: a refused value is often a mistyped real secret
                 logger.debug(String.format("updated resource config[resourceUuid:%s, category:%s, name:%s] to %s failed",
-                        msg.getResourceUuid(),  resourceConfigAO.getCategory(), resourceConfigAO.getName(), resourceConfigAO.getValue()));
+                        msg.getResourceUuid(),  resourceConfigAO.getCategory(), resourceConfigAO.getName(),
+                        isSecretSetting(resourceConfigAO.getCategory(), resourceConfigAO.getName())
+                                ? GlobalConfig.SECRET_MARK : resourceConfigAO.getValue()));
             } finally {
                 continue;
             }
         }
-
-        APIUpdateResourceConfigsEvent evt = new APIUpdateResourceConfigsEvent(msg.getId());
-        evt.setInventories(batchUpdateInventories(identities, msg.getResourceUuid()));
-
-        bus.publish(evt);
+        return identities;
     }
 
     /**

@@ -491,6 +491,83 @@ public class TestSecretPluginResourceSettings {
         assertTrue(updated, updated.contains(GlobalConfig.SECRET_MARK + " to " + GlobalConfig.SECRET_MARK));
     }
 
+    // the messages ResourceConfigFacadeImpl's logger prints while a call runs, at DEBUG and above
+    private static List<String> facadeLogsOf(Runnable call) {
+        List<String> logged = Collections.synchronizedList(new ArrayList<>());
+        String loggerName = ResourceConfigFacadeImpl.class.getName();
+        org.apache.logging.log4j.core.Logger logger =
+                (org.apache.logging.log4j.core.Logger) LogManager.getLogger(loggerName);
+        Level level = logger.getLevel();
+        Appender appender = new AbstractAppender("test-logs-" + loggerName, null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                logged.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        Configurator.setLevel(loggerName, Level.DEBUG);
+        try {
+            call.run();
+        } finally {
+            logger.removeAppender(appender);
+            Configurator.setLevel(loggerName, level);
+        }
+        return logged;
+    }
+
+    // a resource config whose per-item update fails, as a validator's refusal or a database error makes it
+    private static SecretRc failing(GlobalConfig gc) {
+        SecretRc rc = new SecretRc() {
+            @Override
+            public void updateValue(String resourceUuid, String newValue) {
+                throw new org.zstack.core.config.GlobalConfigException("refused");
+            }
+        };
+        rc.globalConfig = gc;
+        return rc;
+    }
+
+    private static APIUpdateResourceConfigsMsg.ResourceConfigAO item(String name, String value) {
+        APIUpdateResourceConfigsMsg.ResourceConfigAO ao = new APIUpdateResourceConfigsMsg.ResourceConfigAO();
+        ao.setCategory("probe");
+        ao.setName(name);
+        ao.setValue(value);
+        return ao;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aFailedBatchItemsLogLineHoldsTheMarkNotTheValue() throws Exception {
+        GlobalConfig secretGc = globalWith("probe", "secretKey", "", true);
+        GlobalConfig plainGc = globalWith("probe", "plainKey", "", false);
+        GlobalConfigFacadeImpl gcf = new GlobalConfigFacadeImpl();
+        gcf.getAllConfig().put(secretGc.getIdentity(), secretGc);
+        gcf.getAllConfig().put(plainGc.getIdentity(), plainGc);
+
+        ResourceConfigFacadeImpl facade = new ResourceConfigFacadeImpl();
+        Field g = ResourceConfigFacadeImpl.class.getDeclaredField("gcf");
+        g.setAccessible(true);
+        g.set(facade, gcf);
+        facade.resourceConfigs.put(secretGc.getIdentity(), failing(secretGc));
+        facade.resourceConfigs.put(plainGc.getIdentity(), failing(plainGc));
+
+        APIUpdateResourceConfigsMsg msg = new APIUpdateResourceConfigsMsg();
+        msg.setResourceUuid("res1");
+        msg.setResourceConfigs(Arrays.asList(item("secretKey", "made-up-secret-7c1"), item("plainKey", "plain-v")));
+
+        List<String> logs = facadeLogsOf(() -> facade.updateEach(msg));
+
+        String secretLine = logs.stream().filter(l -> l.contains("secretKey")).findFirst()
+                .orElseThrow(() -> new AssertionError("no failure line: " + logs));
+        assertFalse(secretLine, secretLine.contains("made-up-secret-7c1"));
+        assertTrue(secretLine, secretLine.contains(GlobalConfig.SECRET_MARK));
+        // pin: an ordinary item's failure line keeps its value, as before
+        String plainLine = logs.stream().filter(l -> l.contains("plainKey")).findFirst()
+                .orElseThrow(() -> new AssertionError("no failure line: " + logs));
+        assertTrue(plainLine, plainLine.contains("plain-v"));
+    }
+
     private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;
     private static final String TENANT = "1f2e3d4c5b6a49788796a5b4c3d2e1f0";
 
