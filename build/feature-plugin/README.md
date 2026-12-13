@@ -1228,7 +1228,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   remove-data <id> --sha256 <sha256> --created <the names sent>`, then start them (`zsha2 stop-node` and `zsha2
   start-node` on a zsha2 pair); not an uninstall through the platform, which takes the whole package's data, not
   only what the install created, and finds nothing without a schema history table. A plugin without them says the
-  data is kept, with zstack-ctl's error.
+  data is kept, with zstack-ctl's error, and gives the same removal (run again, it finishes what a stopped one
+  left). When the undo itself does not finish after its rollback, the error says what is kept and gives the same
+  removal; when its rollback fails, it names none (the plugin may still be installed, and remove-data refuses an
+  installed plugin).
 - `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps a hot loaded plugin's data and
   runs none of its cleanup statements (above); for a plugin taking effect with a restart and a module package it
   keeps the tables and config values and runs only the cleanup. zstack-ctl cannot unload a hot loaded plugin from
