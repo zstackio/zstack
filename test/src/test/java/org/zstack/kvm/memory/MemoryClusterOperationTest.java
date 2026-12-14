@@ -610,6 +610,32 @@ public class MemoryClusterOperationTest {
         assertEquals(Collections.singletonList("MEMORY_RESULT_CONVERGING: WAITING_FOR_POOL"), manager.outcomes);
     }
 
+    @Test public void aHostWaitingForAnAdministratorAnswersTheOperationAtOnce() throws Exception {
+        setup();
+        manager.script("host1", "apply", reply("Converging", "SWAP_DISK_NOT_CONFIGURED", 60L));
+        MemoryHostOperationMsg msg = new MemoryHostOperationMsg();
+        msg.setHostUuid("host1"); msg.setAction("resume"); msg.setAccountUuid("account"); msg.setUserUuid("user");
+        msg.setTimeout(7200000L);
+        manager.hostBus = bus(replies, manager);
+        invokeHostOperation(manager, msg);
+        assertEquals(Collections.singletonList("MEMORY_RESULT_NEEDS_ADMINISTRATOR: SWAP_DISK_NOT_CONFIGURED"), manager.outcomes);
+        assertEquals("the Host is still sent its generation", MemoryRepository.CONVERGING, repository.tasks.values().iterator().next().getStatus());
+    }
+
+    @Test public void aReasonRecordedBeforeTheOperationDoesNotAnswerIt() throws Exception {
+        setup();
+        repository.reasons.put("host1", "SWAP_DISK_NOT_CONFIGURED");
+        MemoryHostOperationMsg msg = new MemoryHostOperationMsg();
+        msg.setHostUuid("host1"); msg.setAction("resume"); msg.setAccountUuid("account"); msg.setUserUuid("user");
+        msg.setTimeout(7200000L);
+        manager.hostBus = bus(replies, manager);
+        invokeHostOperation(manager, msg);
+        completeWaiters();
+        assertTrue("the operation waits for the result of its own delivery", manager.outcomes.isEmpty());
+        manager.held.poll().accept(reply("Succeeded", null, null));
+        assertEquals(Collections.singletonList("success"), manager.outcomes);
+    }
+
     @Test public void oneHostRejectedAtSubmissionDoesNotStopTheRest() throws Exception {
         setup();
         repository.rejected.add("host1");
