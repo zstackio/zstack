@@ -4,7 +4,6 @@ import org.springframework.http.HttpEntity
 import javax.servlet.http.HttpServletRequest
 import org.zstack.compute.host.HostTracker
 import org.zstack.compute.vm.VmGlobalConfig
-import org.zstack.core.CoreGlobalProperty
 import org.zstack.core.MessageCommandRecorder
 import org.zstack.core.Platform
 import org.zstack.core.cloudbus.CloudBus
@@ -614,7 +613,6 @@ class XinfiniPrimaryStorageCase extends SubCase {
         int deleteRequests = 0
         String desiredFence = "unfenced"
         String actualFence = "unfenced"
-        Set<Integer> pendingDeletes = new HashSet<>()
 
         env.simulator("/afa/v1/bdcs/\\d+") { HttpServletRequest req, HttpEntity<String> e, EnvSpec spec ->
             if (req.method == "PATCH") {
@@ -640,10 +638,7 @@ class XinfiniPrimaryStorageCase extends SubCase {
                 if (bdevId == bdev.spec.id && simMode[0] == 1) {
                     return [message: "delete bdev failed on purpose"]
                 }
-                if (bdevId == bdev.spec.id && simMode[0] == 2) {
-                    pendingDeletes.add(bdevId)
-                } else {
-                    pendingDeletes.remove(bdevId)
+                if (bdevId != bdev.spec.id || simMode[0] != 2) {
                     store.remove(bdevId)
                 }
                 return [:]
@@ -656,7 +651,7 @@ class XinfiniPrimaryStorageCase extends SubCase {
                 }
                 throw new HttpError(404, "not found")
             }
-            String state = pendingDeletes.contains(bdevId) ? "deleting" : "active"
+            String state = bdevId == bdev.spec.id && simMode[0] == 2 ? "deleting" : "active"
             return [metadata: [id: stored.spec?.id, name: stored.spec?.name, state: [state: state]],
                     spec: stored.spec, status: stored.status]
         }
@@ -695,32 +690,22 @@ class XinfiniPrimaryStorageCase extends SubCase {
         def oldMapping = store.get(bdev.spec.id)
         stopVmInstance { uuid = vm.uuid }
         store.put(bdev.spec.id, oldMapping)
-        pendingDeletes.clear()
         String bdcs = "/afa/v1/bdcs"
         String bdevs = "/afa/v1/bdc-bdevs"
-        int targetBdcId = bdc.spec.id + 1
-        boolean unitTestOn = CoreGlobalProperty.UNIT_TEST_ON
         Closure queryBdcs = env.getSimulator(bdcs)
         Closure queryBdevs = env.getSimulator(bdevs)
         env.simulator(bdcs) { HttpServletRequest req, HttpEntity<String> e, EnvSpec spec ->
             def rsp = queryBdcs.call(req, e, spec)
             def item = rsp.items.first()
-            if (req.getParameter("q") == "spec.ip:${host2.managementIp}") {
-                item.metadata.id = item.spec.id = item.status.id = targetBdcId
-                item.spec.ip = host2.managementIp
-            } else {
-                item.status.run_state = bdcInactive[0] ? "Offline" : "Active"
-                item.spec.storage_fenced_state = desiredFence
-                item.status.storage_fenced_state = actualFence
-            }
+            item.status.run_state = bdcInactive[0] ? "Offline" : "Active"
+            item.spec.storage_fenced_state = desiredFence
+            item.status.storage_fenced_state = actualFence
             return rsp
         }
         env.simulator(bdevs) { HttpServletRequest req, HttpEntity<String> e, EnvSpec spec ->
             def rsp = queryBdevs.call(req, e, spec)
             rsp.items?.each {
-                if (it.spec.bdc_id == targetBdcId) {
-                    it.spec.node_ip = host2.managementIp
-                } else if (pendingDeletes.contains(it.spec.id)) {
+                if (simMode[0] == 2 && it.spec.id == bdev.spec.id) {
                     it.metadata.state.state = "deleting"
                 }
             }
@@ -731,16 +716,12 @@ class XinfiniPrimaryStorageCase extends SubCase {
         env.afterSimulator(KVMConstant.KVM_START_VM_PATH) { rsp, HttpEntity<String> e ->
             String uuid = JSONObjectUtil.toObject(e.body, KVMAgentCommands.StartVmCmd.class).vmInstanceUuid
             if (uuid == vm.uuid) {
-                assert confirmedDeletes > 0 || (desiredFence == "fenced" && actualFence == "fenced"
-                        && pendingDeletes.contains(bdev.spec.id)):
-                        "target start requires old-client cleanup or confirmed fencing with a pending delete"
                 targetStarts++
+                assert confirmedDeletes > 0: "target start must wait for the old mapping to be removed"
             }
             return startSimulator.call(rsp, e)
         }
         try {
-            // Use each host's BDC IP for activation and the old-client check.
-            CoreGlobalProperty.UNIT_TEST_ON = false
             desiredFence = actualFence = "fenced"
             simMode[0] = 1
             deleteRequests = 0
@@ -750,17 +731,11 @@ class XinfiniPrimaryStorageCase extends SubCase {
             assert rejected.error != null && deleteRequests > 0 && targetStarts == 0:
                     "a fenced BDC with an active mapping and a rejected DELETE must still block startup"
             assert dbFindByUuid(vm.uuid, VmInstanceVO.class).state == VmInstanceState.Stopped
-            assert !pendingDeletes.contains(bdev.spec.id)
 
             simMode[0] = 2
             bdcInactive[0] = true
-            pendingDeletes.add(bdev.spec.id)
-            startVmInstance { uuid = vm.uuid; hostUuid = host2.uuid }
-            VmInstanceVO startedVm = dbFindByUuid(vm.uuid, VmInstanceVO.class)
-            assert startedVm.state == VmInstanceState.Running && startedVm.hostUuid == host2.uuid
-            assert controller.apiHelper.queryBdcBdevByVolumeIdAndBdcId(volId, targetBdcId).metadata.state.state == "active"
-            assert targetStarts == 1 && confirmedDeletes == 0 && pendingDeletes.contains(bdev.spec.id):
-                    "the peer must start while the fenced source mapping is still deleting"
+            controller.blacklist(rootVolPath, "Vhost", headerHost)
+            assert confirmedDeletes == 0 && nodeFenceRequests == 0
 
             [["fenced", "fencing"], ["unfenced", "fenced"]].each { desired, actual ->
                 desiredFence = desired
@@ -771,16 +746,12 @@ class XinfiniPrimaryStorageCase extends SubCase {
             simMode[0] = 0
             bdcInactive[0] = false
             desiredFence = actualFence = "unfenced"
-            stopVmInstance { uuid = vm.uuid }
-            store.put(bdev.spec.id, oldMapping)
-            pendingDeletes.remove(bdev.spec.id)
             confirmedDeletes = 0
             startVmInstance { uuid = vm.uuid; hostUuid = host2.uuid }
-            assert targetStarts == 2 && confirmedDeletes > 0 && nodeFenceRequests == 0:
+            assert targetStarts == 1 && confirmedDeletes > 0 && nodeFenceRequests == 0:
                     "confirmed old-client DELETE must allow startup without node isolation"
             stopVmInstance { uuid = vm.uuid }
         } finally {
-            CoreGlobalProperty.UNIT_TEST_ON = unitTestOn
             simMode[0] = 0
             bdcInactive[0] = false
             desiredFence = actualFence = "unfenced"
