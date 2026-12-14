@@ -1,13 +1,20 @@
 package org.zstack.test.integration.networkservice.provider.virtualrouter.dns
 
 import org.springframework.http.HttpEntity
+import org.springframework.http.HttpMethod
+import org.springframework.http.HttpRequest
+import org.springframework.http.client.AsyncClientHttpRequestExecution
+import org.springframework.http.client.AsyncClientHttpRequestInterceptor
+import org.springframework.http.client.ClientHttpResponse
+import org.springframework.util.concurrent.SettableListenableFuture
+import org.springframework.web.client.AsyncRestTemplate
 import org.zstack.appliancevm.ApplianceVmGlobalConfig
-import org.zstack.core.Platform
 import org.zstack.core.rest.RESTFacadeImpl
-import org.zstack.header.errorcode.SysErrors
 import org.zstack.header.rest.BeforeAsyncJsonPostInterceptor
-import org.zstack.header.rest.RESTConstant
 import org.zstack.utils.FieldUtils
+import java.net.ConnectException
+import java.net.SocketException
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -108,6 +115,7 @@ class ReconnectVrApplyDnsServiceCase extends SubCase {
         String oldSshPort = VirtualRouterGlobalConfig.SSH_PORT.value()
         String oldTimeout = ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value()
         RESTFacadeImpl rest = bean(RESTFacadeImpl.class)
+        AsyncRestTemplate client = FieldUtils.getFieldValue("asyncRestTemplate", rest)
         VirtualRouterPingTracker tracker = bean(VirtualRouterPingTracker.class)
         List<Long> timeouts = Collections.synchronizedList(new ArrayList<Long>())
         Runnable removeInterceptor = rest.installBeforeAsyncJsonPostInterceptor(new BeforeAsyncJsonPostInterceptor() {
@@ -121,6 +129,11 @@ class ReconnectVrApplyDnsServiceCase extends SubCase {
             }
         })
         AtomicInteger calls = new AtomicInteger()
+        AtomicInteger simulatedCalls = new AtomicInteger()
+        Closure countInitResponses = { rsp ->
+            simulatedCalls.incrementAndGet()
+            return rsp
+        }
         try {
             // A failed manual reconnect must not trigger an independent heartbeat reconnect in these scenarios.
             tracker.untrack(vrUuid)
@@ -153,23 +166,19 @@ class ReconnectVrApplyDnsServiceCase extends SubCase {
 
             calls.set(0)
             timeouts.clear()
-            List<Long> arrivals = Collections.synchronizedList(new ArrayList<Long>())
-            env.afterSimulator(VirtualRouterConstant.VR_INIT) { rsp, HttpEntity<String> e ->
-                arrivals.add(System.nanoTime())
-                if (calls.incrementAndGet() <= 2) {
-                    // Inject the transport error at the REST boundary; an HTTP 500 is not a TCP reset.
-                    def wrappers = FieldUtils.getFieldValue("wrappers", rest) as Map
-                    def pending = wrappers[e.headers.getFirst(RESTConstant.TASK_UUID)]
-                    assert pending != null
-                    pending.fail(Platform.err(SysErrors.IO_ERROR, "Connection reset by peer"))
-                }
-                return rsp
+            List<Long> attemptTimes = Collections.synchronizedList(new ArrayList<Long>())
+            env.afterSimulator(VirtualRouterConstant.VR_INIT, countInitResponses)
+            withInitTransportFailure(client, vrUuid, {
+                attemptTimes.add(System.nanoTime())
+                return calls.incrementAndGet() <= 2 ? new SocketException("Connection reset by peer") : null
+            }) {
+                reconnectVirtualRouter { vmInstanceUuid = vrUuid }
             }
-            reconnectVirtualRouter { vmInstanceUuid = vrUuid }
             assert calls.get() == 3 && timeouts.size() == 3
+            assert simulatedCalls.get() == 1
             assert timeouts[0] > timeouts[1] && timeouts[1] > timeouts[2]
-            assert TimeUnit.NANOSECONDS.toMillis(arrivals[1] - arrivals[0]) >= 900
-            assert TimeUnit.NANOSECONDS.toMillis(arrivals[2] - arrivals[1]) >= 1900
+            assert TimeUnit.NANOSECONDS.toMillis(attemptTimes[1] - attemptTimes[0]) >= 900
+            assert TimeUnit.NANOSECONDS.toMillis(attemptTimes[2] - attemptTimes[1]) >= 1900
 
             calls.set(0)
             env.afterSimulator(VirtualRouterConstant.VR_INIT) { rsp ->
@@ -187,17 +196,18 @@ class ReconnectVrApplyDnsServiceCase extends SubCase {
                 value = "2"
             }
             calls.set(0)
-            env.afterSimulator(VirtualRouterConstant.VR_INIT) { rsp, HttpEntity<String> e ->
-                calls.incrementAndGet()
-                def wrappers = FieldUtils.getFieldValue("wrappers", rest) as Map
-                wrappers[e.headers.getFirst(RESTConstant.TASK_UUID)].fail(
-                        Platform.err(SysErrors.IO_ERROR, "Connection refused"))
-                return rsp
-            }
+            simulatedCalls.set(0)
+            env.afterSimulator(VirtualRouterConstant.VR_INIT, countInitResponses)
             long start = System.nanoTime()
-            assertInitReconnectFailure(vrUuid, "Connection refused")
+            withInitTransportFailure(client, vrUuid, {
+                calls.incrementAndGet()
+                return new ConnectException("Connection refused")
+            }) {
+                assertInitReconnectFailure(vrUuid, "Connection refused")
+            }
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
             assert calls.get() == 2
+            assert simulatedCalls.get() == 0
             assert elapsed >= 1900 && elapsed < 5000
 
             calls.set(0)
@@ -216,7 +226,7 @@ class ReconnectVrApplyDnsServiceCase extends SubCase {
             assert calls.get() == 1
         } finally {
             removeInterceptor.run()
-            env.cleanSimulatorHandlers()
+            env.cleanAfterSimulatorHandlers()
             updateGlobalConfig {
                 category = VirtualRouterGlobalConfig.CATEGORY
                 name = VirtualRouterGlobalConfig.SSH_PORT.name
@@ -228,6 +238,33 @@ class ReconnectVrApplyDnsServiceCase extends SubCase {
                 value = oldTimeout
             }
             tracker.track(vrUuid)
+        }
+    }
+
+    private static void withInitTransportFailure(AsyncRestTemplate client, String vrUuid,
+                                                 Closure<IOException> transportFailure, Closure reconnect) {
+        List<AsyncClientHttpRequestInterceptor> originalInterceptors = client.getInterceptors()
+        AsyncClientHttpRequestInterceptor interceptor = { HttpRequest request, byte[] body, AsyncClientHttpRequestExecution execution ->
+            if (request.getMethod() == HttpMethod.POST && request.getURI().getPath().endsWith(VirtualRouterConstant.VR_INIT)) {
+                VirtualRouterCommands.InitCommand command = JSONObjectUtil.toObject(
+                        new String(body, StandardCharsets.UTF_8), VirtualRouterCommands.InitCommand.class)
+                if (command?.uuid == vrUuid) {
+                    IOException failure = transportFailure()
+                    if (failure != null) {
+                        SettableListenableFuture<ClientHttpResponse> failed = new SettableListenableFuture<>()
+                        failed.setException(failure)
+                        return failed
+                    }
+                }
+            }
+            return execution.executeAsync(request, body)
+        } as AsyncClientHttpRequestInterceptor
+
+        client.setInterceptors([interceptor] + originalInterceptors)
+        try {
+            reconnect()
+        } finally {
+            client.setInterceptors(originalInterceptors)
         }
     }
 
