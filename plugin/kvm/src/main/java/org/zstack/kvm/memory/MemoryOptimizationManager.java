@@ -112,6 +112,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private static final String GLOBAL_RESOURCE = "";
     /** Operations waiting for their Host generation, by task. */
     private final Map<String, Waiter> waiters = new ConcurrentHashMap<>();
+    /** When each Host last had an apply result recorded, by System.nanoTime. */
+    private final Map<String, Long> appliesRecorded = new ConcurrentHashMap<>();
     private final MemoryBatchCursor observationCursor = new MemoryBatchCursor();
     /** Set when the service stops; the delivery task then cancels itself. */
     private volatile boolean stopped;
@@ -136,6 +138,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** A Host step replies this long before its timeout, and waits at least HOST_STEP_MIN_WAIT. */
     private static final long HOST_STEP_REPLY_MARGIN = TimeUnit.SECONDS.toMillis(30);
     private static final long HOST_STEP_MIN_WAIT = TimeUnit.MINUTES.toMillis(1);
+    /** Converging reasons that only an administrator can resolve; resending alone never ends them. */
+    private static final Set<String> ADMINISTRATOR_REASONS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "SWAP_DISK_NOT_CONFIGURED", "SWAP_DISK_ALREADY_CONFIGURED", "MEMORY_COMPONENT_UPGRADE_REQUIRED")));
 
     @Override public String getId() { return bus.makeLocalServiceId(SERVICE_ID); }
     @Override public boolean start() { return true; }
@@ -542,6 +547,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         final Consumer<String> done;
         /** The answer of a reply that failed, sent again by the next scan; null until a reply fails. */
         final String unsent;
+        /** When the operation started waiting, by System.nanoTime. */
+        final long since = System.nanoTime();
         Waiter(String host, long deadline, Consumer<String> done) { this(host, deadline, done, null); }
         private Waiter(String host, long deadline, Consumer<String> done, String unsent) {
             this.host = host; this.deadline = deadline; this.done = done; this.unsent = unsent;
@@ -577,9 +584,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         Set<String> connected = new HashSet<>(repository.connectedHosts());
         // A converging task has no reason until it finishes; the Host state records why it is still converging.
         Map<String, MemoryStateVO> states = new HashMap<>();
-        List<String> expired = waiters.values().stream().filter(w -> w.deadline <= now).map(w -> w.host)
-                .distinct().collect(Collectors.toList());
-        for (MemoryStateVO state : repository.allStates(expired)) {
+        List<String> hosts = waiters.values().stream().map(w -> w.host).distinct().collect(Collectors.toList());
+        for (MemoryStateVO state : repository.allStates(hosts)) {
             states.put(state.getHostUuid(), state);
         }
         for (String uuid : read) {
@@ -591,12 +597,17 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             MemoryStateVO state = states.get(waiting.host);
             String reason = task != null && state != null && task.getDesiredRevision() == state.getDesiredRevision()
                     ? state.getReason() : null;
+            // Only a result recorded since the operation started tells that it waits for an administrator.
+            Long recorded = appliesRecorded.get(waiting.host);
+            boolean needsAdministrator = ADMINISTRATOR_REASONS.contains(reason) && recorded != null
+                    && recorded - waiting.since > 0;
             // A disconnected Host is sent its generation when it reconnects; do not hold the operation for it.
             String outcome = task == null ? "Failed: operation record not found"
                     : MemoryRepository.SUCCEEDED.equals(task.getStatus()) ? "success"
                     : !MemoryRepository.CONVERGING.equals(task.getStatus())
                     ? task.getStatus() + (task.getReason() == null ? "" : ": " + task.getReason())
                     : !connected.contains(waiting.host) ? "MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED"
+                    : needsAdministrator ? "MEMORY_RESULT_NEEDS_ADMINISTRATOR: " + reason
                     : waiting.deadline <= now ? "MEMORY_RESULT_CONVERGING: " + (reason == null ? "APPLYING" : reason) : null;
             if (outcome != null) {
                 answer(uuid, outcome);
@@ -702,7 +713,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             round.finished(host, failure[0]);
             completeWaiters();
         });
-        repository.record(host, generation, response);
+        if (repository.record(host, generation, response) != null) {
+            appliesRecorded.put(host, System.nanoTime());
+        }
         boolean applied = response != null && response.isSuccess() && (MemoryRepository.SUCCEEDED.equals(response.status)
                 || MemoryRepository.CONVERGING.equals(response.status));
         failure[0] = applied ? null : String.format("generation %d: %s", generation, failure(response));

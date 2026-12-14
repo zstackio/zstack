@@ -114,6 +114,14 @@ public class MemoryOperationExceptionI18nTest {
     }
 
     @Test
+    public void aResultWaitingForAnAdministratorUsesDeclaredMetadataAndLocalizes() {
+        assertLocalized("MEMORY_RESULT_NEEDS_ADMINISTRATOR", 11052,
+                "SWAP_DISK_NOT_CONFIGURED",
+                "The configuration is saved but not in effect until an administrator resolves: SWAP_DISK_NOT_CONFIGURED",
+                "配置已保存，尚未生效，需要管理员处理：SWAP_DISK_NOT_CONFIGURED");
+    }
+
+    @Test
     public void deletingCapacityOverrideFromUnsupportedResourceIsAnArgumentError() throws Exception {
         MemoryConfigurationGuard interceptor = new MemoryConfigurationGuard();
         MemoryRepository repository = new MemoryRepository() {
@@ -168,7 +176,7 @@ public class MemoryOperationExceptionI18nTest {
                     Pattern.compile("(?i)\\b[a-z]{2,}\\b").matcher(value).find());
             count++;
         }
-        assertEquals("all memory error categories must be checked", 19, count);
+        assertEquals("all memory error categories must be checked", 20, count);
     }
 
     @Test
@@ -240,8 +248,10 @@ public class MemoryOperationExceptionI18nTest {
                     Matcher matcher = pattern.matcher(text);
                     while (matcher.find()) {
                         String businessCode = matcher.group(1);
+                        // MEMORY_COMPONENT_UPGRADE_REQUIRED is an Agent converging reason, not an error code.
                         if ("MEMORY_ERROR".equals(businessCode)
-                                || "MEMORY_UNKNOWN_ERROR".equals(businessCode)) {
+                                || "MEMORY_UNKNOWN_ERROR".equals(businessCode)
+                                || "MEMORY_COMPONENT_UPGRADE_REQUIRED".equals(businessCode)) {
                             continue;
                         }
                         businessCodes.add(businessCode);
@@ -258,7 +268,7 @@ public class MemoryOperationExceptionI18nTest {
             assertTrue("metadata id must be unique: " + error, ids.add(error.getId()));
             assertNotNull(errorFacade.instantiateErrorCode(error.toString(), businessCode));
         }
-        assertEquals(18, businessCodes.size());
+        assertEquals(19, businessCodes.size());
     }
 
     @Test
@@ -371,6 +381,9 @@ public class MemoryOperationExceptionI18nTest {
         }
         if (metadataId == 11045) {
             return "Memory Optimization Service Has Not Stopped";
+        }
+        if (metadataId == 11052) {
+            return "Result Needs Administrator in memory optimization";
         }
         throw new AssertionError("unexpected metadata id " + metadataId);
     }
