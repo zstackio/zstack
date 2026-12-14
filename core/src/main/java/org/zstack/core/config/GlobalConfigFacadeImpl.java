@@ -11,7 +11,13 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.GLock;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
+import org.zstack.core.defer.Defer;
+import org.zstack.core.defer.Deferred;
+import org.zstack.core.encrypt.EncryptGlobalConfig;
 import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.thread.ChainTask;
+import org.zstack.core.thread.SyncTaskChain;
+import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.workflow.FlowChainBuilder;
 import org.zstack.header.AbstractService;
 import org.zstack.header.core.WhileDoneCompletion;
@@ -42,6 +48,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -61,6 +68,8 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
     private ErrorFacade errf;
     @Autowired
     private PluginRegistry pluginRgty;
+    @Autowired
+    private ThreadFacade thdf;
 
     private JAXBContext context;
     private Map<String, GlobalConfig> allConfig = new ConcurrentHashMap<>();
@@ -176,6 +185,44 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
     }
 
     private void handle(APIUpdateGlobalConfigMsg msg) {
+        String identity = msg.getIdentity();
+        if (!EncryptGlobalConfig.ENABLE_PASSWORD_ENCRYPT.getIdentity().equals(identity)) {
+            updateGlobalConfig(msg);
+            return;
+        }
+
+        thdf.chainSubmit(new ChainTask(msg) {
+            @Override
+            public String getSyncSignature() {
+                return identity;
+            }
+
+            @Override
+            public void run(SyncTaskChain chain) {
+                try {
+                    updatePasswordEncryption(msg);
+                } finally {
+                    chain.next();
+                }
+            }
+
+            @Override
+            public String getName() {
+                return getSyncSignature();
+            }
+        });
+    }
+
+    @Deferred
+    private void updatePasswordEncryption(APIUpdateGlobalConfigMsg msg) {
+        GLock lock = new GLock(msg.getIdentity(), TimeUnit.MINUTES.toSeconds(30));
+        lock.lock();
+        // An unlock failure must not trigger a second API reply through AsyncBackupAspect.
+        Defer.defer(lock::unlock);
+        updateGlobalConfig(msg);
+    }
+
+    private void updateGlobalConfig(APIUpdateGlobalConfigMsg msg) {
         APIUpdateGlobalConfigEvent evt = new APIUpdateGlobalConfigEvent(msg.getId());
         GlobalConfig globalConfig = allConfig.get(msg.getIdentity());
         if (globalConfig == null) {
@@ -186,7 +233,9 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         }
 
         try {
-            globalConfig.updateValueFromApi(msg.getValue());
+            if (globalConfig != EncryptGlobalConfig.ENABLE_PASSWORD_ENCRYPT || needsEncryptionUpdate(globalConfig, msg.getValue())) {
+                globalConfig.updateValueFromApi(msg.getValue());
+            }
 
             GlobalConfigInventory inv = GlobalConfigInventory.valueOf(globalConfig.reload());
             pluginRgty.getExtensionList(AfterUpdateClobalConfigExtensionPoint.class).forEach(point -> point.saveSaveEncryptAfterUpdateClobalConfig(inv));
@@ -197,6 +246,17 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         }
         
         bus.publish(evt);
+    }
+
+    private boolean needsEncryptionUpdate(GlobalConfig config, String target) {
+        String current = config.reload().getValue();
+        if (Objects.equals(current, target)) {
+            return false;
+        }
+        if (!Objects.equals(current, config.value())) {
+            throw new GlobalConfigException("Password encryption mode is not synchronized yet. Please retry.");
+        }
+        return true;
     }
 
     private void handle(APIGetGlobalConfigOptionsMsg msg) {
