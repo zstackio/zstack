@@ -32,6 +32,7 @@ import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.thread.*;
 import org.zstack.core.timeout.ApiTimeoutManager;
+import org.zstack.core.timeout.ApiTimeoutManagerImpl;
 import org.zstack.core.upgrade.UpgradeChecker;
 import org.zstack.core.upgrade.UpgradeGlobalConfig;
 import org.zstack.core.workflow.FlowChainBuilder;
@@ -105,6 +106,7 @@ import org.zstack.utils.tester.ZTester;
 
 import javax.persistence.TypedQuery;
 import java.io.IOException;
+import java.net.URI;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -501,6 +503,18 @@ public class KVMHost extends HostBase implements Host {
             if (commandStr != null) {
                 long overall = timeoutManager.getTimeout();
                 long effectiveTimeout = timeout > 0 ? Math.min(timeout, overall) : overall;
+                long agentTimeout = factory.getAgentHttpShortTimeout(URI.create(path).getPath());
+                if (agentTimeout > 0) {
+                    effectiveTimeout = Math.min(effectiveTimeout, agentTimeout);
+                    if (TaskContext.containsTaskContext(ApiTimeoutManagerImpl.TASK_CONTEXT_MESSAGE_DEADLINE)) {
+                        long deadline = Long.parseLong((String) TaskContext.getTaskContext()
+                                .get(ApiTimeoutManagerImpl.TASK_CONTEXT_MESSAGE_DEADLINE));
+                        if (deadline != -1) {
+                            effectiveTimeout = Math.min(effectiveTimeout,
+                                    Math.max(1L, deadline - System.currentTimeMillis()));
+                        }
+                    }
+                }
                 restf.asyncJsonPost(path, commandStr, header, new JsonAsyncRESTCallback<T>(completion) {
                     @Override
                     public void fail(ErrorCode err) {
@@ -3124,6 +3138,19 @@ public class KVMHost extends HostBase implements Host {
                             }.execute();
                             cmd.setDisks(diskMigrationMap);
                         }
+
+                        KVMHostInventory srcHost = KVMHostInventory.valueOf(dbf.findByUuid(srcHostUuid, KVMHostVO.class));
+                        KVMHostInventory destHost = KVMHostInventory.valueOf(dbf.findByUuid(dstHostUuid, KVMHostVO.class));
+                        VmInstanceVO vm = dbf.findByUuid(vmUuid, VmInstanceVO.class);
+                        Map<String, VolumeTO> notMigrateDisks = new HashMap<>();
+                        for (VolumeInventory volume : VolumeInventory.valueOf(vm.getAllDiskVolumes())) {
+                            String srcInstallPath = VolumeTO.valueOf(volume, srcHost).getInstallPath();
+                            if (StringUtils.isEmpty(srcInstallPath) || (cmd.getDisks() != null && cmd.getDisks().containsKey(srcInstallPath))) {
+                                continue;
+                            }
+                            notMigrateDisks.put(srcInstallPath, VolumeTO.valueOf(volume, destHost, vm.getPlatform(), true));
+                        }
+                        cmd.setNotMigrateDisks(notMigrateDisks);
 
                         UriComponentsBuilder ub = UriComponentsBuilder.fromHttpUrl(migrateVmPath);
                         ub.host(migrateFromDestination ? dstHostMnIp : srcHostMnIp);
