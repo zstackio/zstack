@@ -18,6 +18,7 @@ import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.query.*;
+import org.zstack.header.longjob.LongJobInventory;
 import org.zstack.header.rest.APINoSee;
 import org.zstack.header.search.Inventory;
 import org.zstack.header.search.Parent;
@@ -424,6 +425,7 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
         }
 
         String toJpql() {
+            LongJobQueryGuard.check(inventoryClass, attr);
             String entityName = inventoryClass.getSimpleName().toLowerCase();
             attrValueName = entityName + "_" + attr + "_" + "value" + index;
             Field inventoryField = FieldUtils.getField(attr, inventoryClass);
@@ -619,6 +621,9 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
         }
 
         String toJpql(boolean isCount) {
+            if (msg != null) {
+                LongJobQueryGuard.check(info.inventoryClass, msg.getSortBy());
+            }
             List<String> where = new ArrayList<String>();
 
             boolean hasTag = false;
@@ -1030,7 +1035,11 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
                         if (value != null && String.class.isAssignableFrom(f.getType())) {
                             value = value.toString();
                         }
-                        f.set(inv, value);
+                        if (inv instanceof LongJobInventory && "jobData".equals(fname)) {
+                            ((LongJobInventory) inv).setJobData((String) value);
+                        } else {
+                            f.set(inv, value);
+                        }
                     } catch (IllegalAccessException e) {
                         throw new CloudRuntimeException(e);
                     }
@@ -1389,7 +1398,8 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
                     if (field.isAnnotationPresent(APINoSee.class)) {
                         continue;
                     }
-                    if (field.isAnnotationPresent(Unqueryable.class)) {
+                    if (field.isAnnotationPresent(Unqueryable.class)
+                            || LongJobQueryGuard.isRestricted(info.inventoryClass, field.getName())) {
                         continue;
                     }
                     if (TypeUtils.isZstackBeanPrimitive(field.getType())) {
