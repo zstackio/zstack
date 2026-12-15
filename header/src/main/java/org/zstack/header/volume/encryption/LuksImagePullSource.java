@@ -3,10 +3,9 @@ package org.zstack.header.volume.encryption;
 import java.io.Serializable;
 import java.util.List;
 
-public class LuksVolumeSource implements Serializable {
+public class LuksImagePullSource implements Serializable, LuksVolumeWriteMsg.Source {
     private String resourceType;
     private String resourceUuid;
-    private String activePath;
     private String format;
     private String backupStorageHostname;
     private String imageInstallPath;
@@ -27,14 +26,6 @@ public class LuksVolumeSource implements Serializable {
 
     public void setResourceUuid(String resourceUuid) {
         this.resourceUuid = resourceUuid;
-    }
-
-    public String getActivePath() {
-        return activePath;
-    }
-
-    public void setActivePath(String activePath) {
-        this.activePath = activePath;
     }
 
     public String getFormat() {

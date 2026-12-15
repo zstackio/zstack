@@ -53,6 +53,7 @@ import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.storage.addon.primary.ExternalPrimaryStorageNameHelper;
 import org.zstack.storage.volume.VolumeGlobalConfig;
+import org.zstack.storage.volume.VolumeSystemTags;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.TagUtils;
 import org.zstack.utils.Utils;
@@ -110,6 +111,7 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
     public static final String CREATE_VOLUME_PATH = "/zbs/primarystorage/volume/create";
     public static final String DELETE_VOLUME_PATH = "/zbs/primarystorage/volume/delete";
     public static final String CLONE_VOLUME_PATH = "/zbs/primarystorage/volume/clone";
+    public static final String QUERY_LUKS_VOLUME_PATH = "/zbs/primarystorage/volume/queryluks";
     public static final String QUERY_VOLUME_PATH = "/zbs/primarystorage/volume/query";
     public static final String BATCH_QUERY_VOLUME_PATH = "/zbs/primarystorage/volume/query/batch";
     public static final String EXPAND_VOLUME_PATH = "/zbs/primarystorage/volume/expand";
@@ -1367,7 +1369,11 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
         QueryVolumeCmd cmd = new QueryVolumeCmd();
         cmd.setPath(installPath);
 
-        httpCall(QUERY_VOLUME_PATH, cmd, QueryVolumeRsp.class, new ReturnValueCompletion<QueryVolumeRsp>(comp) {
+        boolean encrypted = SQL.New("select tag.uuid from SystemTagVO tag, VolumeVO vol where tag.resourceUuid = vol.uuid" +
+                " and tag.tag = :tag and vol.primaryStorageUuid = :ps and vol.installPath = :path")
+                .param("tag", VolumeSystemTags.ENCRYPTED.getTagFormat()).param("ps", self.getUuid())
+                .param("path", ZbsHelper.normalizeToZbsPath(installPath)).limit(1).find() != null;
+        httpCall(encrypted ? QUERY_LUKS_VOLUME_PATH : QUERY_VOLUME_PATH, cmd, QueryVolumeRsp.class, new ReturnValueCompletion<QueryVolumeRsp>(comp) {
             @Override
             public void success(QueryVolumeRsp returnValue) {
                 VolumeStats stats = new VolumeStats();

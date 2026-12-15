@@ -1317,7 +1317,7 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor, APIResou
                 continue;
             }
             if (diskAO.getSourceUuid() != null && VmInstanceSpec.isEncryptedDisk(diskAO)) {
-                throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_COMPUTE_VM_10196,
+                throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_COMPUTE_VM_10376,
                         "encryption tag cannot change an existing volume[uuid:%s]", diskAO.getSourceUuid()));
             }
             checkMutualExclusion(diskAO);

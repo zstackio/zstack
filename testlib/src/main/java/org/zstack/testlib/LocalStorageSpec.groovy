@@ -291,8 +291,9 @@ class LocalStorageSpec extends PrimaryStorageSpec {
                 return rsp
             }
 
-            simulator(LocalStorageKvmBackend.CREATE_VOLUME_WITH_BACKING_PATH) {
-                return new LocalStorageKvmBackend.CreateVolumeWithBackingRsp()
+            simulator(LocalStorageKvmBackend.CREATE_VOLUME_WITH_BACKING_PATH) { HttpEntity<String> e ->
+                def cmd = JSONObjectUtil.toObject(e.body, LocalStorageKvmBackend.CreateVolumeWithBackingCmd.class)
+                return new LocalStorageKvmBackend.CreateVolumeFromCacheRsp(size: 0L, actualSize: 0L, luksVerified: !!cmd.addons?.volumeEncryption)
             }
 
             VFS.vfsHook(LocalStorageKvmBackend.CREATE_VOLUME_WITH_BACKING_PATH, espec) { rsp, HttpEntity<String> e, EnvSpec spec ->

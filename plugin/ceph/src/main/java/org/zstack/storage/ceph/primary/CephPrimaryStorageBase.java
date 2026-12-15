@@ -80,6 +80,7 @@ import org.zstack.storage.ceph.primary.capacity.CephOsdGroupCapacityHelper;
 import org.zstack.storage.primary.*;
 import org.zstack.storage.snapshot.DeleteVolumeSnapshotGC;
 import org.zstack.storage.snapshot.VolumeSnapshotGlobalConfig;
+import org.zstack.storage.volume.VolumeEncryptionKeyHelper;
 import org.zstack.storage.volume.VolumeErrors;
 import org.zstack.storage.volume.VolumeSystemTags;
 import org.zstack.tag.ImageEncryptionSystemTags;
@@ -1478,6 +1479,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
     public static final String KVM_CREATE_SECRET_PATH = "/vm/createcephsecret";
     public static final String CHECK_HOST_STORAGE_CONNECTION_PATH = "/ceph/primarystorage/check/host/connection";
     public static final String DELETE_POOL_PATH = "/ceph/primarystorage/deletepool";
+    public static final String GET_LUKS_VOLUME_SIZE_PATH = "/ceph/primarystorage/getluksvolumesize";
     public static final String GET_VOLUME_SIZE_PATH = "/ceph/primarystorage/getvolumesize";
     public static final String BATCH_GET_VOLUME_SIZE_PATH = "/ceph/primarystorage/batchgetvolumesize";
     public static final String GET_VOLUME_SNAPSHOT_SIZE_PATH = "/ceph/primarystorage/getvolumesnapshotsize";
@@ -1850,7 +1852,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                 .limit(1).find();
     }
 
-    private RunLuksVolumeOperationMsg newLuksVolumeMessage(String volumeUuid, String installPath, Long size) {
+    private LuksVolumeTarget newLuksVolumeTarget(String volumeUuid, String installPath, Long size) {
         LuksVolumeTarget target = new LuksVolumeTarget();
         target.setResourceType(VolumeVO.class.getSimpleName());
         target.setResourceUuid(volumeUuid);
@@ -1860,25 +1862,26 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
         target.setSize(size);
         target.setTargetExists(false);
 
-        RunLuksVolumeOperationMsg msg = new RunLuksVolumeOperationMsg();
+        return target;
+    }
+
+    private ConvertToLuksVolumeMsg newLuksConversionMessage(String volumeUuid, String installPath, Long size,
+                                                           String imageUuid, String sourcePath) {
+        LuksVolumeConvertSource source = new LuksVolumeConvertSource();
+        source.setResourceType(ImageVO.class.getSimpleName());
+        source.setResourceUuid(imageUuid);
+        source.setActivePath(sourcePath.replaceFirst("^ceph://", "rbd:"));
+        source.setFormat(VolumeConstant.VOLUME_FORMAT_RAW);
+
+        ConvertToLuksVolumeMsg msg = new ConvertToLuksVolumeMsg();
         msg.setHostUuid(selectHost());
-        msg.setTarget(target);
-        msg.setOperation(LuksVolumeOperation.CREATE);
+        msg.setTarget(newLuksVolumeTarget(volumeUuid, installPath, size));
+        msg.setSource(source);
         return msg;
     }
 
-    private void setLuksConversionSource(RunLuksVolumeOperationMsg msg, ImageInventory image, String cachePath) {
-        LuksVolumeSource source = new LuksVolumeSource();
-        source.setResourceType(ImageVO.class.getSimpleName());
-        source.setResourceUuid(image.getUuid());
-        source.setActivePath(cachePath.replaceFirst("^ceph://", "rbd:"));
-        source.setFormat(VolumeConstant.VOLUME_FORMAT_RAW);
-        msg.setOperation(LuksVolumeOperation.CONVERT);
-        msg.setSource(source);
-    }
-
-    public void runLuksVolumeOperation(RunLuksVolumeOperationMsg msg, String installPath,
-                                       ReturnValueCompletion<RunLuksVolumeOperationReply> completion) {
+    public void writeLuksVolume(LuksVolumeWriteMsg msg, String installPath,
+                                ReturnValueCompletion<LuksVolumeWriteReply> completion) {
         if (msg.getHostUuid() == null) {
             completion.fail(operr(ORG_ZSTACK_STORAGE_CEPH_PRIMARY_ENCRYPTION_10000,
                     "cannot find a connected enabled KVM host for encrypted Ceph volume on primary storage[uuid:%s]",
@@ -1897,7 +1900,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                             installPath, msg.getTarget().isTargetExists()));
                     return;
                 }
-                sendLuksVolumeMessage(msg, installPath, completion);
+                sendLuksVolumeWriteMsg(msg, installPath, completion);
             }
 
             @Override
@@ -1905,15 +1908,11 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                 completion.fail(errorCode);
             }
         };
-        try {
-            httpCall(CHECK_BITS_PATH, cmd, CheckIsBitsExistingRsp.class, checked);
-        } catch (OperationFailureException e) {
-            checked.fail(e.getErrorCode());
-        }
+        httpCall(CHECK_BITS_PATH, cmd, CheckIsBitsExistingRsp.class, checked);
     }
 
-    private void sendLuksVolumeMessage(RunLuksVolumeOperationMsg msg, String installPath,
-                                      ReturnValueCompletion<RunLuksVolumeOperationReply> completion) {
+    private void sendLuksVolumeWriteMsg(LuksVolumeWriteMsg msg, String installPath,
+                                        ReturnValueCompletion<LuksVolumeWriteReply> completion) {
         LuksVolumeTarget target = msg.getTarget();
         bus.makeTargetServiceIdByResourceUuid(msg, VolumeEncryptionConstant.SERVICE_ID, target.getResourceUuid());
         bus.send(msg, new CloudBusCallBack(completion) {
@@ -1929,8 +1928,8 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                     return;
                 }
 
-                RunLuksVolumeOperationReply result = reply.castReply();
-                if (result.getActualSize() != null || msg.getOperation() == LuksVolumeOperation.RESIZE) {
+                LuksVolumeWriteReply result = reply.castReply();
+                if (result.getActualSize() != null) {
                     completion.success(result);
                     return;
                 }
@@ -1948,11 +1947,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                         completion.success(result);
                     }
                 };
-                try {
-                    syncVolumeSize(target.getResourceUuid(), installPath, queried);
-                } catch (OperationFailureException e) {
-                    queried.fail(e.getErrorCode());
-                }
+                httpCall(GET_VOLUME_SIZE_PATH, getVolumeSizeCmd(target.getResourceUuid(), installPath), GetVolumeSizeRsp.class, queried);
             }
         });
     }
@@ -1960,7 +1955,12 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
     private void rollbackLuksVolumeCreation(String path, String hostUuid, VolumeKeyRollbackInfo rollbackInfo,
                                             AsyncBackup backup, Runnable done) {
         deleteFailedLuksTarget(path, rollbackInfo.getResourceUuid(), backup,
-                () -> rollbackLuksVolumeKey(path, hostUuid, rollbackInfo, backup, done));
+                () -> VolumeEncryptionKeyHelper.rollbackKey(hostUuid, rollbackInfo, new NoErrorCompletion(backup) {
+                    @Override
+                    public void done() {
+                        done.run();
+                    }
+                }));
     }
 
     private void deleteFailedLuksTarget(String path, String resourceUuid, AsyncBackup backup, Runnable done) {
@@ -1993,28 +1993,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                 done.run();
             }
         };
-        try {
-            httpCall(DELETE_PATH, cmd, DeleteRsp.class, completion);
-        } catch (OperationFailureException e) {
-            completion.fail(e.getErrorCode());
-        }
-    }
-
-    private void rollbackLuksVolumeKey(String path, String hostUuid, VolumeKeyRollbackInfo rollbackInfo,
-                                       AsyncBackup backup, Runnable done) {
-        RollbackVolumeKeyMsg msg = new RollbackVolumeKeyMsg();
-        msg.setHostUuid(hostUuid);
-        msg.setRollbackInfo(rollbackInfo);
-        bus.makeTargetServiceIdByResourceUuid(msg, VolumeEncryptionConstant.SERVICE_ID, rollbackInfo.getResourceUuid());
-        bus.send(msg, new CloudBusCallBack(backup) {
-            @Override
-            public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    logger.warn(String.format("failed to roll back Ceph volume encryption for %s: %s", path, reply.getError()));
-                }
-                done.run();
-            }
-        });
+        httpCall(DELETE_PATH, cmd, DeleteRsp.class, completion);
     }
 
     private void createEmptyVolume(final InstantiateVolumeOnPrimaryStorageMsg msg) {
@@ -2025,10 +2004,12 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
         cmd.size = msg.getVolume().getSize();
         if (tagMgr.hasSystemTag(volumeUuid, VolumeConstant.ENCRYPTED_VOLUME_TAG)) {
             InstantiateVolumeOnPrimaryStorageReply reply = new InstantiateVolumeOnPrimaryStorageReply();
-            RunLuksVolumeOperationMsg luksMsg = newLuksVolumeMessage(volumeUuid, cmd.installPath, cmd.size);
-            runLuksVolumeOperation(luksMsg, cmd.installPath, new ReturnValueCompletion<RunLuksVolumeOperationReply>(msg) {
+            CreateLuksVolumeMsg luksMsg = new CreateLuksVolumeMsg();
+            luksMsg.setHostUuid(selectHost());
+            luksMsg.setTarget(newLuksVolumeTarget(volumeUuid, cmd.installPath, cmd.size));
+            writeLuksVolume(luksMsg, cmd.installPath, new ReturnValueCompletion<LuksVolumeWriteReply>(msg) {
                 @Override
-                public void success(RunLuksVolumeOperationReply result) {
+                public void success(LuksVolumeWriteReply result) {
                     VolumeInventory volume = msg.getVolume();
                     volume.setInstallPath(cmd.installPath);
                     volume.setFormat(VolumeConstant.VOLUME_FORMAT_RAW);
@@ -3026,8 +3007,8 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
             String volumePath = makeVolumeInstallPathByTargetPool(msg.getVolume().getUuid(), targetCephPoolName);
             ImageCacheInventory cache;
             VolumeStats cloneResult;
-            RunLuksVolumeOperationMsg luksMsg;
-            RunLuksVolumeOperationReply luksReply;
+            ConvertToLuksVolumeMsg luksMsg;
+            LuksVolumeWriteReply luksReply;
 
             @Override
             public void setup() {
@@ -3067,11 +3048,11 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                         if (encrypted) {
                             ImageInventory image = ispec.getInventory();
                             Long virtualSize = image.getSize() < msg.getVolume().getSize() ? msg.getVolume().getSize() : null;
-                            luksMsg = newLuksVolumeMessage(msg.getVolume().getUuid(), volumePath, virtualSize);
-                            setLuksConversionSource(luksMsg, image, cloneInstallPath);
-                            runLuksVolumeOperation(luksMsg, volumePath, new ReturnValueCompletion<RunLuksVolumeOperationReply>(trigger) {
+                            luksMsg = newLuksConversionMessage(msg.getVolume().getUuid(), volumePath, virtualSize,
+                                    image.getUuid(), cloneInstallPath);
+                            writeLuksVolume(luksMsg, volumePath, new ReturnValueCompletion<LuksVolumeWriteReply>(trigger) {
                                 @Override
-                                public void success(RunLuksVolumeOperationReply result) {
+                                public void success(LuksVolumeWriteReply result) {
                                     luksReply = result;
                                     cloneResult = new VolumeStats(volumePath, result.getActualSize());
                                     cloneResult.setFormat(VolumeConstant.VOLUME_FORMAT_RAW);
@@ -3735,7 +3716,9 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
         param.setImage(spec);
         param.setInstallPath(volumePath);
         param.setPrimaryStorageUuid(self.getUuid());
-        param.setShareable(dbf.findByUuid(msg.getVolumeUuid(), VolumeVO.class).isShareable());
+        Boolean shareable = Q.New(VolumeVO.class).select(VolumeVO_.isShareable)
+                .eq(VolumeVO_.uuid, msg.getVolumeUuid()).findValue();
+        param.setShareable(Objects.requireNonNull(shareable, "target volume no longer exists"));
         mediator.param = param;
         mediator.download(downloaded);
     }
@@ -3753,11 +3736,11 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
             @Override
             public void success(ImageCacheVO cache) {
                 ImageInventory image = spec.getInventory();
-                RunLuksVolumeOperationMsg msg = newLuksVolumeMessage(volumeUuid, volumePath, null);
-                setLuksConversionSource(msg, image, ImageCacheUtil.getImageCachePath(cache.getInstallUrl()));
-                runLuksVolumeOperation(msg, volumePath, new ReturnValueCompletion<RunLuksVolumeOperationReply>(completion) {
+                ConvertToLuksVolumeMsg msg = newLuksConversionMessage(volumeUuid, volumePath, null,
+                        image.getUuid(), ImageCacheUtil.getImageCachePath(cache.getInstallUrl()));
+                writeLuksVolume(msg, volumePath, new ReturnValueCompletion<LuksVolumeWriteReply>(completion) {
                     @Override
-                    public void success(RunLuksVolumeOperationReply result) {
+                    public void success(LuksVolumeWriteReply result) {
                         Long actualSize = result.getActualSize() == null ? image.getActualSize() : result.getActualSize();
                         VolumeStats stats = new VolumeStats(volumePath, actualSize, image.getSize());
                         stats.setFormat(VolumeConstant.VOLUME_FORMAT_RAW);
@@ -3935,15 +3918,48 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                 }));
     }
 
-    protected void syncVolumeSize(String volumeUuid, String installPath, final ReturnValueCompletion<GetVolumeSizeRsp> completion) {
-        final SyncVolumeSizeOnPrimaryStorageReply reply = new SyncVolumeSizeOnPrimaryStorageReply();
+    private GetVolumeSizeCmd getVolumeSizeCmd(String volumeUuid, String installPath) {
         GetVolumeSizeCmd cmd = new GetVolumeSizeCmd();
         cmd.fsId = getSelf().getFsid();
         cmd.uuid = self.getUuid();
         cmd.volumeUuid = volumeUuid;
         cmd.installPath = installPath;
+        return cmd;
+    }
 
-        httpCall(GET_VOLUME_SIZE_PATH, cmd, GetVolumeSizeRsp.class, completion);
+    protected void syncVolumeSize(String volumeUuid, String installPath, final ReturnValueCompletion<GetVolumeSizeRsp> completion) {
+        GetVolumeSizeCmd cmd = getVolumeSizeCmd(volumeUuid, installPath);
+        if (!VolumeSystemTags.ENCRYPTED.hasTag(volumeUuid)) {
+            httpCall(GET_VOLUME_SIZE_PATH, cmd, GetVolumeSizeRsp.class, completion);
+            return;
+        }
+
+        httpCall(GET_VOLUME_SIZE_PATH, cmd, GetVolumeSizeRsp.class, new ReturnValueCompletion<GetVolumeSizeRsp>(completion) {
+            @Override
+            public void success(GetVolumeSizeRsp stats) {
+                readLuksVolumeSize(cmd, stats, completion);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
+    }
+
+    private void readLuksVolumeSize(GetVolumeSizeCmd cmd, GetVolumeSizeRsp stats, ReturnValueCompletion<GetVolumeSizeRsp> completion) {
+        httpCall(GET_LUKS_VOLUME_SIZE_PATH, cmd, GetVolumeSizeRsp.class, new ReturnValueCompletion<GetVolumeSizeRsp>(completion) {
+            @Override
+            public void success(GetVolumeSizeRsp luks) {
+                stats.size = luks.size;
+                completion.success(stats);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
     }
 
     private void BatchSyncVolumeSizeOnPrimaryStorage(BatchSyncVolumeSizeOnPrimaryStorageMsg msg, NoErrorCompletion completion) {
@@ -5965,6 +5981,8 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
             final String originalVolumePath = msg.getVolume().getInstallPath();
             final String targetPoolName = getTargetPoolNameFromAllocatedUrl(msg.getAllocatedInstallUrl());
             String volumePath = makeResetImageRootVolumeInstallPath(msg.getVolume().getUuid(), targetPoolName);
+            final boolean encrypted = VolumeSystemTags.ENCRYPTED.hasTag(msg.getVolume().getUuid());
+            String conversionSource;
             String installUrl;
             long imageCacheId;
 
@@ -5992,14 +6010,14 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                     }
                 });
 
-                flow(new NoRollbackFlow() {
+                flow(new Flow() {
                     String __name__ = "clone-image";
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
                         CloneCmd cmd = new CloneCmd();
                         cmd.srcPath = installUrl;
-                        cmd.dstPath = volumePath;
+                        cmd.dstPath = encrypted ? volumePath + "-source" : volumePath;
                         httpCall(CLONE_PATH, cmd, CloneRsp.class, new ReturnValueCompletion<CloneRsp>(trigger) {
                             @Override
                             public void fail(ErrorCode err) {
@@ -6008,11 +6026,44 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
 
                             @Override
                             public void success(CloneRsp ret) {
+                                if (encrypted) {
+                                    conversionSource = cmd.dstPath;
+                                }
                                 trigger.next();
                             }
                         });
                     }
+
+                    @Override
+                    public void rollback(FlowRollback trigger, Map data) {
+                        if (conversionSource == null) {
+                            trigger.rollback();
+                            return;
+                        }
+                        deleteFailedLuksTarget(conversionSource, msg.getVolume().getUuid(), trigger, trigger::rollback);
+                    }
                 });
+
+                flow(Flow.of("convert-cloned-image-for-encrypted-root-volume")
+                        .runIf(data -> encrypted)
+                        .handle(trigger -> {
+                            ConvertToLuksVolumeMsg convert = newLuksConversionMessage(msg.getVolume().getUuid(), volumePath, null,
+                                    msg.getVolume().getRootImageUuid(), conversionSource);
+                            writeLuksVolume(convert, volumePath, new ReturnValueCompletion<LuksVolumeWriteReply>(trigger) {
+                                @Override
+                                public void success(LuksVolumeWriteReply result) {
+                                    deleteFailedLuksTarget(conversionSource, msg.getVolume().getUuid(), trigger, () -> {
+                                        conversionSource = null;
+                                        trigger.next();
+                                    });
+                                }
+
+                                @Override
+                                public void fail(ErrorCode errorCode) {
+                                    trigger.fail(errorCode);
+                                }
+                            });
+                        }).build());
 
                 flow(new NoRollbackFlow() {
                     String __name__ = "delete-origin-root-volume-which-has-no-snapshot";

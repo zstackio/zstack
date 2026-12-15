@@ -38,7 +38,9 @@ class LocalStorageVFSPrimaryStorageTakeSnapshotBackend implements AbstractFileSy
 
         VFS vfs = LocalStorageSpec.vfs(LocalStorageSpec.hostUuidFromHTTPHeaders(e), storagePath, spec)
 
-        if (cmd.isOnline()) {
+        if (cmd.isOnline() && cmd.addons?.volumeEncryption?.get(cmd.volumeUuid)) {
+            vfs.Assert(!vfs.exists(cmd.installPath), "encrypted live snapshot requires a fresh file")
+        } else if (cmd.isOnline()) {
             vfs.Assert(vfs.exists(cmd.installPath), "cannot find file[${cmd.installPath}]")
             vfs.delete(cmd.installPath)
         }

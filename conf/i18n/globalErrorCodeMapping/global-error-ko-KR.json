@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "호스트 공개 키는 32바이트여야 합니다(X25519)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "호스트 시크릿 봉투를 봉인할 수 없습니다(premium crypto 모듈 필요)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "HPKE 봉인에 실패했습니다: %s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "암호화된 리소스[유형: %s, UUID: %s]에 키가 바인딩되어 있지 않습니다",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "볼륨[UUID: %s]의 스냅샷 암호화 자료가 호스트[UUID: %s]에 없습니다",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "암호화된 ZBS 볼륨[UUID: %s]을 다시 초기화할 수 없습니다. 원본 이미지[UUID: %s]의 메타데이터가 없습니다",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "기본 스토리지[uuid:%s]는 암호화된 볼륨을 지원하지 않습니다",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "암호화된 볼륨은 Vhost 프로토콜을 사용할 수 없습니다",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "암호화된 볼륨[uuid:%s]은 Vhost 프로토콜을 사용할 수 없습니다",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "암호화된 볼륨[uuid:%s]을 공유 가능하도록 설정할 수 없습니다",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "암호화된 볼륨[uuid:%s]을 공유 가능하도록 설정할 수 없습니다",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "암호화된 볼륨[uuid:%s]을 공유 가능하도록 설정할 수 없습니다",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "암호화된 볼륨[uuid:%s]을 공유 가능하도록 설정할 수 없습니다"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "암호화된 볼륨[uuid:%s]을 공유 가능하도록 설정할 수 없습니다",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "암호화 태그로 기존 볼륨 [uuid:%s]을 변경할 수 없습니다",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "암호화 모듈이 설치되지 않아 리소스 암호화 키를 관리할 수 없습니다",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "ImageStore에서 %s 경로로 다운로드한 데이터의 LUKS 검증에 실패했습니다",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "이미지 NBD 체인 내보내기 실패: %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "이미지 NBD 체인 정리 실패: %s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "%s [uuid:%s]의 키 참조에 시크릿 참조가 없습니다",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "%s [uuid:%s]에 사용할 수 있는 키 공급자가 없습니다",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "%s [uuid:%s]의 키 참조에 이전 형식의 wrappedDek가 있으며 공급자 유형 [%s]은 자동 변환을 지원하지 않습니다",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "백업 [uuid:%s]의 암호화 상태가 가져온 메타데이터와 충돌합니다",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "메타데이터 복원 후 암호화된 백업 [uuid:%s]에 키가 바인딩되지 않았습니다"
 }

@@ -1,5 +1,9 @@
 package org.zstack.storage.volume;
 
+import org.zstack.core.defer.Deferred;
+import org.zstack.core.defer.Defer;
+import org.zstack.storage.snapshot.VolumeSnapshotSystemTags;
+import org.zstack.header.keyprovider.EncryptedResourceKeyManager;
 import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
@@ -78,6 +82,8 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
         VmAttachVolumeExtensionPoint, HostAfterConnectedExtensionPoint {
     private static final CLogger logger = Utils.getLogger(VolumeManagerImpl.class);
 
+    @Autowired
+    private EncryptedResourceKeyManager keyManager;
     @Autowired
     private CloudBus bus;
     @Autowired
@@ -757,11 +763,13 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
             protected VolumeVO scripts() {
                 persist(vo);
                 reload(vo);
+                msg.setSystemTags(derivedVolumeTags(msg.getVolumeSnapshotUuid(), msg.getSystemTags()));
                 tagMgr.createTagsFromAPICreateMessage(msg, vo.getUuid(), VolumeVO.class.getSimpleName());
                 return vo;
             }
         }.execute();
 
+        copySnapshotKeyToVolume(msg.getVolumeSnapshotUuid(), vo);
         new FireVolumeCanonicalEvent().fireVolumeStatusChangedEvent(null, VolumeInventory.valueOf(vvo));
 
         instantiateDataVolumeFromSnapshot(vo, msg.getVolumeSnapshotUuid(), msg.getSystemTags(), new ReturnValueCompletion<VolumeInventory>(evt) {
@@ -920,11 +928,13 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                             .list();
                     msg.setSystemTags(originSysTags);
                 }
+                msg.setSystemTags(derivedVolumeTags(msg.getVolumeSnapshotUuid(), msg.getSystemTags()));
                 tagMgr.createTags(msg.getSystemTags(), msg.getUserTags(), vo.getUuid(), VolumeVO.class.getSimpleName());
                 return vo;
             }
         }.execute();
 
+        copySnapshotKeyToVolume(msg.getVolumeSnapshotUuid(), vo);
         new FireVolumeCanonicalEvent().fireVolumeStatusChangedEvent(null, VolumeInventory.valueOf(vvo));
 
         instantiateDataVolumeFromSnapshot(vo, msg.getVolumeSnapshotUuid(), msg.getSystemTags(), new ReturnValueCompletion<VolumeInventory>(msg) {
@@ -940,6 +950,24 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                 bus.reply(msg, reply);
             }
         });
+    }
+
+    private List<String> derivedVolumeTags(String snapshotUuid, List<String> systemTags) {
+        List<String> tags = systemTags == null ? new ArrayList<>() : new ArrayList<>(systemTags);
+        tags.removeIf(VolumeSystemTags.ENCRYPTED::isMatch);
+        if (VolumeSnapshotSystemTags.ENCRYPTED.hasTag(snapshotUuid)) {
+            tags.add(VolumeConstant.ENCRYPTED_VOLUME_TAG);
+        }
+        return tags;
+    }
+
+    @Deferred
+    private void copySnapshotKeyToVolume(String snapshotUuid, VolumeVO vo) {
+        if (VolumeSystemTags.ENCRYPTED.hasTag(vo.getUuid())) {
+            Defer.guard(() -> dbf.removeByPrimaryKey(vo.getUuid(), VolumeVO.class));
+            keyManager.copyKeyBinding(VolumeSnapshotVO.class.getSimpleName(), snapshotUuid,
+                    VolumeVO.class.getSimpleName(), vo.getUuid());
+        }
     }
 
     private void instantiateDataVolumeFromSnapshot(VolumeVO vo, String snapshotUuid, ReturnValueCompletion<VolumeInventory> completion) {
@@ -987,6 +1015,7 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
                     completion.success(VolumeInventory.valueOf(vvo));
                 } else {
                     dbf.removeByPrimaryKey(vo.getUuid(), VolumeVO.class);
+                    keyManager.removeKeyBinding(VolumeVO.class.getSimpleName(), vo.getUuid());
                     completion.fail(reply.getError());
                 }
             }

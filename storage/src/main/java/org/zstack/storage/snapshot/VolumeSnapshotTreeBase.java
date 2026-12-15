@@ -1,5 +1,6 @@
 package org.zstack.storage.snapshot;
 
+import org.zstack.header.keyprovider.EncryptedResourceKeyManager;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -62,6 +63,8 @@ import org.zstack.storage.primary.PrimaryStorageGlobalProperty;
 import org.zstack.storage.snapshot.group.VolumeSnapshotGroupChecker;
 import org.zstack.storage.snapshot.reference.VolumeSnapshotReferenceUtils;
 import org.zstack.storage.volume.FireSnapShotCanonicalEvent;
+import org.zstack.storage.volume.VolumeSystemTags;
+import org.zstack.tag.SystemTagCreator;
 import org.zstack.tag.TagManager;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.TimeUtils;
@@ -89,6 +92,8 @@ public class VolumeSnapshotTreeBase {
     protected static OperationChecker allowedStatus = new OperationChecker(true);
     private static CLogger logger = Utils.getLogger(VolumeSnapshotTreeBase.class);
 
+    @Autowired
+    private EncryptedResourceKeyManager keyManager;
     @Autowired
     private StorageTrash trash;
 
@@ -1374,6 +1379,7 @@ public class VolumeSnapshotTreeBase {
     }
 
     private void cleanupAfterDeleteSingleSnapshot(VolumeSnapshotInventory volumeSnapshotInv, final NoErrorCompletion completion) {
+        boolean encrypted = VolumeSnapshotSystemTags.ENCRYPTED.hasTag(volumeSnapshotInv.getUuid());
         boolean cleanup = new SQLBatchWithReturn<Boolean>() {
             @Override
             protected Boolean scripts() {
@@ -1387,6 +1393,9 @@ public class VolumeSnapshotTreeBase {
         }.execute();
 
         if (cleanup) {
+            if (encrypted) {
+                keyManager.removeKeyBinding(VolumeSnapshotVO.class.getSimpleName(), volumeSnapshotInv.getUuid());
+            }
             ungroupAfterDeleteSingleSnapshot(volumeSnapshotInv);
         }
 
@@ -2082,6 +2091,8 @@ public class VolumeSnapshotTreeBase {
     private boolean cleanup() {
 
         List<VolumeSnapshotInventory> snapshots = currentLeaf.getDescendants();
+        List<String> uuids = snapshots.stream().map(VolumeSnapshotInventory::getUuid).collect(Collectors.toList());
+        List<String> encrypted = VolumeSnapshotSystemTags.ENCRYPTED.filterResourceHasTag(uuids);
         boolean cleanup = new SQLBatchWithReturn<Boolean>() {
             @Override
             protected Boolean scripts() {
@@ -2096,7 +2107,6 @@ public class VolumeSnapshotTreeBase {
 
                 // the snapshot is on neither primary storage, delete it and descendants
 
-                List<String> uuids = snapshots.stream().map(VolumeSnapshotInventory::getUuid).collect(Collectors.toList());
                 if (!uuids.isEmpty()) {
                     sql(VolumeSnapshotVO.class).in(VolumeSnapshotVO_.uuid, uuids).hardDelete();
                 }
@@ -2113,6 +2123,7 @@ public class VolumeSnapshotTreeBase {
         }.execute();
 
         if (cleanup) {
+            encrypted.forEach(uuid -> keyManager.removeKeyBinding(VolumeSnapshotVO.class.getSimpleName(), uuid));
             ungroupAfterDeleted(snapshots);
         }
 
@@ -2610,6 +2621,8 @@ public class VolumeSnapshotTreeBase {
             VolumeInventory volumeInventory = VolumeInventory.valueOf(volume);
             String oldVolumeInstallPath = volume.getInstallPath();
             VolumeSnapshotInventory newSnapshot;
+            boolean memory = VolumeType.Memory.toString().equals(currentRoot.getVolumeType());
+            boolean encrypted = !memory && VolumeSnapshotSystemTags.ENCRYPTED.hasTag(currentRoot.getUuid());
 
             @Override
             public void setup() {
@@ -2634,6 +2647,9 @@ public class VolumeSnapshotTreeBase {
                             }
                         }
 
+                        if (encrypted && !(msg instanceof RevertVolumeFromSnapshotGroupMsg)) {
+                            keyManager.validateSnapshotKeys(Collections.singleton(currentRoot.getUuid()));
+                        }
                         trigger.next();
                     }
                 });
@@ -2821,7 +2837,10 @@ public class VolumeSnapshotTreeBase {
                     }
                 });
 
-                done(new FlowDoneHandler(completion) {
+                flow(new NoRollbackFlow() {
+                    String __name__ = "commit-reverted-volume";
+
+
                     @Transactional
                     private void updateLatest() {
                         String sql = "update VolumeSnapshotVO s" +
@@ -2868,9 +2887,7 @@ public class VolumeSnapshotTreeBase {
                     }
 
                     @Override
-                    public void handle(Map data) {
-                        String oldVolumeInstallPath = volume.getInstallPath();
-
+                    public void run(FlowTrigger trigger, Map data) {
                         volume.setInstallPath(newVolumeInstallPath);
 
                         // if resized capacity should be updated
@@ -2884,9 +2901,29 @@ public class VolumeSnapshotTreeBase {
                             protected void scripts() {
                                 merge(volume);
                                 updateLatest();
+                                if (memory) {
+                                    return;
+                                }
+                                if (encrypted) {
+                                    keyManager.copyKeyBinding(VolumeSnapshotVO.class.getSimpleName(), currentRoot.getUuid(),
+                                            VolumeVO.class.getSimpleName(), volume.getUuid());
+                                    SystemTagCreator creator = VolumeSystemTags.ENCRYPTED.newSystemTagCreator(volume.getUuid());
+                                    creator.ignoreIfExisting = true;
+                                    creator.create();
+                                } else {
+                                    VolumeSystemTags.ENCRYPTED.delete(volume.getUuid());
+                                    keyManager.removeKeyBinding(VolumeVO.class.getSimpleName(), volume.getUuid());
+                                }
                             }
                         }.execute();
 
+                        trigger.next();
+                    }
+                });
+
+                done(new FlowDoneHandler(completion) {
+                    @Override
+                    public void handle(Map data) {
                         completion.success();
                     }
                 });

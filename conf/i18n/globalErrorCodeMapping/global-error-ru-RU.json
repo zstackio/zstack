@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "Длина открытого ключа хоста должна составлять 32 байта (X25519)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "Компонент шифрования конвертов с секретами хоста недоступен (требуется модуль premium crypto)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "Ошибка шифрования HPKE: %s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "У зашифрованного ресурса [тип: %s, UUID: %s] отсутствует привязка ключа",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "Для тома [UUID: %s] на узле [UUID: %s] отсутствуют данные для шифрования снимка",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "Невозможно повторно инициализировать зашифрованный том ZBS [UUID: %s] без метаданных исходного образа [UUID: %s]",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "Основное хранилище[uuid:%s] не поддерживает зашифрованные тома",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "Зашифрованные тома не могут использовать протокол Vhost",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "Зашифрованный том[uuid:%s] не может использовать протокол Vhost",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "Для зашифрованного тома[uuid:%s] нельзя включить совместный доступ",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "Для зашифрованного тома[uuid:%s] нельзя включить совместный доступ",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "Для зашифрованного тома[uuid:%s] нельзя включить совместный доступ",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Для зашифрованного тома[uuid:%s] нельзя включить совместный доступ"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Для зашифрованного тома[uuid:%s] нельзя включить совместный доступ",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "Тег шифрования не может изменить существующий том [uuid:%s]",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "Модуль шифрования не установлен. Управление ключами шифрования ресурсов недоступно",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "Проверка LUKS после загрузки из ImageStore в %s завершилась ошибкой",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "Не удалось экспортировать цепочку NBD образа: %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "Не удалось очистить цепочку NBD образа: %s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "В ссылке на ключ для %s [uuid:%s] отсутствует ссылка на секрет",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "Для %s [uuid:%s] нет доступного поставщика ключей",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "Ссылка на ключ для %s [uuid:%s] содержит устаревший wrappedDek. Тип поставщика [%s] не поддерживает автоматическое преобразование",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "Состояние шифрования резервной копии [uuid:%s] не соответствует импортированным метаданным",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "После восстановления метаданных у зашифрованной резервной копии [uuid:%s] нет привязки ключа"
 }

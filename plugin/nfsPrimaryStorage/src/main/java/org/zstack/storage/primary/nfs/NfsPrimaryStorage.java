@@ -41,6 +41,7 @@ import org.zstack.header.storage.snapshot.DeleteVolumeSnapshotDirection;
 import org.zstack.header.storage.snapshot.ShrinkVolumeSnapshotOnPrimaryStorageMsg;
 import org.zstack.header.storage.snapshot.VolumeSnapshotConstant;
 import org.zstack.header.storage.snapshot.VolumeSnapshotInventory;
+import org.zstack.header.storage.snapshot.VolumeSnapshotVO;
 import org.zstack.header.vm.VmInstanceSpec.ImageSpec;
 import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
@@ -1013,6 +1014,8 @@ public class NfsPrimaryStorage extends PrimaryStorageBase {
         NfsDownloadImageToCacheJob job = new NfsDownloadImageToCacheJob();
         job.setPrimaryStorage(getSelfInventory());
         job.setImage(spec);
+        job.resourceType = VolumeVO.class.getSimpleName();
+        job.resourceUuid = msg.getVolumeInventory().getUuid();
         job.setVolumeResourceInstallPath(msg.getVolumeInventory().getInstallPath());
 
         jobf.execute(NfsPrimaryStorageKvmHelper.makeDownloadImageJobName(msg.getImageInventory(), job.getPrimaryStorage()),
@@ -1052,6 +1055,8 @@ public class NfsPrimaryStorage extends PrimaryStorageBase {
         NfsDownloadImageToCacheJob job = new NfsDownloadImageToCacheJob();
         job.setPrimaryStorage(getSelfInventory());
         job.setImage(spec);
+        job.resourceType = VolumeSnapshotVO.class.getSimpleName();
+        job.resourceUuid = msg.getVolumeSnapshot().getUuid();
         job.setVolumeResourceInstallPath(msg.getVolumeSnapshot().getPrimaryStorageInstallPath());
         job.setIncremental(incremental);
 
@@ -1259,11 +1264,7 @@ public class NfsPrimaryStorage extends PrimaryStorageBase {
                                         bus.reply(msg, reply);
                                     }
                                 };
-                        try {
-                            backend.createVolumeFromImageCache(primaryStorage, image, cache, volume, completion);
-                        } catch (OperationFailureException e) {
-                            completion.fail(e.getErrorCode());
-                        }
+                        backend.createVolumeFromImageCache(primaryStorage, image, cache, volume, completion);
                     }
 
                     @Override

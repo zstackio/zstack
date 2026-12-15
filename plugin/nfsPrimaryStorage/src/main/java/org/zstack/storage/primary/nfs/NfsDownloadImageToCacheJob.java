@@ -46,6 +46,10 @@ public class NfsDownloadImageToCacheJob implements Job {
     @JobContext
     private String volumeResourceInstallPath;
     @JobContext
+    String resourceType;
+    @JobContext
+    String resourceUuid;
+    @JobContext
     private boolean incremental;
 
 
@@ -175,9 +179,9 @@ public class NfsDownloadImageToCacheJob implements Job {
                         };
 
                         if (incremental) {
-                            bkd.createIncrementalImageCacheFromVolumeResource(primaryStorage, volumeResourceInstallPath, image.getInventory(), compl);
+                            bkd.createIncrementalImageCacheFromVolumeResource(primaryStorage, volumeResourceInstallPath, resourceType, resourceUuid, image.getInventory(), compl);
                         } else {
-                            bkd.createImageCacheFromVolumeResource(primaryStorage, volumeResourceInstallPath, image.getInventory(), compl);
+                            bkd.createImageCacheFromVolumeResource(primaryStorage, volumeResourceInstallPath, resourceType, resourceUuid, image.getInventory(), compl);
                         }
                     }
 

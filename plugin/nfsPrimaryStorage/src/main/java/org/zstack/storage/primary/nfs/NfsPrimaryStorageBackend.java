@@ -77,9 +77,11 @@ public interface NfsPrimaryStorageBackend {
 
     void createVolumeFromImageCache(PrimaryStorageInventory primaryStorage, ImageInventory image, ImageCacheInventory imageCache, VolumeInventory volume, ReturnValueCompletion<VolumeStats> completion);
 
-    void createIncrementalImageCacheFromVolumeResource(PrimaryStorageInventory primaryStorage, String volumeResourceInstallPath, ImageInventory image, ReturnValueCompletion<BitsInfo> completion);
+    /** resourceType and resourceUuid identify the source volume or snapshot. Legacy jobs may omit them for plaintext reads. */
+    void createIncrementalImageCacheFromVolumeResource(PrimaryStorageInventory primaryStorage, String volumeResourceInstallPath, String resourceType, String resourceUuid, ImageInventory image, ReturnValueCompletion<BitsInfo> completion);
 
-    void createImageCacheFromVolumeResource(PrimaryStorageInventory primaryStorage, String volumeResourceInstallPath, ImageInventory image, ReturnValueCompletion<BitsInfo> completion);
+    /** resourceType and resourceUuid identify the source volume or snapshot. Legacy jobs may omit them for plaintext reads. */
+    void createImageCacheFromVolumeResource(PrimaryStorageInventory primaryStorage, String volumeResourceInstallPath, String resourceType, String resourceUuid, ImageInventory image, ReturnValueCompletion<BitsInfo> completion);
 
     void createTemplateFromVolume(PrimaryStorageInventory primaryStorage, VolumeInventory volume, ImageInventory image, ReturnValueCompletion<BitsInfo> completion);
 

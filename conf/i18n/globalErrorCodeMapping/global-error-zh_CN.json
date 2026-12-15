@@ -4922,6 +4922,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "物理机公钥必须为 32 字节（X25519）",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "物理机密钥信封封装器不可用，需要 premium crypto 模块",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "HPKE 封装失败：%s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "加密资源[类型：%s，UUID：%s]缺少密钥绑定",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "云盘[UUID：%s]在物理机[UUID：%s]上缺少快照加密材料",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "无法重置加密 ZBS 云盘[UUID：%s]，缺少源镜像[UUID：%s]的元数据",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "主存储[uuid:%s]不支持加密云盘",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "加密云盘不能使用 Vhost 协议",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "加密云盘[uuid:%s]不能使用 Vhost 协议",
@@ -4955,5 +4958,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "加密云盘[uuid:%s]不能设为共享云盘",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "加密云盘[uuid:%s]不能设为共享云盘",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "加密云盘[uuid:%s]不能设为共享云盘",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "加密云盘[uuid:%s]不能设为共享云盘"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "加密云盘[uuid:%s]不能设为共享云盘",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "加密标签不能更改已有云盘[uuid:%s]的加密状态",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "未安装加密模块，无法管理资源加密密钥",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "从 ImageStore 下载到 %s 的数据未通过 LUKS 验证",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "导出镜像 NBD 链失败：%s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "清理镜像 NBD 链失败：%s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "加密资源 %s[uuid:%s] 的密钥引用缺少 Secret 引用",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "资源 %s[uuid:%s] 没有可用的密钥提供方",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "资源 %s[uuid:%s] 的密钥引用包含旧版 wrappedDek，密钥提供方类型[%s]不支持自动转换",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "备份[uuid:%s]的加密状态与导入的元数据冲突",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "恢复元数据后，加密备份[uuid:%s]缺少密钥绑定"
 }

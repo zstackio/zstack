@@ -279,8 +279,16 @@ class NfsPrimaryStorageSpec extends PrimaryStorageSpec {
             VFS.vfsHook(NfsPrimaryStorageKVMBackend.CREATE_TEMPLATE_FROM_VOLUME_PATH, xspec) { rsp, HttpEntity<String> e, EnvSpec spec ->
                 def cmd = JSONObjectUtil.toObject(e.body, NfsPrimaryStorageKVMBackendCommands.CreateTemplateFromVolumeCmd.class)
                 VFS vfs = vfs(cmd, spec)
-                vfs.getFile(cmd.rootVolumePath)
-                vfs.createQcow2(cmd.installPath, 0L)
+                if (cmd.addons?.volumeEncryption?.get(cmd.resourceUuid)) {
+                    Volume source = vfs.getFile(cmd.rootVolumePath, true)
+                    Qcow2 cache = vfs.createQcow2(cmd.installPath, cmd.incremental ? 0L : source.actualSize,
+                            source.virtualSize, cmd.incremental ? cmd.rootVolumePath : null)
+                    rsp.size = cache.virtualSize
+                    rsp.actualSize = cache.actualSize
+                } else {
+                    vfs.getFile(cmd.rootVolumePath)
+                    vfs.createQcow2(cmd.installPath, 0L)
+                }
                 return rsp
             }
 
@@ -441,8 +449,9 @@ class NfsPrimaryStorageSpec extends PrimaryStorageSpec {
                 return rsp
             }
 
-            simulator(NfsPrimaryStorageKVMBackend.CREATE_VOLUME_WITH_BACKING_PATH) {
-                return new NfsPrimaryStorageKVMBackendCommands.CreateVolumeWithBackingRsp()
+            simulator(NfsPrimaryStorageKVMBackend.CREATE_VOLUME_WITH_BACKING_PATH) { HttpEntity<String> e ->
+                def cmd = JSONObjectUtil.toObject(e.body, NfsPrimaryStorageKVMBackendCommands.CreateVolumeWithBackingCmd.class)
+                return new NfsPrimaryStorageKVMBackendCommands.CreateVolumeWithBackingRsp(luksVerified: !!cmd.addons?.volumeEncryption)
             }
 
             VFS.vfsHook(NfsPrimaryStorageKVMBackend.CREATE_VOLUME_WITH_BACKING_PATH, xspec) { rsp, HttpEntity<String> e, EnvSpec spec ->

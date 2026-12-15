@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "คีย์สาธารณะของโฮสต์ต้องมีขนาด 32 ไบต์ (X25519)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "ส่วนประกอบสำหรับผนึกซองซีเคร็ตของโฮสต์ไม่พร้อมใช้งาน (ต้องใช้โมดูล premium crypto)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "การผนึกด้วย HPKE ล้มเหลว: %s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "ทรัพยากรที่เข้ารหัส [ประเภท: %s, UUID: %s] ไม่มีการผูกคีย์",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "ไม่มีข้อมูลสำหรับเข้ารหัสสแนปช็อตของโวลุ่ม [UUID: %s] บนโฮสต์ [UUID: %s]",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "ไม่สามารถเริ่มต้นโวลุ่ม ZBS ที่เข้ารหัส [UUID: %s] ใหม่ได้ เนื่องจากไม่มีเมทาดาทาของอิมเมจต้นทาง [UUID: %s]",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "พื้นที่จัดเก็บหลัก[uuid:%s] ไม่รองรับโวลูมที่เข้ารหัส",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "โวลูมที่เข้ารหัสไม่สามารถใช้โปรโตคอล Vhost ได้",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "โวลูมที่เข้ารหัส[uuid:%s] ไม่สามารถใช้โปรโตคอล Vhost ได้",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "ไม่สามารถตั้งค่าโวลูมที่เข้ารหัส[uuid:%s] ให้ใช้ร่วมกันได้",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "ไม่สามารถตั้งค่าโวลูมที่เข้ารหัส[uuid:%s] ให้ใช้ร่วมกันได้",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "ไม่สามารถตั้งค่าโวลูมที่เข้ารหัส[uuid:%s] ให้ใช้ร่วมกันได้",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "ไม่สามารถตั้งค่าโวลูมที่เข้ารหัส[uuid:%s] ให้ใช้ร่วมกันได้"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "ไม่สามารถตั้งค่าโวลูมที่เข้ารหัส[uuid:%s] ให้ใช้ร่วมกันได้",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "แท็กการเข้ารหัสไม่สามารถเปลี่ยนโวลุ่มที่มีอยู่ [uuid:%s]",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "ไม่ได้ติดตั้งโมดูลการเข้ารหัส จึงไม่สามารถจัดการคีย์เข้ารหัสของทรัพยากรได้",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "การตรวจสอบ LUKS สำหรับข้อมูลที่ดาวน์โหลดจาก ImageStore ไปยัง %s ล้มเหลว",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "ส่งออกเชน NBD ของอิมเมจไม่สำเร็จ: %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "ล้างเชน NBD ของอิมเมจไม่สำเร็จ: %s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "การอ้างอิงคีย์ของ %s [uuid:%s] ไม่มีการอ้างอิงไปยังซีเคร็ต",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "ไม่มีผู้ให้บริการคีย์ที่ใช้งานได้สำหรับ %s [uuid:%s]",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "การอ้างอิงคีย์ของ %s [uuid:%s] มี wrappedDek รูปแบบเดิม และผู้ให้บริการประเภท [%s] ไม่รองรับการแปลงอัตโนมัติ",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "สถานะการเข้ารหัสของข้อมูลสำรอง [uuid:%s] ขัดแย้งกับเมทาดาทาที่นำเข้า",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "หลังจากกู้คืนเมทาดาทา ข้อมูลสำรองที่เข้ารหัส [uuid:%s] ไม่มีการผูกคีย์"
 }

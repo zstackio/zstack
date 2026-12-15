@@ -4915,6 +4915,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "host public key must be 32 bytes (X25519)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "host secret envelope sealer not available (premium crypto module required)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "HPKE seal failed: %s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "encrypted %s[uuid:%s] has no key binding",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "no snapshot encryption material for volume[uuid:%s] on host[uuid:%s]",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "cannot reinitialize encrypted ZBS volume[uuid:%s] without source image[uuid:%s] metadata",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "primary storage[uuid:%s] does not support encrypted volumes",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "encrypted volumes cannot use the Vhost protocol",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "encrypted volume[uuid:%s] cannot use the Vhost protocol",
@@ -4948,5 +4951,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "encrypted volume[uuid:%s] cannot be shareable",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "encrypted volume[uuid:%s] cannot be shareable",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "encrypted volume[uuid:%s] cannot be shareable",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "encrypted volume[uuid:%s] cannot be shareable"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "encrypted volume[uuid:%s] cannot be shareable",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "encryption tag cannot change an existing volume[uuid:%s]",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "crypto module is not installed, cannot manage resource encryption keys",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "LUKS verification failed for ImageStore download to %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "failed to export image NBD chain: %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "failed to clean up image NBD chain: %s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "encrypted resource key ref for %s[uuid:%s] has no secret reference",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "no usable key provider for %s[uuid:%s]",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "resource key ref for %s[uuid:%s] has legacy wrappedDek but provider type[%s] cannot be auto-converted",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "backup[uuid:%s] encryption state conflicts with imported metadata",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "encrypted backup[uuid:%s] has no key binding after restoring metadata"
 }

@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "La clé publique de l’hôte doit faire 32 octets (X25519)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "Le service de scellement des enveloppes de secrets de l’hôte est indisponible (module premium crypto requis)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "Échec du scellement HPKE : %s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "La ressource chiffrée [type : %s, UUID : %s] ne possède aucune liaison de clé",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "Le matériel de chiffrement des instantanés du volume [UUID : %s] est absent sur l’hôte [UUID : %s]",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "Impossible de réinitialiser le volume ZBS chiffré [UUID : %s] sans les métadonnées de l’image source [UUID : %s]",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "Le stockage primaire[uuid:%s] ne prend pas en charge les volumes chiffrés",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "Les volumes chiffrés ne peuvent pas utiliser le protocole Vhost",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "Le volume chiffré[uuid:%s] ne peut pas utiliser le protocole Vhost",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "Le volume chiffré[uuid:%s] ne peut pas être configuré comme partageable",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "Le volume chiffré[uuid:%s] ne peut pas être configuré comme partageable",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "Le volume chiffré[uuid:%s] ne peut pas être configuré comme partageable",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Le volume chiffré[uuid:%s] ne peut pas être configuré comme partageable"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Le volume chiffré[uuid:%s] ne peut pas être configuré comme partageable",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "La balise de chiffrement ne peut pas modifier un volume existant [uuid:%s]",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "Le module de chiffrement est absent. Impossible de gérer les clés de chiffrement des ressources",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "Échec de la vérification LUKS du téléchargement ImageStore vers %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "Échec de l’exportation de la chaîne NBD de l’image : %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "Échec du nettoyage de la chaîne NBD de l’image : %s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "La référence de clé de %s [uuid:%s] ne contient aucune référence au secret",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "Aucun fournisseur de clés utilisable pour %s [uuid:%s]",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "La référence de clé de %s [uuid:%s] contient un ancien wrappedDek. Le type de fournisseur [%s] ne permet pas sa conversion automatique",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "L’état de chiffrement de la sauvegarde [uuid:%s] est incompatible avec les métadonnées importées",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "La sauvegarde chiffrée [uuid:%s] n’a aucune liaison de clé après la restauration des métadonnées"
 }

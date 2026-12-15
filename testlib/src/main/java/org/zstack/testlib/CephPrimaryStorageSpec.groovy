@@ -322,7 +322,7 @@ class CephPrimaryStorageSpec extends PrimaryStorageSpec {
                 vfs.Assert(vfs.exists(volumePath), "cannot find file[${volumePath}]")
 
                 if (!(cmd.skipOnExisting && vfs.exists(snapPath))) {
-                    vfs.createCephRaw(snapPath, 0L)
+                    vfs.createCephRaw(snapPath, vfs.getFile(volumePath).virtualSize)
                 }
 
                 return rsp
@@ -404,7 +404,7 @@ class CephPrimaryStorageSpec extends PrimaryStorageSpec {
                 VFS vfs = vfs(cmd, spec)
                 String srcPath = cephPathToVFSPath(cmd.srcPath)
                 vfs.Assert(vfs.isFile(srcPath), "cannot find the source file[${srcPath}]")
-                vfs.createCephRaw(cephPathToVFSPath(cmd.dstPath), 0L, srcPath)
+                vfs.createCephRaw(cephPathToVFSPath(cmd.dstPath), vfs.getFile(srcPath).virtualSize, srcPath)
 
                 return rsp
             }
@@ -437,6 +437,13 @@ class CephPrimaryStorageSpec extends PrimaryStorageSpec {
                 rsp.actualSize = null
                 rsp.size = size
                 return rsp
+            }
+
+            simulator(CephPrimaryStorageBase.GET_LUKS_VOLUME_SIZE_PATH) { HttpEntity<String> e, EnvSpec spec ->
+                def cmd = JSONObjectUtil.toObject(e.body, CephPrimaryStorageBase.GetVolumeSizeCmd.class)
+                VFS storage = vfs(cmd, spec)
+                def volume = storage.getFile(cephPathToVFSPath(cmd.installPath))
+                return new CephPrimaryStorageBase.GetVolumeSizeRsp(size: volume.virtualSize)
             }
 
             simulator(CephPrimaryStorageBase.GET_VOLUME_SNAPSHOT_SIZE_PATH) {
@@ -618,7 +625,8 @@ class CephPrimaryStorageSpec extends PrimaryStorageSpec {
             VFS.vfsHook(CephPrimaryStorageBase.CHECK_BITS_PATH, espec) { rsp, HttpEntity<String> e, EnvSpec spec ->
                 def cmd = JSONObjectUtil.toObject(e.body, CephPrimaryStorageBase.CheckIsBitsExistingCmd.class)
                 VFS vfs = vfs(cmd, spec)
-                vfs.Assert(vfs.isFile(cephPathToVFSPath(cmd.installPath)), "cannot find ${cmd.installPath}")
+                String path = cephPathToVFSPath(cmd.installPath)
+                rsp.existing = vfs.exists(path) && vfs.isFile(path)
 
                 return rsp
             }

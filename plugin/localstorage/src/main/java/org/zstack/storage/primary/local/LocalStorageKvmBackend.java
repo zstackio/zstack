@@ -52,9 +52,7 @@ import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.volume.*;
-import org.zstack.header.volume.encryption.PrepareVolumeKeyForHostMsg;
 import org.zstack.header.volume.encryption.PrepareVolumeKeyForHostReply;
-import org.zstack.header.volume.encryption.RollbackVolumeKeyMsg;
 import org.zstack.header.volume.encryption.VolumeKeyPolicy;
 import org.zstack.header.volume.encryption.VolumeEncryptionConstant;
 import org.zstack.identity.AccountManager;
@@ -62,6 +60,9 @@ import org.zstack.kvm.*;
 import org.zstack.storage.primary.*;
 import org.zstack.storage.primary.local.LocalStorageKvmMigrateVmFlow.CopyBitsFromRemoteCmd;
 import org.zstack.storage.primary.local.MigrateBitsStruct.ResourceInfo;
+import org.zstack.storage.snapshot.VolumeSnapshotSystemTags;
+import org.zstack.storage.volume.VolumeEncryptionKeyHelper;
+import org.zstack.storage.volume.VolumeEncryptionKeyHelper.VolumeKeySpec;
 import org.zstack.storage.volume.VolumeErrors;
 import org.zstack.storage.volume.VolumeSystemTags;
 import org.zstack.tag.ImageEncryptionSystemTags;
@@ -77,7 +78,6 @@ import java.io.File;
 import java.io.Serializable;
 import java.util.*;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.inerr;
@@ -472,6 +472,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     }
 
     public static class CreateTemplateFromVolumeCmd extends AgentCommand implements HasThreadContext{
+        @GrayVersion(value = "5.7.10")
+        public String resourceUuid;
         @GrayVersion(value = "5.0.0")
         private String installPath;
         @GrayVersion(value = "5.0.0")
@@ -516,6 +518,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     }
 
     public static class EstimateTemplateSizeCmd extends AgentCommand {
+        @GrayVersion(value = "5.7.10")
+        public String resourceUuid;
         @GrayVersion(value = "5.0.0")
         private String volumePath;
 
@@ -1413,34 +1417,31 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         createEmptyVolumeWithBackingFile(volume, hostUuid, null, completion);
     }
 
-    private <T extends AgentResponse> void writeVolume(String path, String hostUuid, String volumeUuid, String imageUuid,
+    private static boolean isLuksVerified(AgentResponse response) {
+        if (response instanceof CreateEmptyVolumeRsp) {
+            return Boolean.TRUE.equals(((CreateEmptyVolumeRsp) response).luksVerified);
+        }
+        if (response instanceof CreateVolumeFromCacheRsp) {
+            return Boolean.TRUE.equals(((CreateVolumeFromCacheRsp) response).luksVerified);
+        }
+        if (response instanceof MergeSnapshotRsp) {
+            return true;
+        }
+        return false;
+    }
+
+    private <T extends AgentResponse> void writeVolume(String path, String hostUuid, VolumeKeySpec keySpec,
                                                        String installPath, AgentCommand cmd, Class<T> responseType,
-                                                       Predicate<T> luksVerified, ReturnValueCompletion<T> completion) {
-        if (!VolumeSystemTags.ENCRYPTED.hasTag(volumeUuid)) {
+                                                       ReturnValueCompletion<T> completion) {
+        String volumeUuid = keySpec.getTargetUuid();
+        if (keySpec.getPolicy() != VolumeKeyPolicy.REQUIRE_EXISTING && !VolumeSystemTags.ENCRYPTED.hasTag(volumeUuid)) {
             httpCall(path, hostUuid, cmd, responseType, completion);
             return;
         }
 
-        PrepareVolumeKeyForHostMsg prepare = new PrepareVolumeKeyForHostMsg();
-        prepare.setHostUuid(hostUuid);
-        prepare.setTargetResourceType(VolumeVO.class.getSimpleName());
-        prepare.setTargetResourceUuid(volumeUuid);
-        prepare.setTargetFormat(VolumeConstant.VOLUME_FORMAT_QCOW2);
-        if (imageUuid != null) {
-            prepare.setSourceResourceType(ImageVO.class.getSimpleName());
-            prepare.setSourceResourceUuid(imageUuid);
-        }
-        prepare.setKeyPolicy(VolumeKeyPolicy.CREATE_OR_INHERIT);
-        bus.makeTargetServiceIdByResourceUuid(prepare, VolumeEncryptionConstant.SERVICE_ID, prepare.getTargetResourceUuid());
-        bus.send(prepare, new CloudBusCallBack(completion) {
+        VolumeEncryptionKeyHelper.prepareKey(hostUuid, keySpec, new ReturnValueCompletion<PrepareVolumeKeyForHostReply>(completion) {
             @Override
-            public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    completion.fail(reply.getError());
-                    return;
-                }
-
-                PrepareVolumeKeyForHostReply prepared = reply.castReply();
+            public void success(PrepareVolumeKeyForHostReply prepared) {
                 Map<String, Object> addons = prepared.getAddons();
                 if (!addons.isEmpty()) {
                     cmd.getAddons().putAll(addons);
@@ -1454,18 +1455,18 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                     deleteBits(installPath, hostUuid, false, new Completion(completion) {
                         @Override
                         public void success() {
-                            rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                            VolumeEncryptionKeyHelper.rollbackKey(hostUuid, prepared.getRollbackInfo(), error, completion);
                         }
 
                         @Override
                         public void fail(ErrorCode cleanupError) {
-                            rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                            VolumeEncryptionKeyHelper.rollbackKey(hostUuid, prepared.getRollbackInfo(), error, completion);
                         }
                     }, volumeUuid);
                 }, new ReturnValueCompletion<T>(completion) {
                     @Override
                     public void success(T response) {
-                        if (addons.isEmpty() || luksVerified.test(response)) {
+                        if (addons.isEmpty() || isLuksVerified(response)) {
                             completion.success(response);
                             return;
                         }
@@ -1475,48 +1476,36 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                         deleteBits(installPath, hostUuid, false, new Completion(completion) {
                             @Override
                             public void success() {
-                                rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                                VolumeEncryptionKeyHelper.rollbackKey(hostUuid, prepared.getRollbackInfo(), error, completion);
                             }
 
                             @Override
                             public void fail(ErrorCode cleanupError) {
                                 logger.warn(String.format("failed to clean up volume[uuid:%s] at %s, %s",
                                         volumeUuid, installPath, cleanupError));
-                                rollbackVolumeWrite(hostUuid, prepared, error, completion);
+                                VolumeEncryptionKeyHelper.rollbackKey(hostUuid, prepared.getRollbackInfo(), error, completion);
                             }
                         }, volumeUuid);
                     }
 
                     @Override
                     public void fail(ErrorCode errorCode) {
-                        rollbackVolumeWrite(hostUuid, prepared, errorCode, completion);
+                        VolumeEncryptionKeyHelper.rollbackKey(hostUuid, prepared.getRollbackInfo(), errorCode, completion);
                     }
                 });
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
             }
         });
     }
 
-    private void rollbackVolumeWrite(String hostUuid, PrepareVolumeKeyForHostReply prepared, ErrorCode writeError,
-                                     ReturnValueCompletion<?> completion) {
-        if (prepared.getRollbackInfo() == null) {
-            completion.fail(writeError);
-            return;
-        }
-
-        RollbackVolumeKeyMsg rollback = new RollbackVolumeKeyMsg();
-        rollback.setHostUuid(hostUuid);
-        rollback.setRollbackInfo(prepared.getRollbackInfo());
-        bus.makeTargetServiceIdByResourceUuid(rollback, VolumeEncryptionConstant.SERVICE_ID, rollback.getRollbackInfo().getResourceUuid());
-        bus.send(rollback, new CloudBusCallBack(completion) {
-            @Override
-            public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    logger.warn(String.format("failed to roll back encryption for volume[uuid:%s] on host[uuid:%s], %s",
-                            prepared.getRollbackInfo().getResourceUuid(), hostUuid, reply.getError()));
-                }
-                completion.fail(writeError);
-            }
-        });
+    private <T extends AgentResponse> void readVolumeResource(String path, String hostUuid, Class<?> resourceType,
+            String resourceUuid, AgentCommand cmd, Class<T> responseType, ReturnValueCompletion<T> completion) {
+        VolumeEncryptionKeyHelper.withReadKey(hostUuid, resourceType, resourceUuid, cmd.getAddons(), () ->
+                httpCall(path, hostUuid, cmd, responseType, completion), completion);
     }
 
     public void createEmptyVolumeWithBackingFile(final VolumeInventory volume, final String hostUuid, final String backingFile, final ReturnValueCompletion<VolumeStats> completion) {
@@ -1541,8 +1530,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         cmd.setSize(volume.getSize());
         cmd.setVolumeUuid(volume.getUuid());
         cmd.setBackingFile(backingFile);
-        writeVolume(CREATE_EMPTY_VOLUME_PATH, hostUuid, volume.getUuid(), null, cmd.getInstallUrl(), cmd,
-                CreateEmptyVolumeRsp.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified), new ReturnValueCompletion<CreateEmptyVolumeRsp>(completion) {
+        writeVolume(CREATE_EMPTY_VOLUME_PATH, hostUuid, VolumeKeySpec.createOrInherit(volume.getUuid()), cmd.getInstallUrl(), cmd,
+                CreateEmptyVolumeRsp.class, new ReturnValueCompletion<CreateEmptyVolumeRsp>(completion) {
             @Override
             public void success(CreateEmptyVolumeRsp returnValue) {
                 final VolumeStats stats = new VolumeStats(cmd.getInstallUrl(), returnValue.actualSize, returnValue.size);
@@ -1576,6 +1565,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         ImageInventory image;
         BackupStorageInventory backupStorage;
         String volumeResourceInstallPath;
+        Class<?> volumeResourceType;
+        String volumeResourceUuid;
         boolean incremental;
         String hostUuid;
         String primaryStorageInstallPath;
@@ -1677,11 +1668,30 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                                     cmd.installPath = primaryStorageInstallPath;
                                     cmd.templatePathInCache = volumeResourceInstallPath;
 
-                                    httpCall(CREATE_VOLUME_WITH_BACKING_PATH, hostUuid, cmd, false,
-                                            CreateVolumeWithBackingRsp.class,
-                                            new ReturnValueCompletion<CreateVolumeWithBackingRsp>(trigger) {
+                                    cmd.volumeUuid = volumeResourceUuid;
+                                    readVolumeResource(CREATE_VOLUME_WITH_BACKING_PATH, hostUuid, volumeResourceType, cmd.volumeUuid, cmd,
+                                            CreateVolumeFromCacheRsp.class,
+                                            new ReturnValueCompletion<CreateVolumeFromCacheRsp>(trigger) {
                                                 @Override
-                                                public void success(CreateVolumeWithBackingRsp rsp) {
+                                                public void success(CreateVolumeFromCacheRsp rsp) {
+                                                    if (cmd.getAddons().containsKey(VolumeEncryptionConstant.ADDON_KEY) && !Boolean.TRUE.equals(rsp.luksVerified)) {
+                                                        ErrorCode error = operr(ORG_ZSTACK_STORAGE_PRIMARY_LOCAL_ENCRYPTION_10000,
+                                                                "LUKS verification failed for cache of resource[uuid:%s] on host[uuid:%s]", volumeResourceUuid, hostUuid);
+                                                        deleteBits(primaryStorageInstallPath, hostUuid, false, new ReturnValueCompletion<DeleteBitsRsp>(trigger) {
+                                                            @Override
+                                                            public void success(DeleteBitsRsp ignored) {
+                                                                trigger.fail(error);
+                                                            }
+
+                                                            @Override
+                                                            public void fail(ErrorCode cleanupError) {
+                                                                logger.warn(String.format("failed to delete unverified cache at %s on host[uuid:%s], %s",
+                                                                        primaryStorageInstallPath, hostUuid, cleanupError));
+                                                                trigger.fail(error);
+                                                            }
+                                                        });
+                                                        return;
+                                                    }
                                                     actualSize = rsp.actualSize;
                                                     trigger.next();
                                                 }
@@ -1698,7 +1708,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                                     cmd.setInstallPath(primaryStorageInstallPath);
                                     cmd.setVolumePath(volumeResourceInstallPath);
 
-                                    httpCall(CREATE_TEMPLATE_FROM_VOLUME, hostUuid, cmd, false,
+                                    cmd.resourceUuid = volumeResourceUuid;
+                                    readVolumeResource(CREATE_TEMPLATE_FROM_VOLUME, hostUuid, volumeResourceType, cmd.resourceUuid, cmd,
                                             CreateTemplateFromVolumeRsp.class,
                                             new ReturnValueCompletion<CreateTemplateFromVolumeRsp>(trigger) {
                                                 @Override
@@ -1999,8 +2010,9 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                         if (image.getSize() < volume.getSize()) {
                             cmd.setVirtualSize(volume.getSize());
                         }
-                        writeVolume(CREATE_VOLUME_FROM_CACHE_PATH, hostUuid, volume.getUuid(), image.getUuid(), installPath, cmd,
-                                CreateVolumeFromCacheRsp.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified), new ReturnValueCompletion<CreateVolumeFromCacheRsp>(trigger) {
+                        writeVolume(CREATE_VOLUME_FROM_CACHE_PATH, hostUuid,
+                                VolumeKeySpec.createOrInherit(volume.getUuid(), ImageVO.class, image.getUuid()),
+                                installPath, cmd, CreateVolumeFromCacheRsp.class, new ReturnValueCompletion<CreateVolumeFromCacheRsp>(trigger) {
                             @Override
                             public void success(CreateVolumeFromCacheRsp returnValue) {
                                 actualSize = returnValue.actualSize;
@@ -2049,14 +2061,17 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         deleteBits(path, hostUuid, dir, completion, null);
     }
 
-    private void deleteBits(String path, String hostUuid, boolean dir, Completion completion, String failedWriteVolumeUuid) {
+    private void deleteBits(String path, String hostUuid, boolean dir, ReturnValueCompletion<DeleteBitsRsp> completion) {
         DeleteBitsCmd cmd = new DeleteBitsCmd();
         cmd.setPath(path);
         cmd.setHostUuid(hostUuid);
 
         String deletePath = dir ? DELETE_DIR_PATH : DELETE_BITS_PATH;
+        httpCall(deletePath, hostUuid, cmd, DeleteBitsRsp.class, completion);
+    }
 
-        httpCall(deletePath, hostUuid, cmd, DeleteBitsRsp.class, new ReturnValueCompletion<DeleteBitsRsp>(completion) {
+    private void deleteBits(String path, String hostUuid, boolean dir, Completion completion, String failedWriteVolumeUuid) {
+        deleteBits(path, hostUuid, dir, new ReturnValueCompletion<DeleteBitsRsp>(completion) {
             @Override
             public void success(DeleteBitsRsp returnValue) {
                 if (returnValue.getAvailableCapacity() == null || returnValue.getTotalCapacity() == null) {
@@ -2171,8 +2186,9 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                 cmd.setInstallUrl(installPath);
                 cmd.setTemplatePathInCache(ImageCacheUtil.getImageCachePath(cached.getImageCache()));
                 cmd.setVolumeUuid(msg.getVolumeUuid());
-                writeVolume(CREATE_VOLUME_FROM_CACHE_PATH, msg.getHostUuid(), msg.getVolumeUuid(), image.getUuid(),
-                        installPath, cmd, CreateVolumeFromCacheRsp.class, rsp -> Boolean.TRUE.equals(rsp.luksVerified),
+                writeVolume(CREATE_VOLUME_FROM_CACHE_PATH, msg.getHostUuid(),
+                        VolumeKeySpec.createOrInherit(msg.getVolumeUuid(), ImageVO.class, image.getUuid()),
+                        installPath, cmd, CreateVolumeFromCacheRsp.class,
                         new ReturnValueCompletion<CreateVolumeFromCacheRsp>(completion) {
                             @Override
                             public void success(CreateVolumeFromCacheRsp rsp) {
@@ -2414,6 +2430,27 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
     @Override
     void handle(RevertVolumeFromSnapshotOnPrimaryStorageMsg msg, String hostUuid, final ReturnValueCompletion<RevertVolumeFromSnapshotOnPrimaryStorageReply> completion) {
         VolumeSnapshotInventory sp = msg.getSnapshot();
+        String volumeUuid = msg.getVolume().getUuid();
+        if (VolumeSnapshotSystemTags.ENCRYPTED.hasTag(sp.getUuid())) {
+            String installPath = new File(new File(sp.getPrimaryStorageInstallPath()).getParent(),
+                    Platform.getUuid() + ".qcow2").getPath();
+            createVolumeWithSnapshotBacking(sp, VolumeKeySpec.forSnapshotRevert(volumeUuid, sp.getUuid()), hostUuid, installPath,
+                    new ReturnValueCompletion<CreateVolumeFromCacheRsp>(completion) {
+                @Override
+                public void success(CreateVolumeFromCacheRsp rsp) {
+                    RevertVolumeFromSnapshotOnPrimaryStorageReply reply = new RevertVolumeFromSnapshotOnPrimaryStorageReply();
+                    reply.setNewVolumeInstallPath(installPath);
+                    reply.setSize(rsp.size == null ? 0L : rsp.size);
+                    completion.success(reply);
+                }
+
+                @Override
+                public void fail(ErrorCode error) {
+                    completion.fail(error);
+                }
+            });
+            return;
+        }
         RevertVolumeFromSnapshotCmd cmd = new RevertVolumeFromSnapshotCmd();
         cmd.setSnapshotInstallPath(sp.getPrimaryStorageInstallPath());
 
@@ -2502,6 +2539,30 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         }).then(new NoRollbackFlow() {
             @Override
             public void run(FlowTrigger trigger, Map data) {
+                VolumeInventory volume = msg.getVolume();
+                if (VolumeSystemTags.ENCRYPTED.hasTag(volume.getUuid())) {
+                    String installPath = new File(new File(volume.getInstallPath()).getParent(),
+                            Platform.getUuid() + ".qcow2").getPath();
+                    CreateVolumeFromCacheCmd create = new CreateVolumeFromCacheCmd();
+                    create.setInstallUrl(installPath);
+                    create.setTemplatePathInCache((String) data.get(IMAGE_CACHE_PATH));
+                    create.setVolumeUuid(volume.getUuid());
+                    writeVolume(CREATE_VOLUME_FROM_CACHE_PATH, hostUuid,
+                            VolumeKeySpec.requireExisting(VolumeVO.class, volume.getUuid()),
+                            installPath, create, CreateVolumeFromCacheRsp.class, new ReturnValueCompletion<CreateVolumeFromCacheRsp>(trigger) {
+                        @Override
+                        public void success(CreateVolumeFromCacheRsp rsp) {
+                            reply.setNewVolumeInstallPath(installPath);
+                            trigger.next();
+                        }
+
+                        @Override
+                        public void fail(ErrorCode error) {
+                            trigger.fail(error);
+                        }
+                    });
+                    return;
+                }
                 ReinitImageCmd cmd = new ReinitImageCmd();
                 cmd.imagePath = (String) data.get(IMAGE_CACHE_PATH);
                 cmd.volumePath = makeRootVolumeInstallUrl(msg.getVolume());
@@ -2577,11 +2638,13 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
 
         final String installPath = makeDataVolumeInstallUrl(volumeUuid);
         MergeSnapshotCmd cmd = new MergeSnapshotCmd();
-        cmd.setVolumeUuid(sp.getVolumeUuid());
+        cmd.setVolumeUuid(volumeUuid);
         cmd.setSnapshotInstallPath(sp.getPrimaryStorageInstallPath());
         cmd.setWorkspaceInstallPath(installPath);
 
-        httpCall(MERGE_SNAPSHOT_PATH, hostUuid, cmd, MergeSnapshotRsp.class, new ReturnValueCompletion<MergeSnapshotRsp>(completion) {
+        writeVolume(MERGE_SNAPSHOT_PATH, hostUuid,
+                VolumeKeySpec.createOrInherit(volumeUuid, VolumeSnapshotVO.class, sp.getUuid()),
+                installPath, cmd, MergeSnapshotRsp.class, new ReturnValueCompletion<MergeSnapshotRsp>(completion) {
             @Override
             public void success(MergeSnapshotRsp rsp) {
                 reply.setActualSize(rsp.actualSize);
@@ -2601,15 +2664,12 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         final CreateVolumeFromVolumeSnapshotOnPrimaryStorageReply reply = new CreateVolumeFromVolumeSnapshotOnPrimaryStorageReply();
 
         final String installPath = makeDataVolumeInstallUrl(volumeUuid);
-        CreateVolumeWithBackingCmd cmd = new CreateVolumeWithBackingCmd();
-        cmd.volumeUuid = volumeUuid;
-        cmd.installPath = installPath;
-        cmd.templatePathInCache = sp.getPrimaryStorageInstallPath();
-        httpCall(CREATE_VOLUME_WITH_BACKING_PATH, hostUuid, cmd, CreateVolumeWithBackingRsp.class, new ReturnValueCompletion<CreateVolumeWithBackingRsp>(completion) {
+        createVolumeWithSnapshotBacking(sp, VolumeKeySpec.createOrInherit(volumeUuid, VolumeSnapshotVO.class, sp.getUuid()), hostUuid, installPath,
+                new ReturnValueCompletion<CreateVolumeFromCacheRsp>(completion) {
             @Override
-            public void success(CreateVolumeWithBackingRsp rsp) {
-                reply.setActualSize(rsp.actualSize);
-                reply.setSize(rsp.size);
+            public void success(CreateVolumeFromCacheRsp rsp) {
+                reply.setActualSize(rsp.actualSize == null ? 0L : rsp.actualSize);
+                reply.setSize(rsp.size == null ? 0L : rsp.size);
                 reply.setInstallPath(installPath);
                 reply.setIncremental(true);
                 completion.success(reply);
@@ -2620,6 +2680,18 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                 completion.fail(errorCode);
             }
         });
+    }
+
+    private void createVolumeWithSnapshotBacking(VolumeSnapshotInventory sp, VolumeKeySpec keySpec, String hostUuid,
+            String installPath, ReturnValueCompletion<CreateVolumeFromCacheRsp> completion) {
+        String volumeUuid = keySpec.getTargetUuid();
+        CreateVolumeWithBackingCmd cmd = new CreateVolumeWithBackingCmd();
+        cmd.volumeUuid = volumeUuid;
+        cmd.installPath = installPath;
+        cmd.templatePathInCache = sp.getPrimaryStorageInstallPath();
+        writeVolume(CREATE_VOLUME_WITH_BACKING_PATH, hostUuid,
+                keySpec,
+                installPath, cmd, CreateVolumeFromCacheRsp.class, completion);
     }
 
     @Override
@@ -2655,7 +2727,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
             cmd.setSrcPath(sp.getPrimaryStorageInstallPath());
             cmd.setDestPath(volume.getInstallPath());
 
-            httpCall(OFFLINE_MERGE_PATH, hostUuid, cmd, OfflineMergeSnapshotRsp.class, new ReturnValueCompletion<OfflineMergeSnapshotRsp>(completion) {
+            readVolumeResource(OFFLINE_MERGE_PATH, hostUuid, VolumeVO.class, volume.getUuid(), cmd, OfflineMergeSnapshotRsp.class, new ReturnValueCompletion<OfflineMergeSnapshotRsp>(completion) {
                 @Override
                 public void success(OfflineMergeSnapshotRsp returnValue) {
                     completion.success();
@@ -2727,7 +2799,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         cmd.setSnapshotInstallPath(sp.getPrimaryStorageInstallPath());
         cmd.setWorkspaceInstallPath(workSpaceInstallPath);
 
-        httpCall(MERGE_SNAPSHOT_PATH, hostUuid, cmd, MergeSnapshotRsp.class, new ReturnValueCompletion<MergeSnapshotRsp>(completion) {
+        ReturnValueCompletion<MergeSnapshotRsp> merged = new ReturnValueCompletion<MergeSnapshotRsp>(completion) {
             @Override
             public void success(MergeSnapshotRsp rsp) {
                 CreateTemporaryVolumeFromSnapshotReply reply = new CreateTemporaryVolumeFromSnapshotReply();
@@ -2741,6 +2813,26 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
             @Override
             public void fail(ErrorCode errorCode) {
                 deleteBits(workSpaceInstallPath, hostUuid, new NopeCompletion());
+                completion.fail(errorCode);
+            }
+        };
+        if (!VolumeSnapshotSystemTags.ENCRYPTED.hasTag(sp.getUuid())) {
+            httpCall(MERGE_SNAPSHOT_PATH, hostUuid, cmd, MergeSnapshotRsp.class, merged);
+            return;
+        }
+
+        cmd.setVolumeUuid(sp.getUuid());
+        VolumeEncryptionKeyHelper.prepareKey(hostUuid,
+                VolumeKeySpec.requireExisting(VolumeSnapshotVO.class, sp.getUuid()),
+                new ReturnValueCompletion<PrepareVolumeKeyForHostReply>(completion) {
+            @Override
+            public void success(PrepareVolumeKeyForHostReply prepared) {
+                cmd.getAddons().putAll(prepared.getAddons());
+                httpCall(MERGE_SNAPSHOT_PATH, hostUuid, cmd, MergeSnapshotRsp.class, merged);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
                 completion.fail(errorCode);
             }
         });
@@ -2783,7 +2875,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         EstimateTemplateSizeCmd cmd = new EstimateTemplateSizeCmd();
         cmd.volumePath = msg.getInstallPath();
 
-        httpCall(ESTIMATE_TEMPLATE_SIZE_PATH, huuid, cmd, EstimateTemplateSizeRsp.class, new ReturnValueCompletion<EstimateTemplateSizeRsp>(completion) {
+        cmd.resourceUuid = msg.getVolumeUuid();
+        readVolumeResource(ESTIMATE_TEMPLATE_SIZE_PATH, huuid, VolumeVO.class, cmd.resourceUuid, cmd, EstimateTemplateSizeRsp.class, new ReturnValueCompletion<EstimateTemplateSizeRsp>(completion) {
             @Override
             public void success(EstimateTemplateSizeRsp rsp) {
                 reply.setSize(rsp.size);
@@ -3711,6 +3804,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         cache.primaryStorageInstallPath = makeCachedImageInstallUrl(msg.getImageInventory());
         cache.hostUuid = ref.getHostUuid();
         cache.image = msg.getImageInventory();
+        cache.volumeResourceType = VolumeVO.class;
+        cache.volumeResourceUuid = msg.getVolumeInventory().getUuid();
         cache.volumeResourceInstallPath = msg.getVolumeInventory().getInstallPath();
         cache.download(new ReturnValueCompletion<ImageCacheInventory>(completion) {
             @Override
@@ -3752,6 +3847,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         cache.primaryStorageInstallPath = makeCachedImageInstallUrl(msg.getImageInventory());
         cache.hostUuid = ref.getHostUuid();
         cache.image = msg.getImageInventory();
+        cache.volumeResourceType = VolumeSnapshotVO.class;
+        cache.volumeResourceUuid = msg.getVolumeSnapshot().getUuid();
         cache.volumeResourceInstallPath = msg.getVolumeSnapshot().getPrimaryStorageInstallPath();
         cache.incremental =incremental;
         cache.download(new ReturnValueCompletion<ImageCacheInventory>(completion) {
@@ -3826,7 +3923,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                         cmd.setInstallPath(temporaryTemplatePath);
                         cmd.setVolumePath(msg.getVolumeInventory().getInstallPath());
 
-                        httpCall(CREATE_TEMPLATE_FROM_VOLUME, ref.getHostUuid(), cmd, false,
+                        cmd.resourceUuid = msg.getVolumeInventory().getUuid();
+                        readVolumeResource(CREATE_TEMPLATE_FROM_VOLUME, ref.getHostUuid(), VolumeVO.class, cmd.resourceUuid, cmd,
                                 CreateTemplateFromVolumeRsp.class,
                                 new ReturnValueCompletion<CreateTemplateFromVolumeRsp>(trigger) {
                                     @Override
@@ -4183,7 +4281,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         cmd.top = msg.getSrcSnapshot().getPrimaryStorageInstallPath();
         cmd.base = msg.getDstSnapshot().getPrimaryStorageInstallPath();
         cmd.topChildrenInstallPathInDb = msg.getSrcChildrenInstallPathInDb();
-        httpCall(OFFLINE_COMMIT_PATH, hostUuid, cmd, OfflineCommitSnapshotRsp.class, new ReturnValueCompletion<OfflineCommitSnapshotRsp>(completion) {
+        readVolumeResource(OFFLINE_COMMIT_PATH, hostUuid, VolumeSnapshotVO.class, msg.getDstSnapshot().getUuid(), cmd, OfflineCommitSnapshotRsp.class, new ReturnValueCompletion<OfflineCommitSnapshotRsp>(completion) {
             @Override
             public void success(OfflineCommitSnapshotRsp returnValue) {
                 reply.setSize(returnValue.getActualSize());
@@ -4205,7 +4303,8 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
         cmd.srcPath = msg.getSrcSnapshotParentPath();
         cmd.destPath = msg.getDstSnapshot().getPrimaryStorageInstallPath();
         cmd.fullRebase = StringUtils.isEmpty(cmd.srcPath);
-        httpCall(OFFLINE_MERGE_PATH, hostUuid, cmd, OfflineMergeSnapshotRsp.class, new ReturnValueCompletion<OfflineMergeSnapshotRsp>(completion) {
+        Class<?> destinationType = msg.getVolume().getUuid().equals(msg.getDstSnapshot().getUuid()) ? VolumeVO.class : VolumeSnapshotVO.class;
+        readVolumeResource(OFFLINE_MERGE_PATH, hostUuid, destinationType, msg.getDstSnapshot().getUuid(), cmd, OfflineMergeSnapshotRsp.class, new ReturnValueCompletion<OfflineMergeSnapshotRsp>(completion) {
             @Override
             public void success(OfflineMergeSnapshotRsp rsp) {
                 reply.setSize(rsp.getActualSize());

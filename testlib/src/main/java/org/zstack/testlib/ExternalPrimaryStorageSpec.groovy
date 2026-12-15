@@ -49,6 +49,7 @@ class ExternalPrimaryStorageSpec extends PrimaryStorageSpec {
                 espec.simulator(arg1, arg2)
             }
 
+            def allocatedVolumes = new ConcurrentHashMap<String, Long>()
             def actualSize = SizeUnit.GIGABYTE.toByte(1)
             def targetSize = SizeUnit.GIGABYTE.toByte(2)
 
@@ -194,6 +195,7 @@ class ExternalPrimaryStorageSpec extends PrimaryStorageSpec {
                 rsp.setSize(cmd.getSizeInBytes())
                 rsp.setActualSize(actualSize)
                 rsp.setInstallPath(String.format("cbd:pool1/%s/%s", cmd.logicalPool, cmd.volume))
+                allocatedVolumes[rsp.installPath] = cmd.sizeInBytes
 
                 return rsp
             }
@@ -241,6 +243,12 @@ class ExternalPrimaryStorageSpec extends PrimaryStorageSpec {
                 return rsp
             }
 
+            simulator(ZbsStorageController.QUERY_LUKS_VOLUME_PATH) { HttpEntity<String> e ->
+                def cmd = JSONObjectUtil.toObject(e.body, ZbsStorageController.QueryVolumeCmd.class)
+                long containerSize = allocatedVolumes.getOrDefault(cmd.path, actualSize)
+                return new ZbsStorageController.QueryVolumeRsp(size: containerSize - SizeUnit.MEGABYTE.toByte(8), actualSize: actualSize)
+            }
+
             simulator(ZbsStorageController.EXPAND_VOLUME_PATH) { HttpEntity<String> e, EnvSpec spec ->
                 ZbsStorageController.ExpandVolumeCmd cmd = JSONObjectUtil.toObject(e.body, ZbsStorageController.ExpandVolumeCmd.class)
                 ExternalPrimaryStorageSpec zspec = spec.specByUuid(cmd.uuid)
@@ -248,6 +256,7 @@ class ExternalPrimaryStorageSpec extends PrimaryStorageSpec {
 
                 def rsp = new ZbsStorageController.ExpandVolumeRsp()
                 rsp.setSize(targetSize)
+                allocatedVolumes[cmd.path] = rsp.size
 
                 return rsp
             }

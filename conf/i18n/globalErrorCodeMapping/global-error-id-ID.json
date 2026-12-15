@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "Kunci publik host harus berukuran 32 byte (X25519)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "Penyegel amplop rahasia host tidak tersedia (memerlukan modul premium crypto)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "Penyegelan HPKE gagal: %s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "Sumber daya terenkripsi [jenis: %s, UUID: %s] tidak memiliki ikatan kunci",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "Materi enkripsi snapshot untuk volume [UUID: %s] tidak tersedia di host [UUID: %s]",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "Volume ZBS terenkripsi [UUID: %s] tidak dapat diinisialisasi ulang tanpa metadata citra sumber [UUID: %s]",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "Penyimpanan primer[uuid:%s] tidak mendukung volume terenkripsi",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "Volume terenkripsi tidak dapat menggunakan protokol Vhost",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "Volume terenkripsi[uuid:%s] tidak dapat menggunakan protokol Vhost",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "Volume terenkripsi[uuid:%s] tidak dapat dikonfigurasi sebagai volume bersama",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "Volume terenkripsi[uuid:%s] tidak dapat dikonfigurasi sebagai volume bersama",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "Volume terenkripsi[uuid:%s] tidak dapat dikonfigurasi sebagai volume bersama",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Volume terenkripsi[uuid:%s] tidak dapat dikonfigurasi sebagai volume bersama"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Volume terenkripsi[uuid:%s] tidak dapat dikonfigurasi sebagai volume bersama",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "Tag enkripsi tidak dapat mengubah volume yang sudah ada [uuid:%s]",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "Modul kriptografi belum terpasang sehingga kunci enkripsi sumber daya tidak dapat dikelola",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "Verifikasi LUKS untuk unduhan ImageStore ke %s gagal",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "Gagal mengekspor rantai NBD citra: %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "Gagal membersihkan rantai NBD citra: %s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "Referensi kunci untuk %s [uuid:%s] tidak memiliki referensi secret",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "Tidak ada penyedia kunci yang dapat digunakan untuk %s [uuid:%s]",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "Referensi kunci untuk %s [uuid:%s] berisi wrappedDek lama dan jenis penyedia [%s] tidak mendukung konversi otomatis",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "Status enkripsi cadangan [uuid:%s] bertentangan dengan metadata yang diimpor",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "Cadangan terenkripsi [uuid:%s] tidak memiliki ikatan kunci setelah pemulihan metadata"
 }

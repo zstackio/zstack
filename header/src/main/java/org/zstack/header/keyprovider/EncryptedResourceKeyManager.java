@@ -22,6 +22,8 @@ public interface EncryptedResourceKeyManager {
     /** A missing current binding fails the operation. A missing previous binding is incompatible. */
     boolean haveSameKeyBindings(String resourceType, Map<String, String> previousByCurrentResource);
 
+    void validateSnapshotKeys(Collection<String> snapshotUuids);
+
     /** Returns true only when this call creates the target binding. */
     boolean copyKeyBinding(String sourceType, String sourceUuid, String targetType, String targetUuid);
 

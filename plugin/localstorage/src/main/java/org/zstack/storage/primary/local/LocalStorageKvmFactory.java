@@ -27,6 +27,7 @@ import org.zstack.header.volume.VolumeInventory;
 import org.zstack.header.volume.VolumeStats;
 import org.zstack.kvm.*;
 import org.zstack.storage.volume.VolumeErrors;
+import org.zstack.storage.volume.VolumeSystemTags;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -182,7 +183,8 @@ public class LocalStorageKvmFactory implements LocalStorageHypervisorFactory, KV
     @Override
     public void beforeTakeSnapshot(KVMHostInventory host, TakeSnapshotOnHypervisorMsg msg, KVMAgentCommands.TakeSnapshotCmd cmd, Completion completion) {
         boolean needPreCreateVolume = cmd.isOnline();
-        if (!needPreCreateVolume || !isLocalPrimaryStorage(msg.getVolume().getPrimaryStorageUuid())) {
+        if (!needPreCreateVolume || !isLocalPrimaryStorage(msg.getVolume().getPrimaryStorageUuid())
+                || VolumeSystemTags.ENCRYPTED.hasTag(cmd.getVolumeUuid())) {
             completion.success();
             return;
         }
@@ -222,7 +224,8 @@ public class LocalStorageKvmFactory implements LocalStorageHypervisorFactory, KV
     @Override
     public void afterTakeSnapshotFailed(KVMHostInventory host, TakeSnapshotOnHypervisorMsg msg, KVMAgentCommands.TakeSnapshotCmd cmd, KVMAgentCommands.TakeSnapshotResponse rsp, ErrorCode err) {
         boolean needPreCreateVolume = cmd.isOnline();
-        if (!needPreCreateVolume || !isLocalPrimaryStorage(msg.getVolume().getPrimaryStorageUuid())) {
+        if (!needPreCreateVolume || !isLocalPrimaryStorage(msg.getVolume().getPrimaryStorageUuid())
+                || VolumeSystemTags.ENCRYPTED.hasTag(cmd.getVolumeUuid())) {
             return;
         }
 

@@ -4810,6 +4810,9 @@
   "ORG_ZSTACK_CRYPTO_VOLUME_10048": "Der öffentliche Hostschlüssel muss 32 Byte lang sein (X25519)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10049": "Die Versiegelung von Secret-Envelopes für den Host ist nicht verfügbar (Modul premium crypto erforderlich)",
   "ORG_ZSTACK_CRYPTO_VOLUME_10050": "HPKE-Versiegelung fehlgeschlagen: %s",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10051": "Für die verschlüsselte Ressource [Typ: %s, UUID: %s] fehlt die Schlüsselbindung",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10052": "Für das Volume [UUID: %s] fehlt auf dem Host [UUID: %s] das Verschlüsselungsmaterial für Snapshots",
+  "ORG_ZSTACK_CRYPTO_VOLUME_10053": "Das verschlüsselte ZBS-Volume [UUID: %s] kann ohne Metadaten des Quellabbilds [UUID: %s] nicht neu initialisiert werden",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000": "Primärspeicher[uuid:%s] unterstützt keine verschlüsselten Volumes",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10001": "Verschlüsselte Volumes können das Vhost-Protokoll nicht verwenden",
   "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10002": "Das verschlüsselte Volume[uuid:%s] kann das Vhost-Protokoll nicht verwenden",
@@ -4843,5 +4846,15 @@
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10000": "Das verschlüsselte Volume[uuid:%s] kann nicht als gemeinsam nutzbar konfiguriert werden",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10001": "Das verschlüsselte Volume[uuid:%s] kann nicht als gemeinsam nutzbar konfiguriert werden",
   "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10002": "Das verschlüsselte Volume[uuid:%s] kann nicht als gemeinsam nutzbar konfiguriert werden",
-  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Das verschlüsselte Volume[uuid:%s] kann nicht als gemeinsam nutzbar konfiguriert werden"
+  "ORG_ZSTACK_STORAGE_VOLUME_ENCRYPTION_10003": "Das verschlüsselte Volume[uuid:%s] kann nicht als gemeinsam nutzbar konfiguriert werden",
+  "ORG_ZSTACK_COMPUTE_VM_10376": "Das Verschlüsselungstag kann ein vorhandenes Volume [UUID:%s] nicht ändern",
+  "ORG_ZSTACK_COMPUTE_VM_DEVICES_10015": "Das Kryptomodul fehlt. Ressourcenverschlüsselungsschlüssel können nicht verwaltet werden",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10089": "LUKS-Prüfung für den ImageStore-Download nach %s fehlgeschlagen",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10090": "Export der NBD-Image-Kette fehlgeschlagen: %s",
+  "ORG_ZSTACK_STORAGE_BACKUP_IMAGESTORE_10091": "Bereinigung der NBD-Image-Kette fehlgeschlagen: %s",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10007": "Der Schlüsselverweis für %s [UUID:%s] enthält keinen Secret-Verweis",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10008": "Kein verwendbarer Schlüsselanbieter für %s [UUID:%s]",
+  "ORG_ZSTACK_CRYPTO_KEYPROVIDER_10009": "Der Schlüsselverweis für %s [UUID:%s] enthält einen alten wrappedDek. Anbietertyp [%s] unterstützt keine automatische Konvertierung",
+  "ORG_ZSTACK_STORAGE_BACKUP_10144": "Der Verschlüsselungsstatus der Sicherung [UUID:%s] widerspricht den importierten Metadaten",
+  "ORG_ZSTACK_STORAGE_BACKUP_10145": "Nach Wiederherstellung der Metadaten fehlt der verschlüsselten Sicherung [UUID:%s] die Schlüsselbindung"
 }
