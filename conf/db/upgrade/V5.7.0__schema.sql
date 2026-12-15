@@ -46,6 +46,31 @@ CREATE TABLE IF NOT EXISTS `zstack`.`VmHostFileContentVO` (
     CONSTRAINT `fkVmHostFileContentVOResourceVO` FOREIGN KEY (`uuid`) REFERENCES `ResourceVO` (`uuid`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
+-- Preserve the pre-5.7 firmware and NVRAM path until the first vTPM or Secure Boot upgrade.
+INSERT INTO zstack.SystemTagVO
+    (uuid, resourceUuid, resourceType, inherent, type, tag, createDate, lastOpDate)
+SELECT REPLACE(UUID(), '-', ''), vm.uuid, 'VmInstanceVO',
+       1, 'System', 'vm::ovmf::legacy', NOW(), NOW()
+FROM zstack.VmInstanceEO vm
+WHERE vm.deleted IS NULL
+  AND vm.architecture = 'x86_64'
+  AND vm.state <> 'Created'
+  AND vm.type <> 'baremetal2'
+  AND EXISTS (
+      SELECT 1 FROM zstack.SystemTagVO boot
+      WHERE boot.resourceUuid = vm.uuid
+        AND boot.resourceType = 'VmInstanceVO'
+        AND boot.type = 'System'
+        AND boot.tag = 'bootMode::UEFI'
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM zstack.SystemTagVO legacy
+      WHERE legacy.resourceUuid = vm.uuid
+        AND legacy.resourceType = 'VmInstanceVO'
+        AND legacy.type = 'System'
+        AND legacy.tag = 'vm::ovmf::legacy'
+  );
+
 -- Feature: KMS | ZSPHER-46, ZSPHER-60, ZSPHER-61, ZSPHER-62
 
 CREATE TABLE IF NOT EXISTS `zstack`.`KeyProviderVO` (
