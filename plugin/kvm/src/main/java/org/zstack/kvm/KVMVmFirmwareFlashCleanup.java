@@ -35,6 +35,9 @@ import org.zstack.header.vm.VmInstanceStartNewCreatedVmExtensionPoint;
 import org.zstack.header.vm.VmInstanceMigrateExtensionPoint;
 import org.zstack.header.vm.VmInstanceDeletionPolicyManager.VmInstanceDeletionPolicy;
 import org.zstack.header.vm.VmStateChangedExtensionPoint;
+import org.zstack.header.vm.additions.VmHostFileType;
+import org.zstack.header.vm.additions.VmHostFileVO;
+import org.zstack.header.vm.additions.VmHostFileVO_;
 import org.zstack.tag.SystemTagCreator;
 
 import java.util.Arrays;
@@ -122,6 +125,12 @@ public class KVMVmFirmwareFlashCleanup extends AbstractService implements VmJust
                 KVMAgentCommands.CleanVmFirmwareFlashCmd command = new KVMAgentCommands.CleanVmFirmwareFlashCmd();
                 command.vmUuid = msg.getVmUuid();
                 command.cleanupInactiveDomain = true;
+                // Registered copies still follow VmHostFileTracker's retention policy.
+                command.cleanupUnregisteredNvRam = !Q.New(VmHostFileVO.class)
+                        .eq(VmHostFileVO_.vmInstanceUuid, msg.getVmUuid())
+                        .eq(VmHostFileVO_.hostUuid, msg.getHostUuid())
+                        .eq(VmHostFileVO_.type, VmHostFileType.NvRam)
+                        .isExists();
                 KVMHostAsyncHttpCallMsg call = new KVMHostAsyncHttpCallMsg();
                 call.setHostUuid(msg.getHostUuid());
                 call.setPath(KVMConstant.CLEAN_FIRMWARE_FLASH);

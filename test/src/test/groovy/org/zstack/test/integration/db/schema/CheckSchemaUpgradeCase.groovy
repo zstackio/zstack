@@ -37,18 +37,72 @@ class CheckSchemaUpgradeCase extends SubCase {
         testZnsSegmentOperationContextUpgradeSchema()
         testHistoricalAffinityGroupZoneUpgrade()
         testSharedLicenseStrategyUpgrade()
+        testLegacyOvmfUpgrade()
     }
 
-    void testSharedLicenseStrategyUpgrade() {
+    private Sql openDatabase() {
         Properties properties = new Properties()
         getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
             properties.load(it)
         }
-        Sql db = Sql.newInstance(
+        return Sql.newInstance(
                 System.getProperty("DB.url", properties.getProperty("DB.url")),
                 System.getProperty("DB.user", properties.getProperty("DB.user")),
                 System.getProperty("DB.password", properties.getProperty("DB.password")),
                 "com.mysql.jdbc.Driver")
+    }
+
+    void testLegacyOvmfUpgrade() {
+        File schema = Paths.get("../conf/db/upgrade/V5.7.0__schema.sql").toFile()
+        String migration = schema.text.split(';').find { it.contains("'vm::ovmf::legacy'") }
+        assert migration?.contains('SystemTagVO')
+        // MySQL cannot reopen a temporary table in the two subqueries of this INSERT.
+        migration = migration.replace('SystemTagVO', 'LegacyOvmfUpgradeTestTagVO')
+        Sql db = openDatabase()
+        boolean tagTableCreated = false
+        try {
+            db.execute("""CREATE TEMPORARY TABLE zstack.VmInstanceEO (
+                uuid varchar(32) PRIMARY KEY, type varchar(64) NOT NULL,
+                architecture varchar(32), state varchar(32), deleted datetime)""")
+            db.execute("""CREATE TABLE zstack.LegacyOvmfUpgradeTestTagVO (
+                uuid varchar(32), resourceUuid varchar(32), resourceType varchar(64), inherent boolean,
+                type varchar(32), tag varchar(128), createDate datetime, lastOpDate datetime)""")
+            tagTableCreated = true
+            db.execute("""INSERT INTO zstack.VmInstanceEO VALUES
+                ('stopped', 'UserVm', 'x86_64', 'Stopped', NULL),
+                ('running', 'UserVm', 'x86_64', 'Running', NULL),
+                ('recoverable', 'UserVm', 'x86_64', 'Destroyed', NULL),
+                ('deleted', 'UserVm', 'x86_64', 'Destroyed', NOW()),
+                ('created', 'UserVm', 'x86_64', 'Created', NULL),
+                ('arm', 'UserVm', 'aarch64', 'Stopped', NULL),
+                ('csm', 'UserVm', 'x86_64', 'Stopped', NULL),
+                ('bios', 'UserVm', 'x86_64', 'Stopped', NULL),
+                ('baremetal', 'baremetal2', 'x86_64', 'Running', NULL)""")
+            db.execute("""INSERT INTO zstack.LegacyOvmfUpgradeTestTagVO (resourceUuid, resourceType, type, tag)
+                SELECT uuid, 'VmInstanceVO', 'System', IF(uuid = 'csm', 'bootMode::UEFI_WITH_CSM', 'bootMode::UEFI')
+                FROM zstack.VmInstanceEO WHERE uuid <> 'bios'""")
+            db.execute("""INSERT INTO zstack.LegacyOvmfUpgradeTestTagVO (resourceUuid, resourceType, type, tag) VALUES
+                ('stopped', 'VmInstanceVO', 'System', 'bootMode::UEFI'),
+                ('bios', 'ImageVO', 'System', 'bootMode::UEFI')""")
+
+            assert db.executeUpdate(migration) == 3
+            assert db.executeUpdate(migration) == 0
+            assert db.rows("""SELECT resourceUuid FROM zstack.LegacyOvmfUpgradeTestTagVO WHERE tag = 'vm::ovmf::legacy'
+                AND inherent = 1 AND type = 'System' AND resourceType = 'VmInstanceVO' ORDER BY resourceUuid""")*.resourceUuid ==
+                    ['recoverable', 'running', 'stopped']
+        } finally {
+            try {
+                if (tagTableCreated) {
+                    db.execute("DROP TABLE zstack.LegacyOvmfUpgradeTestTagVO")
+                }
+            } finally {
+                db.close()
+            }
+        }
+    }
+
+    void testSharedLicenseStrategyUpgrade() {
+        Sql db = openDatabase()
         def tables = [
                 LicenseAuthorizedNodeVO: "LicenseStrategyUpgradeTestNodeVO",
                 SystemTagVO: "LicenseStrategyUpgradeTestTagVO",
@@ -158,15 +212,7 @@ class CheckSchemaUpgradeCase extends SubCase {
     }
 
     void testHistoricalAffinityGroupZoneUpgrade() {
-        Properties properties = new Properties()
-        getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
-            properties.load(it)
-        }
-        Sql db = Sql.newInstance(
-                System.getProperty("DB.url", properties.getProperty("DB.url")),
-                System.getProperty("DB.user", properties.getProperty("DB.user")),
-                System.getProperty("DB.password", properties.getProperty("DB.password")),
-                "com.mysql.jdbc.Driver")
+        Sql db = openDatabase()
         try {
             [
                     ZoneVO: "uuid varchar(32) PRIMARY KEY",
