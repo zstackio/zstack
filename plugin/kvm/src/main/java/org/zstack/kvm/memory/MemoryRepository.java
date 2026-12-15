@@ -1426,8 +1426,11 @@ public class MemoryRepository {
         return modes;
     }
 
+    /** The VM memory page sharing (KSM) switch of the optional memory balloon module. */
+    static final String VM_PAGE_SHARING_IDENTITY = "vmMemory.memory.backing.share.pages";
+
     ResourceConfig vmPageSharingConfig() {
-        return rcf.getResourceConfig("vmMemory.memory.backing.share.pages");
+        return rcf.getResourceConfig(VM_PAGE_SHARING_IDENTITY);
     }
 
     public Boolean vmSharePages(String vmUuid) {
