@@ -356,15 +356,17 @@ class VipAccountIsolationAndSystemFieldCase extends SubCase {
 
     private static void assertPermissionDenied(org.zstack.sdk.ErrorCode err) {
         assert err != null
-        if (err.code == IdentityErrors.PERMISSION_DENIED.toString() || err.globalErrorCode?.startsWith("ORG_ZSTACK_IDENTITY")) {
+        if (err.code == IdentityErrors.PERMISSION_DENIED.toString()) {
             return
         }
-        assert err.code == "SYS.1006" : "expected ID.1002 or RBAC SYS.1006, got ${err.code} (${err.globalErrorCode}): ${err.details}"
-        String combined = "${err.details ?: ''} ${(err instanceof org.zstack.sdk.ErrorCodeList && err.causes) ? err.causes.collect { "${it.code}:${it.globalErrorCode}:${it.details}" }.join(' ') : ''}".toLowerCase()
-        assert combined.contains("org_zstack_identity") || combined.contains("permission denied") || combined.contains("has no access") ||
-                combined.contains("doesn't belong") || combined.contains("无法使用资源") || combined.contains("没有权限") ||
-                combined.contains("不属于") || combined.contains("id.1002") :
-                "unexpected SYS.1006 error details (${err.globalErrorCode}): ${combined}"
+        assert err.code == "SYS.1006" : "expected ID.1002 or RBAC SYS.1006, got ${err.code}: ${err.details}"
+        String combined = "${err.details ?: ''} ${(err instanceof org.zstack.sdk.ErrorCodeList && err.causes) ? err.causes.collect { "${it.code}:${it.details}" }.join(' ') : ''}".toLowerCase()
+        assert combined.contains("permission denied") || combined.contains("has no access") ||
+                combined.contains("doesn't belong") || combined.contains("not the owner") ||
+                combined.contains("无法使用资源") || combined.contains("没有权限") ||
+                combined.contains("不属于") || combined.contains("不是资源") || combined.contains("的所有者") ||
+                combined.contains("id.1002") :
+                "unexpected SYS.1006 error details: ${combined}"
     }
 
     @Override
