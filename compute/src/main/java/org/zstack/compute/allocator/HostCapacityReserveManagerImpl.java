@@ -154,7 +154,11 @@ public class HostCapacityReserveManagerImpl implements HostCapacityReserveManage
         return candidates.parallelStream()
                 .filter(hvo -> {
                     ReservedHostCapacity hc = reserves.get(hvo.getUuid());
-                    if (requiredMemory == 0 || hvo.getCapacity().getAvailableMemory() - hc.getReservedMemoryCapacity() >= ratioMgr.calculateMemoryByRatio(hvo.getUuid(), requiredMemory)) {
+                    if ((requiredCpu == 0
+                            || hvo.getCapacity().getAvailableCpu() - hc.getReservedCpuCapacity() >= requiredCpu)
+                            && (requiredMemory == 0
+                            || hvo.getCapacity().getAvailableMemory() - hc.getReservedMemoryCapacity()
+                            >= ratioMgr.calculateMemoryByRatio(hvo.getUuid(), requiredMemory))) {
                         return true;
                     } else {
                         if (logger.isTraceEnabled()) {
@@ -266,7 +270,7 @@ public class HostCapacityReserveManagerImpl implements HostCapacityReserveManage
 
         updater.run(cap -> {
             long availCpu = cap.getAvailableCpu() - requestCpu;
-            if (requestCpu != 0 && availCpu < 0) {
+            if (requestCpu != 0 && availCpu - ret.getReservedCpuCapacity() < 0) {
                 throw new UnableToReserveHostCapacityException(
                         String.format("no enough CPU[%s] on the host[uuid:%s]", requestCpu, hostUuid));
             }

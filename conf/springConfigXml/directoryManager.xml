@@ -25,6 +25,13 @@
         </zstack:plugin>
     </bean>
 
+    <bean id="DirectoryZQLExtension" class="org.zstack.directory.DirectoryZQLExtension">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.header.zql.MarshalZQLASTTreeExtensionPoint"/>
+            <zstack:extension interface="org.zstack.header.zql.RestrictByExprExtensionPoint"/>
+        </zstack:plugin>
+    </bean>
+
     <bean id="DirectoryFactory" class="org.zstack.directory.DirectoryFactory">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.Component"/>
