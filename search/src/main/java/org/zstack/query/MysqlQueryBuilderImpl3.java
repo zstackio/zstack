@@ -424,6 +424,7 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
         }
 
         String toJpql() {
+            LongJobQueryGuard.check(inventoryClass, attr);
             String entityName = inventoryClass.getSimpleName().toLowerCase();
             attrValueName = entityName + "_" + attr + "_" + "value" + index;
             Field inventoryField = FieldUtils.getField(attr, inventoryClass);
@@ -619,6 +620,9 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
         }
 
         String toJpql(boolean isCount) {
+            if (msg != null) {
+                LongJobQueryGuard.check(info.inventoryClass, msg.getSortBy());
+            }
             List<String> where = new ArrayList<String>();
 
             boolean hasTag = false;
@@ -1385,7 +1389,8 @@ public class MysqlQueryBuilderImpl3 implements Component, QueryBuilder, GlobalAp
                     if (field.isAnnotationPresent(APINoSee.class)) {
                         continue;
                     }
-                    if (field.isAnnotationPresent(Unqueryable.class)) {
+                    if (field.isAnnotationPresent(Unqueryable.class)
+                            || LongJobQueryGuard.isRestricted(info.inventoryClass, field.getName())) {
                         continue;
                     }
                     if (TypeUtils.isZstackBeanPrimitive(field.getType())) {

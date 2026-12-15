@@ -5,9 +5,6 @@ import com.google.gson.JsonParser;
 import org.junit.Test;
 import org.zstack.header.longjob.LongJobInventory;
 import org.zstack.header.longjob.LongJobVO;
-import org.zstack.header.longjob.LongJob;
-import org.zstack.header.core.ReturnValueCompletion;
-import org.zstack.header.message.APIEvent;
 import org.apache.commons.beanutils.PropertyUtils;
 
 import static org.junit.Assert.*;
@@ -38,33 +35,13 @@ public class TestLongJobInventorySecurity {
     }
 
     @Test
-    public void publicMappingLeavesResumeCredentialsInTheInternalVo() {
-        LongJobVO vo = new LongJobVO();
-        vo.setJobData("{\"session\":{\"uuid\":\"resume-test-session\"},\"password\":\"resume-test-password\"}");
-        LongJobInventory.valueOf(vo);
-        LongJob handler = new LongJob() {
-            @Override
-            public void start(LongJobVO job, ReturnValueCompletion<APIEvent> completion) {
-                fail("resume must use the resume handler");
-            }
-
-            @Override
-            public void resume(LongJobVO job, ReturnValueCompletion<APIEvent> completion) {
-                JsonObject data = new JsonParser().parse(job.getJobData()).getAsJsonObject();
-                assertEquals("resume-test-session", data.getAsJsonObject("session").get("uuid").getAsString());
-                assertEquals("resume-test-password", data.get("password").getAsString());
-            }
-        };
-        handler.resume(vo, null);
-    }
-
-    @Test
     public void credentialSuffixesAreRemovedFromPublicMappingAndProjection() throws Exception {
         JsonObject credentials = new JsonObject();
         String[] fields = {"apiKey", "sshPrivateKey", "userAccessKey", "secretAccessKey",
-                "API_KEY", "ssh-private-key", "USER_ACCESS_KEY"};
+                "API_KEY", "ssh-private-key", "USER_ACCESS_KEY", "passwd", "pwd", "tokenId",
+                "tokens", "apiKeys", "privateKeyContent", "AWSAccessKeyId", "passphrase", "ownerSessionId"};
         for (String field : fields) {
-            credentials.addProperty(field, "fixture-" + field);
+            credentials.addProperty(field, "fixture-" + field + "-value");
         }
         JsonObject payload = new JsonObject();
         payload.add("nested", credentials);
@@ -76,8 +53,8 @@ public class TestLongJobInventorySecurity {
         LongJobInventory projected = new LongJobInventory();
         PropertyUtils.setProperty(projected, "jobData", raw);
         for (String field : fields) {
-            assertFalse(field, mapped.getJobData().contains("fixture-" + field));
-            assertFalse(field, projected.getJobData().contains("fixture-" + field));
+            assertFalse(field, mapped.getJobData().contains("fixture-" + field + "-value"));
+            assertFalse(field, projected.getJobData().contains("fixture-" + field + "-value"));
         }
         assertEquals(raw, vo.getJobData());
     }
@@ -369,4 +346,136 @@ public class TestLongJobInventorySecurity {
         inv.setJobData("{}");
         assertEquals("{}", inv.getJobData());
     }
+    @Test
+    public void credentialsInsideBusinessStringsAreRemovedWithoutLosingContext() {
+        LongJobInventory inv = new LongJobInventory();
+        JsonObject data = new JsonObject();
+        data.addProperty("message", "download https://user:fixture-url-secret@host/path?name=model&token=fixture-query-secret&X-Amz-Signature=fixture-signature failed");
+        data.addProperty("tag", "ipmiPassword::fixture-tag-secret");
+        data.addProperty("command", "run --data '{\"passwd\":\"fixture-command-secret\",\"name\":\"model\"}' --verbose");
+        inv.setJobData(data.toString());
+        assertFalse(inv.getJobData().contains("fixture-"));
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertEquals("download https://host/path?name=model failed", safe.get("message").getAsString());
+        assertTrue(safe.get("command").getAsString().contains("model"));
+        assertTrue(safe.get("command").getAsString().endsWith(" --verbose"));
+    }
+
+    @Test
+    public void quotedUserInfoAndConsecutiveTagsCannotBypassFiltering() {
+        JsonObject data = new JsonObject();
+        data.addProperty("message", "download https://user:fixture'password@host/path failed");
+        data.addProperty("tags", "name::model token::fixture-tag-secret");
+        data.addProperty("broken", "prefix {\"password\":\"fixture-json-secret\",} suffix");
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        assertFalse(inv.getJobData().contains("fixture"));
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertEquals("download https://host/path failed", safe.get("message").getAsString());
+        assertTrue(safe.get("tags").getAsString().contains("name::model"));
+        assertEquals("prefix {} suffix", safe.get("broken").getAsString());
+    }
+
+    @Test
+    public void embeddedJsonWithEscapedPathKeepsTheFollowingBusinessText() {
+        JsonObject nested = new JsonObject();
+        nested.addProperty("path", "C:\\models\\");
+        nested.addProperty("password", "fixture-path-secret");
+        JsonObject data = new JsonObject();
+        data.addProperty("message", "run " + nested + " finished");
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        String safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject().get("message").getAsString();
+        assertFalse(safe.contains("fixture-path-secret"));
+        assertTrue(safe.endsWith(" finished"));
+        assertTrue(safe.contains("models"));
+    }
+
+    @Test(timeout = 10000)
+    public void largeOrdinaryAndMalformedAuthorityTextRemainBounded() {
+        char[] chars = new char[200000];
+        java.util.Arrays.fill(chars, 'a');
+        String ordinary = new String(chars);
+        JsonObject data = new JsonObject();
+        data.addProperty("ordinary", ordinary);
+        data.addProperty("malformed", "https://user:" + ordinary + " " + ordinary + "@host/path");
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertEquals(ordinary, safe.get("ordinary").getAsString());
+        assertEquals("{}", safe.get("malformed").getAsString());
+    }
+
+    @Test
+    public void malformedEmbeddedStructuresFailClosedWithEncodedKeysAndArrays() {
+        JsonObject data = new JsonObject();
+        data.addProperty("object", "prefix {\"" + "\\" + "u0070assword\":\"fixture-unicode-secret\",} suffix");
+        data.addProperty("array", "prefix [\"fixture-array-secret\",] suffix");
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertEquals("prefix {} suffix", safe.get("object").getAsString());
+        assertEquals("prefix {} suffix", safe.get("array").getAsString());
+    }
+
+    @Test
+    public void nestedUrlsInQueryValuesDoNotRetainCredentials() throws Exception {
+        String inner = "https://user:fixture-nested-secret@inner.example/file?token=fixture-token&name=model";
+        for (String value : new String[] {inner, java.net.URLEncoder.encode(inner, "UTF-8")}) {
+            JsonObject data = new JsonObject();
+            data.addProperty("message", "download https://outer.example/path?redirect=" + value + " failed");
+            LongJobInventory inv = new LongJobInventory();
+            inv.setJobData(data.toString());
+            assertFalse(inv.getJobData().contains("fixture"));
+            assertTrue(inv.getJobData().contains("inner.example"));
+            assertTrue(inv.getJobData().contains("model"));
+        }
+    }
+
+    @Test
+    public void anEmailAfterAnOrdinaryUrlIsNotMistakenForUserInfo() {
+        String text = "see https://docs.example.test contact owner@example.test";
+        JsonObject data = new JsonObject();
+        data.addProperty("message", text);
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        assertEquals(text, new JsonParser().parse(inv.getJobData()).getAsJsonObject().get("message").getAsString());
+    }
+
+    @Test(timeout = 10000)
+    public void nestedUrlDepthAndOutputGrowthRemainBounded() {
+        String url = "https://user:fixture-deep-secret@inner.example/file?token=fixture-token";
+        for (int i = 0; i < 100; i++) {
+            url = "https://outer.example/path?redirect=" + url;
+        }
+        JsonObject data = new JsonObject();
+        data.addProperty("url", url);
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        assertFalse(inv.getJobData().contains("fixture"));
+        assertTrue(inv.getJobData().length() <= data.toString().length() * 3);
+    }
+
+    @Test
+    public void urlsInsidePathsFragmentsAndEmbeddedJsonAreFilteredWithoutCorruptingContext() {
+        JsonObject data = new JsonObject();
+        data.addProperty("path", "https://outer.example/proxy/https://user:fixture-path@inner.example/file");
+        data.addProperty("fragment", "https://outer.example/path#next=https://user:fixture-fragment@inner.example/file?token=fixture-token&name=model");
+        JsonObject command = new JsonObject();
+        command.addProperty("url", "https://user:fixture-command@inner.example/file?name=model");
+        command.addProperty("name", "visible");
+        data.addProperty("command", "run " + command + " finished");
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        assertFalse(inv.getJobData().contains("fixture"));
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertTrue(safe.get("path").getAsString().contains("outer.example"));
+        assertTrue(safe.get("fragment").getAsString().contains("model"));
+        String cleaned = safe.get("command").getAsString();
+        assertTrue(cleaned.startsWith("run ") && cleaned.endsWith(" finished"));
+        JsonObject parsed = new JsonParser().parse(cleaned.substring(4, cleaned.length() - 9)).getAsJsonObject();
+        assertEquals("visible", parsed.get("name").getAsString());
+        assertEquals("https://inner.example/file?name=model", parsed.get("url").getAsString());
+    }
+
 }

@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.core.db.DBGraph;
 import org.zstack.core.db.EntityMetadata;
 import org.zstack.header.zql.ASTNode;
@@ -41,6 +42,7 @@ public class RestrictExprVisitor implements ASTVisitor<String, ASTNode.RestrictE
         String srcTargetName = ZQLContext.peekQueryTargetInventoryName();
         ZQLMetadata.InventoryMetadata src = ZQLMetadata.getInventoryMetadataByName(srcTargetName);
         ZQLMetadata.InventoryMetadata dst = ZQLMetadata.findInventoryMetadata(node.getEntity());
+        LongJobQueryGuard.check(dst.selfInventoryClass, node.getField());
 
         DBGraph.EntityVertex vertex = DBGraph.findVerticesWithSmallestWeight(src.inventoryAnnotation.mappingVOClass(), dst.inventoryAnnotation.mappingVOClass());
         if (vertex == null) {

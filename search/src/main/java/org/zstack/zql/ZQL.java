@@ -31,6 +31,7 @@ import org.zstack.header.vo.ResourceVO;
 import org.zstack.header.vo.ToInventory;
 import org.zstack.header.zql.*;
 import org.zstack.query.QueryGlobalConfig;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.search.SearchErrors;
 import org.zstack.utils.BeanUtils;
 import org.zstack.utils.Utils;
@@ -157,6 +158,7 @@ public class ZQL {
 
     private Runnable prepareZQLContext(ASTNode.Query node) {
         ZQLMetadata.InventoryMetadata inventory = ZQLMetadata.findInventoryMetadata(node.getTarget().getEntity());
+        LongJobQueryGuard.checkOrderBy(inventory.selfInventoryClass, node.getOrderBy());
         org.zstack.zql.ZQLContext.setQueryTargetInventoryName(inventory.fullInventoryName());
 
         List<Runnable> cleanUps = new ArrayList<>();
