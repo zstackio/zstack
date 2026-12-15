@@ -56,7 +56,7 @@
     </bean>
 
     <bean id="entityManagerFactory"
-          class="org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean">
+          class="org.zstack.core.db.SearchAwareEntityManagerFactoryBean">
         <property name="persistenceXmlLocation" value="persistence.xml"/>
         <property name="jpaDialect">
             <bean class="org.springframework.orm.jpa.vendor.HibernateJpaDialect"/>
@@ -75,6 +75,7 @@
                 <!--<prop key="hibernate.search.default.directory_provider">filesystem</prop>-->
                 <prop key="hibernate.search.model_mapping">org.zstack.search.CustomSearchMappingFactory</prop>
                 <prop key="hibernate.search.autoregister_listeners">${Search.autoRegister:true}</prop>
+                <prop key="hibernate.search.error_handler">org.zstack.core.search.SearchErrorHandler</prop>
                 <prop key="hibernate.search.default.directory_provider">infinispan</prop>
                 <prop key="hibernate.search.infinispan.configuration_resourcename">searchConfig/default-infinispan.xml</prop>
                 <prop key="hibernate.search.default.exclusive_index_use">${Exclusive.indexUse:false}</prop>
