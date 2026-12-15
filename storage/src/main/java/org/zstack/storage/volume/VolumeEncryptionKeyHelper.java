@@ -11,6 +11,7 @@ import org.zstack.header.message.MessageReply;
 import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO;
 import org.zstack.header.volume.VolumeConstant;
+import org.zstack.header.volume.VolumeEncryptionState;
 import org.zstack.header.volume.VolumeVO;
 import org.zstack.header.volume.encryption.CreateOrInheritVolumeKeyForHostMsg;
 import org.zstack.header.volume.encryption.PrepareExistingVolumeKeyForHostMsg;
@@ -39,8 +40,15 @@ public class VolumeEncryptionKeyHelper {
         private final String sourceType;
         private final String sourceUuid;
         private final VolumeKeyPolicy policy;
+        private final VolumeEncryptionState targetEncryptionState;
 
         private VolumeKeySpec(String targetType, String targetUuid, String sourceType, String sourceUuid, VolumeKeyPolicy policy) {
+            this(targetType, targetUuid, sourceType, sourceUuid, policy, null);
+        }
+
+        private VolumeKeySpec(String targetType, String targetUuid, String sourceType, String sourceUuid,
+                              VolumeKeyPolicy policy, VolumeEncryptionState targetEncryptionState) {
+            this.targetEncryptionState = targetEncryptionState;
             this.targetType = targetType;
             this.targetUuid = targetUuid;
             this.sourceType = sourceType;
@@ -54,6 +62,11 @@ public class VolumeEncryptionKeyHelper {
 
         public static VolumeKeySpec createOrInherit(String volumeUuid, Class<?> sourceType, String sourceUuid) {
             return new VolumeKeySpec(VolumeVO.class.getSimpleName(), volumeUuid, sourceType.getSimpleName(), sourceUuid, VolumeKeyPolicy.CREATE_OR_INHERIT);
+        }
+
+        public static VolumeKeySpec encryptVolume(String volumeUuid, String sourceType, String sourceUuid) {
+            return new VolumeKeySpec(VolumeVO.class.getSimpleName(), volumeUuid, sourceType, sourceUuid,
+                    VolumeKeyPolicy.CREATE_OR_INHERIT, VolumeEncryptionState.Encrypted);
         }
 
         public static VolumeKeySpec requireExisting(String resourceType, String resourceUuid) {
@@ -163,6 +176,7 @@ public class VolumeEncryptionKeyHelper {
             create.setTargetResourceType(spec.getTargetType());
             create.setTargetResourceUuid(spec.getTargetUuid());
             create.setTargetFormat(format);
+            create.setTargetEncryptionState(spec.targetEncryptionState);
             if (spec.getSourceUuid() != null) {
                 create.setSourceResourceType(spec.getSourceType());
                 create.setSourceResourceUuid(spec.getSourceUuid());

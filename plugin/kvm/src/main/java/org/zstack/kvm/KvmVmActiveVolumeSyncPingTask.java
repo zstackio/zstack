@@ -36,6 +36,7 @@ import org.zstack.header.volume.VolumeType;
 import org.zstack.header.volume.VolumeProtocol;
 import org.zstack.header.volume.VolumeVO;
 import org.zstack.header.volume.VolumeVO_;
+import org.zstack.tag.StorageNodeSystemTags;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -225,8 +226,8 @@ public class KvmVmActiveVolumeSyncPingTask implements KVMPingAgentNoFailureExten
     }
 
     private void unblacklistStoragesWithoutVmUsage(HostInventory host, NoErrorCompletion completion) {
-        List<String> blacklistedPsUuids = KVMSystemTags.NODE_BLACKLIST.getTokensOfTagsByResourceUuid(host.getUuid())
-                .stream().map(tokens -> tokens.get(KVMSystemTags.NODE_BLACKLIST_PRIMARY_STORAGE_UUID_TOKEN))
+        List<String> blacklistedPsUuids = StorageNodeSystemTags.NODE_BLACKLIST.getTokensOfTagsByResourceUuid(host.getUuid())
+                .stream().map(tokens -> tokens.get(StorageNodeSystemTags.NODE_BLACKLIST_PRIMARY_STORAGE_UUID_TOKEN))
                 .collect(Collectors.toList());
         if (blacklistedPsUuids.isEmpty()) {
             completion.done();

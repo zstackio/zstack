@@ -48,6 +48,7 @@ import org.zstack.header.volume.VolumeVO_;
 import org.zstack.header.volume.block.BlockVolumeVO;
 import org.zstack.storage.addon.backup.ExternalBackupStorageFactory;
 import org.zstack.storage.primary.PrimaryStorageFeatureAllocatorExtensionPoint;
+import org.zstack.header.volume.encryption.VolumeEncryptionConstant;
 import org.zstack.storage.snapshot.MarkRootVolumeAsSnapshotExtension;
 import org.zstack.storage.volume.ChangeVolumeProcessingMethodExtensionPoint;
 import org.zstack.utils.CollectionUtils;
@@ -797,7 +798,11 @@ public class ExternalPrimaryStorageFactory implements PrimaryStorageFactory, Com
                         CreateTemplateFromVolumeOnPrimaryStorageReply r = reply.castReply();
                         out.setBackupStorageInstallPath(r.getTemplateBackupStorageInstallPath());
                         out.setActualSize(r.getActualSize());
-                        out.setSize(vol.getSize());
+                        if (ExternalPrimaryStorage.isEncryptedSnapshot(cmsg.getSnapshotUuid())) {
+                            out.setSize(r.getActualSize() - VolumeEncryptionConstant.LUKS_PAYLOAD_OFFSET);
+                        } else {
+                            out.setSize(vol.getSize());
+                        }
                         trigger.next();
                     }
                 });

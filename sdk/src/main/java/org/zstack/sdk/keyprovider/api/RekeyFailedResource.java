@@ -28,6 +28,22 @@ public class RekeyFailedResource  {
         return this.resourceUuid;
     }
 
+    public java.lang.String ownerResourceType;
+    public void setOwnerResourceType(java.lang.String ownerResourceType) {
+        this.ownerResourceType = ownerResourceType;
+    }
+    public java.lang.String getOwnerResourceType() {
+        return this.ownerResourceType;
+    }
+
+    public java.lang.String ownerResourceUuid;
+    public void setOwnerResourceUuid(java.lang.String ownerResourceUuid) {
+        this.ownerResourceUuid = ownerResourceUuid;
+    }
+    public java.lang.String getOwnerResourceUuid() {
+        return this.ownerResourceUuid;
+    }
+
     public java.lang.String reason;
     public void setReason(java.lang.String reason) {
         this.reason = reason;

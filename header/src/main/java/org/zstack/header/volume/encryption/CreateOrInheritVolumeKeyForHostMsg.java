@@ -1,12 +1,14 @@
 package org.zstack.header.volume.encryption;
 
 import org.zstack.header.message.NeedReplyMessage;
+import org.zstack.header.volume.VolumeEncryptionState;
 
 public class CreateOrInheritVolumeKeyForHostMsg extends NeedReplyMessage {
     private String hostUuid;
     private String targetResourceType;
     private String targetResourceUuid;
     private String targetFormat;
+    private VolumeEncryptionState targetEncryptionState;
     private String sourceResourceType;
     private String sourceResourceUuid;
 
@@ -40,6 +42,14 @@ public class CreateOrInheritVolumeKeyForHostMsg extends NeedReplyMessage {
 
     public void setTargetFormat(String targetFormat) {
         this.targetFormat = targetFormat;
+    }
+
+    public VolumeEncryptionState getTargetEncryptionState() {
+        return targetEncryptionState;
+    }
+
+    public void setTargetEncryptionState(VolumeEncryptionState targetEncryptionState) {
+        this.targetEncryptionState = targetEncryptionState;
     }
 
     public String getSourceResourceType() {

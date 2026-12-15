@@ -3,6 +3,7 @@ package org.zstack.test.integration.storage.backup.sftp
 import org.zstack.core.cloudbus.CloudBus
 import org.zstack.core.db.Q
 import org.zstack.header.core.progress.TaskProgressVO
+import org.zstack.header.image.ImageVO
 import org.zstack.header.image.SyncImageSizeMsg
 import org.zstack.header.image.SyncImageSizeReply
 import org.zstack.header.network.service.NetworkServiceType
@@ -16,6 +17,7 @@ import org.zstack.network.service.virtualrouter.VirtualRouterConstant
 import org.zstack.sdk.BackupStorageInventory
 import org.zstack.sdk.ImageInventory
 import org.zstack.sdk.VmInstanceInventory
+import org.zstack.tag.ImageEncryptionSystemTags
 import org.zstack.test.integration.storage.StorageTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
@@ -162,7 +164,7 @@ class SftpBackupStorageSyncImageSizeCase extends SubCase {
     void SftpBackupStorageSyncImageSize() {
 
         boolean called = false
-        int IMAGE_SIZE = 555555555555
+        long IMAGE_SIZE = 555555555555L
         int IMAGE_ACUTUALSIZE = 333333
 
         env.message(SyncImageSizeOnBackupStorageMsg.class){
@@ -189,6 +191,15 @@ class SftpBackupStorageSyncImageSizeCase extends SubCase {
         assert called
         assert count < Q.New(TaskProgressVO.class).count()
         assert IMAGE_ACUTUALSIZE== img.actualSize
-        assert IMAGE_SIZE==img.size
+        assert img.size == IMAGE_SIZE : "plain templates must adopt the backup storage virtual size"
+
+        ImageEncryptionSystemTags.ENCRYPTED.newSystemTagCreator(img.uuid).create()
+        long logicalSize = img.size
+        IMAGE_SIZE += SizeUnit.MEGABYTE.toByte(8)
+        IMAGE_ACUTUALSIZE += 4096
+        def synced = syncImageSize { uuid = img.uuid }
+        assert synced.size == logicalSize : "LUKS metadata must not increase guest capacity on resync"
+        assert synced.actualSize == IMAGE_ACUTUALSIZE : "physical usage must still track backup storage"
+        assert dbFindByUuid(img.uuid, ImageVO).size == logicalSize : "new disks use the persisted logical size"
     }
 }

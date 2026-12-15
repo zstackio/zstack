@@ -120,6 +120,8 @@ public class VolumeApiInterceptor implements ApiMessageInterceptor, Component, G
     private ErrorFacade errf;
     @Autowired
     private PluginRegistry pluginRgty;
+    @Autowired(required = false)
+    private VolumeEncryptionCapabilities encryptionCapabilities;
 
     private void setServiceId(APIMessage msg) {
         if (msg instanceof VolumeMessage) {
@@ -510,6 +512,14 @@ public class VolumeApiInterceptor implements ApiMessageInterceptor, Component, G
 
         String protocol = msg.getProtocol() != null ? msg.getProtocol() : getProtocolFromSystemTags(msg.getSystemTags());
         validateVolumeProtocol(protocol, msg.getPrimaryStorageUuid());
+        if (encryptionCapabilities != null && msg.getPrimaryStorageUuid() != null &&
+                msg.hasSystemTag(VolumeConstant.ENCRYPTED_VOLUME_TAG)) {
+            PrimaryStorageVO ps = dbf.findByUuid(msg.getPrimaryStorageUuid(), PrimaryStorageVO.class);
+            if (ps == null || !encryptionCapabilities.supportsEncryptedVolume(ps, protocol)) {
+                throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_CRYPTO_VOLUME_10058,
+                        "primary storage[%s] does not support encrypted volumes", msg.getPrimaryStorageUuid()));
+            }
+        }
     }
 
     private String getProtocolFromSystemTags(List<String> systemTags) {
@@ -587,6 +597,7 @@ public class VolumeApiInterceptor implements ApiMessageInterceptor, Component, G
         }
 
         VolumeStatus status = t.get(1, VolumeStatus.class);
+        VolumeUtils.rejectMigratingVolume(msg.getUuid(), status);
         if (status == VolumeStatus.Deleted) {
             throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_STORAGE_VOLUME_10070, "volume[uuid:%s] is already in status of deleted", msg.getVolumeUuid()));
         }

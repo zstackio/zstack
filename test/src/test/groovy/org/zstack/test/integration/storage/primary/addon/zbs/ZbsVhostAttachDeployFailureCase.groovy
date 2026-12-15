@@ -2,11 +2,19 @@ package org.zstack.test.integration.storage.primary.addon.zbs
 
 import org.springframework.http.HttpEntity
 import org.zstack.core.db.Q
+import org.zstack.core.thread.ThreadFacade
 import org.zstack.header.storage.addon.primary.ExternalPrimaryStorageHostProtocolRefVO
 import org.zstack.header.storage.addon.primary.ExternalPrimaryStorageHostProtocolRefVO_
 import org.zstack.header.storage.backup.UploadImageToRemoteTargetMsg
 import org.zstack.header.storage.backup.UploadImageToRemoteTargetReply
+import org.zstack.header.storage.primary.InstantiateVolumeOnPrimaryStorageMsg
+import org.zstack.header.storage.primary.PrimaryStorageConstant
 import org.zstack.header.storage.primary.PrimaryStorageHostStatus
+import org.zstack.header.volume.VolumeInventory
+import org.zstack.header.volume.encryption.CreateLuksVolumeMsg
+import org.zstack.header.volume.encryption.LuksVolumeWriteReply
+import org.zstack.storage.addon.primary.ExternalPrimaryStorageFactory
+import org.zstack.storage.volume.VolumeSystemTags
 import org.zstack.core.cloudbus.CloudBus
 import org.zstack.header.volume.VolumeProtocol
 import org.zstack.sdk.ClusterInventory
@@ -200,10 +208,57 @@ class ZbsVhostAttachDeployFailureCase extends SubCase {
                     .isExists() : "periodic ping did not self-heal the previously failed host"
         }
 
-        detachPrimaryStorageFromCluster {
-            primaryStorageUuid = ps.uuid
-            clusterUuid = cluster.uuid
+        try {
+            testEncryptedPopulateRequiresVolumeProtocol()
+        } finally {
+            detachPrimaryStorageFromCluster {
+                primaryStorageUuid = ps.uuid
+                clusterUuid = cluster.uuid
+            }
         }
+    }
+
+    void testEncryptedPopulateRequiresVolumeProtocol() {
+        def factory = bean(ExternalPrimaryStorageFactory.class)
+        bean(org.zstack.compute.host.HostTracker.class).untrackHost([kvm1.uuid, kvm2.uuid])
+        retryInSecs(30) {
+            def pings = bean(ThreadFacade.class).getChainTaskInfo("do-ping-host")
+            assert pings.runningTask.empty && pings.pendingTask.empty : "in-flight pings can overwrite the protocol fixture"
+        }
+        [kvm1, kvm2].each {
+            factory.updateHostProtocolStatus(ps.uuid, it.uuid, "Vhost", PrimaryStorageHostStatus.Disconnected)
+        }
+        factory.updateHostProtocolStatus(ps.uuid, kvm1.uuid, "CBD", PrimaryStorageHostStatus.Disconnected)
+        factory.updateHostProtocolStatus(ps.uuid, kvm1.uuid, "iSCSI", PrimaryStorageHostStatus.Connected)
+        factory.updateHostProtocolStatus(ps.uuid, kvm2.uuid, "CBD", PrimaryStorageHostStatus.Connected)
+        def writes = []
+        def allocations = new AtomicInteger()
+        env.afterSimulator(ZbsStorageController.CREATE_VOLUME_PATH) { rsp ->
+            allocations.incrementAndGet()
+            return rsp
+        }
+        env.message(CreateLuksVolumeMsg.class) { CreateLuksVolumeMsg msg, CloudBus b ->
+            writes.add(msg.hostUuid)
+            b.reply(msg, new LuksVolumeWriteReply())
+        }
+        def populate = { preferred ->
+            def disk = createDataVolume {
+                name = "encrypted-cbd"
+                diskSize = SizeUnit.GIGABYTE.toByte(1)
+            }
+            def vol = new VolumeInventory(uuid: disk.uuid, protocol: "CBD", size: disk.size)
+            VolumeSystemTags.ENCRYPTED.newSystemTagCreator(vol.uuid).create()
+            def msg = new InstantiateVolumeOnPrimaryStorageMsg(primaryStorageUuid: ps.uuid, volume: vol, destHost: preferred)
+            bus.makeTargetServiceIdByResourceUuid(msg, PrimaryStorageConstant.SERVICE_ID, ps.uuid)
+            return bus.call(msg)
+        }
+        def preferred = new org.zstack.header.host.HostInventory(uuid: kvm1.uuid)
+        assert populate(null).success && writes == [kvm2.uuid] : "only a CBD connection can carry this encrypted write"
+        assert populate(preferred).success && writes == [kvm2.uuid, kvm2.uuid] : "an iSCSI-only preference must yield to the CBD host"
+        factory.updateHostProtocolStatus(ps.uuid, kvm2.uuid, "CBD", PrimaryStorageHostStatus.Disconnected)
+        def reply = populate(preferred)
+        assert !reply.success && reply.error.toString().contains("CBD") : "report which protocol has no usable host"
+        assert allocations.get() == 2 && writes.size() == 2 : "reject before allocating an orphan volume or sending a write"
     }
 
     void registerBaseStubs(AtomicReference<String> failHostIp) {

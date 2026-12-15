@@ -1,6 +1,7 @@
 package org.zstack.test.integration.storage.primary.smp
 
 import org.springframework.http.HttpEntity
+import org.zstack.core.cloudbus.CloudBus
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
 import org.zstack.core.gc.GCStatus
@@ -8,6 +9,8 @@ import org.zstack.core.gc.GarbageCollectorVO
 import org.zstack.core.gc.GarbageCollectorVO_
 import org.zstack.header.Constants
 import org.zstack.header.host.HostVO
+import org.zstack.header.storage.primary.ConvertVolumeEncryptionOnPrimaryStorageMsg
+import org.zstack.header.storage.primary.PrimaryStorageConstant
 import org.zstack.header.storage.primary.PrimaryStorageClusterRefVO
 import org.zstack.header.storage.primary.PrimaryStorageClusterRefVO_
 import org.zstack.header.storage.primary.PrimaryStorageVO
@@ -58,6 +61,7 @@ class SMPAttachCase extends SubCase{
             host3 = env.inventoryByName("kvm3") as HostInventory
             diskOffering = env.inventoryByName("diskOffering") as DiskOfferingInventory
             testAttachingSMPSuccess()
+            testRejectVolumeEncryptionConversion()
             testSkipVolumeGCWhenVolumeInUse()
             testAttachingSmpWithoutMountPathOnHost()
             testSameMountPathDifferentStorage()
@@ -68,6 +72,16 @@ class SMPAttachCase extends SubCase{
             testReconnectSmpWhenNoHostInCluster()
             testBatchAddHost()
         }
+    }
+
+    void testRejectVolumeEncryptionConversion() {
+        def bus = bean(CloudBus.class)
+        def msg = new ConvertVolumeEncryptionOnPrimaryStorageMsg(primaryStorageUuid: primaryStorageInventory.uuid,
+                volume: new org.zstack.header.volume.VolumeInventory(uuid: UUID.randomUUID().toString()))
+        bus.makeTargetServiceIdByResourceUuid(msg, PrimaryStorageConstant.SERVICE_ID, primaryStorageInventory.uuid)
+        def reply = bus.call(msg)
+        assert !reply.success && reply.error.globalErrorCode == "ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000" :
+                "SharedMountPoint must reject encryption conversion before forwarding a file volume to the NFS driver"
     }
 
     void testSkipVolumeGCWhenVolumeInUse() {

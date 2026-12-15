@@ -23,3 +23,5 @@ CALL addEncryptedResourceKeyRefUniqueKey();
 DROP PROCEDURE IF EXISTS addEncryptedResourceKeyRefUniqueKey;
 
 CALL DELETE_INDEX('EncryptedResourceKeyRefVO', 'idxEncryptedResourceKeyRefVOResource');
+
+CALL ADD_COLUMN('EncryptedResourceKeyRefVO', 'keyUpdateDate', 'DATETIME(3)', 1, NULL);

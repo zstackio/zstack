@@ -1,6 +1,7 @@
 package org.zstack.storage.primary;
 
 import org.zstack.core.cloudbus.CloudBusCallBack;
+import org.zstack.core.db.Q;
 import org.zstack.core.gc.GC;
 import org.zstack.core.gc.GCCompletion;
 import org.zstack.core.gc.TimeBasedGarbageCollector;
@@ -9,8 +10,11 @@ import org.zstack.header.storage.primary.DeleteVolumeBitsOnPrimaryStorageMsg;
 import org.zstack.header.storage.primary.PrimaryStorageConstant;
 import org.zstack.header.storage.primary.PrimaryStorageStatus;
 import org.zstack.header.storage.primary.PrimaryStorageVO;
+import org.zstack.header.storage.snapshot.VolumeSnapshotVO;
+import org.zstack.header.storage.snapshot.VolumeSnapshotVO_;
 import org.zstack.header.volume.VolumeFormat;
 import org.zstack.header.volume.VolumeVO;
+import org.zstack.header.volume.VolumeVO_;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -29,6 +33,8 @@ public class PrimaryStorageDeleteBitGC extends TimeBasedGarbageCollector {
     public VolumeVO volume;
     @GC
     public String primaryStorageUuid;
+    @GC
+    public DeleteVolumeBitsOnPrimaryStorageMsg convertedBits;
 
     @Override
     protected void triggerNow(GCCompletion completion) {
@@ -50,11 +56,25 @@ public class PrimaryStorageDeleteBitGC extends TimeBasedGarbageCollector {
 
         DeleteVolumeBitsOnPrimaryStorageMsg delMsg = new DeleteVolumeBitsOnPrimaryStorageMsg();
         delMsg.setInstallPath(primaryStorageInstallPath);
-        delMsg.setBitsUuid(volume.getUuid());
-        delMsg.setBitsType(VolumeVO.class.getSimpleName());
         delMsg.setPrimaryStorageUuid(primaryStorageUuid);
-        delMsg.setSize(volume.getSize());
-        delMsg.setHypervisorType(VolumeFormat.getMasterHypervisorTypeByVolumeFormat(volume.getFormat()).toString());
+        if (convertedBits == null) {
+            delMsg.setBitsUuid(volume.getUuid());
+            delMsg.setBitsType(VolumeVO.class.getSimpleName());
+            delMsg.setSize(volume.getSize());
+            delMsg.setHypervisorType(VolumeFormat.getMasterHypervisorTypeByVolumeFormat(volume.getFormat()).toString());
+        } else {
+            if (Q.New(VolumeVO.class).eq(VolumeVO_.installPath, primaryStorageInstallPath).isExists() ||
+                    Q.New(VolumeSnapshotVO.class).eq(VolumeSnapshotVO_.primaryStorageInstallPath, primaryStorageInstallPath).isExists()) {
+                completion.fail(operr(ORG_ZSTACK_CRYPTO_VOLUME_10060, "volume bits[%s] are still referenced", primaryStorageInstallPath));
+                return;
+            }
+            delMsg.setSize(convertedBits.getSize());
+            delMsg.setHypervisorType(convertedBits.getHypervisorType());
+            delMsg.setHostUuid(convertedBits.getHostUuid());
+            delMsg.setBitsUuid(convertedBits.getBitsUuid());
+            delMsg.setBitsType(convertedBits.getBitsType());
+            delMsg.setFromRecycle(true);
+        }
         bus.makeTargetServiceIdByResourceUuid(delMsg, PrimaryStorageConstant.SERVICE_ID, primaryStorageUuid);
         bus.send(delMsg, new CloudBusCallBack(completion) {
             @Override

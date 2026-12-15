@@ -3,6 +3,7 @@ package org.zstack.header.storage.addon.primary;
 import org.zstack.header.storage.primary.VolumeSnapshotCapability;
 import org.zstack.header.volume.VolumeProtocol;
 
+import java.util.Collections;
 import java.util.List;
 
 // TODO Merge with PrimaryStorageFeature
@@ -12,6 +13,7 @@ public class StorageCapabilities {
     private boolean supportPathBlacklist;
     private boolean supportNodeBlacklist;
     private boolean supportMultiSpace;
+    private List<VolumeProtocol> encryptedVolumeProtocols = Collections.emptyList();
     private boolean supportCloneFromVolume;
     private boolean supportCloneFromAnotherSpace;
     private boolean supportStorageQos;
@@ -125,6 +127,18 @@ public class StorageCapabilities {
 
     public void setSupportLiveExpandVolume(boolean supportLiveExpandVolume) {
         this.supportLiveExpandVolume = supportLiveExpandVolume;
+    }
+
+    public List<VolumeProtocol> getEncryptedVolumeProtocols() {
+        return encryptedVolumeProtocols;
+    }
+
+    public void setEncryptedVolumeProtocols(List<VolumeProtocol> encryptedVolumeProtocols) {
+        this.encryptedVolumeProtocols = encryptedVolumeProtocols;
+    }
+
+    public boolean supportsEncryptedVolume(String protocol) {
+        return encryptedVolumeProtocols.stream().anyMatch(p -> p.toString().equals(protocol));
     }
 
     public boolean isSupportMultiSpace() {

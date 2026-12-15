@@ -7,6 +7,15 @@ import org.zstack.header.message.MessageReply;
 public class ReInitRootVolumeFromTemplateOnPrimaryStorageReply extends MessageReply {
     private String newVolumeInstallPath;
     private Long imageCacheId;
+    private String installPathToGc;
+
+    public String getInstallPathToGc() {
+        return installPathToGc;
+    }
+
+    public void setInstallPathToGc(String installPathToGc) {
+        this.installPathToGc = installPathToGc;
+    }
 
     public Long getImageCacheId() {
         return imageCacheId;
