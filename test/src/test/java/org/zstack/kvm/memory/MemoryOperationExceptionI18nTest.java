@@ -12,6 +12,13 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.resourceconfig.APIDeleteResourceConfigMsg;
+import org.zstack.header.identity.SessionInventory;
+import org.zstack.header.message.APIMessage;
+import org.zstack.header.tag.APICreateSystemTagMsg;
+import org.zstack.header.tag.APICreateSystemTagsMsg;
+import org.zstack.header.vm.APICreateVmInstanceMsg;
+import org.zstack.resourceconfig.APIUpdateResourceConfigMsg;
+import org.zstack.resourceconfig.APIUpdateResourceConfigsMsg;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.springframework.context.MessageSource;
 
@@ -22,6 +29,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -145,6 +154,77 @@ public class MemoryOperationExceptionI18nTest {
             assertEquals(SysErrors.INVALID_ARGUMENT_ERROR.toString(), expected.getError().getCode());
             assertFalse(expected.getMessage(), expected.getMessage().contains("MemoryOperationException"));
         }
+    }
+
+    @Test
+    public void onlyAnAdministratorSetsChangesOrRemovesTheVmMemorySwitches() throws Exception {
+        for (String[] key : new String[][]{{"kvm", "memory.zram.reclaim.enabled"}, {"vmMemory", "memory.backing.share.pages"}}) {
+            MemoryConfigurationGuard tenant = guardFor(Collections.singletonList("host-1"));
+            for (APIMessage api : vmSwitchMessages("tenant", key[0], key[1])) {
+                try {
+                    tenant.intercept(api);
+                    fail(api.getClass().getSimpleName() + " must be denied to a tenant for " + key[1]);
+                } catch (ApiMessageInterceptionException expected) {
+                    assertEquals("MEMORY_PERMISSION_DENIED", expected.getError().getCode());
+                }
+            }
+            MemoryConfigurationGuard admin = guardFor(null);
+            for (APIMessage api : vmSwitchMessages("admin", key[0], key[1])) {
+                if (!(api instanceof APIDeleteResourceConfigMsg)) { // its capacity rule needs the repository
+                    admin.intercept(api);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void otherVmSettingsOfATenantAreNotChecked() throws Exception {
+        // A tenant session would be denied: passing shows the switch check was not reached.
+        MemoryConfigurationGuard tenant = guardFor(Collections.singletonList("host-1"));
+        for (APIMessage api : vmSwitchMessages("tenant", "vm", "cpu.hotplug.enabled")) {
+            if (!(api instanceof APIDeleteResourceConfigMsg)) {
+                tenant.intercept(api);
+            }
+        }
+        APICreateVmInstanceMsg create = new APICreateVmInstanceMsg();
+        create.setSession(session("tenant"));
+        tenant.intercept(create);
+    }
+
+    private static MemoryConfigurationGuard guardFor(List<String> accessible) throws Exception {
+        MemoryConfigurationGuard guard = new MemoryConfigurationGuard();
+        Field field = MemoryConfigurationGuard.class.getDeclaredField("memoryOptimizationManager");
+        field.setAccessible(true);
+        field.set(guard, MemoryReadAuthorizationTest.managerFor(accessible));
+        return guard;
+    }
+
+    private static SessionInventory session(String account) {
+        SessionInventory session = new SessionInventory();
+        session.setAccountUuid(account);
+        return session;
+    }
+
+    /** Every way a VM setting is set, changed or removed: by API, as a system tag, or when the VM is created. */
+    private static List<APIMessage> vmSwitchMessages(String account, String category, String name) {
+        String tag = String.format("resourceConfig::%s::%s::false", category, name);
+        APIUpdateResourceConfigMsg update = new APIUpdateResourceConfigMsg();
+        update.setCategory(category); update.setName(name); update.setValue("false"); update.setResourceUuid("vm-1");
+        APIUpdateResourceConfigsMsg.ResourceConfigAO config = new APIUpdateResourceConfigsMsg.ResourceConfigAO();
+        config.setCategory(category); config.setName(name); config.setValue("false");
+        APIUpdateResourceConfigsMsg updates = new APIUpdateResourceConfigsMsg();
+        updates.setResourceUuid("vm-1"); updates.setResourceConfigs(Collections.singletonList(config));
+        APIDeleteResourceConfigMsg delete = new APIDeleteResourceConfigMsg();
+        delete.setCategory(category); delete.setName(name); delete.setResourceUuid("vm-1");
+        APICreateSystemTagMsg systemTag = new APICreateSystemTagMsg();
+        systemTag.setResourceUuid("vm-1"); systemTag.setTag(tag);
+        APICreateSystemTagsMsg systemTags = new APICreateSystemTagsMsg();
+        systemTags.setResourceUuid("vm-1"); systemTags.setTags(Collections.singletonList(tag));
+        APICreateVmInstanceMsg create = new APICreateVmInstanceMsg();
+        create.setSystemTags(Collections.singletonList(tag));
+        List<APIMessage> messages = Arrays.<APIMessage>asList(update, updates, delete, systemTag, systemTags, create);
+        messages.forEach(api -> api.setSession(session(account)));
+        return messages;
     }
 
     @Test public void operationFailureCarriesItsResolvedErrorCodeFromConstruction() {
