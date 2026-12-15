@@ -384,3 +384,9 @@ AND EXISTS (
 AND NOT EXISTS (
     SELECT 1 FROM `zstack`.`GlobalConfigVO` WHERE `category` = 'mevoco' AND `name` = 'license.strategy'
 );
+
+ALTER TABLE `zstack`.`VolumeBackupVO` ALTER COLUMN `hypervisorType` DROP DEFAULT;
+
+UPDATE `zstack`.`VolumeBackupVO`
+SET `hypervisorType` = 'KVM'
+WHERE CAST(`hypervisorType` AS BINARY) = 'kvm';
