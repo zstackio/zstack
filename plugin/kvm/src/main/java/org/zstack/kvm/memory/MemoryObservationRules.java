@@ -22,7 +22,9 @@ public final class MemoryObservationRules {
      * Service failures and recoveries of a fresh sample on an active Host, as
      * changes from the previous sample. A paused or drained Host stops its
      * services on purpose; a Host meant to be active whose service stopped
-     * without a drain reports it stopped, and its failure is reported.
+     * without a drain reports it stopped, and its failure is reported. A Host
+     * reclaiming to its swap disk keeps the ZRAM service drained, so its
+     * drained samples report the swap disk and the VMs the kernel killed.
      */
     static List<HostMemoryOptimizationServiceStateChangedData> serviceEvents(String host,
             MemoryAgentResponse response, MemoryStateVO current, String previousSample, long now) {
@@ -37,8 +39,7 @@ public final class MemoryObservationRules {
         long received = current.getLastSampleTime() == null ? now : current.getLastSampleTime();
         // Freshness is measured by the receive time passed by MemoryRepository; the Host's timestamp is only
         // used to order samples from that same Host because its clock can differ from this management node's.
-        if (sampled == null || now < received || now - received >= ttl
-                || !("active".equals(state.get("control")) || "stopped".equals(state.get("control")))) {
+        if (sampled == null || now < received || now - received >= ttl) {
             return result;
         }
         // An unreadable configuration is planned again; until then its services are not compared.
@@ -48,6 +49,11 @@ public final class MemoryObservationRules {
             return result;
         }
         if (!"active".equals(desired.get("control"))) {
+            return result;
+        }
+        Object control = state.get("control");
+        boolean swapBackend = "swap".equals(field(desired.get("reclaim"), "backend"));
+        if (!("active".equals(control) || "stopped".equals(control) || swapBackend && "drained".equals(control))) {
             return result;
         }
         // This sample replaces an unreadable one, so the next comparison is exact again.
@@ -69,7 +75,7 @@ public final class MemoryObservationRules {
             nativeServiceEvent(result, host, "hot-memory", hotMemory.get("serviceState"),
                     field(previous == null ? null : previous.get("hotMemory"), "serviceState"));
         }
-        if ("swap".equals(field(desired.get("reclaim"), "backend"))) {
+        if (swapBackend) {
             swapDiskEvent(result, host, map(state.get("reclaim")), map(previous == null ? null : previous.get("reclaim")));
         }
         oomKillEvents(result, host, state, previous);
