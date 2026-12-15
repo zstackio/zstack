@@ -7,7 +7,7 @@ doc {
 
     category "memoryOptimization"
 
-    desc """汇总可覆盖Host的KSM/ZRAM内存节省估算和样本覆盖质量；不用于VM归因或历史趋势。"""
+    desc """汇总可覆盖Host的内存同页合并与内存压缩的节省估算和样本覆盖质量；不用于VM归因或历史趋势。"""
 
     rest {
         request {
