@@ -144,7 +144,10 @@ public class IpRangeHelper {
 
         List<String> spareIps = new ArrayList<>();
         if (ipr.getIpVersion() == IPv6Constants.IPv6) {
-            spareIps.addAll(NetworkUtils.getFreeIpv6InRange(ipr.getStartIp(), ipr.getEndIp(), usedIps, limit, start));
+            BigInteger queryStart = IPv6NetworkUtils.getBigIntegerFromString(start);
+            String rangeStart = IPv6NetworkUtils.getBigIntegerFromString(ipr.getStartIp()).compareTo(queryStart) < 0
+                    ? start : ipr.getStartIp();
+            spareIps.addAll(NetworkUtils.getFreeIpv6InRange(rangeStart, ipr.getEndIp(), usedIps, limit, start));
         } else {
             IpRangeVO cloneIpr = new IpRangeVO();
             cloneIpr.setStartIp(ipr.getStartIp());

@@ -37,4 +37,14 @@ class NetworkUtilsCase {
         assert "192.168.0.0/24" == NetworkUtils.getCidrFromIpMask("192.168.0.1", "255.255.255.0")
         assert "192.168.0.128/29" == NetworkUtils.getCidrFromIpMask("192.168.0.130", "255.255.255.248")
     }
+
+    @Test
+    void testFreeIpLegacyStartAndZeroLimit() {
+        assert NetworkUtils.getFreeIpInRange("10.0.0.10", "10.0.0.12", [], 2, "10.0.0.11") == ["10.0.0.11", "10.0.0.12"]
+        assert NetworkUtils.getFreeIpv6InRange("2001:db8::10", "2001:db8::12", [], 2, "2001:db8::11") == ["2001:db8::12"]
+        assert NetworkUtils.getFreeIpInRange("10.0.0.10", "10.0.0.12", [], 0, "0.0.0.0") == ["10.0.0.10"]
+        assert NetworkUtils.getFreeIpInRange("10.0.0.10", "10.0.0.12", ["10.0.0.10"], 0, "0.0.0.0").isEmpty()
+        assert NetworkUtils.getFreeIpv6InRange("2001:db8::10", "2001:db8::12", ["2001:db8::10"], 0, "::") == ["2001:db8::11"]
+    }
+
 }

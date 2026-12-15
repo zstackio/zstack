@@ -29,4 +29,10 @@ doc {
 		since "0.6"
 		clz FreeIpInventory.class
 	}
+	field {
+		name "more"
+		desc "是否还有可用IP"
+		type "Boolean"
+		since "4.8.42"
+	}
 }
