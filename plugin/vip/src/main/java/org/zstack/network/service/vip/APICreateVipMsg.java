@@ -86,9 +86,6 @@ public class APICreateVipMsg extends APICreateMessage implements L3NetworkMessag
     private String requiredIp;
 
     @APINoSee
-    private boolean system;
-
-    @APINoSee
     private Integer ipVersion;
 
     public String getRequiredIp() {
@@ -131,14 +128,6 @@ public class APICreateVipMsg extends APICreateMessage implements L3NetworkMessag
 
     public void setDescription(String description) {
         this.description = description;
-    }
-
-    public boolean isSystem() {
-        return system;
-    }
-
-    public void setSystem(boolean system) {
-        this.system = system;
     }
 
     public Integer getIpVersion() {

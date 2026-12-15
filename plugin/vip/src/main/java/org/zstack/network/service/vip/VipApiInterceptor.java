@@ -108,7 +108,7 @@ public class VipApiInterceptor implements ApiMessageInterceptor {
 
             UsedIpVO usedIpVO = Q.New(UsedIpVO.class).eq(UsedIpVO_.ip, msg.getRequiredIp())
                     .eq(UsedIpVO_.l3NetworkUuid, msg.getL3NetworkUuid()).find();
-            if (usedIpVO != null && !msg.isSystem()) {
+            if (usedIpVO != null) {
                 throw new ApiMessageInterceptionException(operr("required ip address [%s] is already used", msg.getRequiredIp()));
             }
 
