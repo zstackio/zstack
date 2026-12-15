@@ -1,5 +1,7 @@
 package org.zstack.zql.sql;
 
+import org.zstack.query.LongJobQueryGuard;
+
 import org.apache.commons.lang.StringUtils;
 import org.zstack.core.db.EntityMetadata;
 import org.zstack.header.core.StaticInit;
@@ -85,6 +87,7 @@ public class SQLConditionBuilder {
     }
 
     private void setConditionField(Class clz, String fname) {
+        LongJobQueryGuard.check(clz, fname);
         conditionField = FieldUtils.getField(fname, clz);
         if (conditionField == null) {
             throw new CloudRuntimeException(String.format("inventory class[%s] has no field[%s]", clz, fname));
