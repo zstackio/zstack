@@ -8,6 +8,7 @@ import org.zstack.core.ManagedComponentEndpoint;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
+import org.zstack.core.rest.RESTFacadeImpl;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.errorcode.ErrorCode;
@@ -409,6 +410,10 @@ public class AnsibleRunner {
             if (!forceRun && !isNeedRun()) {
                 completion.success(false);
                 return;
+            }
+
+            if (!CoreGlobalProperty.UNIT_TEST_ON) {
+                arguments.put("agent_pki_dir", ((RESTFacadeImpl) restf).getAgentTransport().getPkiDirectory());
             }
 
             int port = new URI(restf.getBaseUrl()).getPort();

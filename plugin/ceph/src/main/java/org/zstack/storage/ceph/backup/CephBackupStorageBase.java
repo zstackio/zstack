@@ -667,6 +667,7 @@ public class CephBackupStorageBase extends BackupStorageBase {
     public static class StorageMigrationRsp extends AgentResponse {
     }
 
+
     public static final String INIT_PATH = "/ceph/backupstorage/init";
     public static final String DOWNLOAD_IMAGE_PATH = "/ceph/backupstorage/image/download";
     public static final String GET_DOWNLOAD_PROGRESS_PATH = "/ceph/backupstorage/image/progress";
@@ -1054,7 +1055,7 @@ public class CephBackupStorageBase extends BackupStorageBase {
         cmd.url = msg.getImageInventory().getUrl();
         cmd.installPath = makeImageInstallPath(msg.getImageInventory().getUuid());
         cmd.imageUuid = msg.getImageInventory().getUuid();
-        cmd.sendCommandUrl = restf.getSendCommandUrl();
+        cmd.sendCommandUrl = restf.agentSendCommandUrl();
 
         SQL.New(ImageBackupStorageRefVO.class)
                 .condAnd(ImageBackupStorageRefVO_.backupStorageUuid, SimpleQuery.Op.EQ, msg.getBackupStorageUuid())
@@ -1796,7 +1797,7 @@ public class CephBackupStorageBase extends BackupStorageBase {
                 String[] splits = imageInstallUrl.split("/");
                 String poolName = splits[splits.length - 2];
                 String imageName = splits[splits.length - 1];
-                return CephAgentUrl.backupStorageUrl(hostname, CephBackupStorageMonBase.EXPORT) +
+                return CephAgentUrl.backupStorageDataUrl(hostname, CephBackupStorageMonBase.EXPORT) +
                         String.format("/%s/%s?token=%s", poolName, imageName, token);
             }
 

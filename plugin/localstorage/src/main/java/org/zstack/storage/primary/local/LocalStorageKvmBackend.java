@@ -3105,7 +3105,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
             @Override
             public void run(final FlowTrigger trigger, Map data) {
                 GetMd5Cmd cmd = new GetMd5Cmd();
-                cmd.sendCommandUrl = restf.getSendCommandUrl();
+                cmd.sendCommandUrl = restf.agentSendCommandUrl();
                 cmd.volumeUuid = struct.getVolume().getUuid();
                 if (context.hasbackingfile) {
                     cmd.stage = PrimaryStorageConstant.MIGRATE_VOLUME_AFTER_BACKING_FILE_GET_MD5_STAGE;
@@ -3149,7 +3149,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
                 cmd.dstUsername = username;
                 cmd.dstPassword = password;
                 cmd.dstPort = port;
-                cmd.sendCommandUrl = restf.getSendCommandUrl();
+                cmd.sendCommandUrl = restf.agentSendCommandUrl();
                 if (context.hasbackingfile) {
                     cmd.stage = PrimaryStorageConstant.MIGRATE_VOLUME_AFTER_BACKING_FILE_COPY_STAGE;
                 } else {
@@ -3218,7 +3218,7 @@ public class LocalStorageKvmBackend extends LocalStorageHypervisorBackend {
             @Override
             public void run(final FlowTrigger trigger, Map data) {
                 CheckMd5sumCmd cmd = new CheckMd5sumCmd();
-                cmd.sendCommandUrl = restf.getSendCommandUrl();
+                cmd.sendCommandUrl = restf.agentSendCommandUrl();
                 cmd.md5s = context.getMd5Rsp.md5s;
                 cmd.volumeUuid = struct.getVolume().getUuid();
                 if (context.hasbackingfile) {

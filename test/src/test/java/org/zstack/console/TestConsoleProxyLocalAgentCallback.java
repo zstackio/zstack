@@ -6,6 +6,7 @@ import org.zstack.core.rest.RESTFacadeImpl;
 import org.zstack.header.console.ConsoleConstants;
 import org.zstack.header.console.ConsoleProxyInventory;
 import org.zstack.header.errorcode.ErrorableValue;
+import org.zstack.header.rest.AgentRequest;
 import org.zstack.header.rest.RESTConstant;
 import org.zstack.header.rest.RESTFacade;
 
@@ -23,6 +24,9 @@ public class TestConsoleProxyLocalAgentCallback {
         List<Object[]> requests = new ArrayList<>();
         RESTFacade restf = (RESTFacade) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class[]{RESTFacade.class}, (proxy, method, args) -> {
+                    if ("agentUrl".equals(method.getName())) {
+                        return AgentRequest.fromHttpUrl((String) args[0]);
+                    }
                     if ("getCallbackUrl".equals(method.getName())) {
                         return "http://[2001:db8::1]:8080/zstack/asyncrest/callback";
                     }
@@ -49,7 +53,7 @@ public class TestConsoleProxyLocalAgentCallback {
         Assert.assertEquals(paths.size(), requests.size());
         for (int i = 0; i < paths.size(); i++) {
             Object[] request = requests.get(i);
-            Assert.assertEquals("http://127.0.0.1:7758" + paths.get(i), request[0]);
+            Assert.assertEquals("http://127.0.0.1:7758" + paths.get(i), ((AgentRequest) request[0]).getUrl());
             Map<String, String> headers = (Map<String, String>) request[2];
             Assert.assertEquals("http://[2001:db8::1]:8080/zstack/asyncrest/callback",
                     headers.get(RESTConstant.CALLBACK_URL));

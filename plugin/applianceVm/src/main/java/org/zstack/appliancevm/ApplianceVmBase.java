@@ -1,5 +1,6 @@
 package org.zstack.appliancevm;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.util.UriComponentsBuilder;
 import org.zstack.appliancevm.ApplianceVmCommands.RefreshFirewallCmd;
@@ -233,7 +234,7 @@ public abstract class ApplianceVmBase extends VmInstanceBase implements Applianc
         return ub.build().toUriString();
     }
 
-    private String buildUrl(String path) {
+    private AgentRequest buildUrl(String path) {
         String mgmtNicIp = CollectionUtils.find(self.getVmNics(), new Function<String, VmNicVO>() {
             @Override
             public String call(VmNicVO arg) {
@@ -244,7 +245,7 @@ public abstract class ApplianceVmBase extends VmInstanceBase implements Applianc
             }
         });
 
-        return buildAgentUrl(mgmtNicIp, path, getSelf().getAgentPort());
+        return restf.agentUrl(buildAgentUrl(mgmtNicIp, path, getSelf().getAgentPort()));
     }
 
     private void refreshFirewall(final ApplianceVmRefreshFirewallMsg msg, final NoErrorCompletion completion) {

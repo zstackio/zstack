@@ -93,6 +93,7 @@ public class RESTFacadeImpl implements RESTFacade {
     private String baseUrl;
     private String sendCommandUrl;
     private String callbackHostName;
+    private final AgentTransport agentTransport = new AgentTransport();
 
     private final int notifiedFailureHttpTasksSize = 128;
 
@@ -108,6 +109,9 @@ public class RESTFacadeImpl implements RESTFacade {
         String getResourceUuid();
 
         long getSentAtMillis();
+
+        /** Returns the dispatched endpoint for callback authentication, or {@code null} for ordinary REST calls. */
+        AgentTransport.Endpoint getAgentEndpoint();
     }
 
     private interface HttpCallHandlerWrapper {
@@ -212,8 +216,11 @@ public class RESTFacadeImpl implements RESTFacade {
 
         port = Platform.getManagementNodeServicePort();
 
-        installRestPortFirewallRules(port, Platform.getManagementServerIp6() != null,
-                IptablesUtils::insertRuleToFilterTable, IptablesUtils::insertRuleToFilterTableV6);
+        boolean ipv6Enabled = Platform.getManagementServerIp6() != null;
+        for (int restPort : new int[]{port, Platform.getAgentMtlsPort()}) {
+            installRestPortFirewallRules(restPort, ipv6Enabled,
+                    IptablesUtils::insertRuleToFilterTable, IptablesUtils::insertRuleToFilterTableV6);
+        }
 
         if ("AUTO".equals(hostname)) {
             callbackHostName = Platform.getManagementServerIp();
@@ -233,6 +240,28 @@ public class RESTFacadeImpl implements RESTFacade {
                 CoreGlobalProperty.REST_FACADE_CONNECT_TIMEOUT,
                 CoreGlobalProperty.REST_FACADE_MAX_PER_ROUTE,
                 CoreGlobalProperty.REST_FACADE_MAX_TOTAL);
+    }
+
+    @Override
+    public AgentRequest agentUrl(String url) {
+        return AgentRequest.fromHttpUrl(url);
+    }
+
+    @Override
+    public String agentSendCommandUrl() {
+        return agentSendCommandUrl(getHostName());
+    }
+
+    @Override
+    public String agentSendCommandUrl(String managementHost) {
+        return UriComponentsBuilder.fromHttpUrl(buildSendCommandUrl(managementHost, Platform.getAgentMtlsPort(), path))
+                .scheme("https").build().toUriString();
+    }
+
+    public AgentTransport getAgentTransport() { return agentTransport; }
+
+    private TimeoutRestTemplate requestTemplate(AgentTransport.Endpoint endpoint) {
+        return endpoint == null || endpoint.legacy ? template : agentTransport.template();
     }
 
     public static String buildBaseUrl(String hostName, int port, String path) {
@@ -406,6 +435,14 @@ public class RESTFacadeImpl implements RESTFacade {
                 return;
             }
 
+            try {
+                agentTransport.verifyCallback(wrapper.getAgentEndpoint(), req);
+            } catch (Exception e) {
+                logger.warn(String.format("Agent callback rejected: path=%s taskUuid=%s remote=%s reason=%s",
+                        req.getRequestURI(), taskUuid, req.getRemoteAddr(), authenticationFailureReason(e)));
+                rsp.sendError(HttpStatus.SC_FORBIDDEN, "Agent callback authentication failed");
+                return;
+            }
             rsp.setStatus(HttpStatus.SC_OK);
             wrapper.success(entity);
         } catch (IOException e) {
@@ -417,6 +454,10 @@ public class RESTFacadeImpl implements RESTFacade {
                 logger.warn(e.getMessage(), e);
             }
         }
+    }
+
+    private static String authenticationFailureReason(Exception error) {
+        return error.getClass() == SecurityException.class ? error.getMessage() : error.getClass().getSimpleName();
     }
 
     void sendCommand(HttpServletRequest req, HttpServletResponse rsp) {
@@ -436,6 +477,16 @@ public class RESTFacadeImpl implements RESTFacade {
                 return;
             }
 
+            try {
+                if (!CoreGlobalProperty.UNIT_TEST_ON && req.isSecure()) {
+                    agentTransport.verifyMtlsCallback(req);
+                }
+            } catch (Exception e) {
+                logger.warn(String.format("Agent report rejected: path=%s taskUuid=%s remote=%s reason=%s",
+                        commandPath, req.getHeader(RESTConstant.TASK_UUID), req.getRemoteAddr(), authenticationFailureReason(e)));
+                rsp.sendError(HttpStatus.SC_FORBIDDEN, "Agent report authentication failed");
+                return;
+            }
             handler.handle(entity, rsp);
         } catch (IOException e) {
             logger.warn(e.getMessage(), e);
@@ -519,18 +570,37 @@ public class RESTFacadeImpl implements RESTFacade {
 
     private void asyncJson(final String url, final String body, Map<String, String> headers, HttpMethod method,
                            final AsyncRESTCallback callback, final TimeUnit unit, final long timeout, String logBody, boolean safeLogging) {
+        asyncJson(url, body, headers, method, callback, unit, timeout, logBody, safeLogging, null);
+    }
+
+    private void asyncJson(AgentRequest request, String body, Map<String, String> headers, HttpMethod method,
+                           AsyncRESTCallback callback, TimeUnit unit, long timeout, String logBody, boolean safeLogging) {
+        final AgentTransport.Endpoint endpoint;
+        try {
+            endpoint = agentTransport.prepareEndpoint(request, method.name());
+        } catch (RuntimeException e) {
+            callback.fail(inerr(ORG_ZSTACK_CORE_REST_10002, "%s", e.getMessage()));
+            return;
+        }
+        asyncJson(endpoint == null ? request.getUrl() : endpoint.address.toString(), body, headers, method,
+                callback, unit, timeout, logBody, safeLogging, endpoint);
+    }
+
+    private void asyncJson(final String url, final String body, Map<String, String> headers, HttpMethod method,
+                           final AsyncRESTCallback callback, final TimeUnit unit, final long timeout, String logBody,
+                           boolean safeLogging, AgentTransport.Endpoint agentEndpoint) {
         if (!hasCallbackUrlHeader(headers) && !CoreGlobalProperty.UNIT_TEST_ON) {
             String host = extractRequestHost(url);
             if (host != null) {
                 if (NetworkUtils.isIpAddress(host)) {
-                    resolveEndpointAndDispatch(url, body, headers, method, callback, unit, timeout, host, logBody, safeLogging);
+                    resolveEndpointAndDispatch(url, body, headers, method, callback, unit, timeout, host, logBody, safeLogging, agentEndpoint);
                     return;
                 }
                 Map<String, String> requestHeaders = headers == null ? null : new HashMap<>(headers);
                 thdf.submit(new Task<Void>() {
                     @Override
                     public Void call() {
-                        resolveEndpointAndDispatch(url, body, requestHeaders, method, callback, unit, timeout, host, logBody, safeLogging);
+                        resolveEndpointAndDispatch(url, body, requestHeaders, method, callback, unit, timeout, host, logBody, safeLogging, agentEndpoint);
                         return null;
                     }
 
@@ -544,12 +614,12 @@ public class RESTFacadeImpl implements RESTFacade {
         }
 
         dispatchAsyncJsonRequest(url, url, body, headers, method, callback, unit, timeout,
-                callbackUrl, null, logBody, safeLogging);
+                callbackUrl, null, logBody, safeLogging, agentEndpoint);
     }
 
     private void resolveEndpointAndDispatch(String url, String body, Map<String, String> headers,
                                             HttpMethod method, AsyncRESTCallback callback,
-                                            TimeUnit unit, long timeout, String host, String logBody, boolean safeLogging) {
+                                            TimeUnit unit, long timeout, String host, String logBody, boolean safeLogging, AgentTransport.Endpoint agentEndpoint) {
         String selectedCallbackUrl = callbackUrl;
         String targetUrl = url;
         String originalHostHeader = null;
@@ -566,14 +636,25 @@ public class RESTFacadeImpl implements RESTFacade {
         }
 
         dispatchAsyncJsonRequest(url, targetUrl, body, headers, method, callback, unit, timeout,
-                selectedCallbackUrl, originalHostHeader, logBody, safeLogging);
+                selectedCallbackUrl, originalHostHeader, logBody, safeLogging, agentEndpoint);
     }
 
     private void dispatchAsyncJsonRequest(String url, String targetUrl, String body,
                                           Map<String, String> headers, HttpMethod method,
                                           AsyncRESTCallback callback, TimeUnit unit, long timeout,
-                                          String selectedCallbackUrl, String originalHostHeader, String logBody, boolean safeLogging) {
+                                          String selectedCallbackUrl, String originalHostHeader, String logBody,
+                                          boolean safeLogging, AgentTransport.Endpoint agentEndpoint) {
         final String actualTargetUrl = targetUrl;
+        final AgentTransport.Endpoint callbackEndpoint = agentEndpoint == null || agentEndpoint.address.toString().equals(targetUrl)
+                ? agentEndpoint : new AgentTransport.Endpoint(URI.create(targetUrl), agentEndpoint.legacy);
+        if (agentEndpoint != null) {
+            if (headers != null) {
+                selectedCallbackUrl = headers.entrySet().stream()
+                        .filter(entry -> RESTConstant.CALLBACK_URL.equalsIgnoreCase(entry.getKey()))
+                        .map(Map.Entry::getValue).findFirst().orElse(selectedCallbackUrl);
+            }
+            if (!agentEndpoint.legacy) selectedCallbackUrl = agentTransport.callback(selectedCallbackUrl);
+        }
 
         synchronized (interceptors) {
             for (BeforeAsyncJsonPostInterceptor ic : interceptors) {
@@ -602,7 +683,7 @@ public class RESTFacadeImpl implements RESTFacade {
         final long finalStime = stime;
 
         HttpHeaders requestHeaders = new HttpHeaders();
-        requestHeaders.setContentLength(body.length());
+        requestHeaders.setContentLength(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
         requestHeaders.set(RESTConstant.TASK_UUID, taskUuid);
         requestHeaders.set(RESTConstant.CALLBACK_URL, selectedCallbackUrl);
         MediaType JSON = MediaType.parseMediaType("application/json; charset=utf-8");
@@ -612,6 +693,7 @@ public class RESTFacadeImpl implements RESTFacade {
                 requestHeaders.set(e.getKey(), e.getValue());
             }
         }
+        if (agentEndpoint != null) requestHeaders.set(RESTConstant.CALLBACK_URL, selectedCallbackUrl);
         if (originalHostHeader != null && !requestHeaders.containsKey("Host")) {
             requestHeaders.set("Host", originalHostHeader);
         }
@@ -796,6 +878,9 @@ public class RESTFacadeImpl implements RESTFacade {
             public long getSentAtMillis() {
                 return sentAtMillis;
             }
+
+            @Override
+            public AgentTransport.Endpoint getAgentEndpoint() { return callbackEndpoint; }
         };
 
         try {
@@ -806,9 +891,12 @@ public class RESTFacadeImpl implements RESTFacade {
                         new HttpEntity<String>(logBody, requestHeaders)));
             }
 
-            ListenableFuture<ResponseEntity<String>> f = asyncRestTemplate.exchange(actualTargetUrl, method, req, String.class);
-            f.addCallback(rsp -> {}, e -> wrapper.fail(err(ORG_ZSTACK_CORE_REST_10003, SysErrors.HTTP_ERROR,
-                    safeLogging ? protectedRequestFailure(e) : e.getLocalizedMessage())));
+            ListenableFuture<ResponseEntity<String>> f = (agentEndpoint == null || agentEndpoint.legacy ?
+                    asyncRestTemplate : agentTransport.asyncTemplate()).exchange(actualTargetUrl, method, req, String.class);
+            f.addCallback(rsp -> {}, e -> {
+                wrapper.fail(err(ORG_ZSTACK_CORE_REST_10003, SysErrors.HTTP_ERROR,
+                        safeLogging ? protectedRequestFailure(e) : e.getLocalizedMessage()));
+            });
         } catch (RestClientException e) {
             String errorMessage = safeLogging ? protectedRequestFailure(e) : e.getMessage();
             logger.warn(String.format("Unable to %s to %s: %s", method.toString(), url, errorMessage));
@@ -840,6 +928,110 @@ public class RESTFacadeImpl implements RESTFacade {
     public void asyncJsonPost(String url, String body, AsyncRESTCallback callback) {
         Long timeout = timeoutMgr.getTimeout();
         asyncJsonPost(url, body, callback, TimeUnit.MILLISECONDS, timeout);
+    }
+
+    @Override
+    public void asyncJsonPost(AgentRequest url, Object body, Map<String, String> headers, AsyncRESTCallback callback, TimeUnit unit, long timeout) {
+        // for unit test finding invocation chain
+        if (CoreGlobalProperty.UNIT_TEST_ON) {
+            MessageCommandRecorder.record(body.getClass());
+        }
+        String bodyStr = JSONObjectUtil.toJsonString(body);
+        asyncJsonPost(url, bodyStr, headers, callback, unit, timeout);
+    }
+
+    @Override
+    public void asyncJsonPostWithSafeLogging(AgentRequest url, Object body, AsyncRESTCallback callback, TimeUnit unit, long timeout) {
+        if (CoreGlobalProperty.UNIT_TEST_ON) {
+            MessageCommandRecorder.record(body.getClass());
+        }
+        String wireBody = JSONObjectUtil.toJsonString(body);
+        String logBody;
+        try {
+            logBody = LogSafeGson.toJson(body);
+        } catch (RuntimeException error) {
+            logger.warn("Cannot render protected REST request body: " + error.getClass().getName());
+            logBody = "[protected request body omitted: safe serialization failed]";
+        }
+        asyncJson(url, wireBody, null, HttpMethod.POST, callback, unit, timeout, logBody, true);
+    }
+
+    @Override
+    public void asyncJsonPost(AgentRequest url, Object body, AsyncRESTCallback callback, TimeUnit unit, long timeout) {
+        asyncJsonPost(url, body, null, callback, unit, timeout);
+    }
+
+    @Override
+    public void asyncJsonPost(final AgentRequest url, final String body, final AsyncRESTCallback callback, final TimeUnit unit, final long timeout) {
+        asyncJsonPost(url, body, null, callback, unit, timeout);
+    }
+
+    @Override
+    public void asyncJsonPost(final AgentRequest url, final String body, Map<String, String> headers, final AsyncRESTCallback callback, final TimeUnit unit, final long timeout) {
+        asyncJson(url, body, headers, HttpMethod.POST, callback, unit, timeout);
+    }
+
+    @Override
+    public void asyncJson(final AgentRequest url, final String body, Map<String, String> headers, HttpMethod method, final AsyncRESTCallback callback, final TimeUnit unit, final long timeout) {
+        asyncJson(url, body, headers, method, callback, unit, timeout, body, false);
+    }
+
+    @Override
+    public void asyncJsonPost(AgentRequest url, Object body, Map<String, String> headers, AsyncRESTCallback callback) {
+        Long timeout = timeoutMgr.getTimeout();
+        asyncJsonPost(url, body, headers, callback, TimeUnit.MILLISECONDS, timeout);
+    }
+
+    @Override
+    public void asyncJsonPost(AgentRequest url, Object body, AsyncRESTCallback callback) {
+        Long timeout = timeoutMgr.getTimeout();
+        asyncJsonPost(url, body, callback, TimeUnit.MILLISECONDS, timeout);
+    }
+
+    @Override
+    public void asyncJsonPost(AgentRequest url, String body, AsyncRESTCallback callback) {
+        Long timeout = timeoutMgr.getTimeout();
+        asyncJsonPost(url, body, callback, TimeUnit.MILLISECONDS, timeout);
+    }
+
+    @Override
+    public <T> T syncJsonPost(AgentRequest url, Object body, Class<T> returnClass) {
+        // for unit test finding invocation chain
+        if (CoreGlobalProperty.UNIT_TEST_ON && body != null) {
+            MessageCommandRecorder.record(body.getClass());
+        }
+
+        return syncJsonPost(url, body == null ? null : JSONObjectUtil.toJsonString(body), returnClass);
+    }
+
+    @Override
+    public <T> T syncJsonPost(AgentRequest url, Object body, Class<T> returnClass, TimeUnit unit, long timeout) {
+        // for unit test finding invocation chain
+        if (CoreGlobalProperty.UNIT_TEST_ON && body != null) {
+            MessageCommandRecorder.record(body.getClass());
+        }
+
+        return syncJsonPost(url, body == null ? null : JSONObjectUtil.toJsonString(body),null, returnClass, unit, timeout);
+    }
+
+    @Override
+    public <T> T syncJsonPost(AgentRequest url, String body, Class<T> returnClass) {
+        return syncJsonPost(url, body, null, returnClass, null, -1);
+    }
+
+    @Override
+    public <T> T syncJsonPost(AgentRequest url, String body, Map<String, String> headers, Class<T> returnClass) {
+        return syncJsonPost(url, body, headers, returnClass, null, -1);
+    }
+
+    @Override
+    public <T> T syncJsonPost(AgentRequest url, String body, Map<String, String> headers, Class<T> returnClass, TimeUnit unit, long timeout) {
+        return syncJson(url, body, headers, HttpMethod.POST, returnClass, unit, timeout);
+    }
+
+    @Override
+    public <T> T syncJsonGet(AgentRequest url, String body, Map<String, String> headers, Class<T> returnClass, TimeUnit unit, long timeout) {
+        return syncJson(url, body, headers, HttpMethod.GET, returnClass, unit, timeout);
     }
 
     @Override
@@ -948,7 +1140,7 @@ public class RESTFacadeImpl implements RESTFacade {
 
         HttpHeaders requestHeaders = new HttpHeaders();
         requestHeaders.setAll(http.getHeaders());
-        requestHeaders.setContentLength(body.length());
+        requestHeaders.setContentLength(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
         HttpEntity<String> req = new HttpEntity<>(body, requestHeaders);
         ResponseEntity<String> rsp = syncRawJson(req, http);
 
@@ -959,13 +1151,19 @@ public class RESTFacadeImpl implements RESTFacade {
     }
 
     public <T> ResponseEntity<String> syncRawJson(HttpEntity<String> req, RestHttp<T> http) {
+        AgentTransport.Endpoint endpoint = agentTransport.prepareEndpoint(http.getAgentRequest(), http.getMethod().name());
+        return doSyncRawJson(req, http, endpoint);
+    }
+
+    private <T> ResponseEntity<String> doSyncRawJson(HttpEntity<String> req, RestHttp<T> http, AgentTransport.Endpoint endpoint) {
         if (logger.isTraceEnabled()) {
             logger.trace(String.format("json %s[%s], %s", http.getMethod().toString().toLowerCase(), http.getPath(), req));
         }
 
         ResponseEntity<String> rsp;
-        final String url = http.getPath();
+        final String url = endpoint == null ? http.getPath() : endpoint.address.toString();
         final HttpMethod method = http.getMethod();
+        final TimeoutRestTemplate template = requestTemplate(endpoint);
 
         try {
             if (http.isRetry()) {
@@ -1066,7 +1264,24 @@ public class RESTFacadeImpl implements RESTFacade {
         return template.headForHeaders(URI.create(url));
     }
 
+    @Override
+    public HttpHeaders syncHead(AgentRequest request) {
+        AgentTransport.Endpoint endpoint = agentTransport.prepareEndpoint(request, HttpMethod.HEAD.name());
+        String selected = endpoint == null ? request.getUrl() : endpoint.address.toString();
+        return requestTemplate(endpoint).headForHeaders(URI.create(selected));
+    }
+
     protected  <T> T syncJson(String url, String body, Map<String, String> headers, HttpMethod method, Class<T> returnClass, TimeUnit unit, long timeout) {
+        return syncJson(url, null, body, headers, method, returnClass, unit, timeout);
+    }
+
+    protected <T> T syncJson(AgentRequest request, String body, Map<String, String> headers, HttpMethod method,
+                             Class<T> returnClass, TimeUnit unit, long timeout) {
+        return syncJson(request.getUrl(), request, body, headers, method, returnClass, unit, timeout);
+    }
+
+    private <T> T syncJson(String url, AgentRequest request, String body, Map<String, String> headers, HttpMethod method,
+                           Class<T> returnClass, TimeUnit unit, long timeout) {
         body = body == null ? "" : body;
 
         HttpHeaders requestHeaders = new HttpHeaders();
@@ -1074,9 +1289,10 @@ public class RESTFacadeImpl implements RESTFacade {
             requestHeaders.setAll(headers);
         }
         requestHeaders.setContentType(MediaType.APPLICATION_JSON);
-        requestHeaders.setContentLength(body.length());
+        requestHeaders.setContentLength(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
         HttpEntity<String> req = new HttpEntity<String>(body, requestHeaders);
-        ResponseEntity<String> rsp = syncRawJson(url, req, method, unit, timeout);
+        ResponseEntity<String> rsp = request == null ? syncRawJson(url, req, method, unit, timeout) :
+                syncRawJson(request, req, method, unit, timeout);
 
         if (rsp.getBody() != null && returnClass != Void.class) {
             if (logger.isTraceEnabled()) {
@@ -1093,6 +1309,18 @@ public class RESTFacadeImpl implements RESTFacade {
     }
 
     public ResponseEntity<String> syncRawJson(String url, HttpEntity<String> req, HttpMethod method, TimeUnit unit, long timeout) {
+        return doSyncRawJson(url, req, method, unit, timeout, null);
+    }
+
+    private ResponseEntity<String> syncRawJson(AgentRequest request, HttpEntity<String> req, HttpMethod method, TimeUnit unit, long timeout) {
+        AgentTransport.Endpoint endpoint = agentTransport.prepareEndpoint(request, method.name());
+        return doSyncRawJson(request.getUrl(), req, method, unit, timeout, endpoint);
+    }
+
+    private ResponseEntity<String> doSyncRawJson(String originalUrl, HttpEntity<String> req, HttpMethod method,
+                                                TimeUnit unit, long timeout, AgentTransport.Endpoint endpoint) {
+        final String url = endpoint == null ? originalUrl : endpoint.address.toString();
+        final TimeoutRestTemplate template = requestTemplate(endpoint);
         if (logger.isTraceEnabled()) {
             logger.trace(String.format("json %s[%s], %s", method.toString().toLowerCase(), url, req));
         }
@@ -1152,6 +1380,20 @@ public class RESTFacadeImpl implements RESTFacade {
 
     @Override
     public void echo(final String url, final Completion completion, final long interval, long timeout) {
+        echo(url, null, completion, interval, timeout);
+    }
+
+    @Override
+    public void echo(AgentRequest request, Completion callback) {
+        echo(request, callback, TimeUnit.SECONDS.toMillis(1), TimeUnit.SECONDS.toMillis(CoreGlobalProperty.REST_FACADE_ECHO_TIMEOUT));
+    }
+
+    @Override
+    public void echo(AgentRequest request, Completion completion, long interval, long timeout) {
+        echo(request.getUrl(), request, completion, interval, timeout);
+    }
+
+    private void echo(String url, AgentRequest request, Completion completion, long interval, long timeout) {
         if (CoreGlobalProperty.UNIT_TEST_ON) {
             timeout = 1;
         }
@@ -1162,7 +1404,8 @@ public class RESTFacadeImpl implements RESTFacade {
             @Override
             public boolean run() {
                 try {
-                    syncJsonPost(url, "", Void.class, TimeUnit.SECONDS, 2);
+                    if (request == null) syncJsonPost(url, "", Void.class, TimeUnit.SECONDS, 2);
+                    else syncJsonPost(request, "", Void.class, TimeUnit.SECONDS, 2);
                     logger.debug(String.format("successfully echo %s", url));
                     completion.success();
                     return true;

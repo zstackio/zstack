@@ -1,13 +1,17 @@
 package org.zstack.network.service.virtualrouter.vyos;
 
+
 import org.zstack.core.upgrade.GrayVersion;
 import org.zstack.network.service.virtualrouter.VirtualRouterCommands;
 
 import java.util.List;
 
 public class VyosKeepalivedCommands {
+    @org.zstack.header.rest.AllowLegacy
     public static String VYOS_HA_ENABLE_PATH = "/enableVyosha";
+    @org.zstack.header.rest.AllowLegacy
     public static String SYNC_VPC_ROUTER_HA_PATH = "/syncVpcRouterHa";
+    @org.zstack.header.rest.AllowLegacy
     public static String RESTART_KEEPALIVED_PATH = "/restartKeepalived";
 
     static public class VyosHaVip{

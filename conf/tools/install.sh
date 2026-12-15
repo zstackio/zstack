@@ -215,6 +215,7 @@ elif [ $tool = 'zstack-ctl' ]; then
     [ -f $CTL_VIRENV_PATH/bin/zstack-ctl ] && cp $CTL_VIRENV_PATH/bin/zstack-ctl /usr/bin/zstack-ctl
     chmod +x /usr/bin/zstack-ctl
     python $CTL_VIRENV_PATH/lib/python3.11/site-packages/zstackctl/generate_zstackctl_bash_completion.py
+    zstack-ctl prepare_agent_mtls --configure-connector || exit 1
 
 elif [ $tool = 'zstack-sys' ]; then
     SYS_VIRENV_PATH=/var/lib/zstack/virtualenv/zstacksys

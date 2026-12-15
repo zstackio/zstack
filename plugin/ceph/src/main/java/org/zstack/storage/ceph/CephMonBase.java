@@ -1,5 +1,6 @@
 package org.zstack.storage.ceph;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -41,7 +42,7 @@ public abstract class CephMonBase {
 
     protected abstract int getAgentPort();
 
-    protected abstract String makeHttpPath(String ip, String path);
+    protected abstract AgentRequest makeHttpPath(String ip, String path);
 
     public CephMonBase(CephMonAO self) {
         this.self = self;

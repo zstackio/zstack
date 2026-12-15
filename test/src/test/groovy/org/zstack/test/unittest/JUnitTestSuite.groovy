@@ -6,6 +6,12 @@ import org.junit.runner.RunWith
 import org.junit.runner.notification.Failure
 import org.junit.runners.Suite
 import org.zstack.configuration.OfferingUserConfigUtils
+import org.zstack.core.ansible.AnsibleRunnerPkiTest
+import org.zstack.core.rest.AgentLegacyPolicyTest
+import org.zstack.core.rest.AgentProgressAuthenticationTest
+import org.zstack.core.rest.AgentRequestCompletionTest
+import org.zstack.core.rest.AgentRequestDispatchTest
+import org.zstack.core.rest.AgentTlsTest
 import org.zstack.test.longjob.TestLongJobInventorySecurity
 import org.zstack.test.unittest.compute.MigrateVmFinalizeCompletionCase
 import org.zstack.test.unittest.core.MessageTimeoutContextCase
@@ -27,6 +33,12 @@ import java.util.stream.Collectors
 
 @RunWith(Suite.class)
 @Suite.SuiteClasses([
+        AnsibleRunnerPkiTest.class,
+        AgentLegacyPolicyTest.class,
+        AgentProgressAuthenticationTest.class,
+        AgentRequestCompletionTest.class,
+        AgentRequestDispatchTest.class,
+        AgentTlsTest.class,
         MessageTimeoutContextCase.class,
         TestDocTemplateLocationOverrideCase.class,
         MigrateVmFinalizeCompletionCase.class,

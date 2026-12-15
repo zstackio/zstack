@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -666,7 +667,7 @@ public class VirtualRouter extends ApplianceVmBase {
         });
     }
 
-    protected String buildUrl(String mgmtIp, String path) {
+    protected AgentRequest buildUrl(String mgmtIp, String path) {
         return vrMgr.buildUrl(mgmtIp, path);
     }
 

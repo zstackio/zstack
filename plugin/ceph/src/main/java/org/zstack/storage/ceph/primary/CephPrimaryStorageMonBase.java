@@ -1,5 +1,6 @@
 package org.zstack.storage.ceph.primary;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.Platform;
@@ -56,6 +57,7 @@ public class CephPrimaryStorageMonBase extends CephMonBase {
     private PluginRegistry pluginRgty;
 
     private String syncId;
+
 
     public static final String ECHO_PATH = "/ceph/primarystorage/echo";
     public static final String PING_PATH = "/ceph/primarystorage/ping";
@@ -431,7 +433,7 @@ public class CephPrimaryStorageMonBase extends CephMonBase {
     }
 
     @Override
-    protected String makeHttpPath(String ip, String path) {
+    protected AgentRequest makeHttpPath(String ip, String path) {
         return CephAgentUrl.primaryStorageUrl(ip, path);
     }
 

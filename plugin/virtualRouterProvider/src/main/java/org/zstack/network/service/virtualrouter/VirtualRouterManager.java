@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter;
 
+import org.zstack.header.rest.AgentRequest;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.core.workflow.Flow;
@@ -17,7 +18,12 @@ public interface VirtualRouterManager {
 
     VirtualRouterHypervisorBackend getHypervisorBackend(HypervisorType hypervisorType);
 	
-    String buildUrl(String mgmtNicIp, String subPath);
+    /**
+     * @param mgmtNicIp IP address of the router's management NIC
+     * @param subPath Agent API path relative to the configured root
+     * @return an Agent request whose HTTP method and path select the protocol at send time
+     */
+    AgentRequest buildUrl(String mgmtNicIp, String subPath);
 
     /**
      * Builds async REST callback headers for virtual router agent requests.

@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter;
 
+
 import org.zstack.header.configuration.PythonClass;
 import org.zstack.header.network.service.NetworkServiceProviderType;
 
@@ -21,34 +22,61 @@ public interface VirtualRouterConstant {
 
 	public static final String SERVICE_ID = "virtualRouter";
 
+	@org.zstack.header.rest.AllowLegacy
+
 	public static final String VR_ECHO_PATH = "/echo";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_GET_TYPE_PATH = "/type";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_CONFIGURE_NIC_PATH = "/configurenic";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_REMOVE_NIC_PATH = "/removenic";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_CONFIGURE_NIC_FIREWALL_DEFAULT_ACTION_PATH = "/configurenicdefaultaction";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_ADD_DHCP_PATH = "/adddhcp";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_REMOVE_DHCP_PATH = "/removedhcp";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_REFRESH_DHCP_SERVER_PATH = "/refreshDhcpServer";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_START_DHCP_SERVER_PATH = "/startDhcpServer";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_STOP_DHCP_SERVER_PATH = "/stopDhcpServer";
 	public static final String VR_SET_SNAT_PATH = "/setsnat";
+    @org.zstack.header.rest.AllowLegacy
     public static final String VR_SYNC_SNAT_PATH = "/syncsnat";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_REMOVE_SNAT_PATH = "/removesnat";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_REMOVE_DNS_PATH = "/removedns";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_SET_DNS_PATH = "/setdns";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_CREATE_PORT_FORWARDING = "/createportforwarding";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_REVOKE_PORT_FORWARDING = "/revokeportforwarding";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_SYNC_PORT_FORWARDING = "/syncportforwarding";
+    @org.zstack.header.rest.AllowLegacy
     public static final String VR_CREATE_EIP = "/createeip";
+    @org.zstack.header.rest.AllowLegacy
     public static final String VR_REMOVE_EIP = "/removeeip";
+    @org.zstack.header.rest.AllowLegacy
     public static final String VR_SYNC_EIP = "/synceip";
+    @org.zstack.header.rest.AllowLegacy
     public static final String VR_INIT = "/init";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_PING = "/ping";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_CHANGE_DEFAULT_ROUTE_NETWORK = "/changeDefaultNic";
 
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_CREATE_VIP = "/createvip";
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_REMOVE_VIP = "/removevip";
 
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_CONFIG_PROMTAIL = "/promtail/config";
 
 	public static final String VR_KVM_CREATE_BOOTSTRAP_ISO_PATH = "/virtualrouter/createbootstrapiso";
@@ -75,6 +103,7 @@ public interface VirtualRouterConstant {
 	public static final String VR_KERNEL_VERSION = "5.4.80";
 	public static final String VR_OLD_KERNEL_VERSION = "3.13.11";
 
+	@org.zstack.header.rest.AllowLegacy
 	public static final String VR_HA_MASTER_DEMOTE = "/keepalived/demote";
 
 	public static enum Param {

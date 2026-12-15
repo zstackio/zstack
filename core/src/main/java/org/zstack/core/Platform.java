@@ -1147,6 +1147,10 @@ public class Platform {
         return Integer.parseInt(System.getProperty("RESTFacade.port", "8080"));
     }
 
+    public static int getAgentMtlsPort() {
+        return Integer.parseInt(System.getProperty("RESTFacade.agentMtlsPort", "9443"));
+    }
+
     @Deprecated
     public static String getManagementServerVip() {
         if (!ZSha2Helper.isMNHaEnvironment()) {

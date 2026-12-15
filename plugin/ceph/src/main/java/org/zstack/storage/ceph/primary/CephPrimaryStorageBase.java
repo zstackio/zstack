@@ -546,6 +546,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
 
     public static class FlattenCmd extends AgentCommand implements HasThreadContext {
         String path;
+        String sendCommandUrl;
 
         public String getPath() {
             return path;
@@ -1424,6 +1425,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
         }
     }
 
+
     public static final String INIT_PATH = "/ceph/primarystorage/init";
     public static final String CREATE_VOLUME_PATH = "/ceph/primarystorage/volume/createempty";
     public static final String DELETE_PATH = "/ceph/primarystorage/delete";
@@ -1654,7 +1656,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                             TaskProgressRange stage = markTaskStage(parentStage, UPLOAD_STAGE);
 
                             SftpUpLoadCmd cmd = new SftpUpLoadCmd();
-                            cmd.setSendCommandUrl(restf.getSendCommandUrl());
+                            cmd.setSendCommandUrl(restf.agentSendCommandUrl());
                             cmd.setBackupStorageInstallPath(backupStorageInstallPath);
                             cmd.setHostname(hostname);
                             cmd.setUsername(username);
@@ -1725,6 +1727,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
             final MediatorDownloadParam dparam = (MediatorDownloadParam) param;
             if (ImageMediaType.DataVolumeTemplate.toString().equals(dparam.getImage().getInventory().getMediaType())) {
                 CpCmd cmd = new CpCmd();
+                cmd.sendCommandUrl = restf.agentSendCommandUrl();
                 cmd.srcPath = dparam.getImage().getSelectedBackupStorage().getInstallPath();
                 cmd.dstPath = dparam.getInstallPath();
                 cmd.shareable = dparam.isShareable();
@@ -1750,7 +1753,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
             final MediatorUploadParam uparam = (MediatorUploadParam) param;
 
             CpCmd cmd = new CpCmd();
-            cmd.sendCommandUrl = restf.getSendCommandUrl();
+            cmd.sendCommandUrl = restf.agentSendCommandUrl();
             cmd.fsId = getSelf().getFsid();
             cmd.srcPath = uparam.primaryStorageInstallPath;
             cmd.dstPath = uparam.backupStorageInstallPath;
@@ -2434,6 +2437,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                         private void copyToCache(FlowTrigger trigger, String srcPath, boolean skipIfExisting) {
                             deleteOnRollback = !skipIfExisting;
                             CpCmd cmd = new CpCmd();
+                            cmd.sendCommandUrl = restf.agentSendCommandUrl();
                             cmd.resourceUuid = image.getInventory().getUuid();
                             cmd.srcPath = srcPath;
                             cmd.dstPath = dstPath;
@@ -4862,7 +4866,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
     private void handle(DownloadBitsFromNbdToPrimaryStorageMsg msg) {
         DownloadBitsFromNbdToPrimaryStorageReply reply = new DownloadBitsFromNbdToPrimaryStorageReply();
         DownloadBitsFromNbdCmd cmd = new DownloadBitsFromNbdCmd();
-        cmd.setSendCommandUrl(restf.getSendCommandUrl());
+        cmd.setSendCommandUrl(restf.agentSendCommandUrl());
         cmd.setBandwidth(msg.getBandWidth());
         cmd.setPrimaryStorageInstallPath(msg.getPrimaryStorageInstallPath());
         cmd.setNbdExportUrl(msg.getNbdExportUrl());
@@ -4889,7 +4893,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
     private void handle(DownloadBitsFromRemoteTargetOnPrimaryStorageMsg msg) {
         DownloadBitsFromNbdToPrimaryStorageReply reply = new DownloadBitsFromNbdToPrimaryStorageReply();
         DownloadBitsFromRemoteTargetCmd cmd = new DownloadBitsFromRemoteTargetCmd();
-        cmd.setSendCommandUrl(restf.getSendCommandUrl());
+        cmd.setSendCommandUrl(restf.agentSendCommandUrl());
         cmd.setPrimaryStorageInstallPath(msg.getPrimaryStorageInstallPath());
         cmd.setRemoteTargetUri(msg.getRemoteTargetUri());
 
@@ -5351,6 +5355,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
         final String volPath =  makeVolumeInstallPathByTargetPool(msg.getVolumeUuid(), getTargetPoolNameFromAllocatedUrl(snapShotPath));
         VolumeSnapshotInventory sp = msg.getSnapshot();
         CpCmd cmd = new CpCmd();
+        cmd.sendCommandUrl = restf.agentSendCommandUrl();
         cmd.resourceUuid = msg.getSnapshot().getVolumeUuid();
         cmd.srcPath = sp.getPrimaryStorageInstallPath();
         cmd.dstPath = volPath;
@@ -5922,6 +5927,7 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
     protected void handle(FlattenVolumeOnPrimaryStorageMsg msg) {
         FlattenVolumeOnPrimaryStorageReply reply = new FlattenVolumeOnPrimaryStorageReply();
         FlattenCmd cmd = new FlattenCmd();
+        cmd.sendCommandUrl = restf.agentSendCommandUrl();
         cmd.path = msg.getVolume().getInstallPath();
 
         // TODO unprotect snapshot
