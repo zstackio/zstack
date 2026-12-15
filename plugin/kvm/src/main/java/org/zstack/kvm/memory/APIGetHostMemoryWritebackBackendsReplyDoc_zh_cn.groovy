@@ -3,7 +3,7 @@ package org.zstack.kvm.memory
 import org.zstack.header.errorcode.ErrorCode
 
 doc {
-    title "Host写回后端列表响应"
+    title "Host磁盘转存设备列表响应"
 
     field {
         name "success"
