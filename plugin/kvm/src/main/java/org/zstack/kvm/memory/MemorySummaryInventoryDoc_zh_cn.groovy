@@ -29,43 +29,43 @@ doc {
 	}
 	field {
 		name "totalSavedEstimateBytes"
-		desc "KSM与ZRAM机制估算的总节省量，单位字节；有效负值不截断。"
+		desc "内存同页合并与内存压缩机制估算的总节省量，单位字节；有效负值不截断。"
 		type "Long"
 		since "5.7.0"
 	}
 	field {
 		name "ksmOrdinaryBytes"
-		desc "普通KSM节省量，单位字节。"
+		desc "同页合并节省量（不含零页），单位字节。"
 		type "Long"
 		since "5.7.0"
 	}
 	field {
 		name "ksmZeroBytes"
-		desc "零页KSM节省量，单位字节。"
+		desc "零页合并节省量，单位字节。"
 		type "Long"
 		since "5.7.0"
 	}
 	field {
 		name "ksmTotalBytes"
-		desc "KSM总节省量，单位字节。"
+		desc "同页合并节省合计，单位字节。"
 		type "Long"
 		since "5.7.0"
 	}
 	field {
 		name "zramBytes"
-		desc "ZRAM总节省估算，单位字节。"
+		desc "内存压缩节省合计（估算），单位字节。"
 		type "Long"
 		since "5.7.0"
 	}
 	field {
 		name "zramNormalBytes"
-		desc "常驻、非写回ZRAM节省量，单位字节。"
+		desc "内存压缩中常驻内存、未转存到磁盘部分的节省量，单位字节。"
 		type "Long"
 		since "5.7.0"
 	}
 	field {
 		name "zramWritebackBytes"
-		desc "当前写回逻辑数据量，单位字节；不是累计写入IO。"
+		desc "当前转存到磁盘的逻辑数据量，单位字节；不是累计写入IO。"
 		type "Long"
 		since "5.7.0"
 	}

@@ -5,11 +5,11 @@ import org.zstack.header.longjob.LongJobInventory
 
 doc {
 
-	title "准备写回后端的长任务"
+	title "准备磁盘转存设备的长任务"
 
 	field {
 		name "success"
-		desc "准备请求是否已作为长任务提交；写回盘是否准备完成见长任务结果"
+		desc "准备请求是否已作为长任务提交；磁盘转存设备是否准备完成见长任务结果"
 		type "boolean"
 		since "5.7.0"
 	}
