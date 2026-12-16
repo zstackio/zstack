@@ -270,6 +270,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         } else if (message instanceof APIDisableHostMemorySwapDiskMsg) {
             APIDisableHostMemorySwapDiskEvent event = new APIDisableHostMemorySwapDiskEvent(message.getId());
             submitLongJob((APICreateMessage) message, ((APIDisableHostMemorySwapDiskMsg) message).getUuid(), event, event::setInventory);
+        } else if (message instanceof APIReleaseHostMemoryWritebackBackendMsg) {
+            APIReleaseHostMemoryWritebackBackendEvent event = new APIReleaseHostMemoryWritebackBackendEvent(message.getId());
+            submitLongJob((APICreateMessage) message, ((APIReleaseHostMemoryWritebackBackendMsg) message).getUuid(), event, event::setInventory);
         } else if (message instanceof APIRecoverVmMemoryMigrationHoldMsg) {
             APIRecoverVmMemoryMigrationHoldEvent event = new APIRecoverVmMemoryMigrationHoldEvent(message.getId());
             submitLongJob((APICreateMessage) message, ((APIRecoverVmMemoryMigrationHoldMsg) message).getUuid(), event, event::setInventory);
@@ -478,6 +481,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (MemoryBackendPreparationRules.ACTION.equals(msg.getAction())) {
             MemoryBackendPreparationRules.validate(msg.getCandidateId());
             prepareBackend(host, msg.getCandidateId(), actor, deadline, finish);
+            return;
+        }
+        if (MemoryBackendPreparationRules.RELEASE.equals(msg.getAction())) {
+            releaseBackend(host, deadline, finish);
             return;
         }
         if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) || MemorySwapDiskRules.DISABLE.equals(msg.getAction())) {
@@ -1216,6 +1223,75 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             }
             done.accept(outcome);
         }), done);
+    }
+
+    /**
+     * Releases the Host's writeback disk without preparing another one, resending while the Agent releases it.
+     * ZRAM and writeback are off and the pool drained first; the Agent checks the Host again. It holds the Host
+     * like a preparation, so the two never interleave.
+     */
+    @Deferred
+    private void releaseBackend(String host, long deadline, Consumer<String> finish) {
+        if (!preparing.add(host)) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY", "A disk is already being prepared on this Host"));
+        }
+        Defer.guard(() -> preparing.remove(host));
+        if (!repository.runningTasks(Collections.singletonList(host), MemoryBackendPreparationRules.ACTION).isEmpty()) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY",
+                    "A writeback backend preparation on this Host still has an unconfirmed result"));
+        }
+        if (!repository.isConnected(host)) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", "HOST_DISCONNECTED"));
+        }
+        String refusal = repository.backendReleaseRefusal(host);
+        if (refusal != null) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", refusal));
+        }
+        AtomicBoolean answered = new AtomicBoolean();
+        Consumer<String> done = outcome -> {
+            if (!answered.compareAndSet(false, true)) { return; }
+            preparing.remove(host);
+            deliver(host);
+            finish.accept(outcome);
+        };
+        // Its resends carry the same operation, so the Agent advances the same release.
+        Map<String, Object> command = command(host, Platform.getUuid());
+        command.put("action", "release");
+        afterApplyInFlight(host, deadline, () -> call(host, "writeback-backends", command,
+                response -> releaseReplied(host, command, deadline, done, response)), done);
+    }
+
+    /** The Agent's answer to one release request: clear the Host's recorded backend, ask again later, or finish. */
+    @ExceptionSafe @Deferred
+    void releaseReplied(String host, Map<String, Object> command, long deadline, Consumer<String> done,
+                        MemoryAgentResponse response) {
+        Defer.guard(() -> done.accept("MEMORY_RESULT_UNKNOWN: RELEASE_OUTCOME_UNCONFIRMED"));
+        boolean succeeded = response != null && response.isSuccess() && MemoryRepository.SUCCEEDED.equals(response.status);
+        // A Host with no writeback disk left has nothing to release; only the record is cleared.
+        if (succeeded || response != null && MemoryRepository.FAILED.equals(response.status)
+                && "BACKEND_RELEASE_NOT_CONFIGURED".equals(response.reasonCode)) {
+            repository.releasePreparedBackend(host);
+            done.accept("success");
+            return;
+        }
+        if (response == null || response.status == null) {
+            done.accept("Failed: AGENT_UNREACHABLE");
+            return;
+        }
+        if (!response.isSuccess() || !MemoryRepository.CONVERGING.equals(response.status)) {
+            // A step the Agent could not complete is a failure; any other reason refused the request.
+            boolean refused = response.reasonCode != null && !"BACKEND_MAINTENANCE_FAILED".equals(response.reasonCode);
+            done.accept((refused ? "MEMORY_BACKEND_PREPARATION_INVALID: " : "Failed: ")
+                    + (response.reasonCode != null ? response.reasonCode : response.reason));
+            return;
+        }
+        long delay = TimeUnit.SECONDS.toMillis(response.retryAfterSeconds == null ? 5 : Math.max(1, response.retryAfterSeconds));
+        if (System.currentTimeMillis() + delay > deadline) {
+            done.accept("MEMORY_RESULT_CONVERGING: " + response.reasonCode);
+            return;
+        }
+        thdf.submitTimeoutTask(() -> call(host, "writeback-backends", command,
+                next -> releaseReplied(host, command, deadline, done, next)), TimeUnit.MILLISECONDS, delay);
     }
 
     /** Update the Host tag only from a reported value after the disk operation succeeded. */

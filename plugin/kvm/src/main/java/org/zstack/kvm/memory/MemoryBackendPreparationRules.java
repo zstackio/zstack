@@ -6,6 +6,8 @@ import java.util.Map;
 /** A preparation names a discovered disk, never a path; the Host's current inventory decides whether it can start. */
 public final class MemoryBackendPreparationRules {
     public static final String ACTION = "prepareWritebackBackend";
+    /** Releases the prepared disk without preparing another one. */
+    public static final String RELEASE = "releaseWritebackBackend";
     private MemoryBackendPreparationRules() { }
 
     public static void validate(String candidateId) {

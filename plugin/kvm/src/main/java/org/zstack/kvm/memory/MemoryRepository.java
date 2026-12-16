@@ -1476,6 +1476,31 @@ public class MemoryRepository {
         standardConfigs.writeOverrides(em, host, HostVO.class.getSimpleName(), values);
     }
 
+    /** Why the Host's writeback disk cannot be released now, or null: ZRAM and writeback must be off for it. */
+    String backendReleaseRefusal(String host) {
+        return transaction(em -> {
+            Map<MemoryStandardField, Object> values = effectiveValues(em, host, hostCluster(host));
+            String refusal = null;
+            if (Boolean.TRUE.equals(values.get(MemoryStandardField.ZRAM_ENABLED))) {
+                refusal = "ZRAM_ENABLED";
+            } else if (Boolean.TRUE.equals(values.get(MemoryStandardField.WRITEBACK_ENABLED))) {
+                refusal = "WRITEBACK_ENABLED";
+            }
+            return refusal;
+        });
+    }
+
+    /** Unbinds the backend the Host released from its standard writeback settings. */
+    public void releasePreparedBackend(String host) {
+        transaction(em -> {
+            Map<String, Object> values = new LinkedHashMap<>();
+            values.put(MemoryStandardField.WRITEBACK_BACKEND_RESOURCE.path(), null);
+            values.put(MemoryStandardField.WRITEBACK_BACKEND_CAPACITY.path(), null);
+            standardConfigs.writeOverrides(em, host, HostVO.class.getSimpleName(), values);
+            return null;
+        });
+    }
+
     /**
      * A reboot prepares the recorded disk again, and the service names the new
      * preparation with a new resource UUID. Follow it once that disk is the
