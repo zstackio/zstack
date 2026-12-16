@@ -522,6 +522,91 @@ public class MemoryWritebackManagerCallbackTest {
     }
 
     @Test
+    public void aReleaseIsRefusedWhileZramOrWritebackIsEnabledOnTheHost() throws Exception {
+        for (String enabled : Arrays.asList("ZRAM_ENABLED", "WRITEBACK_ENABLED")) {
+            Capture capture = new Capture();
+            MemoryOptimizationManager manager = manager(capture);
+            set(manager, "repository", new MemoryRepository() {
+                @Override public boolean isConnected(String host) { return true; }
+                @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
+                    return Collections.emptyMap();
+                }
+                @Override String backendReleaseRefusal(String host) { return enabled; }
+            });
+            try {
+                releaseBackend(manager, ignored -> fail("the request must be refused"));
+                fail("a Host that still wants " + enabled + " must refuse the release");
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                MemoryOperationException refused = (MemoryOperationException) e.getCause();
+                assertEquals("MEMORY_BACKEND_PREPARATION_INVALID", refused.getCode());
+                assertTrue(String.valueOf(refused.getErrorCode()), String.valueOf(refused.getErrorCode()).contains(enabled));
+            }
+            assertEquals("nothing is sent to the Agent", 0, capture.sends.get());
+            assertFalse("the Host is not held by the refused release", ((java.util.Set<?>) get(manager, "preparing")).contains(HOST));
+        }
+    }
+
+    @Test
+    public void aReleaseAsksTheAgentToReleaseTheDiskOfTheHost() throws Exception {
+        Capture capture = new Capture();
+        MemoryOptimizationManager manager = manager(capture);
+        set(manager, "repository", new MemoryRepository() {
+            @Override public boolean isConnected(String host) { return true; }
+            @Override public Map<String, String> runningTasks(java.util.Collection<String> hosts, String action) {
+                return Collections.emptyMap();
+            }
+            @Override String backendReleaseRefusal(String host) { return null; }
+        });
+        releaseBackend(manager, ignored -> { });
+        assertEquals(1, capture.sends.get());
+        assertEquals("/memory/optimization/writeback-backends", capture.request.get().getPath());
+        Map<?, ?> command = org.zstack.utils.gson.JSONObjectUtil.toObject(capture.request.get().getCommand(), Map.class);
+        assertEquals("release", command.get("action"));
+        assertEquals(HOST, command.get("hostUuid"));
+        assertNull("a release names no disk", command.get("candidateId"));
+    }
+
+    @Test
+    public void onlyAReleasedDiskClearsTheBackendRecordedForTheHost() throws Exception {
+        MemoryOptimizationManager manager = manager(new Capture());
+        AtomicInteger cleared = new AtomicInteger();
+        set(manager, "repository", new MemoryRepository() {
+            @Override public void releasePreparedBackend(String host) {
+                assertEquals(HOST, host); cleared.incrementAndGet();
+            }
+        });
+        Map<String, String> outcomes = new LinkedHashMap<>();
+        Map<String, Integer> clears = new LinkedHashMap<>();
+        for (String reason : Arrays.asList(null, "BACKEND_RELEASE_NOT_CONFIGURED", "MEMORY_SERVICE_NOT_DRAINED",
+                "BACKEND_MAINTENANCE_FAILED")) {
+            MemoryAgentResponse response = new MemoryAgentResponse();
+            response.setSuccess(reason == null);
+            response.status = reason == null ? MemoryRepository.SUCCEEDED : MemoryRepository.FAILED;
+            response.reasonCode = reason;
+            cleared.set(0);
+            manager.releaseReplied(HOST, new LinkedHashMap<>(), System.currentTimeMillis() + 60_000L,
+                    outcome -> outcomes.put(String.valueOf(reason), outcome), response);
+            clears.put(String.valueOf(reason), cleared.get());
+        }
+        assertEquals("success", outcomes.get("null"));
+        // A Host with no writeback disk left has nothing to release; its record is cleared all the same.
+        assertEquals("success", outcomes.get("BACKEND_RELEASE_NOT_CONFIGURED"));
+        assertEquals("MEMORY_BACKEND_PREPARATION_INVALID: MEMORY_SERVICE_NOT_DRAINED", outcomes.get("MEMORY_SERVICE_NOT_DRAINED"));
+        assertEquals("Failed: BACKEND_MAINTENANCE_FAILED", outcomes.get("BACKEND_MAINTENANCE_FAILED"));
+        assertEquals(Integer.valueOf(1), clears.get("null"));
+        assertEquals(Integer.valueOf(1), clears.get("BACKEND_RELEASE_NOT_CONFIGURED"));
+        assertEquals(Integer.valueOf(0), clears.get("MEMORY_SERVICE_NOT_DRAINED"));
+        assertEquals(Integer.valueOf(0), clears.get("BACKEND_MAINTENANCE_FAILED"));
+    }
+
+    private static void releaseBackend(MemoryOptimizationManager manager, Consumer<String> finish) throws Exception {
+        Method release = MemoryOptimizationManager.class.getDeclaredMethod("releaseBackend", String.class, long.class,
+                Consumer.class);
+        release.setAccessible(true);
+        release.invoke(manager, HOST, System.currentTimeMillis() + 60_000L, finish);
+    }
+
+    @Test
     public void preparationAllowsRamOnlyZramEnableWithWritebackOff() throws Exception {
         Capture capture = new Capture();
         MemoryOptimizationManager manager = manager(capture);

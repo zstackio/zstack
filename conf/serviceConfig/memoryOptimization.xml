@@ -10,6 +10,7 @@
     <message><name>org.zstack.kvm.memory.APIGetHostMemorySwapDisksMsg</name></message>
     <message><name>org.zstack.kvm.memory.APIPrepareHostMemorySwapDiskMsg</name></message>
     <message><name>org.zstack.kvm.memory.APIDisableHostMemorySwapDiskMsg</name></message>
+    <message><name>org.zstack.kvm.memory.APIReleaseHostMemoryWritebackBackendMsg</name></message>
     <message><name>org.zstack.kvm.memory.APIRecoverVmMemoryMigrationHoldMsg</name></message>
     <message>
         <name>org.zstack.kvm.memory.APIQueryHostMemoryStateMsg</name>
