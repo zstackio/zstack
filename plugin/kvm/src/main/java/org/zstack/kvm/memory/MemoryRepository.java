@@ -356,12 +356,16 @@ public class MemoryRepository {
         if (state == null || !freshSample(state.getLastSampleTime(), now)) {
             return "its memory state is not current; reconnect the Host and retry";
         }
-        if ("swap".equals(after)) {
-            return MemoryLifecycleHooks.hasProvenNoPoolGeneration(state.getState()) ? null
-                    : "MEMORY_SERVICE_NOT_STOPPED: turn memory compression off first and wait until its pool is drained";
-        }
         Map<?, ?> observed = MemoryObservationRules.readJson(state.getState(), LinkedHashMap.class,
                 String.format("Host[%s] stored memory observation is unreadable", state.getHostUuid()));
+        if ("swap".equals(after)) {
+            // The Agent reports a drained control only for a stopped service whose pool its native check
+            // proves withdrawn and whose device is no longer swap. The drain keeps that empty pool for a
+            // later rebuild, so it never reports the pool as none.
+            boolean drained = observed != null && "drained".equals(observed.get("control"));
+            return drained || MemoryLifecycleHooks.hasProvenNoPoolGeneration(state.getState()) ? null
+                    : "MEMORY_SERVICE_NOT_STOPPED: turn memory compression off first and wait until its pool is drained";
+        }
         return observed != null && observedWithoutSwapDisk(observed.get("reclaim")) ? null
                 : "SWAP_DISK_ALREADY_CONFIGURED: disable the swap disk first";
     }
