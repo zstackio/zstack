@@ -65,6 +65,13 @@ public class MemoryRepositoryRulesTest {
         assertTrue(MemoryRepository.backendSwitchRefusal("zram", "swap", state, now).startsWith("MEMORY_SERVICE_NOT_STOPPED"));
         state.setState("{\"zram\":{\"poolGeneration\":\"none\"},\"reclaim\":{\"backend\":\"zram\"}}");
         assertNull(MemoryRepository.backendSwitchRefusal("zram", "swap", state, now));
+        // A drained pool is kept for a later rebuild but holds nothing.
+        state.setState("{\"control\":\"drained\",\"zram\":{\"serviceState\":\"inactive\"}}");
+        assertNull(MemoryRepository.backendSwitchRefusal("zram", "swap", state, now));
+        state.setState("{\"control\":\"paused\",\"zram\":{\"serviceState\":\"active\",\"poolGeneration\":\"pool-1\"}}");
+        assertTrue(MemoryRepository.backendSwitchRefusal("zram", "swap", state, now).startsWith("MEMORY_SERVICE_NOT_STOPPED"));
+        state.setState("{\"control\":\"unknown\",\"zram\":{\"serviceState\":\"inactive\"}}");
+        assertTrue(MemoryRepository.backendSwitchRefusal("zram", "swap", state, now).startsWith("MEMORY_SERVICE_NOT_STOPPED"));
         state.setState("{\"zram\":{\"poolGeneration\":\"none\"},\"reclaim\":{\"backend\":\"swap\",\"generation\":\"disk-1\"}}");
         assertTrue(MemoryRepository.backendSwitchRefusal("swap", "zram", state, now).startsWith("SWAP_DISK_ALREADY_CONFIGURED"));
         state.setState("{\"reclaim\":{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}}");
