@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter.vyos;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -72,7 +73,7 @@ public class VyosWaitAgentStartFlow extends NoRollbackFlow {
             DebugUtils.Assert(mgmtNic!=null, String.format("cannot find management nic for virtual router[uuid:%s, name:%s]", spec.getVmInventory().getUuid(), spec.getVmInventory().getName()));
         }
 
-        String url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_ECHO_PATH);
+        AgentRequest url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_ECHO_PATH);
         restf.echo(url, new Completion(trigger) {
             @Override
             public void success() {
@@ -84,7 +85,7 @@ public class VyosWaitAgentStartFlow extends NoRollbackFlow {
                     return;
                 }
 
-                String url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_GET_TYPE_PATH);
+                AgentRequest url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_GET_TYPE_PATH);
                 VirtualRouterCommands.GetTypeCommand cmd = new VirtualRouterCommands.GetTypeCommand();
                 cmd.setUuid(vrUuid);
                 try {

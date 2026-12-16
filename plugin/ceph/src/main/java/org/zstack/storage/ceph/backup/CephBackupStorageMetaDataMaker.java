@@ -1,5 +1,6 @@
 package org.zstack.storage.ceph.backup;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.cloudbus.CloudBus;
@@ -52,11 +53,11 @@ public class CephBackupStorageMetaDataMaker implements AddImageExtensionPoint, A
     @Autowired
     private CloudBus bus;
 
-    public static String buildAgentUrl(String hostName, Integer monPort, String subPath) {
-        return IPv6NetworkUtils.buildHttpUrl(hostName, monPort) + subPath;
+    public static AgentRequest buildAgentUrl(String hostName, Integer monPort, String subPath) {
+        return org.zstack.storage.ceph.CephAgentUrl.secure(IPv6NetworkUtils.buildHttpUrl(hostName, monPort) + subPath);
     }
 
-    protected String buildUrl(String hostName, Integer monPort, String subPath) {
+    protected AgentRequest buildUrl(String hostName, Integer monPort, String subPath) {
         return buildAgentUrl(hostName, monPort, subPath);
     }
 

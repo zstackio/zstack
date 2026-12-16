@@ -1,5 +1,6 @@
 package org.zstack.console;
 
+import org.zstack.header.rest.AgentRequest;
 import org.apache.commons.io.FileUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.CoreGlobalProperty;
@@ -424,7 +425,7 @@ public class ManagementServerConsoleProxyBackend extends AbstractConsoleProxyBac
 
     private void handle(PingConsoleProxyAgentMsg msg) {
         ConsoleProxyCommands.PingCmd cmd = new ConsoleProxyCommands.PingCmd();
-        String url = URLBuilder.buildHttpUrl("127.0.0.1", agentPort, ConsoleConstants.CONSOLE_PROXY_PING_PATH);
+        AgentRequest url = restf.agentUrl(URLBuilder.buildHttpUrl("127.0.0.1", agentPort, ConsoleConstants.CONSOLE_PROXY_PING_PATH));
         ConsoleProxyAgentVO vo = dbf.findByUuid(Platform.getManagementServerId(), ConsoleProxyAgentVO.class);
 
         boolean success;

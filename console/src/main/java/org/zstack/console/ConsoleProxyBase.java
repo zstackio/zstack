@@ -1,5 +1,8 @@
 package org.zstack.console;
 
+import org.zstack.header.rest.AgentRequest;
+import org.zstack.core.Platform;
+
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -135,7 +138,7 @@ public class ConsoleProxyBase implements ConsoleProxy {
 
     void asyncJsonPostToLocalConsoleAgent(String path, Object command, AsyncRESTCallback callback) {
         Map<String, String> headers = Collections.singletonMap(RESTConstant.CALLBACK_URL, restf.getCallbackUrl());
-        String agentUrl = URLBuilder.buildHttpUrl(self.getAgentIp(), agentPort, path);
+        AgentRequest agentUrl = restf.agentUrl(URLBuilder.buildHttpUrl("127.0.0.1", agentPort, path));
         restf.asyncJsonPost(agentUrl, command, headers, callback);
     }
 

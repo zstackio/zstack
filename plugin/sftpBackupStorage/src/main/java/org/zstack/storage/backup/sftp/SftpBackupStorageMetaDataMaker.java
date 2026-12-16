@@ -1,5 +1,6 @@
 package org.zstack.storage.backup.sftp;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -61,7 +62,7 @@ public class SftpBackupStorageMetaDataMaker implements AddImageExtensionPoint, A
     @Autowired
     private CloudBus bus;
 
-    private String buildUrl(String subPath, String hostName) {
+    private AgentRequest buildUrl(String subPath, String hostName) {
         UriComponentsBuilder ub = UriComponentsBuilder.newInstance();
         ub.scheme(SftpBackupStorageGlobalProperty.AGENT_URL_SCHEME);
         if (CoreGlobalProperty.UNIT_TEST_ON) {
@@ -75,7 +76,7 @@ public class SftpBackupStorageMetaDataMaker implements AddImageExtensionPoint, A
             ub.path(SftpBackupStorageGlobalProperty.AGENT_URL_ROOT_PATH);
         }
         ub.path(subPath);
-        return ub.build().toUriString();
+        return restf.agentUrl(ub.build().toUriString());
     }
 
     @Transactional

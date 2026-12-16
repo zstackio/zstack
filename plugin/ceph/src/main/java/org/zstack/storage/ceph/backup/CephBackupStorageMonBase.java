@@ -1,5 +1,6 @@
 package org.zstack.storage.ceph.backup;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.Platform;
@@ -59,6 +60,7 @@ public class CephBackupStorageMonBase extends CephMonBase {
     private PluginRegistry pluginRgty;
 
     private String syncId;
+
 
     public static final String ECHO_PATH = "/ceph/backupstorage/echo";
     public static final String PING_PATH = "/ceph/backupstorage/ping";
@@ -428,7 +430,7 @@ public class CephBackupStorageMonBase extends CephMonBase {
     }
 
     @Override
-    protected String makeHttpPath(String ip, String path) {
+    protected AgentRequest makeHttpPath(String ip, String path) {
         return CephAgentUrl.backupStorageUrl(ip, path);
     }
 

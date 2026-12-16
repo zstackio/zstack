@@ -51,7 +51,10 @@ public class ApplianceVmConstant {
         skipGrayscaleUpgradeCheck,
     }
 
+    @org.zstack.header.rest.AllowLegacy
     public static final String REFRESH_FIREWALL_PATH = "/appliancevm/refreshfirewall";
+    @org.zstack.header.rest.AllowLegacy
     public static final String ECHO_PATH = "/appliancevm/echo";
+    @org.zstack.header.rest.AllowLegacy
     public static final String INIT_PATH = "/appliancevm/init";
 }

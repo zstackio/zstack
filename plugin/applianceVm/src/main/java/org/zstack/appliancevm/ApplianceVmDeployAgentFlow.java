@@ -1,5 +1,6 @@
 package org.zstack.appliancevm;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -54,7 +55,7 @@ public class ApplianceVmDeployAgentFlow extends NoRollbackFlow {
     @Autowired
     private AnsibleFacade asf;
 
-    private void continueConnect(final String echoUrl, final String apvmUuid, final FlowTrigger outerTrigger) {
+    private void continueConnect(final AgentRequest echoUrl, final String apvmUuid, final FlowTrigger outerTrigger) {
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         chain.setName("continue-connect-appliance-vm");
         chain.then(new ShareFlow() {
@@ -170,7 +171,7 @@ public class ApplianceVmDeployAgentFlow extends NoRollbackFlow {
 
         final String mgmtIp = mgmtNicIp;
         final int agentPort = getAgentPort(apvmUuid);
-        final String url = ApplianceVmBase.buildAgentUrl(mgmtIp, ApplianceVmConstant.ECHO_PATH, agentPort);
+        final AgentRequest url = restf.agentUrl(ApplianceVmBase.buildAgentUrl(mgmtIp, ApplianceVmConstant.ECHO_PATH, agentPort));
 
         if (CoreGlobalProperty.UNIT_TEST_ON) {
             continueConnect(url, apvmUuid, trigger);

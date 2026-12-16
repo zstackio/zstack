@@ -1,5 +1,7 @@
 package org.zstack.kvm;
 
+
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.web.util.UriComponentsBuilder;
 
 public class KVMHostContext {
@@ -19,11 +21,13 @@ public class KVMHostContext {
         this.baseUrl = baseUrl;
     }
 
-    public String buildUrl(String...path) {
+    public AgentRequest buildUrl(String...path) {
         UriComponentsBuilder ub = UriComponentsBuilder.fromHttpUrl(baseUrl);
         for (String p : path) {
             ub.path(p);
         }
-        return ub.build().toString();
+        String legacyUrl = ub.scheme("http").build().toString();
+        return org.zstack.core.Platform.getComponentLoader().getComponent(org.zstack.header.rest.RESTFacade.class)
+                .agentUrl(legacyUrl);
     }
 }

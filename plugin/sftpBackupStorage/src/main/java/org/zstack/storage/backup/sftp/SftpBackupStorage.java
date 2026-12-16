@@ -1,5 +1,6 @@
 package org.zstack.storage.backup.sftp;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -70,7 +71,7 @@ public class SftpBackupStorage extends BackupStorageBase {
     }
 
 
-    public String buildUrl(String subPath) {
+    public AgentRequest buildUrl(String subPath) {
         UriComponentsBuilder ub = UriComponentsBuilder.newInstance();
         ub.scheme(SftpBackupStorageGlobalProperty.AGENT_URL_SCHEME);
         if (CoreGlobalProperty.UNIT_TEST_ON) {
@@ -84,7 +85,7 @@ public class SftpBackupStorage extends BackupStorageBase {
             ub.path(SftpBackupStorageGlobalProperty.AGENT_URL_ROOT_PATH);
         }
         ub.path(subPath);
-        return ub.build().toUriString();
+        return restf.agentUrl(ub.build().toUriString());
     }
 
     private SftpBackupStorageVO getSelf() {
@@ -334,11 +335,11 @@ public class SftpBackupStorage extends BackupStorageBase {
         restf.echo(buildUrl(SftpBackupStorageConstant.ECHO_PATH), new Completion(complete) {
             @Override
             public void success() {
-                String url = buildUrl(SftpBackupStorageConstant.CONNECT_PATH);
+                AgentRequest url = buildUrl(SftpBackupStorageConstant.CONNECT_PATH);
                 ConnectCmd cmd = new ConnectCmd();
                 cmd.setUuid(self.getUuid());
                 cmd.setStoragePath(getSelf().getUrl());
-                cmd.setSendCommandUrl(restf.getSendCommandUrl());
+                cmd.setSendCommandUrl(restf.agentSendCommandUrl());
                 ConnectResponse rsp = restf.syncJsonPost(url, cmd, ConnectResponse.class);
                 if (!rsp.isSuccess()) {
                     ErrorCode err = operr(ORG_ZSTACK_STORAGE_BACKUP_SFTP_10006, "unable to connect to SimpleHttpBackupStorage[url:%s], because %s", url, rsp.getError());

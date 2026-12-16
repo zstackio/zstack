@@ -11,6 +11,9 @@ import org.zstack.header.errorcode.ErrorCode
 import org.zstack.header.host.ConnectHostInfo
 import org.zstack.header.host.ReconnectHostMsg
 import org.zstack.header.host.ReconnectHostReply
+import org.zstack.header.rest.AgentRequest
+import org.zstack.header.rest.JsonAsyncRESTCallback
+import org.zstack.header.rest.RESTFacade
 import org.zstack.kvm.KVMGlobalProperty
 import org.zstack.kvm.KVMHost
 import org.zstack.kvm.KVMHostConnectExtensionPoint
@@ -76,9 +79,29 @@ class KVMHostRequirettySudoCase extends SubCase {
         assert updated.username == "zstac77375"
 
         KVMHost kvmHost = getKvmHost()
-        testRestartKvmAgent(kvmHost)
-        testDeleteTakeOverFlag(kvmHost)
-        testWriteTakeOverFlag(kvmHost)
+        def field = KVMHost.getDeclaredField("restf")
+        field.accessible = true
+        RESTFacade original = field.get(kvmHost)
+        try {
+            // Keep ping and connect on the HTTP simulator while the SSH checks disable test mode.
+            field.set(kvmHost, [
+                    agentUrl: original.&agentUrl,
+                    getHostName: original.&getHostName,
+                    agentSendCommandUrl: original.&buildSendCommandUrl,
+                    asyncJsonPost: { AgentRequest request, Object cmd, JsonAsyncRESTCallback callback,
+                                     TimeUnit unit, long timeout ->
+                        original.asyncJsonPost(request.url, cmd, callback, unit, timeout)
+                    },
+                    syncJsonPost: { AgentRequest request, Object cmd, Class responseType ->
+                        original.syncJsonPost(request.url, cmd, responseType)
+                    }
+            ] as RESTFacade)
+            testRestartKvmAgent(kvmHost)
+            testDeleteTakeOverFlag(kvmHost)
+            testWriteTakeOverFlag(kvmHost)
+        } finally {
+            field.set(kvmHost, original)
+        }
 
         assert commandsWithPty.contains("sudo service zstack-kvmagent restart")
         assert commandsWithPty.any { it == String.format("sudo /bin/sh -c \"rm -rf %s\"", KVMGlobalProperty.TAKEVOERFLAGPATH) }

@@ -153,6 +153,7 @@ public class AnsibleFacadeImpl extends AbstractService implements AnsibleFacade 
 
 
             deployModule("ansible/zstacklib", "zstacklib.py");
+            deployModule("ansible/zstacklib", "agent_pki.py");
         } catch (IOException e) {
             throw new CloudRuntimeException(e);
         }

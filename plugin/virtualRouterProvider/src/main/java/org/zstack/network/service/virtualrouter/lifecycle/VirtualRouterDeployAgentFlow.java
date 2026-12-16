@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter.lifecycle;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -67,7 +68,7 @@ public class VirtualRouterDeployAgentFlow extends NoRollbackFlow {
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
-                        String url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_ECHO_PATH);
+                        AgentRequest url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_ECHO_PATH);
                         if (timeout == null) {
                             restf.echo(url, new Completion(trigger) {
                                 @Override
@@ -101,7 +102,7 @@ public class VirtualRouterDeployAgentFlow extends NoRollbackFlow {
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
-                        String url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_INIT);
+                        AgentRequest url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_INIT);
                         InitCommand cmd = new InitCommand();
                         cmd.setUuid(vr.getUuid());
                         cmd.setRestartDnsmasqAfterNumberOfSIGUSER1(VirtualRouterGlobalConfig.RESTART_DNSMASQ_COUNT.value(Integer.class));

@@ -1,5 +1,6 @@
 package org.zstack.storage.zbs;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -43,7 +44,7 @@ public abstract class ZbsMdsBase {
 
     public abstract void connect(Completion completion);
     public abstract void ping(ClusterInfo clusterInfo, Completion completion);
-    protected abstract String makeHttpPath(String ip, String path);
+    protected abstract AgentRequest makeHttpPath(String ip, String path);
 
     protected void checkSshAndTools() {
         Ssh ssh = new Ssh();

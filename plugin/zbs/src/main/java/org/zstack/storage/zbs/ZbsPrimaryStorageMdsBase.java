@@ -1,5 +1,6 @@
 package org.zstack.storage.zbs;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.compute.host.HostGlobalConfig;
 import org.zstack.core.CoreGlobalProperty;
@@ -51,6 +52,7 @@ public class ZbsPrimaryStorageMdsBase extends ZbsMdsBase {
     @Autowired
     @Deprecated
     private DatabaseFacade dbf;
+
 
     public static final String ECHO_PATH = "/zbs/primarystorage/echo";
     public static final String PING_PATH = "/zbs/primarystorage/ping";
@@ -435,7 +437,7 @@ public class ZbsPrimaryStorageMdsBase extends ZbsMdsBase {
     }
 
     @Override
-    protected String makeHttpPath(String ip, String path) {
+    protected AgentRequest makeHttpPath(String ip, String path) {
         return ZbsAgentUrl.primaryStorageUrl(ip, path);
     }
 }

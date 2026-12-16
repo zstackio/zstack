@@ -1,5 +1,7 @@
 package org.zstack.network.service.virtualrouter;
 
+
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -961,7 +963,7 @@ public class VirtualRouterManagerImpl extends AbstractService implements Virtual
 	}
 
 	@Override
-	public String buildUrl(String mgmtNicIp, String subPath) {
+	public AgentRequest buildUrl(String mgmtNicIp, String subPath) {
         UriComponentsBuilder ub = UriComponentsBuilder.newInstance();
         ub.scheme(VirtualRouterGlobalProperty.AGENT_URL_SCHEME);
 
@@ -977,7 +979,7 @@ public class VirtualRouterManagerImpl extends AbstractService implements Virtual
         }
         ub.path(subPath);
 
-        return ub.build().toUriString();
+        return restf.agentUrl(ub.build().toUriString());
     }
 
     @Override

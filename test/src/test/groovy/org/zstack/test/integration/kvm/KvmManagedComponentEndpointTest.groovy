@@ -23,6 +23,26 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class KvmManagedComponentEndpointTest {
     @Test
+    void kvmReportsUseHttpsWithTheSelectedManagementAddress() {
+        boolean previous = CoreGlobalProperty.UNIT_TEST_ON
+        try {
+            CoreGlobalProperty.UNIT_TEST_ON = false
+            withManagementServerIpProperties([
+                    "management.server.ip" : "192.168.1.10",
+                    "management.server.ip4": "192.168.1.10",
+                    "management.server.ip6": "2001:db8::10",
+            ]) {
+                def endpoint = KVMHost.resolveTargetAwareAgentEndpoint("2001:db8::20", "http://[2001:db8::21]:7070/kvm/connect", new RESTFacadeImpl())
+                assert endpoint.success
+                assert endpoint.result.requestUrl == "http://[2001:db8::20]:7070/kvm/connect"
+                assert endpoint.result.sendCommandUrl == "https://[2001:db8::10]:9443/asyncrest/sendcommand"
+            }
+        } finally {
+            CoreGlobalProperty.UNIT_TEST_ON = previous
+        }
+    }
+
+    @Test
     void zstac87471SelectsSameFamilySendCommandUrlForKvmHost() {
         withManagementServerIpProperties([
                 "management.server.ip" : "192.168.1.10",
@@ -32,13 +52,14 @@ class KvmManagedComponentEndpointTest {
             RESTFacade restf = [
                     buildSendCommandUrl: { String host ->
                         RESTFacadeImpl.buildSendCommandUrl(host, 8080, "zstack")
+                    },
+                    agentSendCommandUrl: { String host ->
+                        RESTFacadeImpl.buildSendCommandUrl(host, 8080, "zstack")
                     }
             ] as RESTFacade
 
-            def ipv6Endpoint = KVMHost.resolveTargetAwareAgentEndpoint(
-                    "2001:db8::20", "http://[2001:db8::20]:7070/kvm/connect", restf)
-            def ipv4Endpoint = KVMHost.resolveTargetAwareAgentEndpoint(
-                    "192.168.1.20", "http://192.168.1.20:7070/kvm/connect", restf)
+            def ipv6Endpoint = KVMHost.resolveTargetAwareAgentEndpoint("2001:db8::20", "http://[2001:db8::20]:7070/kvm/connect", restf)
+            def ipv4Endpoint = KVMHost.resolveTargetAwareAgentEndpoint("192.168.1.20", "http://192.168.1.20:7070/kvm/connect", restf)
 
             assert ipv6Endpoint.success
             assert ipv6Endpoint.result.requestUrl == "http://[2001:db8::20]:7070/kvm/connect"
@@ -47,8 +68,7 @@ class KvmManagedComponentEndpointTest {
             assert ipv4Endpoint.result.requestUrl == "http://192.168.1.20:7070/kvm/connect"
             assert ipv4Endpoint.result.sendCommandUrl == "http://192.168.1.10:8080/zstack/asyncrest/sendcommand"
 
-            def dnsEndpoint = KVMHost.resolveTargetAwareAgentEndpoint(
-                    "2001:db8::20", "http://kvm.example.com:7070/kvm/connect", restf)
+            def dnsEndpoint = KVMHost.resolveTargetAwareAgentEndpoint("2001:db8::20", "http://kvm.example.com:7070/kvm/connect", restf)
 
             assert dnsEndpoint.success
             assert dnsEndpoint.result.requestUrl == "http://[2001:db8::20]:7070/kvm/connect"
@@ -64,12 +84,14 @@ class KvmManagedComponentEndpointTest {
             withManagementServerIpProperties([:]) {
                 RESTFacade restf = [
                         getHostName      : { "2001:db8::10" },
-                        getSendCommandUrl: { "http://[2001:db8::10]:8080/zstack/asyncrest/sendcommand" }
+                        getSendCommandUrl: { "http://[2001:db8::10]:8080/zstack/asyncrest/sendcommand" },
+                        agentSendCommandUrl: { String host ->
+                            RESTFacadeImpl.buildSendCommandUrl(host, 8080, "zstack")
+                        }
                 ] as RESTFacade
 
                 withErrorFacade {
-                    def endpoint = KVMHost.resolveTargetAwareAgentEndpoint(
-                            "2001:db8::20", "http://[2001:db8::20]:7070/kvm/connect", restf)
+                    def endpoint = KVMHost.resolveTargetAwareAgentEndpoint("2001:db8::20", "http://[2001:db8::20]:7070/kvm/connect", restf)
 
                     assert endpoint.success
                     assert endpoint.result.requestUrl == "http://[2001:db8::20]:7070/kvm/connect"
@@ -93,12 +115,12 @@ class KvmManagedComponentEndpointTest {
                 RESTFacade restf = [
                         getHostName         : { managementNodeAddress },
                         getSendCommandUrl   : { sendCommandUrl },
+                        agentSendCommandUrl: { String host -> sendCommandUrl },
                         buildSendCommandUrl : { String ignored -> sendCommandUrl }
                 ] as RESTFacade
 
                 withErrorFacade {
-                    def endpoint = KVMHost.resolveTargetAwareAgentEndpoint(
-                            "localhost", "http://localhost:7070/kvm/connect", restf)
+                    def endpoint = KVMHost.resolveTargetAwareAgentEndpoint("localhost", "http://localhost:7070/kvm/connect", restf)
 
                     assert endpoint.success
                     URI requestUri = new URI(endpoint.result.requestUrl)
@@ -127,12 +149,12 @@ class KvmManagedComponentEndpointTest {
                 String sendCommandUrl = "http://mn.example.com:8080/zstack/asyncrest/sendcommand"
                 RESTFacade restf = [
                         getHostName      : { "mn.example.com" },
-                        getSendCommandUrl: { sendCommandUrl }
+                        getSendCommandUrl: { sendCommandUrl },
+                        agentSendCommandUrl: { String host -> sendCommandUrl }
                 ] as RESTFacade
 
                 withErrorFacade {
-                    def endpoint = KVMHost.resolveTargetAwareAgentEndpoint(
-                            "2001:db8::20", requestUrl, restf)
+                    def endpoint = KVMHost.resolveTargetAwareAgentEndpoint("2001:db8::20", requestUrl, restf)
 
                     assert endpoint.success
                     assert endpoint.result.requestUrl == requestUrl
@@ -154,12 +176,14 @@ class KvmManagedComponentEndpointTest {
             RESTFacade restf = [
                     buildSendCommandUrl: { String host ->
                         RESTFacadeImpl.buildSendCommandUrl(host, 8080, "zstack")
+                    },
+                    agentSendCommandUrl: { String host ->
+                        RESTFacadeImpl.buildSendCommandUrl(host, 8080, "zstack")
                     }
             ] as RESTFacade
             String requestUrl = "https://kvm.example.com:7070/kvm/connect"
 
-            def endpoint = KVMHost.resolveTargetAwareAgentEndpoint(
-                    "2001:db8::20", requestUrl, restf)
+            def endpoint = KVMHost.resolveTargetAwareAgentEndpoint("2001:db8::20", requestUrl, restf)
 
             assert endpoint.success
             assert endpoint.result.requestUrl == requestUrl

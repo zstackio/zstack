@@ -727,9 +727,9 @@ class ManagementNetworkIpv6Case extends SubCase {
     }
 
     void testCephMetadataAgentUrlUsesBracketedIpv6Host() {
-        assert CephBackupStorageMetaDataMaker.buildAgentUrl(IPV6, REST_PORT, "/ceph/backupstorage/dumpimagemetadatatofile") ==
+        assert CephBackupStorageMetaDataMaker.buildAgentUrl(IPV6, REST_PORT, "/ceph/backupstorage/dumpimagemetadatatofile").url ==
                 "http://[2001:db8::1]:8080/ceph/backupstorage/dumpimagemetadatatofile"
-        assert CephBackupStorageMetaDataMaker.buildAgentUrl(IPV4, REST_PORT, "/ceph/backupstorage/dumpimagemetadatatofile") ==
+        assert CephBackupStorageMetaDataMaker.buildAgentUrl(IPV4, REST_PORT, "/ceph/backupstorage/dumpimagemetadatatofile").url ==
                 "http://192.168.1.10:8080/ceph/backupstorage/dumpimagemetadatatofile"
     }
 
@@ -737,11 +737,11 @@ class ManagementNetworkIpv6Case extends SubCase {
         int backupStorageAgentPort = CephGlobalProperty.BACKUP_STORAGE_AGENT_PORT
         int primaryStorageAgentPort = CephGlobalProperty.PRIMARY_STORAGE_AGENT_PORT
 
-        assert CephAgentUrl.backupStorageUrl(IPV6, "/ceph/backupstorage/echo") ==
+        assert CephAgentUrl.backupStorageUrl(IPV6, "/ceph/backupstorage/echo").url ==
                 "http://[2001:db8::1]:${backupStorageAgentPort}/ceph/backupstorage/echo"
-        assert CephAgentUrl.primaryStorageUrl(IPV6, "/ceph/primarystorage/echo") ==
+        assert CephAgentUrl.primaryStorageUrl(IPV6, "/ceph/primarystorage/echo").url ==
                 "http://[2001:db8::1]:${primaryStorageAgentPort}/ceph/primarystorage/echo"
-        assert CephAgentUrl.backupStorageUrl(IPV4, "/ceph/backupstorage/echo") ==
+        assert CephAgentUrl.backupStorageUrl(IPV4, "/ceph/backupstorage/echo").url ==
                 "http://192.168.1.10:${backupStorageAgentPort}/ceph/backupstorage/echo"
 
         String oldBackupRootPath = CephGlobalProperty.BACKUP_STORAGE_AGENT_URL_ROOT_PATH
@@ -749,13 +749,13 @@ class ManagementNetworkIpv6Case extends SubCase {
         try {
             CephGlobalProperty.BACKUP_STORAGE_AGENT_URL_ROOT_PATH = "/zstack"
             CephGlobalProperty.PRIMARY_STORAGE_AGENT_URL_ROOT_PATH = "/zstack"
-            assert CephAgentUrl.backupStorageUrl(IPV6, "/ceph/backupstorage/echo") ==
+            assert CephAgentUrl.backupStorageUrl(IPV6, "/ceph/backupstorage/echo").url ==
                     "http://[2001:db8::1]:${backupStorageAgentPort}/zstack/ceph/backupstorage/echo"
-            assert CephAgentUrl.primaryStorageUrl(IPV6, "/ceph/primarystorage/echo") ==
+            assert CephAgentUrl.primaryStorageUrl(IPV6, "/ceph/primarystorage/echo").url ==
                     "http://[2001:db8::1]:${primaryStorageAgentPort}/zstack/ceph/primarystorage/echo"
-            assert CephAgentUrl.backupStorageUrl(IPV4, "/ceph/backupstorage/echo") ==
+            assert CephAgentUrl.backupStorageUrl(IPV4, "/ceph/backupstorage/echo").url ==
                     "http://192.168.1.10:${backupStorageAgentPort}/zstack/ceph/backupstorage/echo"
-            assert CephAgentUrl.primaryStorageUrl(IPV4, "/ceph/primarystorage/echo") ==
+            assert CephAgentUrl.primaryStorageUrl(IPV4, "/ceph/primarystorage/echo").url ==
                     "http://192.168.1.10:${primaryStorageAgentPort}/zstack/ceph/primarystorage/echo"
         } finally {
             CephGlobalProperty.BACKUP_STORAGE_AGENT_URL_ROOT_PATH = oldBackupRootPath

@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter.vyos;
 
+import org.zstack.header.rest.AgentRequest;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -146,7 +147,7 @@ public class VyosConnectFlow extends NoRollbackFlow {
 
                     @Override
                     public void run(FlowTrigger trigger, Map data) {
-                        String url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_ECHO_PATH);
+                        AgentRequest url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_ECHO_PATH);
                         restf.echo(url, new Completion(trigger) {
                             @Override
                             public void success() {
@@ -166,7 +167,7 @@ public class VyosConnectFlow extends NoRollbackFlow {
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
-                        String url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_INIT);
+                        AgentRequest url = vrMgr.buildUrl(mgmtNic.getIp(), VirtualRouterConstant.VR_INIT);
 
                         int timeoutInSeconds = ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value(Integer.class);
                         int interval = 120 ; /* seonds*/

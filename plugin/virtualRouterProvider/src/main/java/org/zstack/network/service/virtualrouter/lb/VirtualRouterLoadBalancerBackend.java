@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter.lb;
 
+
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -652,11 +653,16 @@ public class VirtualRouterLoadBalancerBackend extends AbstractVirtualRouterBacke
     public static class DeleteLbRsp extends AgentResponse {
     }
 
+    @org.zstack.header.rest.AllowLegacy
     public static final String REFRESH_LB_PATH = "/lb/refresh";
+    @org.zstack.header.rest.AllowLegacy
     public static final String DELETE_LB_PATH = "/lb/delete";
     public static final String REFRESH_LB_LOG_LEVEL_PATH = "/lb/log/level";
+    @org.zstack.header.rest.AllowLegacy
     public static final String CREATE_CERTIFICATE_PATH = "/certificate/create";
+    @org.zstack.header.rest.AllowLegacy
     public static final String DELETE_CERTIFICATE_PATH = "/certificate/delete";
+    @org.zstack.header.rest.AllowLegacy
     public static final String CREATE_CERTIFICATES_PATH = "/certificates/create";
 
     private String getListenerLogFlagValue(String resourceUuid) {

@@ -1,5 +1,6 @@
 package org.zstack.kvm;
 
+
 import okhttp3.Response;
 
 import org.apache.commons.lang.StringUtils;
@@ -600,7 +601,7 @@ public class KVMHost extends HostBase implements Host {
             if (commandStr != null) {
                 long overall = timeoutManager.getTimeout();
                 long effectiveTimeout = timeout > 0 ? Math.min(timeout, overall) : overall;
-                restf.asyncJsonPost(path, commandStr, header, new JsonAsyncRESTCallback<T>(completion) {
+                restf.asyncJsonPost(restf.agentUrl(path), commandStr, header, new JsonAsyncRESTCallback<T>(completion) {
                     @Override
                     public void fail(ErrorCode err) {
                         completion.fail(err);
@@ -621,7 +622,7 @@ public class KVMHost extends HostBase implements Host {
                     }
                 }, TimeUnit.MILLISECONDS, effectiveTimeout);
             } else {
-                restf.asyncJsonPost(path, cmd, header, new JsonAsyncRESTCallback<T>(completion) {
+                restf.asyncJsonPost(restf.agentUrl(path), cmd, header, new JsonAsyncRESTCallback<T>(completion) {
                     @Override
                     public void fail(ErrorCode err) {
                         completion.fail(err);
@@ -995,7 +996,7 @@ public class KVMHost extends HostBase implements Host {
                 While.makeRetryWhile(retryCount).each((currentStep, compl) -> {
                     PingCmd cmd = new PingCmd();
                     cmd.hostUuid = self.getUuid();
-                    restf.asyncJsonPost(pingPath, cmd, new JsonAsyncRESTCallback<PingResponse>(compl) {
+                    restf.asyncJsonPost(restf.agentUrl(pingPath), cmd, new JsonAsyncRESTCallback<PingResponse>(compl) {
                         @Override
                         public void fail(ErrorCode err) {
                             try {
@@ -1739,7 +1740,7 @@ public class KVMHost extends HostBase implements Host {
     private void compareCpuFunctionOnHost(final CompareCpuFunctionOnHostMsg msg, ReturnValueCompletion<VmCompareCpuFunctionResponse> completion) {
         VmCompareCpuFunctionCmd cmd = new VmCompareCpuFunctionCmd();
         cmd.setCpuXml(msg.getCpuXml());
-        restf.asyncJsonPost(compareCpuFunctionPath, cmd, new JsonAsyncRESTCallback<VmCompareCpuFunctionResponse>(completion) {
+        restf.asyncJsonPost(restf.agentUrl(compareCpuFunctionPath), cmd, new JsonAsyncRESTCallback<VmCompareCpuFunctionResponse>(completion) {
             @Override
             public void success(VmCompareCpuFunctionResponse ret) {
                 if (!ret.isSuccess()) {
@@ -1763,7 +1764,7 @@ public class KVMHost extends HostBase implements Host {
 
     private void getCpuFunctionXml(final GetCpuFunctionXmlOnHostMsg msg, ReturnValueCompletion<GetCpuFunctionXmlOnHostReply> completion) {
         GetCpuFunctionXmlOnHostReply reply = new GetCpuFunctionXmlOnHostReply();
-        restf.asyncJsonPost(getCpuXmlPath, new VmGetCpuXmlCmd(), new JsonAsyncRESTCallback<VmGetCpuXmlResponse>(completion) {
+        restf.asyncJsonPost(restf.agentUrl(getCpuXmlPath), new VmGetCpuXmlCmd(), new JsonAsyncRESTCallback<VmGetCpuXmlResponse>(completion) {
             @Override
             public void success(VmGetCpuXmlResponse ret) {
                 if (!ret.isSuccess()) {
@@ -2815,7 +2816,7 @@ public class KVMHost extends HostBase implements Host {
         MessageCommandRecorder.record(msg.getCommandClassName());
         Map<String, String> headers = new HashMap<>();
         headers.put(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID, self.getUuid());
-        LinkedHashMap rsp = restf.syncJsonPost(url, msg.getCommand(), headers, LinkedHashMap.class);
+        LinkedHashMap rsp = restf.syncJsonPost(restf.agentUrl(url), msg.getCommand(), headers, LinkedHashMap.class);
         KVMHostSyncHttpCallReply reply = new KVMHostSyncHttpCallReply();
         reply.setResponse(rsp);
         bus.reply(msg, reply);
@@ -2943,29 +2944,31 @@ public class KVMHost extends HostBase implements Host {
      * @return the selected request/send-command URL pair, or the endpoint resolution error when neither
      * configured management addresses nor the legacy REST configuration can reach the Host address family
      */
-    public static ErrorableValue<TargetAwareAgentEndpoint> resolveTargetAwareAgentEndpoint(
-            String hostManagementIp, String requestUrl, RESTFacade restf) {
+    public static ErrorableValue<TargetAwareAgentEndpoint> resolveTargetAwareAgentEndpoint(String hostManagementIp, String requestUrl, RESTFacade restf) {
         ErrorableValue<List<ManagedComponentEndpoint>> resolvedEndpoints =
                 Platform.resolveManagedComponentEndpointCandidates(hostManagementIp);
         if (!resolvedEndpoints.isSuccess()) {
-            return resolveLegacyAgentEndpoint(
-                    hostManagementIp, requestUrl, restf, resolvedEndpoints.error);
+            return resolveLegacyAgentEndpoint(hostManagementIp, requestUrl, restf, resolvedEndpoints.error);
         }
 
         ManagedComponentEndpoint endpoint = resolvedEndpoints.result.get(0);
         return ErrorableValue.of(new TargetAwareAgentEndpoint(
                 buildTargetAwareRequestUrl(requestUrl, endpoint.getRemoteAddress()),
-                restf.buildSendCommandUrl(endpoint.getCurrentManagementNodeAddress())));
+                kvmSendCommandUrl(endpoint.getCurrentManagementNodeAddress(), restf)));
     }
 
-    private static ErrorableValue<TargetAwareAgentEndpoint> resolveLegacyAgentEndpoint(
-            String hostManagementIp, String requestUrl, RESTFacade restf, ErrorCode resolutionError) {
+    private static String kvmSendCommandUrl(String managementNode, RESTFacade restf) {
+        if (CoreGlobalProperty.UNIT_TEST_ON) return restf.buildSendCommandUrl(managementNode);
+        return restf.agentSendCommandUrl(managementNode);
+    }
+
+    private static ErrorableValue<TargetAwareAgentEndpoint> resolveLegacyAgentEndpoint(String hostManagementIp, String requestUrl, RESTFacade restf, ErrorCode resolutionError) {
         String managementNodeAddress =
                 IPv6NetworkUtils.stripHostUrlBrackets(restf.getHostName());
 
         if (isHostname(managementNodeAddress)) {
             return ErrorableValue.of(new TargetAwareAgentEndpoint(
-                    requestUrl, restf.getSendCommandUrl()));
+                    requestUrl, kvmSendCommandUrl(restf.getHostName(), restf)));
         }
 
         Optional<String> hostAddress = findAddressMatchingFamily(
@@ -2976,7 +2979,7 @@ public class KVMHost extends HostBase implements Host {
 
         return ErrorableValue.of(new TargetAwareAgentEndpoint(
                 buildTargetAwareRequestUrl(requestUrl, hostAddress.get()),
-                restf.getSendCommandUrl()));
+                kvmSendCommandUrl(restf.getHostName(), restf)));
     }
 
     private static Optional<String> findAddressMatchingFamily(String host, String referenceAddress) {
@@ -5208,7 +5211,7 @@ public class KVMHost extends HostBase implements Host {
         CheckPhysicalNetworkInterfaceCmd cmd = new CheckPhysicalNetworkInterfaceCmd();
         msg.getPhysicalInterfaces().forEach(cmd::addInterfaceName);
         BatchCheckNetworkPhysicalInterfaceReply reply = new BatchCheckNetworkPhysicalInterfaceReply();
-        CheckPhysicalNetworkInterfaceResponse rsp = restf.syncJsonPost(checkPhysicalNetworkInterfacePath, cmd, CheckPhysicalNetworkInterfaceResponse.class);
+        CheckPhysicalNetworkInterfaceResponse rsp = restf.syncJsonPost(restf.agentUrl(checkPhysicalNetworkInterfacePath), cmd, CheckPhysicalNetworkInterfaceResponse.class);
         if (!rsp.isSuccess()) {
             if (rsp.getFailedInterfaceNames().isEmpty()) {
                 reply.setError(operr(ORG_ZSTACK_KVM_10085, "operation error, because:%s", rsp.getError()));
@@ -5226,7 +5229,7 @@ public class KVMHost extends HostBase implements Host {
         CheckPhysicalNetworkInterfaceCmd cmd = new CheckPhysicalNetworkInterfaceCmd();
         cmd.addInterfaceName(msg.getPhysicalInterface());
         CheckNetworkPhysicalInterfaceReply reply = new CheckNetworkPhysicalInterfaceReply();
-        CheckPhysicalNetworkInterfaceResponse rsp = restf.syncJsonPost(checkPhysicalNetworkInterfacePath, cmd, CheckPhysicalNetworkInterfaceResponse.class);
+        CheckPhysicalNetworkInterfaceResponse rsp = restf.syncJsonPost(restf.agentUrl(checkPhysicalNetworkInterfacePath), cmd, CheckPhysicalNetworkInterfaceResponse.class);
         if (!rsp.isSuccess()) {
             if (rsp.getFailedInterfaceNames().isEmpty()) {
                 reply.setError(operr(ORG_ZSTACK_KVM_10087, "operation error, because:%s", rsp.getError()));
@@ -5307,8 +5310,7 @@ public class KVMHost extends HostBase implements Host {
 
             @Override
             public void run(SyncTaskChain chain) {
-                ErrorableValue<TargetAwareAgentEndpoint> endpoint = resolveTargetAwareAgentEndpoint(
-                        self.getManagementIp(), updateHostConfigurationPath, restf);
+                ErrorableValue<TargetAwareAgentEndpoint> endpoint = resolveTargetAwareAgentEndpoint(self.getManagementIp(), updateHostConfigurationPath, restf);
                 if (!endpoint.isSuccess()) {
                     handleUpdateHostConfigurationFailure(endpoint.error);
                     chain.next();
@@ -5317,7 +5319,7 @@ public class KVMHost extends HostBase implements Host {
                 UpdateHostConfigurationCmd cmd = new UpdateHostConfigurationCmd();
                 cmd.hostUuid = self.getUuid();
                 cmd.sendCommandUrl = endpoint.result.getSendCommandUrl();
-                restf.asyncJsonPost(endpoint.result.getRequestUrl(), cmd, new JsonAsyncRESTCallback<UpdateHostConfigurationResponse>(chain) {
+                restf.asyncJsonPost(restf.agentUrl(endpoint.result.getRequestUrl()), cmd, new JsonAsyncRESTCallback<UpdateHostConfigurationResponse>(chain) {
                     @Override
                     public void fail(ErrorCode err) {
                         handleUpdateHostConfigurationFailure(argerr(ORG_ZSTACK_KVM_10090,
@@ -5399,8 +5401,7 @@ public class KVMHost extends HostBase implements Host {
 
     boolean needUpdateHostConfiguration(PingResponse rsp) {
         // host uuid or send command url or version changed
-        ErrorableValue<TargetAwareAgentEndpoint> endpoint = resolveTargetAwareAgentEndpoint(
-                self.getManagementIp(), pingPath, restf);
+        ErrorableValue<TargetAwareAgentEndpoint> endpoint = resolveTargetAwareAgentEndpoint(self.getManagementIp(), pingPath, restf);
         if (!endpoint.isSuccess()) {
             logger.warn(String.format("cannot resolve the management endpoint for host[uuid:%s], " +
                     "skip host configuration update in this ping round: %s", self.getUuid(), endpoint.error));
@@ -5428,7 +5429,7 @@ public class KVMHost extends HostBase implements Host {
                         cmd.hostUuid = self.getUuid();
                         cmd.kvmagentPhysicalMemoryUsageAlarmThreshold = gcf.getConfigValue(KVMGlobalConfig.CATEGORY, KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_ALARM_THRESHOLD.getName(), Long.class);
                         cmd.kvmagentPhysicalMemoryUsageHardLimit = gcf.getConfigValue(KVMGlobalConfig.CATEGORY, KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_HARD_LIMIT.getName(), Long.class);
-                        restf.asyncJsonPost(pingPath, cmd, new JsonAsyncRESTCallback<PingResponse>(trigger) {
+                        restf.asyncJsonPost(restf.agentUrl(pingPath), cmd, new JsonAsyncRESTCallback<PingResponse>(trigger) {
                             @Override
                             public void fail(ErrorCode err) {
                                 trigger.fail(err);
@@ -5586,8 +5587,7 @@ public class KVMHost extends HostBase implements Host {
         ErrorCode errCode = null;
         String requestUrl = connectPath;
         try {
-            ErrorableValue<TargetAwareAgentEndpoint> endpoint = resolveTargetAwareAgentEndpoint(
-                    self.getManagementIp(), connectPath, restf);
+            ErrorableValue<TargetAwareAgentEndpoint> endpoint = resolveTargetAwareAgentEndpoint(self.getManagementIp(), connectPath, restf);
             if (!endpoint.isSuccess()) {
                 return endpoint.error;
             }
@@ -5603,7 +5603,7 @@ public class KVMHost extends HostBase implements Host {
             if (HostSystemTags.PAGE_TABLE_EXTENSION_DISABLED.hasTag(self.getUuid(), HostVO.class) || !KVMSystemTags.EPT_CPU_FLAG.hasTag(self.getUuid())) {
                 cmd.setPageTableExtensionDisabled(true);
             }
-            ConnectResponse rsp = restf.syncJsonPost(requestUrl, cmd, ConnectResponse.class);
+            ConnectResponse rsp = restf.syncJsonPost(restf.agentUrl(requestUrl), cmd, ConnectResponse.class);
             if (!rsp.isSuccess()) {
                 errCode = operr(ORG_ZSTACK_KVM_10093, "unable to connect to kvm host[uuid:%s, ip:%s, url:%s], because %s",
                         self.getUuid(), self.getManagementIp(), requestUrl, rsp.getError());
@@ -6462,7 +6462,7 @@ public class KVMHost extends HostBase implements Host {
                         final long echoTimeout = libvirtRestarted
                                 ? getLibvirtRestartedEchoTimeout()
                                 : TimeUnit.SECONDS.toMillis(CoreGlobalProperty.REST_FACADE_ECHO_TIMEOUT);
-                        restf.echo(echoPath, new Completion(trigger) {
+                        restf.echo(restf.agentUrl(echoPath), new Completion(trigger) {
                             @Override
                             public void success() {
                                 trigger.next();
@@ -6483,7 +6483,7 @@ public class KVMHost extends HostBase implements Host {
                                     runner.restartAgent(AnsibleConstant.KVM_AGENT_NAME, new Completion(trigger) {
                                         @Override
                                         public void success() {
-                                            restf.echo(echoPath, new Completion(trigger) {
+                                            restf.echo(restf.agentUrl(echoPath), new Completion(trigger) {
                                                 @Override
                                                 public void success() {
                                                     trigger.next();

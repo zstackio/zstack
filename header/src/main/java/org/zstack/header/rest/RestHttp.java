@@ -21,6 +21,7 @@ public class RestHttp<T> {
 
     // basic info
     protected String path;
+    protected AgentRequest agentRequest;
     protected Map<String, String> headers = new HashMap<>();
     protected String body;
     protected HttpMethod method;
@@ -43,8 +44,17 @@ public class RestHttp<T> {
 
     public RestHttp<T> withPath(String path) {
         this.path = path;
+        this.agentRequest = null;
         return this;
     }
+
+    public RestHttp<T> withPath(AgentRequest request) {
+        this.path = request.getUrl();
+        this.agentRequest = request;
+        return this;
+    }
+
+    public AgentRequest getAgentRequest() { return agentRequest; }
 
     public RestHttp<T> withHeader(String key, String value) {
         this.headers.put(key, value);
