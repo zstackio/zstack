@@ -1186,6 +1186,10 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) && !repository.wantsSwap(host)) {
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", "Select the swap reclaim backend before preparing a disk"));
         }
+        // A migration holds the disks from its record on: the Agent's own hold is confirmed only seconds later.
+        if (repository.swapMigrationHeld(host)) {
+            throw new MemoryOperationException(MemoryErrors.error("SWAP_DISK_MIGRATION_HELD", "A VM is migrating its cold pages with this Host's swap disk"));
+        }
         if (!preparing.add(host)) {
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY", "A disk is already being prepared on this Host"));
         }

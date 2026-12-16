@@ -90,7 +90,7 @@ import static java.util.Arrays.asList;
  * }
  * @since 0.1.0
  */
-@RestResponse(allTo = "inventory")
+@RestResponse(fieldsTo = {"inventory", "memoryMigrationMethod", "memoryMigrationFallbackReason"})
 public class APIMigrateVmEvent extends APIEvent {
     /**
      * @desc see :ref:`VmInstanceInventory`
@@ -111,6 +111,32 @@ public class APIMigrateVmEvent extends APIEvent {
 
     public void setInventory(VmInstanceInventory inventory) {
         this.inventory = inventory;
+    }
+
+    /**
+     * @desc how the VM's memory migrated: cold-page-direct, source-direct-read or ordinary; null when the
+     * memory module did not choose a method
+     */
+    private String memoryMigrationMethod;
+    /**
+     * @desc why the memory did not migrate cold-page direct; empty when it did or when no method was chosen
+     */
+    private String memoryMigrationFallbackReason;
+
+    public String getMemoryMigrationMethod() {
+        return memoryMigrationMethod;
+    }
+
+    public void setMemoryMigrationMethod(String memoryMigrationMethod) {
+        this.memoryMigrationMethod = memoryMigrationMethod;
+    }
+
+    public String getMemoryMigrationFallbackReason() {
+        return memoryMigrationFallbackReason;
+    }
+
+    public void setMemoryMigrationFallbackReason(String memoryMigrationFallbackReason) {
+        this.memoryMigrationFallbackReason = memoryMigrationFallbackReason;
     }
  
     public static APIMigrateVmEvent __example__() {
@@ -176,6 +202,7 @@ public class APIMigrateVmEvent extends APIEvent {
         vm.setVmNics(asList(nic));
 
         event.setInventory(vm);
+        event.setMemoryMigrationMethod("cold-page-direct");
 
         return event;
     }

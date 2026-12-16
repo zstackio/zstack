@@ -875,11 +875,15 @@ public class VmInstanceBase extends AbstractVmInstance {
 
             @Override
             public void run(final SyncTaskChain chain) {
-                migrateVm(msg, new Completion(chain) {
+                migrateVm(msg, new ReturnValueCompletion<MigrateVmOnHypervisorReply>(chain) {
                     @Override
-                    public void success() {
+                    public void success(MigrateVmOnHypervisorReply hypervisor) {
                         MigrateVmInnerReply evt = new MigrateVmInnerReply();
                         evt.setInventory(VmInstanceInventory.valueOf(self));
+                        if (hypervisor != null) {
+                            evt.setMemoryMigrationMethod(hypervisor.getMemoryMigrationMethod());
+                            evt.setMemoryMigrationFallbackReason(hypervisor.getMemoryMigrationFallbackReason());
+                        }
                         bus.reply(msg, evt);
                         chain.next();
                     }
@@ -2321,9 +2325,9 @@ public class VmInstanceBase extends AbstractVmInstance {
 
             @Override
             public void run(final SyncTaskChain chain) {
-                migrateVm(msg, new Completion(chain) {
+                migrateVm(msg, new ReturnValueCompletion<MigrateVmOnHypervisorReply>(chain) {
                     @Override
-                    public void success() {
+                    public void success(MigrateVmOnHypervisorReply hypervisor) {
                         bus.reply(msg, reply);
                         chain.next();
                     }
@@ -7964,7 +7968,8 @@ public class VmInstanceBase extends AbstractVmInstance {
 
     }
 
-    protected void migrateVm(final MigrateVmMessage msg, final Completion completion) {
+    /** Migrates the VM; a successful migration answers the Host's reply, or null when no Host reply was kept. */
+    protected void migrateVm(final MigrateVmMessage msg, final ReturnValueCompletion<MigrateVmOnHypervisorReply> completion) {
         refreshVO();
         ErrorCode allowed = validateOperationByState((Message) msg, self.getState(), VmErrors.MIGRATE_ERROR);
         if (allowed != null) {
@@ -8009,9 +8014,10 @@ public class VmInstanceBase extends AbstractVmInstance {
             String __name__ = String.format("migrate-vm-%s", self.getUuid());
             @Override
             public void run(FlowTrigger trigger, Map data) {
-                doMigrateVm(msg, new Completion(trigger) {
+                doMigrateVm(msg, new ReturnValueCompletion<MigrateVmOnHypervisorReply>(trigger) {
                     @Override
-                    public void success() {
+                    public void success(MigrateVmOnHypervisorReply hypervisor) {
+                        data.put(VmMigrateOnHypervisorFlow.MIGRATE_ON_HYPERVISOR_REPLY, hypervisor);
                         trigger.next();
                     }
 
@@ -8029,7 +8035,7 @@ public class VmInstanceBase extends AbstractVmInstance {
                 if (Objects.equals(VmInstanceState.Paused.toString(), originState)) {
                     tagMgr.createNonInherentSystemTag(inv.getUuid(), VmSystemTags.VM_STATE_PAUSED_AFTER_MIGRATE.getTagFormat(), VmInstanceVO.class.getSimpleName());
                 }
-                completion.success();
+                completion.success((MigrateVmOnHypervisorReply) data.get(VmMigrateOnHypervisorFlow.MIGRATE_ON_HYPERVISOR_REPLY));
             }
         }).error(new FlowErrorHandler(completion) {
             @Override
@@ -8039,7 +8045,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         }).start();
     }
 
-    private void doMigrateVm(final MigrateVmMessage msg, final Completion completion) {
+    private void doMigrateVm(final MigrateVmMessage msg, final ReturnValueCompletion<MigrateVmOnHypervisorReply> completion) {
         VmInstanceInventory inv = VmInstanceInventory.valueOf(self);
         final VmInstanceSpec spec = buildSpecFromInventory(inv, VmOperation.Migrate);
 
@@ -8089,7 +8095,12 @@ public class VmInstanceBase extends AbstractVmInstance {
         chain.done(new FlowDoneHandler(completion) {
             @Override
             public void handle(final Map data) {
-                completeVmMigration(lastHostUuid, completion);
+                completeVmMigration(lastHostUuid, new Completion(completion) {
+                    @Override public void success() {
+                        completion.success((MigrateVmOnHypervisorReply) data.get(VmMigrateOnHypervisorFlow.MIGRATE_ON_HYPERVISOR_REPLY));
+                    }
+                    @Override public void fail(ErrorCode errorCode) { completion.fail(errorCode); }
+                });
             }
         }).error(new FlowErrorHandler(completion) {
             @Override
@@ -8171,11 +8182,15 @@ public class VmInstanceBase extends AbstractVmInstance {
             @Override
             public void run(final SyncTaskChain chain) {
                 reportProgress("0");
-                migrateVm(msg, new Completion(chain) {
+                migrateVm(msg, new ReturnValueCompletion<MigrateVmOnHypervisorReply>(chain) {
                     @Override
-                    public void success() {
+                    public void success(MigrateVmOnHypervisorReply hypervisor) {
                         APIMigrateVmEvent evt = new APIMigrateVmEvent(msg.getId());
                         evt.setInventory(VmInstanceInventory.valueOf(self));
+                        if (hypervisor != null) {
+                            evt.setMemoryMigrationMethod(hypervisor.getMemoryMigrationMethod());
+                            evt.setMemoryMigrationFallbackReason(hypervisor.getMemoryMigrationFallbackReason());
+                        }
                         reportProgress("100");
                         bus.publish(evt);
                         chain.next();

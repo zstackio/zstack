@@ -57,6 +57,28 @@ public class MemoryRepositoryRulesTest {
         assertFalse(MemoryRepository.writebackAlreadyUsesConfiguredBackend(state, "disk-1"));
     }
 
+    @Test public void aHostSwitchesReclaimBackendOnlyWithoutTheOtherOne() {
+        long now = System.currentTimeMillis();
+        MemoryStateVO state = new MemoryStateVO(); state.setHostUuid("host1"); state.setLastSampleTime(now);
+        assertNull(MemoryRepository.backendSwitchRefusal("zram", "zram", null, now));
+        state.setState("{\"zram\":{\"poolGeneration\":\"pool-1\"},\"reclaim\":{\"backend\":\"zram\"}}");
+        assertTrue(MemoryRepository.backendSwitchRefusal("zram", "swap", state, now).startsWith("MEMORY_SERVICE_NOT_STOPPED"));
+        state.setState("{\"zram\":{\"poolGeneration\":\"none\"},\"reclaim\":{\"backend\":\"zram\"}}");
+        assertNull(MemoryRepository.backendSwitchRefusal("zram", "swap", state, now));
+        state.setState("{\"zram\":{\"poolGeneration\":\"none\"},\"reclaim\":{\"backend\":\"swap\",\"generation\":\"disk-1\"}}");
+        assertTrue(MemoryRepository.backendSwitchRefusal("swap", "zram", state, now).startsWith("SWAP_DISK_ALREADY_CONFIGURED"));
+        state.setState("{\"reclaim\":{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}}");
+        assertTrue(MemoryRepository.backendSwitchRefusal("swap", "zram", state, now).startsWith("SWAP_DISK_ALREADY_CONFIGURED"));
+        state.setState("{\"zram\":{\"poolGeneration\":\"none\"},\"reclaim\":{\"backend\":\"zram\"}}");
+        assertNull(MemoryRepository.backendSwitchRefusal("swap", "zram", state, now));
+        state.setState("{\"zram\":{\"poolGeneration\":\"none\"}}");
+        assertNull(MemoryRepository.backendSwitchRefusal("swap", "zram", state, now));
+        // Without a current observation neither side is proven.
+        state.setLastSampleTime(now - java.util.concurrent.TimeUnit.DAYS.toMillis(1));
+        assertNotNull(MemoryRepository.backendSwitchRefusal("swap", "zram", state, now));
+        assertNotNull(MemoryRepository.backendSwitchRefusal("zram", "swap", null, now));
+    }
+
     @Before public void setup() throws Exception {
         // The product's woven persist advice requires a registry even for entities
         // with no encrypted fields. Keep that advice active with an empty test registry.

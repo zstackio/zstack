@@ -20,6 +20,8 @@ import java.util.Map;
 
 @Configurable(preConstruction = true, autowire = Autowire.BY_TYPE)
 public class VmMigrateOnHypervisorFlow implements Flow {
+    /** The Host's reply to a successful migration, kept in the flow data for the migration's own reply. */
+    public static final String MIGRATE_ON_HYPERVISOR_REPLY = "migrate-on-hypervisor-reply";
     @Autowired
     protected CloudBus bus;
     @Autowired
@@ -61,6 +63,7 @@ public class VmMigrateOnHypervisorFlow implements Flow {
             @Override
             public void run(MessageReply reply) {
                 if (reply.isSuccess()) {
+                    data.put(MIGRATE_ON_HYPERVISOR_REPLY, reply);
                     chain.next();
                 } else {
                     chain.fail(reply.getError());

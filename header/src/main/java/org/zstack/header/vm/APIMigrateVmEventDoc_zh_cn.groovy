@@ -28,4 +28,16 @@ doc {
         since "0.6"
         clz VmInstanceInventory.class
     }
+	field {
+		name "memoryMigrationMethod"
+		desc "内存迁移方式：cold-page-direct（冷页直传）、source-direct-read（源端直读）或ordinary（普通迁移）；内存优化未参与选择时为空"
+		type "String"
+		since "5.7.10"
+	}
+	field {
+		name "memoryMigrationFallbackReason"
+		desc "未采用冷页直传的原因；采用冷页直传或内存优化未参与选择时为空"
+		type "String"
+		since "5.7.10"
+	}
 }
