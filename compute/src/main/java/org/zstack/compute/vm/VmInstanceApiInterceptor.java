@@ -27,6 +27,7 @@ import org.zstack.header.host.HostVO_;
 import org.zstack.header.image.ImageConstant.ImageMediaType;
 import org.zstack.header.image.*;
 import org.zstack.header.message.APIMessage;
+import org.zstack.header.message.MessageReply;
 import org.zstack.header.network.l2.L2NetworkClusterRefVO;
 import org.zstack.header.network.l2.L2NetworkClusterRefVO_;
 import org.zstack.header.network.l3.*;
@@ -59,6 +60,7 @@ import java.util.stream.Collectors;
 
 import static java.lang.Integer.parseInt;
 import static org.zstack.core.Platform.argerr;
+import static org.zstack.core.Platform.inerr;
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.CollectionDSL.list;
 import static org.zstack.utils.CollectionUtils.getDuplicateElementsOfList;
@@ -378,6 +380,30 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor {
                 throw new ApiMessageInterceptionException(argerr("the static IP[%s] has been occupied on the L3 network[uuid:%s]", nicIpAddressInfo.ipv6Address, msg.getDestL3NetworkUuid()));
             }
         }
+
+        if (msg.getStaticIp() != null) {
+            checkStaticIpAvailability(msg.getDestL3NetworkUuid(), IPv6NetworkUtils.ipv6TagValueToAddress(msg.getStaticIp()));
+        }
+    }
+
+    private void checkStaticIpAvailability(String l3Uuid, String ip) {
+        if (Q.New(L3NetworkVO.class).eq(L3NetworkVO_.uuid, l3Uuid).eq(L3NetworkVO_.enableIPAM, Boolean.FALSE).isExists()) {
+            return;
+        }
+
+        CheckIpAvailabilityMsg cmsg = new CheckIpAvailabilityMsg();
+        cmsg.setIp(ip);
+        cmsg.setL3NetworkUuid(l3Uuid);
+        bus.makeLocalServiceId(cmsg, L3NetworkConstant.SERVICE_ID);
+        MessageReply r = bus.call(cmsg);
+        if (!r.isSuccess()) {
+            throw new ApiMessageInterceptionException(inerr(r.getError().getDetails()));
+        }
+
+        CheckIpAvailabilityReply cr = r.castReply();
+        if (!cr.isAvailable()) {
+            throw new ApiMessageInterceptionException(operr("IP[%s] is not available on the L3 network[uuid:%s] because: %s", ip, l3Uuid, cr.getReason()));
+        }
     }
 
     private void validate(APIGetCandidateZonesClustersHostsForCreatingVmMsg msg) {
@@ -634,15 +660,26 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor {
         }
         List<VmNicVO> vmNics = Q.New(VmNicVO.class).eq(VmNicVO_.vmInstanceUuid, msg.getVmInstanceUuid()).list();
         boolean l3Found = false;
+        String normalizedIp = null;
+        String normalizedIp6 = null;
         for (VmNicVO nic : vmNics) {
             l3Found = true;
+            String ipv6InIpField = null;
             if (msg.getIp() != null) {
                 String ip = IPv6NetworkUtils.ipv6TagValueToAddress(msg.getIp());
                 if (NetworkUtils.isIpv4Address(ip)) {
                     validateStaticIPv4(nic, l3NetworkVO, ip);
+                    normalizedIp = ip;
                 } else if (IPv6NetworkUtils.isIpv6Address(ip)) {
+                    ipv6InIpField = ip;
+                    if (msg.getIp6() != null) {
+                        String ip6 = IPv6NetworkUtils.ipv6TagValueToAddress(msg.getIp6());
+                        throw new ApiMessageInterceptionException(argerr(
+                                "cannot specify IPv6 addresses in both ip[%s] and ip6[%s]", ipv6InIpField, ip6));
+                    }
                     validateStaticIPv6(nic, l3NetworkVO, ip);
                     msg.setIp(ip);
+                    normalizedIp6 = ip;
                 } else {
                     throw new ApiMessageInterceptionException(argerr("static ip [%s] format error", msg.getIp()));
                 }
@@ -651,6 +688,15 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor {
                 String ip6 = IPv6NetworkUtils.ipv6TagValueToAddress(msg.getIp6());
                 validateStaticIPv6(nic, l3NetworkVO, ip6);
                 msg.setIp6(ip6);
+                normalizedIp6 = ip6;
+            }
+        }
+        if (l3Found && l3NetworkVO.getEnableIPAM()) {
+            if (normalizedIp != null) {
+                checkStaticIpAvailability(msg.getL3NetworkUuid(), normalizedIp);
+            }
+            if (normalizedIp6 != null) {
+                checkStaticIpAvailability(msg.getL3NetworkUuid(), normalizedIp6);
             }
         }
         if (msg.getIp() != null && !l3NetworkVO.getEnableIPAM()) {

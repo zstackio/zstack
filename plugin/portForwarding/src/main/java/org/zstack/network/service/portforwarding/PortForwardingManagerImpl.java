@@ -17,6 +17,7 @@ import org.zstack.core.workflow.ShareFlow;
 import org.zstack.header.AbstractService;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.NopeCompletion;
+import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.core.workflow.*;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
@@ -55,6 +56,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static java.util.Arrays.asList;
+import static org.zstack.core.Platform.argerr;
 import static org.zstack.core.Platform.err;
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.CollectionDSL.list;
@@ -94,9 +96,17 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
         return bus.makeLocalServiceId(PortForwardingConstant.SERVICE_ID);
     }
 
+    private String getVipThreadSyncSignature(String vipUuid) {
+        return String.format("portforwardingrule-vip-%s", vipUuid);
+    }
+
     private String getThreadSyncSignature(String pfUuid) {
         String vipUuid = Q.New(PortForwardingRuleVO.class).eq(PortForwardingRuleVO_.uuid, pfUuid).select(PortForwardingRuleVO_.vipUuid).findValue();
-        return String.format("portforwardingrule-vip-%s", vipUuid);
+        return getVipThreadSyncSignature(vipUuid);
+    }
+
+    private String getThreadSyncSignature(String pfUuid, String vipUuid) {
+        return vipUuid != null ? getVipThreadSyncSignature(vipUuid) : getThreadSyncSignature(pfUuid);
     }
 
     @Override
@@ -173,10 +183,50 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
         }
     }
 
-    private void handle(APIUpdatePortForwardingRuleMsg msg) {
-        boolean update = false;
+    private void handle(final APIUpdatePortForwardingRuleMsg msg) {
+        final APIUpdatePortForwardingRuleEvent evt = new APIUpdatePortForwardingRuleEvent(msg.getId());
+        final String syncSignature = getThreadSyncSignature(msg.getUuid());
+        thdf.chainSubmit(new ChainTask(msg) {
+            @Override
+            public String getSyncSignature() {
+                return syncSignature;
+            }
 
+            @Override
+            public void run(SyncTaskChain chain) {
+                updatePortForwardingRule(msg, new ReturnValueCompletion<PortForwardingRuleInventory>(msg, chain) {
+                    @Override
+                    public void success(PortForwardingRuleInventory inv) {
+                        evt.setInventory(inv);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        evt.setError(errorCode);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+                });
+            }
+
+            @Override
+            public String getName() {
+                return String.format("api-update-portforwarding-%s", msg.getUuid());
+            }
+        });
+    }
+
+    private void updatePortForwardingRule(final APIUpdatePortForwardingRuleMsg msg,
+                                          final ReturnValueCompletion<PortForwardingRuleInventory> completion) {
         PortForwardingRuleVO vo = dbf.findByUuid(msg.getUuid(), PortForwardingRuleVO.class);
+        if (vo == null) {
+            completion.fail(operr("port forwarding rule[uuid:%s] is deleted", msg.getUuid()));
+            return;
+        }
+
+        boolean update = false;
         if (msg.getName() != null) {
             vo.setName(msg.getName());
             update = true;
@@ -189,9 +239,7 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
             vo = dbf.updateAndRefresh(vo);
         }
 
-        APIUpdatePortForwardingRuleEvent evt = new APIUpdatePortForwardingRuleEvent(msg.getId());
-        evt.setInventory(PortForwardingRuleInventory.valueOf(vo));
-        bus.publish(evt);
+        completion.success(PortForwardingRuleInventory.valueOf(vo));
     }
 
     private List<VmNicInventory> getAttachableVmNics(String ruleUuid) {
@@ -376,46 +424,196 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
         bus.reply(msg, reply);
     }
 
-    private void handle(APIChangePortForwardingRuleStateMsg msg) {
-        PortForwardingRuleVO vo = dbf.findByUuid(msg.getUuid(), PortForwardingRuleVO.class);
-        vo.setState(vo.getState().nextState(PortForwardingRuleStateEvent.valueOf(msg.getStateEvent())));
-        vo = dbf.updateAndRefresh(vo);
+    private void handle(final APIChangePortForwardingRuleStateMsg msg) {
+        final APIChangePortForwardingRuleStateEvent evt = new APIChangePortForwardingRuleStateEvent(msg.getId());
+        final String syncSignature = getThreadSyncSignature(msg.getUuid());
+        thdf.chainSubmit(new ChainTask(msg) {
+            @Override
+            public String getSyncSignature() {
+                return syncSignature;
+            }
 
-        APIChangePortForwardingRuleStateEvent evt = new APIChangePortForwardingRuleStateEvent(msg.getId());
-        evt.setInventory(PortForwardingRuleInventory.valueOf(vo));
-        bus.publish(evt);
+            @Override
+            public void run(SyncTaskChain chain) {
+                changePortForwardingRuleState(msg, new ReturnValueCompletion<PortForwardingRuleInventory>(msg, chain) {
+                    @Override
+                    public void success(PortForwardingRuleInventory inv) {
+                        evt.setInventory(inv);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        evt.setError(errorCode);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+                });
+            }
+
+            @Override
+            public String getName() {
+                return String.format("api-change-portforwarding-state-%s", msg.getUuid());
+            }
+        });
     }
 
-    private void handle(APIDetachPortForwardingRuleMsg msg) {
+    private void changePortForwardingRuleState(final APIChangePortForwardingRuleStateMsg msg,
+                                               final ReturnValueCompletion<PortForwardingRuleInventory> completion) {
+        PortForwardingRuleVO vo = dbf.findByUuid(msg.getUuid(), PortForwardingRuleVO.class);
+        if (vo == null) {
+            completion.fail(operr("port forwarding rule[uuid:%s] is deleted", msg.getUuid()));
+            return;
+        }
+
+        PortForwardingRuleState nextState = vo.getState().nextState(PortForwardingRuleStateEvent.valueOf(msg.getStateEvent()));
+        if (nextState == vo.getState()) {
+            completion.success(PortForwardingRuleInventory.valueOf(vo));
+            return;
+        }
+
+        if (vo.getVmNicUuid() == null) {
+            vo.setState(nextState);
+            vo = dbf.updateAndRefresh(vo);
+            completion.success(PortForwardingRuleInventory.valueOf(vo));
+            return;
+        }
+
+        final PortForwardingStruct struct = makePortForwardingStruct(PortForwardingRuleInventory.valueOf(vo));
+        final NetworkServiceProviderType providerType;
+        try {
+            providerType = getPortForwardingProviderTypeIfEnabled(struct.getGuestL3Network().getUuid());
+        } catch (OperationFailureException e) {
+            completion.fail(e.getErrorCode());
+            return;
+        }
+
+        L3NetworkVO nicL3Vo = dbf.findByUuid(struct.getGuestL3Network().getUuid(), L3NetworkVO.class);
+        VmInstanceState vmState = getVmStateFromVmNicUuid(vo.getVmNicUuid());
+        boolean skipBackendForVmState = l3Mgr.applyNetworkServiceWhenVmStateChange(nicL3Vo.getType())
+                && VmInstanceState.Running != vmState
+                && !(nextState == PortForwardingRuleState.Disabled && VmInstanceState.Starting == vmState);
+        if (providerType == null || skipBackendForVmState) {
+            SQL.New(PortForwardingRuleVO.class)
+                    .eq(PortForwardingRuleVO_.uuid, vo.getUuid())
+                    .set(PortForwardingRuleVO_.state, nextState)
+                    .update();
+            PortForwardingRuleVO updated = dbf.findByUuid(vo.getUuid(), PortForwardingRuleVO.class);
+            if (updated == null) {
+                vo.setState(nextState);
+                updated = vo;
+            }
+            completion.success(PortForwardingRuleInventory.valueOf(updated));
+            return;
+        }
+
+        final PortForwardingRuleVO ruleVo = vo;
+        PortForwardingBackend bkd = getPortForwardingBackend(providerType);
+        Completion backendCompletion = new Completion(completion) {
+            @Override
+            public void success() {
+                SQL.New(PortForwardingRuleVO.class)
+                        .eq(PortForwardingRuleVO_.uuid, ruleVo.getUuid())
+                        .set(PortForwardingRuleVO_.state, nextState)
+                        .update();
+                PortForwardingRuleVO updated = dbf.findByUuid(ruleVo.getUuid(), PortForwardingRuleVO.class);
+                if (updated == null) {
+                    ruleVo.setState(nextState);
+                    updated = ruleVo;
+                }
+                completion.success(PortForwardingRuleInventory.valueOf(updated));
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        };
+
+        if (nextState == PortForwardingRuleState.Disabled) {
+            bkd.revokePortForwardingRule(struct, backendCompletion);
+        } else {
+            bkd.applyPortForwardingRule(struct, backendCompletion);
+        }
+    }
+
+    private void handle(final APIDetachPortForwardingRuleMsg msg) {
         final APIDetachPortForwardingRuleEvent evt = new APIDetachPortForwardingRuleEvent(msg.getId());
+        final String syncSignature = getThreadSyncSignature(msg.getUuid());
+        thdf.chainSubmit(new ChainTask(msg) {
+            @Override
+            public String getSyncSignature() {
+                return syncSignature;
+            }
+
+            @Override
+            public void run(SyncTaskChain chain) {
+                detachPortForwardingRule(msg, new ReturnValueCompletion<PortForwardingRuleInventory>(msg, chain) {
+                    @Override
+                    public void success(PortForwardingRuleInventory inv) {
+                        evt.setInventory(inv);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        evt.setError(errorCode);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+                });
+            }
+
+            @Override
+            public String getName() {
+                return String.format("api-detach-portforwarding-%s", msg.getUuid());
+            }
+        });
+    }
+
+    private void detachPortForwardingRule(final APIDetachPortForwardingRuleMsg msg,
+                                          final ReturnValueCompletion<PortForwardingRuleInventory> completion) {
         final PortForwardingRuleVO vo = dbf.findByUuid(msg.getUuid(), PortForwardingRuleVO.class);
+        if (vo == null) {
+            completion.fail(operr("port forwarding rule[uuid:%s] is deleted", msg.getUuid()));
+            return;
+        }
+        if (vo.getVmNicUuid() == null) {
+            completion.fail(operr("port forwarding rule[uuid:%s] has not been attached to any vm nic, can't detach", msg.getUuid()));
+            return;
+        }
 
         PortForwardingRuleInventory inv = PortForwardingRuleInventory.valueOf(vo);
         final PortForwardingStruct struct = makePortForwardingStruct(inv);
         struct.setReleaseVmNicInfoWhenDetaching(true);
-        final NetworkServiceProviderType providerType = getPortForwardingProviderTypeIfEnabled(struct.getGuestL3Network().getUuid());
+        final NetworkServiceProviderType providerType;
+        try {
+            providerType = getPortForwardingProviderTypeIfEnabled(struct.getGuestL3Network().getUuid());
+        } catch (OperationFailureException e) {
+            completion.fail(e.getErrorCode());
+            return;
+        }
         if (providerType == null) {
             logger.warn(String.format("port forwarding rule[uuid:%s] is attached to vm nic[uuid:%s] on L3[uuid:%s] without PortForwarding service, clean stale binding only",
                     vo.getUuid(), vo.getVmNicUuid(), struct.getGuestL3Network().getUuid()));
             detachPortForwardingRuleInDb(vo);
             PortForwardingRuleVO prvo = dbf.reload(vo);
-            evt.setInventory(PortForwardingRuleInventory.valueOf(prvo));
-            bus.publish(evt);
+            completion.success(PortForwardingRuleInventory.valueOf(prvo));
             return;
         }
 
-        detachPortForwardingRule(struct, providerType.toString(), new Completion(msg) {
+        doDetachPortForwardingRule(struct, providerType.toString(), new Completion(completion) {
             @Override
             public void success() {
                 PortForwardingRuleVO prvo = dbf.reload(vo);
-                evt.setInventory(PortForwardingRuleInventory.valueOf(prvo));
-                bus.publish(evt);
+                completion.success(PortForwardingRuleInventory.valueOf(prvo));
             }
 
             @Override
             public void fail(ErrorCode errorCode) {
-                evt.setError(errorCode);
-                bus.publish(evt);
+                completion.fail(errorCode);
             }
         });
     }
@@ -447,14 +645,52 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
 
     private void handle(final APIAttachPortForwardingRuleMsg msg) {
         final APIAttachPortForwardingRuleEvent evt = new APIAttachPortForwardingRuleEvent(msg.getId());
+        final String syncSignature = getThreadSyncSignature(msg.getRuleUuid());
+        thdf.chainSubmit(new ChainTask(msg) {
+            @Override
+            public String getSyncSignature() {
+                return syncSignature;
+            }
+
+            @Override
+            public void run(SyncTaskChain chain) {
+                attachPortForwardingRule(msg, new ReturnValueCompletion<PortForwardingRuleInventory>(msg, chain) {
+                    @Override
+                    public void success(PortForwardingRuleInventory inv) {
+                        evt.setInventory(inv);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        evt.setError(errorCode);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+                });
+            }
+
+            @Override
+            public String getName() {
+                return String.format("api-attach-portforwarding-%s", msg.getRuleUuid());
+            }
+        });
+    }
+
+    private void attachPortForwardingRule(final APIAttachPortForwardingRuleMsg msg,
+                                          final ReturnValueCompletion<PortForwardingRuleInventory> completion) {
         PortForwardingRuleVO vo = dbf.findByUuid(msg.getRuleUuid(), PortForwardingRuleVO.class);
+        if (vo == null) {
+            completion.fail(operr("port forwarding rule[uuid:%s] was deleted before attachment", msg.getRuleUuid()));
+            return;
+        }
         VmNicVO nicvo = dbf.findByUuid(msg.getVmNicUuid(), VmNicVO.class);
         final NetworkServiceProviderType providerType;
         try {
             providerType = getPortForwardingProviderType(nicvo.getL3NetworkUuid());
         } catch (OperationFailureException e) {
-            evt.setError(e.getErrorCode());
-            bus.publish(evt);
+            completion.fail(e.getErrorCode());
             return;
         }
         vo.setVmNicUuid(nicvo.getUuid());
@@ -472,35 +708,32 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
             struct.setServiceProvider(providerType.toString());
             struct.setPeerL3NetworkUuid(nicvo.getL3NetworkUuid());
             vip.setStruct(struct);
-            vip.acquire(new Completion(msg) {
+            vip.acquire(new Completion(completion) {
                 @Override
                 public void success() {
-                    evt.setInventory(inv);
-                    bus.publish(evt);
+                    completion.success(inv);
                 }
 
                 @Override
                 public void fail(ErrorCode errorCode) {
                     detachPortForwardingRuleInDb(vo);
-                    evt.setError(errorCode);
-                    bus.publish(evt);
+                    completion.fail(errorCode);
                 }
             });
             return;
         }
 
         final PortForwardingStruct struct = makePortForwardingStruct(inv);
-        attachPortForwardingRule(struct, providerType.toString(), new Completion(msg) {
+        doAttachPortForwardingRule(struct, providerType.toString(), new Completion(completion) {
             @Override
             public void success() {
-                evt.setInventory(inv);
-                bus.publish(evt);
+                completion.success(inv);
             }
 
             @Override
             public void fail(ErrorCode errorCode) {
-                evt.setError(errorCode);
-                bus.publish(evt);
+                detachPortForwardingRuleInDb(prvo);
+                completion.fail(errorCode);
             }
         });
     }
@@ -676,10 +909,11 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
     }
 
     void doDeletePortforwardingRule(String pfUuid, Completion completion) {
+        final String syncSignature = getThreadSyncSignature(pfUuid);
         thdf.chainSubmit(new ChainTask(completion) {
             @Override
             public String getSyncSignature() {
-                return getThreadSyncSignature(pfUuid);
+                return syncSignature;
             }
 
             @Override
@@ -729,13 +963,78 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
     }
 
 
-    private void handle(APICreatePortForwardingRuleMsg msg) {
+    private void handle(final APICreatePortForwardingRuleMsg msg) {
         final APICreatePortForwardingRuleEvent evt = new APICreatePortForwardingRuleEvent(msg.getId());
+        final String syncSignature = getVipThreadSyncSignature(msg.getVipUuid());
+        thdf.chainSubmit(new ChainTask(msg) {
+            @Override
+            public String getSyncSignature() {
+                return syncSignature;
+            }
 
+            @Override
+            public void run(SyncTaskChain chain) {
+                doCreatePortForwardingRule(msg, new ReturnValueCompletion<PortForwardingRuleInventory>(msg, chain) {
+                    @Override
+                    public void success(PortForwardingRuleInventory inv) {
+                        evt.setInventory(inv);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        evt.setError(errorCode);
+                        bus.publish(evt);
+                        chain.next();
+                    }
+                });
+            }
+
+            @Override
+            public String getName() {
+                return String.format("api-create-portforwardingrule-vip-%s", msg.getVipUuid());
+            }
+        });
+    }
+
+    private ErrorCode validateVipPortConflict(String vipUuid, String protocolType, int vipPortStart, int vipPortEnd) {
+        List<PortForwardingRuleVO> vos = Q.New(PortForwardingRuleVO.class)
+                .eq(PortForwardingRuleVO_.vipUuid, vipUuid)
+                .eq(PortForwardingRuleVO_.protocolType, PortForwardingProtocolType.valueOf(protocolType))
+                .list();
+        PortForwardingRuleVO vo = vos.stream()
+                .filter(it -> {
+                    int existingStart = it.getVipPortStart();
+                    int existingEnd = it.getVipPortEnd();
+                    return existingStart <= vipPortEnd && vipPortStart <= existingEnd;
+                })
+                .findFirst()
+                .orElse(null);
+        if (vo == null) {
+            return null;
+        }
+
+        return argerr("vip port range[vipStartPort:%s, vipEndPort:%s] overlaps with rule[uuid:%s, vipStartPort:%s, vipEndPort:%s]",
+                vipPortStart, vipPortEnd, vo.getUuid(), vo.getVipPortStart(), vo.getVipPortEnd());
+    }
+
+    private void doCreatePortForwardingRule(final APICreatePortForwardingRuleMsg msg,
+                                            final ReturnValueCompletion<PortForwardingRuleInventory> completion) {
         int vipPortEnd = msg.getVipPortEnd() == null ? msg.getVipPortStart() : msg.getVipPortEnd();
         int privatePortEnd = msg.getPrivatePortEnd() == null ? msg.getPrivatePortStart() : msg.getPrivatePortEnd();
 
+        ErrorCode errCode = validateVipPortConflict(msg.getVipUuid(), msg.getProtocolType(), msg.getVipPortStart(), vipPortEnd);
+        if (errCode != null) {
+            completion.fail(errCode);
+            return;
+        }
+
         VipVO vip = dbf.findByUuid(msg.getVipUuid(), VipVO.class);
+        if (vip == null) {
+            completion.fail(operr("vip[uuid:%s] is deleted", msg.getVipUuid()));
+            return;
+        }
         VmNicVO vmNic = msg.getVmNicUuid() == null ? null : dbf.findByUuid(msg.getVmNicUuid(), VmNicVO.class);
         final NetworkServiceProviderType providerType;
         if (vmNic == null) {
@@ -744,8 +1043,7 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
             try {
                 providerType = getPortForwardingProviderType(vmNic.getL3NetworkUuid());
             } catch (OperationFailureException e) {
-                evt.setError(e.getErrorCode());
-                bus.publish(evt);
+                completion.fail(e.getErrorCode());
                 return;
             }
         }
@@ -785,18 +1083,16 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
             struct.setServiceUuid(vo.getUuid());
             Vip v = new Vip(vo.getVipUuid());
             v.setStruct(struct);
-            v.acquire(new Completion(msg) {
+            v.acquire(new Completion(completion) {
                 @Override
                 public void success() {
-                    evt.setInventory(PortForwardingRuleInventory.valueOf(vo));
-                    bus.publish(evt);
+                    completion.success(PortForwardingRuleInventory.valueOf(vo));
                 }
 
                 @Override
                 public void fail(ErrorCode errorCode) {
                     dbf.remove(vo);
-                    evt.setError(errorCode);
-                    bus.publish(evt);
+                    completion.fail(errorCode);
                 }
             });
 
@@ -814,18 +1110,16 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
             struct.setServiceUuid(vo.getUuid());
             Vip v = new Vip(vo.getVipUuid());
             v.setStruct(struct);
-            v.acquire(new Completion(msg) {
+            v.acquire(new Completion(completion) {
                 @Override
                 public void success() {
-                    evt.setInventory(PortForwardingRuleInventory.valueOf(vo));
-                    bus.publish(evt);
+                    completion.success(PortForwardingRuleInventory.valueOf(vo));
                 }
 
                 @Override
                 public void fail(ErrorCode errorCode) {
                     dbf.remove(vo);
-                    evt.setError(errorCode);
-                    bus.publish(evt);
+                    completion.fail(errorCode);
                 }
             });
 
@@ -877,7 +1171,7 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
                     public void run(FlowTrigger trigger, Map data) {
                         NetworkServiceProviderType providerType = (NetworkServiceProviderType)data.get("providerType");
                         final PortForwardingStruct struct = makePortForwardingStruct(ruleInv);
-                        attachPortForwardingRule(struct, providerType.toString(), new Completion(msg) {
+                        doAttachPortForwardingRule(struct, providerType.toString(), new Completion(completion) {
                             @Override
                             public void success() {
                                 CollectionUtils.safeForEach(attachRuleExts, new ForEachFunction<AttachPortForwardingRuleExtensionPoint>() {
@@ -912,18 +1206,16 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
         });
 
 
-        chain.done(new FlowDoneHandler(msg) {
+        chain.done(new FlowDoneHandler(completion) {
             @Override
             public void handle(Map data) {
-                evt.setInventory(PortForwardingRuleInventory.valueOf(dbf.reload(vo)));
-                bus.publish(evt);
+                completion.success(PortForwardingRuleInventory.valueOf(dbf.reload(vo)));
             }
-        }).error(new FlowErrorHandler(msg) {
+        }).error(new FlowErrorHandler(completion) {
             @Override
             public void handle(ErrorCode errCode, Map data) {
                 dbf.remove(vo);
-                evt.setError(errCode);
-                bus.publish(evt);
+                completion.fail(errCode);
             }
         }).start();
     }
@@ -964,10 +1256,11 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
     }
 
     private void doReleaseServicesOnVip(PortForwardingRuleVO pf, Completion completion) {
+        final String syncSignature = getThreadSyncSignature(pf.getUuid(), pf.getVipUuid());
         thdf.chainSubmit(new ChainTask(completion) {
             @Override
             public String getSyncSignature() {
-                return getThreadSyncSignature(pf.getUuid());
+                return syncSignature;
             }
 
             @Override
@@ -1150,16 +1443,24 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
 
     @Override
     public void attachPortForwardingRule(PortForwardingStruct struct, String providerType, final Completion completion) {
+        final String syncSignature = getThreadSyncSignature(struct.getRule().getUuid(), struct.getRule().getVipUuid());
         thdf.chainSubmit(new ChainTask(completion) {
             @Override
             public String getSyncSignature() {
-                return getThreadSyncSignature(struct.getRule().getUuid());
+                return syncSignature;
             }
 
             @Override
             public void run(SyncTaskChain chain) {
-                if (!dbf.isExist(struct.getRule().getUuid(), PortForwardingRuleVO.class)) {
+                PortForwardingRuleVO rule = dbf.findByUuid(struct.getRule().getUuid(), PortForwardingRuleVO.class);
+                if (rule == null) {
                     completion.fail(operr("port forwarding rule [uuid:%s] is deleted", struct.getRule().getUuid()));
+                    chain.next();
+                    return;
+                }
+                if (rule.getState() == PortForwardingRuleState.Disabled) {
+                    logger.debug(String.format("port forwarding rule[uuid:%s] is Disabled, skip attaching to backend", rule.getUuid()));
+                    completion.success();
                     chain.next();
                     return;
                 }
@@ -1254,10 +1555,9 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
                     @Override
                     public void handle(Map data) {
                         if (struct.isReleaseVmNicInfoWhenDetaching()) {
-                            PortForwardingRuleVO vo = dbf.findByUuid(struct.getRule().getUuid(), PortForwardingRuleVO.class);
-                            vo.setVmNicUuid(null);
-                            vo.setGuestIp(null);
-                            dbf.updateAndRefresh(vo);
+                            SQL.New(PortForwardingRuleVO.class).eq(PortForwardingRuleVO_.uuid, struct.getRule().getUuid())
+                                    .set(PortForwardingRuleVO_.vmNicUuid, null)
+                                    .set(PortForwardingRuleVO_.guestIp, null).update();
                         }
 
                         completion.success();
@@ -1276,10 +1576,11 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
 
     @Override
     public void detachPortForwardingRule(final PortForwardingStruct struct, String providerType, final Completion completion) {
+        final String syncSignature = getThreadSyncSignature(struct.getRule().getUuid(), struct.getRule().getVipUuid());
         thdf.chainSubmit(new ChainTask(completion) {
             @Override
             public String getSyncSignature() {
-                return getThreadSyncSignature(struct.getRule().getUuid());
+                return syncSignature;
             }
 
             @Override
