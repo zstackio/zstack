@@ -14,6 +14,7 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.db.SQLBatch;
+import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.timeout.TimeHelper;
 import org.zstack.core.workflow.SimpleFlowChain;
 import org.zstack.header.AbstractService;
@@ -373,6 +374,8 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
         }
 
         Timestamp syncTime = new Timestamp(timeBeforeSync);
+        // Shutdown marks the files just before reading them, often in the same database second.
+        Op changeDateOp = VmShutdown.reason().equals(msg.getSyncReason()) ? Op.LTE : Op.LT;
         List<ErrorCode> errors = new ArrayList<>();
         for (String path : cmd.getPaths()) {
             KVMAgentCommands.VmHostFileTO to = findOneOrNull(readRsp.getHostFiles(), item -> item.getPath().equals(path));
@@ -404,7 +407,7 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
                                 .update();
                         sql(VmHostFileVO.class)
                                 .eq(VmHostFileVO_.uuid, fileUuid)
-                                .lt(VmHostFileVO_.changeDate, syncTime)
+                                .condAnd(VmHostFileVO_.changeDate, changeDateOp, syncTime)
                                 .set(VmHostFileVO_.changeDate, null) // CAS update
                                 .update();
                     }

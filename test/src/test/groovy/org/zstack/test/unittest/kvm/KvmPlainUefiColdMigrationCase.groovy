@@ -21,6 +21,7 @@ import org.zstack.core.config.GlobalConfig
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
+import org.zstack.core.db.SimpleQuery.Op
 import org.zstack.core.db.TransactionalCallback.Operation
 import org.zstack.core.db.UpdateQuery
 import org.zstack.core.gc.GarbageCollectorVO
@@ -49,6 +50,7 @@ import org.zstack.header.vm.additions.VmHostBackupFileVO
 import org.zstack.header.vm.additions.VmHostFileContentFormat
 import org.zstack.header.vm.additions.VmHostFileContentVO
 import org.zstack.header.vm.additions.VmHostFileDeletionMsg
+import org.zstack.header.vm.additions.VmHostFileSyncReason
 import org.zstack.header.vm.additions.VmHostFileType
 import org.zstack.header.vm.additions.VmHostFileVO
 import org.zstack.header.vm.additions.VmHostFileVO_
@@ -56,6 +58,7 @@ import org.zstack.header.vm.devices.NvRamSpec
 import org.zstack.header.vm.devices.VmDevicesSpec
 import org.zstack.kvm.KVMVmFirmwareFlashCleanup
 import org.zstack.kvm.KVMVmFirmwareFlashCleanupMsg
+import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMAgentCommands.StartVmCmd
 import org.zstack.kvm.KVMConstant
 import org.zstack.kvm.KVMGlobalConfig
@@ -66,6 +69,7 @@ import org.zstack.kvm.KvmCommandFailureChecker
 import org.zstack.kvm.KvmCommandSender
 import org.zstack.kvm.KvmResponseWrapper
 import org.zstack.kvm.efi.KvmSecureBootExtensions
+import org.zstack.kvm.efi.KvmSecureBootManager
 import org.zstack.kvm.tpm.KvmTpmExtensions
 import org.zstack.kvm.tpm.KvmTpmManager
 import org.zstack.kvm.vmfiles.message.SyncVmHostFilesFromHostMsg
@@ -77,6 +81,7 @@ import org.zstack.tag.TagManager
 
 import javax.persistence.EntityManager
 import javax.persistence.Query
+import java.sql.Timestamp
 
 import static org.junit.Assert.assertThrows
 import static org.mockito.Mockito.*
@@ -260,6 +265,34 @@ class KvmPlainUefiColdMigrationCase {
             assert (syncs.last().tpmStateFolder != null) == types.contains(VmHostFileType.TpmState)
         }
         assert syncs.size() == 2 && requests.empty
+    }
+
+    @Test
+    void onlyShutdownSyncClearsAnEqualChangeDate() {
+        def file = new VmHostFileVO(uuid: 'nvram', path: 'vm.fd')
+        when(files.list()).thenReturn([file])
+        db.when({ Q.New(VmHostFileContentVO) } as MockedStatic.Verification).thenReturn(files)
+        when(files.listValues()).thenReturn([file.uuid])
+        def to = new KVMAgentCommands.VmHostFileTO(path: file.path, fileFormat: 'Raw', contentBase64: 'VjE=')
+        def cmd = new KVMAgentCommands.ReadVmHostFileContentCmd(hostFiles: [to])
+        def rsp = new KVMAgentCommands.ReadVmHostFileContentResponse(hostFiles: [to])
+        def msg = new SyncVmHostFilesFromHostMsg(vmUuid: vmUuid, hostUuid: 'source', nvRamPath: file.path)
+        def manager = new KvmSecureBootManager()
+        def sql = mockStatic(SQL)
+        try {
+            def update = mock(UpdateQuery, RETURNS_SELF)
+            sql.when({ SQL.New(VmHostFileVO) } as MockedStatic.Verification).thenReturn(update)
+            sql.when({ SQL.New(VmHostFileContentVO) } as MockedStatic.Verification).thenReturn(update)
+            msg.syncReason = VmHostFileSyncReason.VmShutdown.reason()
+            assert manager.syncToHostFiles(msg, cmd, rsp, 1000L) == null
+            verify(update).condAnd(VmHostFileVO_.changeDate, Op.LTE, new Timestamp(1000L))
+
+            msg.syncReason = VmHostFileSyncReason.PeriodicDirtyCheck.reason()
+            assert manager.syncToHostFiles(msg, cmd, rsp, 2000L) == null
+            verify(update).condAnd(VmHostFileVO_.changeDate, Op.LT, new Timestamp(2000L))
+        } finally {
+            sql.close()
+        }
     }
 
     @Test
