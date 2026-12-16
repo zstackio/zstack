@@ -39,7 +39,6 @@ import javax.persistence.LockModeType;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -145,12 +144,9 @@ public class VmTpmManager {
                 .findValue();
     }
 
-    /**
-     * @param bootMode boot mode, null is Legacy
-     */
+    // vTPM and Secure Boot require pure UEFI, even when CSM uses UEFI firmware.
     public static boolean isUefiBootMode(String bootMode) {
-        return Objects.equals(bootMode, ImageBootMode.UEFI.toString())
-                || Objects.equals(bootMode, ImageBootMode.UEFI_WITH_CSM.toString());
+        return ImageBootMode.UEFI.toString().equals(bootMode);
     }
 
     public boolean needRegisterNvRam(String vmUuid) {

@@ -15,6 +15,11 @@ public class KvmResponseWrapper {
         this.response = response;
     }
 
+    // AgentResponse defaults to success even when a malformed reply omits the flag.
+    public boolean hasExplicitSuccess() {
+        return response != null && Boolean.TRUE.equals(response.get("success"));
+    }
+
     // this method may be called multiple times
     // use a cache to save the JSON dump effort
     public <T> T getResponse(Class<T> type) {

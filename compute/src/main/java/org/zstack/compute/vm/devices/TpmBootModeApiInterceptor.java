@@ -1,5 +1,6 @@
 package org.zstack.compute.vm.devices;
 
+import org.zstack.compute.vm.VmGlobalConfig;
 import org.zstack.compute.vm.VmSystemTags;
 import org.zstack.compute.vm.VmInstanceBase;
 import org.zstack.core.db.Q;
@@ -19,14 +20,19 @@ import org.zstack.header.vm.APISetVmBootModeMsg;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.vm.VmInstanceState;
+import org.zstack.resourceconfig.ResourceConfigVO;
+import org.zstack.resourceconfig.ResourceConfigVO_;
 import org.zstack.tag.SystemTagApiMessageExtensionPoint;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import static org.zstack.core.Platform.err;
+import static org.zstack.core.Platform.operr;
 import static org.zstack.header.tpm.TpmErrors.VM_BOOT_MODE_ERROR;
 import static org.zstack.utils.CollectionDSL.list;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_10373;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_DEVICES_10011;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_DEVICES_10012;
 
@@ -198,17 +204,37 @@ public class TpmBootModeApiInterceptor implements GlobalApiMessageInterceptor, S
                         "cannot change boot mode of VM[uuid:%s] in state %s; stop the VM first", vmUuid, state));
             }
         }
-        checkTpmAllowsBootMode(vmUuid, bootMode);
+        checkTpmAllowsBootMode(vmUuid, bootMode, () -> current);
     }
 
     public static void checkTpmAllowsBootMode(String vmUuid, String bootMode) {
-        if (VmTpmManager.isUefiBootMode(bootMode) || VmTpmManager.findTpmUuidForVmOrNull(vmUuid) == null) {
+        checkTpmAllowsBootMode(vmUuid, bootMode, () ->
+                VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN));
+    }
+
+    private static void checkTpmAllowsBootMode(String vmUuid, String bootMode, Supplier<String> currentMode) {
+        if (VmTpmManager.isUefiBootMode(bootMode)) {
             return;
         }
+        if (VmTpmManager.findTpmUuidForVmOrNull(vmUuid) != null) {
+            throw new ApiMessageInterceptionException(err(ORG_ZSTACK_COMPUTE_VM_DEVICES_10011, VM_BOOT_MODE_ERROR,
+                    "cannot change boot mode of VM[uuid:%s] to %s, because the VM has a TPM device which requires" +
+                            " UEFI boot mode, remove the TPM first",
+                    vmUuid, bootMode == null ? ImageBootMode.Legacy : bootMode));
+        }
 
-        throw new ApiMessageInterceptionException(err(ORG_ZSTACK_COMPUTE_VM_DEVICES_10011, VM_BOOT_MODE_ERROR,
-                "cannot change boot mode of VM[uuid:%s] to %s, because the VM has a TPM device which requires" +
-                        " UEFI boot mode, remove the TPM first",
-                vmUuid, bootMode == null ? ImageBootMode.Legacy : bootMode));
+        if (!ImageBootMode.UEFI_WITH_CSM.toString().equals(bootMode)) {
+            return;
+        }
+        boolean secureBootOnVm = Q.New(ResourceConfigVO.class)
+                .eq(ResourceConfigVO_.resourceUuid, vmUuid)
+                .eq(ResourceConfigVO_.category, VmGlobalConfig.CATEGORY)
+                .eq(ResourceConfigVO_.name, VmGlobalConfig.ENABLE_UEFI_SECURE_BOOT.getName())
+                .eq(ResourceConfigVO_.value, "true").isExists();
+        // A CSM clone can have a copied override. Setting the same mode is a no-op.
+        if (secureBootOnVm && !bootMode.equals(currentMode.get())) {
+            throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_COMPUTE_VM_10373,
+                    "cannot change boot mode of VM[uuid:%s] to UEFI_WITH_CSM, disable Secure Boot first", vmUuid));
+        }
     }
 }

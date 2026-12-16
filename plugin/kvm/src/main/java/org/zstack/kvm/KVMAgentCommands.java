@@ -3426,7 +3426,7 @@ public class KVMAgentCommands {
          */
         private String fileFormat;
         /**
-         * only use in WriteVmHostFileContentCmd
+         * Check on read validates a plain NVRAM source without transferring it.
          * @see org.zstack.header.vm.additions.VmHostFileOperation
          */
         private String operation;
