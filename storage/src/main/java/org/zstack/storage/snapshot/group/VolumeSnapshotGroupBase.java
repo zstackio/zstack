@@ -6,9 +6,10 @@ import org.springframework.beans.factory.annotation.Configurable;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.Platform;
 import org.zstack.core.asyncbatch.While;
+import org.zstack.core.cloudbus.AutoOffEventCallback;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
-import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
@@ -30,8 +31,14 @@ import org.zstack.header.message.MessageReply;
 import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.header.storage.snapshot.DeleteVolumeSnapshotMsg;
 import org.zstack.header.storage.snapshot.VolumeSnapshotConstant;
+import org.zstack.header.storage.snapshot.VolumeSnapshotEO;
+import org.zstack.header.storage.snapshot.VolumeSnapshotEO_;
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO;
 import org.zstack.header.storage.snapshot.group.*;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceTreeVO;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceTreeVO_;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceVO;
+import org.zstack.header.storage.snapshot.reference.VolumeSnapshotReferenceVO_;
 import org.zstack.header.tpm.entity.TpmVO;
 import org.zstack.header.tpm.entity.TpmVO_;
 import org.zstack.header.tpm.message.AddTpmMsg;
@@ -40,8 +47,10 @@ import org.zstack.header.tpm.message.RestoreTpmEncryptionKeyMsg;
 import org.zstack.header.tpm.message.RestoreTpmEncryptionKeyReply;
 import org.zstack.header.tpm.message.TpmDeletionMsg;
 import org.zstack.header.vm.additions.RestoreVmHostFileMsg;
-import org.zstack.header.vm.RestoreVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceConstant;
+import org.zstack.header.vm.VmInstanceEO;
+import org.zstack.header.vm.additions.VmHostBackupFileVO;
+import org.zstack.header.vm.additions.VmHostBackupFileVO_;
 import org.zstack.header.vm.additions.VmHostFileManager;
 import org.zstack.header.vm.additions.VmHostFileSyncReason;
 import org.zstack.header.vm.devices.VmInstanceDeviceAddressArchiveVO;
@@ -59,10 +68,12 @@ import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.metamodel.SingularAttribute;
 import java.util.*;
 import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.operr;
+import static org.zstack.core.Platform.touterr;
 import static org.zstack.header.tpm.TpmConstants.SERVICE_ID;
 import static org.zstack.storage.snapshot.VolumeSnapshotMessageRouter.getResourceIdToRouteMsg;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
@@ -78,11 +89,11 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
     @Autowired
     private CloudBus bus;
     @Autowired
+    private EventFacade evtf;
+    @Autowired
     private DatabaseFacade dbf;
     @Autowired
     private ThreadFacade thdf;
-    @Autowired
-    private PluginRegistry pluginRgty;
     @Autowired
     private VmInstanceDeviceManager vidm;
     @Autowired
@@ -211,8 +222,9 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         imsg.setDeletionMode(msg.getDeletionMode());
         imsg.setScope(msg.getScope());
         imsg.setDirection(msg.getDirection());
+        imsg.setExplicitDeletion(true);
         bus.makeTargetServiceIdByResourceUuid(imsg, VolumeSnapshotConstant.SERVICE_ID, msg.getUuid());
-        overlaySend(imsg, new CloudBusCallBack(msg) {
+        CloudBusCallBack callback = new CloudBusCallBack(msg) {
             @Override
             public void run(MessageReply reply) {
                 if (!reply.isSuccess()) {
@@ -226,12 +238,24 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
                 bus.publish(event);
                 completion.done();
             }
-        });
+        };
+        if (dbf.isExist(self.getVmInstanceUuid(), VmInstanceEO.class)) {
+            overlaySend(imsg, callback);
+        } else {
+            bus.send(imsg, callback);
+        }
     }
 
     private void handle(DeleteVolumeSnapshotGroupInnerMsg msg) {
         DeleteVolumeSnapshotGroupInnerReply reply = new DeleteVolumeSnapshotGroupInnerReply();
-        List<VolumeSnapshotVO> snapshots = getEffectiveSnapshots();
+        boolean sourceVmExpunged = msg.isExplicitDeletion() && !dbf.isExist(self.getVmInstanceUuid(), VmInstanceEO.class);
+        List<VolumeSnapshotVO> snapshots = sourceVmExpunged ? getSnapshots() : getEffectiveSnapshots();
+        // Filtering out detached disks can leave an effective list empty while the group still has snapshots.
+        if (msg.isExplicitDeletion() && snapshots.isEmpty() && getSnapshots().isEmpty()) {
+            deleteEmptyGroup();
+            bus.reply(msg, reply);
+            return;
+        }
         if (snapshots.size() < self.getSnapshotCount()) {
             logger.debug(String.format("skip snapshots not belong to origin vm[uuid:%s]", self.getVmInstanceUuid()));
         }
@@ -239,6 +263,17 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         SimpleFlowChain.of("delete-volume-snapshot-group")
             .then("delete-volume-snapshots", (trigger) ->
                 new While<>(snapshots).step((snapshot, compl) -> {
+                    if (sourceVmExpunged && snapshot.getVolumeUuid() != null) {
+                        VolumeVO volume = dbf.findByUuid(snapshot.getVolumeUuid(), VolumeVO.class);
+                        List<String> attachedVms = volume == null ? Collections.emptyList() : volume.getAttachedVmUuids();
+                        if (!attachedVms.isEmpty()) {
+                            reply.addResult(new DeleteSnapshotGroupResult(snapshot.getUuid(), snapshot.getVolumeUuid(),
+                                    operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000, "volume[uuid:%s] is attached to VM(s)%s",
+                                            snapshot.getVolumeUuid(), attachedVms)));
+                            compl.done();
+                            return;
+                        }
+                    }
                     DeleteVolumeSnapshotMsg rmsg = new DeleteVolumeSnapshotMsg();
                     rmsg.setSnapshotUuid(snapshot.getUuid());
                     rmsg.setSnapshotGroupUuid(self.getUuid());
@@ -281,6 +316,52 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
             .start();
     }
 
+    private void deleteEmptyGroup() {
+        String groupUuid = self.getUuid();
+        Set<VolumeSnapshotGroupRefVO> members = self.getVolumeSnapshotRefs();
+        if (members.isEmpty() || members.size() != self.getSnapshotCount()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot verify the original members of snapshot group[uuid:%s]: expected %s, found %s",
+                    groupUuid, self.getSnapshotCount(), members.size()));
+        }
+
+        List<String> snapshotUuids = new ArrayList<>();
+        for (VolumeSnapshotGroupRefVO member : members) {
+            if (!member.isSnapshotDeleted()) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                        "cannot delete snapshot group[uuid:%s]: member[uuid:%s] is not marked deleted",
+                        groupUuid, member.getVolumeSnapshotUuid()));
+            }
+            snapshotUuids.add(member.getVolumeSnapshotUuid());
+        }
+
+        // Backup storage references cascade from VolumeSnapshotEO.
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotEO.class, VolumeSnapshotEO_.uuid);
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotReferenceVO.class, VolumeSnapshotReferenceVO_.volumeSnapshotUuid);
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotReferenceVO.class, VolumeSnapshotReferenceVO_.directSnapshotUuid);
+        checkNoSnapshotReference(snapshotUuids, VolumeSnapshotReferenceTreeVO.class, VolumeSnapshotReferenceTreeVO_.rootVolumeSnapshotUuid);
+
+        vmHostFileManager.cleanVmHostBackupFile(groupUuid);
+        List<String> remainingFiles = Q.New(VmHostBackupFileVO.class).eq(VmHostBackupFileVO_.resourceUuid, groupUuid)
+                .select(VmHostBackupFileVO_.uuid).listValues();
+        if (!remainingFiles.isEmpty()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot delete snapshot group[uuid:%s]: failed to clean host backup files%s", groupUuid, remainingFiles));
+        }
+
+        vidm.deleteArchiveVmInstanceDeviceAddressGroup(groupUuid);
+        dbf.removeByPrimaryKey(groupUuid, VolumeSnapshotGroupVO.class);
+    }
+
+    private void checkNoSnapshotReference(List<String> snapshotUuids, Class<?> entity, SingularAttribute<?, String> field) {
+        String uuid = Q.New(entity).select(field).in(field, snapshotUuids).limit(1).findValue();
+        if (uuid != null) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot delete snapshot group[uuid:%s]: member[uuid:%s] is not fully deleted or is still referenced",
+                    self.getUuid(), uuid));
+        }
+    }
+
     private void handle(APIRevertVmFromSnapshotGroupMsg msg) {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
@@ -306,100 +387,46 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
     }
 
     private void handleRevert(APIRevertVmFromSnapshotGroupMsg msg, NoErrorCompletion completion) {
-        APIRevertVmFromSnapshotGroupEvent event = new APIRevertVmFromSnapshotGroupEvent(msg.getId());
+        long remaining = msg.getMessageDeadline() - System.currentTimeMillis();
+        if (remaining <= 1) {
+            throw new OperationFailureException(touterr(ORG_ZSTACK_CORE_CLOUDBUS_10002, msg.toErrorString()));
+        }
+        VolumeSnapshotGroupVO group = dbf.findByUuid(msg.getGroupUuid(), VolumeSnapshotGroupVO.class);
+        if (group == null) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10000,
+                    "cannot find snapshot group[uuid:%s]", msg.getGroupUuid()));
+        }
         try {
             validateTpmRestoration();
             validateSnapshotKeys();
         } catch (OperationFailureException e) {
+            APIRevertVmFromSnapshotGroupEvent event = new APIRevertVmFromSnapshotGroupEvent(msg.getId());
             event.setError(e.getErrorCode());
             bus.publish(event);
             completion.done();
             return;
         }
-        VolumeSnapshotGroupOperationValidator.validate(self.getVmInstanceUuid(),
+        VolumeSnapshotGroupOperationValidator.validate(group.getVmInstanceUuid(),
                 VolumeSnapshotGroupOperationValidator.Operation.REVERT);
-
-        FlowChain chain = new SimpleFlowChain();
-        chain.setName(String.format("revert-vm-%s-from-snapshot-group-%s", self.getVmInstanceUuid(), msg.getGroupUuid()));
-        chain.getData().put(VolumeSnapshotGroupConstant.Parmas.SnapshotGroupUuid.toString(), self.getUuid());
-        chain.getData().put(VolumeSnapshotGroupConstant.Parmas.SnapshotGroup.toString(), getSelfInventory());
-        pluginRgty.getExtensionList(RevertVmFromSnapShotGroupExtension.class)
-                .stream()
-                .filter(RevertVmFromSnapShotGroupExtension::needRunExtension)
-                .forEach(v -> chain.then(v.getBeforeRevertFlow()));
-
-        chain.then(new NoRollbackFlow() {
-            String __name__ = "revert-volume-snapshots";
-
+        RestoreVmFromSnapshotGroupMsg restore = new RestoreVmFromSnapshotGroupMsg();
+        restore.setApiId(msg.getId());
+        restore.setVmInstanceUuid(group.getVmInstanceUuid());
+        restore.setGroupUuid(group.getUuid());
+        boolean withMemory = group.getVolumeSnapshotRefs().stream()
+                .anyMatch(ref -> VolumeType.Memory.toString().equals(ref.getVolumeType()));
+        restore.setStartVm(withMemory ? Boolean.TRUE : msg.getStartVm());
+        restore.setSession(msg.getSession());
+        restore.setTimeout(remaining);
+        restore.setMessageDeadline(msg.getMessageDeadline());
+        bus.makeTargetServiceIdByResourceUuid(restore, VmInstanceConstant.SERVICE_ID, restore.getVmInstanceUuid());
+        evtf.on(String.format(VolumeSnapshotGroupConstant.RESTORE_COMPLETED_PATH, restore.getId()), new AutoOffEventCallback() {
             @Override
-            public void run(FlowTrigger trigger, Map data) {
-                RevertVmFromSnapshotGroupInnerMsg imsg = new RevertVmFromSnapshotGroupInnerMsg();
-                imsg.setUuid(msg.getUuid());
-                imsg.setSession(msg.getSession());
-                bus.makeTargetServiceIdByResourceUuid(imsg, VolumeSnapshotConstant.SERVICE_ID, msg.getUuid());
-                overlaySend(imsg, new CloudBusCallBack(trigger) {
-                    @Override
-                    public void run(MessageReply reply) {
-                        if (reply instanceof RevertVmFromSnapshotGroupInnerReply) {
-                            event.setResults(((RevertVmFromSnapshotGroupInnerReply) reply).getResults());
-                        }
-                        if (!reply.isSuccess()) {
-                            trigger.fail(reply.getError());
-                            return;
-                        }
-
-                        trigger.next();
-                    }
-                });
-            }
-        }).then(new NoRollbackFlow() {
-            @Override
-            public void run(FlowTrigger trigger, Map data) {
-                VolumeVO volume = Q.New(VolumeVO.class).eq(VolumeVO_.vmInstanceUuid, self.getVmInstanceUuid()).eq(VolumeVO_.type, VolumeType.Memory).find();
-                if (volume == null) {
-                    trigger.next();
-                    return;
-                }
-
-                Optional opt = self.getVolumeSnapshotRefs().stream().filter(sp -> sp.getVolumeUuid().equals(volume.getUuid())).findFirst();
-                if (!opt.isPresent()) {
-                    trigger.next();
-                    return;
-                }
-
-                VolumeSnapshotGroupRefVO ref = (VolumeSnapshotGroupRefVO) opt.get();
-
-                RestoreVmInstanceMsg rmsg = new RestoreVmInstanceMsg();
-                rmsg.setVmInstanceUuid(self.getVmInstanceUuid());
-                rmsg.setMemorySnapshotUuid(ref.getVolumeSnapshotUuid());
-                bus.makeTargetServiceIdByResourceUuid(rmsg, VmInstanceConstant.SERVICE_ID, rmsg.getVmInstanceUuid());
-                bus.send(rmsg, new CloudBusCallBack(trigger) {
-                    @Override
-                    public void run(MessageReply reply) {
-                        if (!reply.isSuccess()) {
-                            trigger.fail(reply.getError());
-                            return;
-                        }
-
-                        trigger.next();
-                    }
-                });
-
-            }
-        }).error(new FlowErrorHandler(completion) {
-            @Override
-            public void handle(ErrorCode errCode, Map data) {
-                event.setError(errCode);
-                bus.publish(event);
+            public boolean run(Map tokens, Object data) {
                 completion.done();
+                return true;
             }
-        }).done(new FlowDoneHandler(completion) {
-            @Override
-            public void handle(Map data) {
-                bus.publish(event);
-                completion.done();
-            }
-        }).start();
+        });
+        bus.send(restore);
     }
 
     private void validateSnapshotKeys() {
@@ -704,7 +731,11 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
             .propagateExceptionTo(msg)
             .done(() -> bus.reply(msg, reply))
             .error(errorCode -> {
-                reply.setError(errorCode);
+                boolean memberFailure = reply.getResults().stream()
+                        .anyMatch(result -> !result.isSuccess() && result.getError() == errorCode);
+                if (!memberFailure) {
+                    reply.setError(errorCode);
+                }
                 bus.reply(msg, reply);
             })
             .start();

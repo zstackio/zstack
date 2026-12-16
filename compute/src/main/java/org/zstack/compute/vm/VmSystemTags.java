@@ -21,6 +21,13 @@ import java.util.regex.Pattern;
  */
 @TagDefinition
 public class VmSystemTags {
+    @AdminOnlyTag
+    public static SystemTag VF_BOND_CLEANUP_REQUIRED = new SystemTag("vfBondCleanupRequired", VmNicVO.class);
+
+    // Persistent dual-VF NIC identity, independent of guest configuration ownership.
+    @AdminOnlyTag
+    public static SystemTag USER_VM_VF_BOND = new SystemTag("userVmVfBond", VmNicVO.class);
+
     public static String HOSTNAME_TOKEN = "hostname";
     public static PatternedSystemTag HOSTNAME = new PatternedSystemTag(String.format("hostname::{%s}", HOSTNAME_TOKEN), VmInstanceVO.class);
 
@@ -136,6 +143,9 @@ public class VmSystemTags {
 
     public static String BOOT_MODE_TOKEN = "bootMode";
     public static PatternedSystemTag BOOT_MODE = new PatternedSystemTag(String.format("bootMode::{%s}", BOOT_MODE_TOKEN), VmInstanceVO.class);
+
+    @AdminOnlyTag
+    public static SystemTag LEGACY_OVMF = new SystemTag("vm::ovmf::legacy", VmInstanceVO.class);
 
     public static String BOOT_VOLUME_TOKEN = "bootVolume";
     public static PatternedSystemTag BOOT_VOLUME = new PatternedSystemTag(String.format("bootVolume::{%s}", BOOT_VOLUME_TOKEN), VmInstanceVO.class);

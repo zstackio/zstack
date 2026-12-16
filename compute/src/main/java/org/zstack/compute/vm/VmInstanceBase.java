@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.compute.allocator.HostAllocatorManager;
+import org.zstack.compute.allocator.HostCapacityReserveManager;
 import org.zstack.compute.vm.devices.TpmEncryptedResourceKeyBackend;
 import org.zstack.compute.vm.devices.TpmBootModeApiInterceptor;
 import org.zstack.compute.vm.devices.VmTpmManager;
@@ -141,6 +142,8 @@ public class VmInstanceBase extends AbstractVmInstance {
     protected VmInstanceDeletionPolicyManager deletionPolicyMgr;
     @Autowired
     protected HostAllocatorManager hostAllocatorMgr;
+    @Autowired
+    private HostCapacityReserveManager hostCapacityReserveMgr;
     @Autowired
     private VmPriorityOperator priorityOperator;
     @Autowired
@@ -499,7 +502,9 @@ public class VmInstanceBase extends AbstractVmInstance {
     }
 
     protected void handleLocalMessage(Message msg) {
-        if (msg instanceof InstantiateNewCreatedVmInstanceMsg) {
+        if (msg instanceof RestoreVmMsg) {
+            handle((RestoreVmMsg) msg);
+        } else if (msg instanceof InstantiateNewCreatedVmInstanceMsg) {
             handle((InstantiateNewCreatedVmInstanceMsg) msg);
         } else if (msg instanceof StartVmInstanceMsg) {
             handle((StartVmInstanceMsg) msg);
@@ -826,7 +831,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
@@ -1172,7 +1177,7 @@ public class VmInstanceBase extends AbstractVmInstance {
     }
 
     private void changeVmIp(final String l3Uuid, final Map<Integer, String> staticIpMap, final IpOverrideInfo overrideInfo, final Completion completion) {
-        final VmNicVO targetNic = CollectionUtils.find(self.getVmNics(), new Function<VmNicVO, VmNicVO>() {
+        VmNicVO matchedNic = CollectionUtils.find(self.getVmNics(), new Function<VmNicVO, VmNicVO>() {
             @Override
             public VmNicVO call(VmNicVO arg) {
                 for (UsedIpVO ip : arg.getUsedIps()) {
@@ -1184,6 +1189,12 @@ public class VmInstanceBase extends AbstractVmInstance {
                 return null;
             }
         });
+
+        if (matchedNic == null) {
+            matchedNic = self.getVmNics().stream().filter(nic -> l3Uuid.equals(nic.getL3NetworkUuid()) &&
+                    nic.getUsedIps().isEmpty() && VmSystemTags.USER_VM_VF_BOND.hasTag(nic.getUuid())).findFirst().orElse(null);
+        }
+        final VmNicVO targetNic = matchedNic;
 
         if (targetNic == null) {
             throw new OperationFailureException(operr(ORG_ZSTACK_COMPUTE_VM_10269, "the vm[uuid:%s] has no nic on the L3 network[uuid:%s]", self.getUuid(), l3Uuid));
@@ -1855,7 +1866,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
@@ -2247,7 +2258,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
@@ -2271,7 +2282,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
@@ -2306,7 +2317,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : msg.getId();
             }
 
             @Override
@@ -2516,6 +2527,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         setFlowMarshaller(flowChain);
         flowChain.setName(String.format("attachNic-vm-%s-l3-%s", self.getUuid(), l3Uuids.get(0)));
         flowChain.getData().put(VmInstanceConstant.Params.VmInstanceSpec.toString(), spec);
+        setFlowBeforeFormalWorkFlow(flowChain, spec);
         flowChain.getData().put(VmInstanceConstant.Params.VmAllocateNicFlow_allowDuplicatedAddress.toString(), setStaticIp.allowDupicatedAddress);
         flowChain.getData().put(VmInstanceConstant.Params.VmAllocateNicFlow_nicNetworkInfo.toString(), setStaticIp.nicNetworkInfo);
         for (VmNicPrepareResourceExtensionPoint exp : pluginRgty.getExtensionList(VmNicPrepareResourceExtensionPoint.class)) {
@@ -2531,6 +2543,7 @@ public class VmInstanceBase extends AbstractVmInstance {
             flowChain.then(new VmInstantiateResourceOnAttachingNicFlow());
         }
         flowChain.then(new VmAttachNicOnHypervisorFlow());
+        setFlowAfterFormalWorkFlow(flowChain, spec);
 
         flowChain.done(new FlowDoneHandler(completion) {
             @Override
@@ -2618,6 +2631,7 @@ public class VmInstanceBase extends AbstractVmInstance {
 
                 final VmInstanceSpec spec = buildSpecFromInventory(getSelfInventory(), VmOperation.AttachNic);
                 spec.setVmInventory(VmInstanceInventory.valueOf(self));
+                spec.setMessage(msg);
                 L3NetworkVO l3vo = dbf.findByUuid(l3Uuid, L3NetworkVO.class);
                 final L3NetworkInventory l3 = L3NetworkInventory.valueOf(l3vo);
                 final VmInstanceInventory vm = getSelfInventory();
@@ -2648,6 +2662,7 @@ public class VmInstanceBase extends AbstractVmInstance {
                 setFlowMarshaller(flowChain);
                 flowChain.setName(String.format("attachNic-vm-%s-nic-%s", self.getUuid(), vmNicVO.getUuid()));
                 flowChain.getData().put(VmInstanceConstant.Params.VmInstanceSpec.toString(), spec);
+                setFlowBeforeFormalWorkFlow(flowChain, spec);
 
                 flowChain.then(new Flow() {
                     String __name__ = "update-nic";
@@ -2724,6 +2739,7 @@ public class VmInstanceBase extends AbstractVmInstance {
                     flowChain.then(new VmAttachNicOnHypervisorFlow());
                 }
 
+                setFlowAfterFormalWorkFlow(flowChain, spec);
                 flowChain.done(new FlowDoneHandler(chain) {
                     @Override
                     public void handle(Map data) {
@@ -2766,7 +2782,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(completion) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg instanceof VmAttachNicMsg && !((VmAttachNicMsg) msg).isQueuedInVm() ? syncThreadName + "-config" : syncThreadName;
             }
 
             @Override
@@ -3312,6 +3328,13 @@ public class VmInstanceBase extends AbstractVmInstance {
     }
 
     protected void handle(final ChangeVmStateMsg msg) {
+        if (!msg.isQueuedInVm()) {
+            refreshVO();
+            changeVmStateInDb(VmInstanceStateEvent.valueOf(msg.getStateEvent()));
+            bus.reply(msg, new ChangeVmStateReply());
+            return;
+        }
+
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getName() {
@@ -3358,6 +3381,14 @@ public class VmInstanceBase extends AbstractVmInstance {
 
         for (Flow flow : flows) {
             chain.then(flow);
+        }
+    }
+
+    protected void setFlowAfterFormalWorkFlow(FlowChain chain, VmInstanceSpec spec) {
+        for (VmOperationAdditionalFlowExtensionPoint ext : pluginRgty.getExtensionList(VmOperationAdditionalFlowExtensionPoint.class)) {
+            for (Flow flow : ext.getAfterFormalWorkFlows(spec)) {
+                chain.then(flow);
+            }
         }
     }
 
@@ -3966,7 +3997,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
@@ -5162,57 +5193,47 @@ public class VmInstanceBase extends AbstractVmInstance {
                 });
 
                 flow(new NoRollbackFlow() {
-                    String __name__ = "recover-root-volume";
+                    String __name__ = "recover-vm-volumes";
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
-                        RecoverVolumeMsg msg = new RecoverVolumeMsg();
-                        msg.setVolumeUuid(self.getRootVolumeUuid());
-                        bus.makeTargetServiceIdByResourceUuid(msg, VolumeConstant.SERVICE_ID, self.getRootVolumeUuid());
-                        bus.send(msg, new CloudBusCallBack(trigger) {
+                        Map<String, VolumeType> volumes = new HashMap<>();
+                        VolumeVO root = self.getRootVolume();
+                        if (root == null || root.getStatus() != VolumeStatus.Ready) {
+                            volumes.put(self.getRootVolumeUuid(), VolumeType.Root);
+                        }
+                        for (VolumeVO vol : self.getAllVolumes(v -> v.getStatus() == VolumeStatus.Deleted)) {
+                            if (vol.getType() == VolumeType.Memory || vol.getType() == VolumeType.Cache) {
+                                volumes.put(vol.getUuid(), vol.getType());
+                            }
+                        }
+
+                        new While<>(volumes.keySet()).step((uuid, c) -> {
+                            RecoverVolumeMsg msg = new RecoverVolumeMsg();
+                            msg.setVolumeUuid(uuid);
+                            bus.makeTargetServiceIdByResourceUuid(msg, VolumeConstant.SERVICE_ID, uuid);
+                            bus.send(msg, new CloudBusCallBack(c) {
+                                @Override
+                                public void run(MessageReply reply) {
+                                    if (!reply.isSuccess()) {
+                                        if (volumes.get(uuid) == VolumeType.Cache) {
+                                            logger.debug(String.format("failed to recover cache volume[%s]: %s",
+                                                    uuid, reply.getError()));
+                                        } else {
+                                            c.addError(reply.getError());
+                                        }
+                                    }
+                                    c.done();
+                                }
+                            });
+                        }, volumes.size()).run(new WhileDoneCompletion(trigger) {
                             @Override
-                            public void run(MessageReply reply) {
-                                if (!reply.isSuccess()) {
-                                    trigger.fail(reply.getError());
+                            public void done(ErrorCodeList errors) {
+                                if (!errors.getCauses().isEmpty()) {
+                                    trigger.fail(errors.getCauses().get(0));
                                 } else {
                                     trigger.next();
                                 }
-                            }
-                        });
-                    }
-                });
-
-                flow(new NoRollbackFlow() {
-                    String __name__ = "recover-cache-volume";
-
-                    @Override
-                    public void run(final FlowTrigger trigger, Map data) {
-                        List<String> cacheVolumeUuids = self.getAllVolumes().stream()
-                                .filter(vol -> vol.getType().equals(VolumeType.Cache))
-                                .map(VolumeVO::getUuid)
-                                .collect(Collectors.toList());
-
-                        List<RecoverVolumeMsg> rmsgs = new ArrayList<>();
-                        for (String volumeUuid : cacheVolumeUuids) {
-                            RecoverVolumeMsg rmsg = new RecoverVolumeMsg();
-                            rmsg.setVolumeUuid(volumeUuid);
-                            bus.makeTargetServiceIdByResourceUuid(rmsg, VolumeConstant.SERVICE_ID, volumeUuid);
-                            rmsgs.add(rmsg);
-                        }
-
-                        new While<>(rmsgs).each((rmsg, c) -> bus.send(rmsg, new CloudBusCallBack(c) {
-                            @Override
-                            public void run(MessageReply reply) {
-                                if (!reply.isSuccess()) {
-                                    logger.debug("failed to recover cache volume");
-                                }
-
-                                c.done();
-                            }
-                        })).run(new WhileDoneCompletion(trigger) {
-                            @Override
-                            public void done(ErrorCodeList errorCodeList) {
-                                trigger.next();
                             }
                         });
                     }
@@ -6585,7 +6606,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
@@ -6616,7 +6637,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         });
     }
 
-    private void fireVmConfigChangedEvent(VmInstanceInventory inventory) {
+    void fireVmConfigChangedEvent(VmInstanceInventory inventory) {
         VmCanonicalEvents.VmConfigChangedData d = new VmCanonicalEvents.VmConfigChangedData();
         d.setVmUuid(self.getUuid());
         d.setInv(inventory);
@@ -7119,7 +7140,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(completion) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
@@ -8022,6 +8043,8 @@ public class VmInstanceBase extends AbstractVmInstance {
         setFlowMarshaller(chain);
 
         String lastHostUuid = self.getHostUuid();
+        final boolean userVfBond = inv.getVmNics().stream().anyMatch(nic -> VmSystemTags.USER_VM_VF_BOND.hasTag(nic.getUuid()));
+        final String migrationCommitted = "user-vf-bond-migration-committed";
         chain.setName(String.format("do-migrate-vm-%s", self.getUuid()));
         chain.getData().put(VmInstanceConstant.Params.VmInstanceSpec.toString(), spec);
         chain.then(new NoRollbackFlow() {
@@ -8040,6 +8063,12 @@ public class VmInstanceBase extends AbstractVmInstance {
                                 .set(VmInstanceVO_.hostUuid, host.getUuid())
                                 .update();
                         self = dbf.reload(self);
+                        if (userVfBond) {
+                            // The VM is already on the destination. A guest/VF
+                            // reconnect error must not release its host/storage.
+                            data.put(migrationCommitted, true);
+                            chain.noRollback(true);
+                        }
                         trigger.next();
                     }
                 });
@@ -8051,17 +8080,23 @@ public class VmInstanceBase extends AbstractVmInstance {
         chain.done(new FlowDoneHandler(completion) {
             @Override
             public void handle(final Map data) {
-                VmInstanceInventory vm = VmInstanceInventory.valueOf(self);
-                extEmitter.afterMigrateVm(vm, vm.getLastHostUuid(), new NoErrorCompletion(completion) {
-                    @Override
-                    public void done() {
-                        extEmitter.finalizeMigrateVm(vm, lastHostUuid, completion);
-                    }
-                });
+                completeVmMigration(lastHostUuid, completion);
             }
         }).error(new FlowErrorHandler(completion) {
             @Override
             public void handle(final ErrorCode errCode, Map data) {
+                if (Boolean.TRUE.equals(data.get(migrationCommitted))) {
+                    logger.warn(String.format("vm[uuid:%s] migrated to host[%s], but post migration failed: %s; preserve destination resources",
+                            self.getUuid(), self.getHostUuid(), errCode));
+                    completeVmMigration(lastHostUuid, new Completion(completion) {
+                        @Override public void success() { completion.fail(errCode); }
+                        @Override public void fail(ErrorCode cleanupError) {
+                            logger.warn(String.format("vm[uuid:%s] migration finalization also failed: %s", self.getUuid(), cleanupError));
+                            completion.fail(errCode);
+                        }
+                    });
+                    return;
+                }
                 String destHostUuid = spec.getDestHost().getUuid().equals(lastHostUuid) ? null : spec.getDestHost().getUuid();
                 extEmitter.failedToMigrateVm(VmInstanceInventory.valueOf(self), destHostUuid, errCode, new NoErrorCompletion(completion) {
                     @Override
@@ -8082,6 +8117,15 @@ public class VmInstanceBase extends AbstractVmInstance {
                 });
             }
         }).start();
+    }
+
+    private void completeVmMigration(String sourceHostUuid, Completion completion) {
+        VmInstanceInventory vm = VmInstanceInventory.valueOf(self);
+        extEmitter.afterMigrateVm(vm, sourceHostUuid, new NoErrorCompletion(completion) {
+            @Override public void done() {
+                extEmitter.finalizeMigrateVm(vm, sourceHostUuid, completion);
+            }
+        });
     }
 
     protected void handle(CancelMigrateVmMsg msg) {
@@ -8208,6 +8252,11 @@ public class VmInstanceBase extends AbstractVmInstance {
             spec.setMemorySnapshotUuid(((RestoreVmInstanceMsg) msg).getMemorySnapshotUuid());
         }
 
+        startVm(spec, completion);
+    }
+
+    protected void startVm(final VmInstanceSpec spec, final Completion completion) {
+        VmInstanceInventory inv = spec.getVmInventory();
         final VmInstanceState originState = self.getState();
         final String originClusterUuid = self.getClusterUuid();
         changeVmStateInDb(VmInstanceStateEvent.starting);
@@ -8313,6 +8362,12 @@ public class VmInstanceBase extends AbstractVmInstance {
         spec.setDataVolumeSystemTagsOnIndex(struct.getDataVolumeSystemTagsOnIndex());
         spec.setDisableL3Networks(struct.getDisableL3Networks());
         spec.setStrategy(struct.getStrategy());
+        if (struct.getRequestedSecurityGroupUuids() != null) {
+            spec.putExtensionData(VmInstanceConstant.Params.RequestedSecurityGroupUuids.toString(), struct.getRequestedSecurityGroupUuids());
+        }
+        if (struct.getInheritedSecurityGroupUuids() != null) {
+            spec.putExtensionData(VmInstanceConstant.Params.InheritedSecurityGroupUuids.toString(), struct.getInheritedSecurityGroupUuids());
+        }
 
         spec.setVmInventory(getSelfInventory());
         spec.setDestDataVolumes(getAllDataVolumes(spec.getVmInventory()).stream()
@@ -8859,8 +8914,10 @@ public class VmInstanceBase extends AbstractVmInstance {
     }
 
     protected VmInstanceSpec buildSpecFromInventory(VmInstanceInventory inv, VmOperation operation) {
-        VmInstanceSpec spec = new VmInstanceSpec();
+        return buildSpecFromInventory(inv, operation, new VmInstanceSpec());
+    }
 
+    protected VmInstanceSpec buildSpecFromInventory(VmInstanceInventory inv, VmOperation operation, VmInstanceSpec spec) {
         spec.setUserdataList(buildUserdata());
 
         // for L3Network that has been deleted
@@ -9082,6 +9139,183 @@ public class VmInstanceBase extends AbstractVmInstance {
                 completion.fail(errCode);
             }
         }).start();
+    }
+
+    private void handle(RestoreVmMsg msg) {
+        RestoreVmReply reply = new RestoreVmReply();
+        Map data = new HashMap();
+        data.put(RestoreVmMsg.class.getName(), msg);
+        data.put(RestoreVmReply.class.getName(), reply);
+        data.put(VmInstanceBase.class.getName(), this);
+        Completion replied = new Completion((Message) msg) {
+            @Override
+            public void success() {
+                bus.reply((Message) msg, reply);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                reply.setError(errorCode);
+                success();
+            }
+        };
+        thdf.chainSubmit(new ChainTask(replied) {
+            @Override
+            public String getSyncSignature() {
+                return syncThreadName;
+            }
+
+            @Override
+            public void run(SyncTaskChain chain) {
+                restoreVm(data, new Completion(chain) {
+                    @Override
+                    public void success() {
+                        chain.next();
+                        replied.success();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        if (self != null) {
+                            reply.putExtensionData(VmInstanceState.class.getName(), self.getState());
+                        }
+                        chain.next();
+                        replied.fail(errorCode);
+                    }
+                });
+            }
+
+            @Override
+            public String getName() {
+                return String.format("restore-vm-%s", msg.getVmInstanceUuid());
+            }
+        });
+    }
+
+    private void restoreVm(Map data, Completion completion) {
+        RestoreVmMsg msg = (RestoreVmMsg) data.get(RestoreVmMsg.class.getName());
+        if (msg instanceof NeedReplyMessage) {
+            long deadline = ((NeedReplyMessage) msg).getMessageDeadline();
+            if (deadline > 0 && deadline <= System.currentTimeMillis()) {
+                completion.fail(errf.instantiateErrorCode(SysErrors.TIMEOUT,
+                        String.format("restore vm[uuid:%s] timed out waiting for its queue", msg.getVmInstanceUuid())));
+                return;
+            }
+        }
+        refreshVO();
+        if (self.getState() != VmInstanceState.Running && self.getState() != VmInstanceState.Stopped) {
+            completion.fail(err(ORG_ZSTACK_COMPUTE_VM_10019, VmErrors.NOT_IN_CORRECT_STATE,
+                    "vm[uuid:%s] must be Running or Stopped to restore, current state is %s", self.getUuid(), self.getState()));
+            return;
+        }
+
+        VmInstanceInventory original = getSelfInventory();
+        VmInstanceSpec spec = new VmInstanceSpec();
+        spec.setVmInventory(new VmInstanceInventory(original));
+        FlowChain chain = vmMgr.getRestoreVmWorkFlowChain();
+        chain.setName(String.format("restore-vm-%s", self.getUuid()));
+        data.put(Params.VmInstanceSpec.toString(), spec);
+        data.put(Params.vmInventory.toString(), original);
+        chain.setData(data);
+        setFlowMarshaller(chain);
+        chain.done(new FlowDoneHandler(completion) {
+            @Override
+            public void handle(Map data) {
+                completion.success();
+            }
+        }).error(new FlowErrorHandler(completion) {
+            @Override
+            public void handle(ErrorCode errorCode, Map data) {
+                ErrorCode rollbackError = (ErrorCode) data.get(RestoreVmExtensionPoint.ROLLBACK_ERROR);
+                if (rollbackError != null) {
+                    ((RestoreVmReply) data.get(RestoreVmReply.class.getName()))
+                            .putExtensionData(RestoreVmExtensionPoint.ROLLBACK_ERROR, rollbackError);
+                }
+                if (rollbackError != null && VmInstanceState.Running.toString().equals(original.getState())
+                        && data.containsKey(VmReserveResourceForRestoreFlow.class.getName())) {
+                    if (refreshVO().getState() != VmInstanceState.Recovering) {
+                        if (self.getState() == VmInstanceState.Stopped || self.getState() == VmInstanceState.Unknown) {
+                            for (RestoreVmExtensionPoint ext : pluginRgty.getExtensionList(RestoreVmExtensionPoint.class)) {
+                                ext.failedToRecoverVmAfterRestore(msg);
+                            }
+                        }
+                        completion.fail(rollbackError);
+                        return;
+                    }
+                    CheckVmStateOnHypervisorMsg cmsg = new CheckVmStateOnHypervisorMsg();
+                    cmsg.setVmInstanceUuids(list(self.getUuid()));
+                    cmsg.setHostUuid(original.getHostUuid());
+                    bus.makeTargetServiceIdByResourceUuid(cmsg, HostConstant.SERVICE_ID, original.getHostUuid());
+                    bus.send(cmsg, new CloudBusCallBack(completion) {
+                        @Override
+                        public void run(MessageReply reply) {
+                            if (refreshVO().getState() != VmInstanceState.Recovering) {
+                                if (self.getState() == VmInstanceState.Stopped || self.getState() == VmInstanceState.Unknown) {
+                                    for (RestoreVmExtensionPoint ext : pluginRgty.getExtensionList(RestoreVmExtensionPoint.class)) {
+                                        ext.failedToRecoverVmAfterRestore(msg);
+                                    }
+                                }
+                                completion.fail(rollbackError);
+                                return;
+                            }
+                            Map<String, String> states = reply.isSuccess()
+                                    ? ((CheckVmStateOnHypervisorReply) reply).getStates() : null;
+                            String state = states == null ? null : states.get(self.getUuid());
+                            if (!VmInstanceState.Running.toString().equals(state)) {
+                                for (RestoreVmExtensionPoint ext : pluginRgty.getExtensionList(RestoreVmExtensionPoint.class)) {
+                                    ext.failedToRecoverVmAfterRestore(msg);
+                                }
+                            }
+                            if (VmInstanceState.Running.toString().equals(state)
+                                    || VmInstanceState.Stopped.toString().equals(state)) {
+                                changeVmStateInDb(VmInstanceState.Running.toString().equals(state)
+                                        ? VmInstanceStateEvent.running : VmInstanceStateEvent.stopped,
+                                        () -> self.setHostUuid(original.getHostUuid()));
+                                changeVmResource(original);
+                                fireVmConfigChangedEvent(getSelfInventory());
+                            } else {
+                                logger.warn(String.format("cannot confirm the state of vm[uuid:%s] on host[uuid:%s] after restore failure, keep its host and reserved capacity, %s",
+                                        self.getUuid(), original.getHostUuid(), reply.isSuccess() ? state : reply.getError()));
+                                changeVmStateInDb(VmInstanceStateEvent.unknown, () -> self.setHostUuid(original.getHostUuid()));
+                            }
+                            completion.fail(rollbackError);
+                        }
+                    });
+                    return;
+                }
+                if ((rollbackError != null || Boolean.TRUE.equals(data.get(RestoreVmExtensionPoint.UNSAFE_TO_START_VM)))
+                        && VmInstanceState.Stopped.toString().equals(original.getState())) {
+                    for (RestoreVmExtensionPoint ext : pluginRgty.getExtensionList(RestoreVmExtensionPoint.class)) {
+                        ext.failedToRecoverVmAfterRestore(msg);
+                    }
+                }
+                completion.fail(rollbackError == null ? errorCode : rollbackError);
+            }
+        }).start();
+    }
+
+    void changeVmResource(VmInstanceInventory inventory) {
+        new SQLBatch() {
+            @Override
+            protected void scripts() {
+                self = findByUuid(self.getUuid(), VmInstanceVO.class);
+                String hostUuid = inventory.getHostUuid();
+                boolean keepResources = self.getState() == VmInstanceState.Running;
+                int cpuNum = inventory.getCpuNum();
+                long memorySize = inventory.getMemorySize();
+                int cpuDelta = (keepResources ? cpuNum : 0) - self.getCpuNum();
+                long memoryDelta = (keepResources ? memorySize : 0) - self.getMemorySize();
+                if (cpuDelta > 0 || memoryDelta > 0) {
+                    hostCapacityReserveMgr.reserveCapacity(hostUuid, Math.max(cpuDelta, 0), Math.max(memoryDelta, 0), false);
+                }
+                if (cpuDelta < 0 || memoryDelta < 0) {
+                    hostAllocatorMgr.returnComputeResourceCapacity(hostUuid, Math.max(-cpuDelta, 0), Math.max(-memoryDelta, 0));
+                }
+                self.setCpuNum(cpuNum);
+                self.setMemorySize(memorySize);
+                self = merge(self);
+            }
+        }.execute();
     }
 
     protected void returnHostCpacity(String hostUuid) {
@@ -9577,11 +9811,12 @@ public class VmInstanceBase extends AbstractVmInstance {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return syncThreadName;
+                return msg.isQueuedInVm() ? syncThreadName : syncThreadName + "-config";
             }
 
             @Override
             public void run(final SyncTaskChain chain) {
+                refreshVO();
                 ErrorCode allowed = validateOperationByState(msg, self.getState(), SysErrors.OPERATION_ERROR);
                 if (allowed != null) {
                     reply.setError(allowed);
@@ -9613,7 +9848,7 @@ public class VmInstanceBase extends AbstractVmInstance {
         });
     }
 
-    private void syncVmDevicesAddressInfo(String vmUuid) {
+    void syncVmDevicesAddressInfo(String vmUuid) {
         if (self.getHostUuid() == null) {
             return;
         }

@@ -41,6 +41,7 @@ import org.zstack.tag.SystemTagCreator;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.Tuple;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -55,6 +56,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
  */
 public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExtensionPoint, KVMCompleteNicInformationExtensionPoint, InstantiateResourceOnAttachingNicExtensionPoint {
     private static CLogger logger = Utils.getLogger(KVMRealizeL2VxlanNetworkBackend.class);
+    private static final int HOST_FDB_SYNC_CONCURRENCY = 5;
 
     @Autowired
     private DatabaseFacade dbf;
@@ -74,6 +76,51 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
         realize(l2Network, hostUuid, false, completion);
     }
 
+    private List<String> getPeersFromTopology(String hostUuid, String clusterUuid, List<VtepVO> vteps,
+                                              Map<String, Set<String>> remoteVtepsByCluster) {
+        Set<String> selfVtepIps = new HashSet<>();
+        Set<String> peerSet = new LinkedHashSet<>();
+        for (VtepVO v : vteps) {
+            if (hostUuid.equals(v.getHostUuid())) {
+                selfVtepIps.add(v.getVtepIp());
+            } else {
+                peerSet.add(v.getVtepIp());
+            }
+        }
+        if (clusterUuid != null) {
+            Set<String> remotePeers = remoteVtepsByCluster.get(clusterUuid);
+            if (remotePeers != null && !remotePeers.isEmpty()) {
+                peerSet.addAll(remotePeers);
+            }
+        }
+        peerSet.removeAll(selfVtepIps);
+        return new ArrayList<>(peerSet);
+    }
+
+    private List<String> getPeers(String poolUuid, String hostUuid) {
+        List<String> selfVtepIps = Q.New(VtepVO.class).select(VtepVO_.vtepIp)
+                .eq(VtepVO_.poolUuid, poolUuid)
+                .eq(VtepVO_.hostUuid, hostUuid)
+                .listValues();
+        List<String> vtepPeers = Q.New(VtepVO.class).select(VtepVO_.vtepIp)
+                .eq(VtepVO_.poolUuid, poolUuid)
+                .notEq(VtepVO_.hostUuid, hostUuid)
+                .listValues();
+        String clusterUuid = Q.New(HostVO.class).select(HostVO_.clusterUuid)
+                .eq(HostVO_.uuid, hostUuid)
+                .findValue();
+        List<String> remotePeers = clusterUuid == null ? Collections.emptyList() :
+                Q.New(RemoteVtepVO.class).select(RemoteVtepVO_.vtepIp)
+                        .eq(RemoteVtepVO_.poolUuid, poolUuid)
+                        .eq(RemoteVtepVO_.clusterUuid, clusterUuid)
+                        .listValues();
+
+        Set<String> peerSet = new LinkedHashSet<>(vtepPeers);
+        peerSet.addAll(remotePeers);
+        peerSet.removeAll(selfVtepIps);
+        return new ArrayList<>(peerSet);
+    }
+
     @Override
     public void realize(final L2NetworkInventory l2Network, final String hostUuid, boolean noStatusCheck, final Completion completion) {
         final L2VxlanNetworkInventory l2vxlan = (L2VxlanNetworkInventory) l2Network;
@@ -91,20 +138,7 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
         }
 
         String vtepIp = vtepIps.get(0);
-        List<String> peers = Q.New(VtepVO.class).select(VtepVO_.vtepIp).eq(VtepVO_.poolUuid, l2vxlan.getPoolUuid()).listValues();
-        Set<String> p = new HashSet<String>(peers);
-        p.remove(vtepIp);
-        peers.clear();
-        peers.addAll(p);
-
-        //add remote vtep ip
-        String clusterUuid = Q.New(HostVO.class).select(HostVO_.clusterUuid).eq(HostVO_.uuid, hostUuid).findValue();
-
-        List<String> gwpeers = Q.New(RemoteVtepVO.class).select(RemoteVtepVO_.vtepIp).eq(RemoteVtepVO_.poolUuid, l2vxlan.getPoolUuid()).eq(RemoteVtepVO_.clusterUuid, clusterUuid).listValues();
-        if (gwpeers.size() > 0) {
-            Set<String> gwp = new HashSet<String>(gwpeers);
-            peers.addAll(gwp);
-        }
+        List<String> peers = getPeers(l2vxlan.getPoolUuid(), hostUuid);
 
         String info = String.format(
                 "get vtep peers [%s] and vtep ip [%s] for l2Network[uuid:%s, type:%s, vni:%s] on kvm host[uuid:%s]", peers,
@@ -176,11 +210,7 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
 
         String vxlanPoolUuid = Q.New(VxlanNetworkVO.class).select(VxlanNetworkVO_.poolUuid)
                 .eq(VxlanNetworkVO_.uuid, oldL2.getUuid()).findValue();
-        List<VtepVO> vteps = Q.New(VtepVO.class).eq(VtepVO_.poolUuid, vxlanPoolUuid).list();
-        List<String> peers = vteps.stream()
-                .filter(v -> !v.getHostUuid().equals(hostUuid))
-                .map(VtepVO::getVtepIp)
-                .collect(Collectors.toList());
+        List<String> peers = getPeers(vxlanPoolUuid, hostUuid);
         cmd.setL2NetworkUuid(newL2.getUuid());
         cmd.setBridgeName(getBridgeName(oldL2));
         cmd.setPhysicalInterfaceName(newL2.getPhysicalInterface());
@@ -346,21 +376,42 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
                 }
 
                 List<VtepVO> vteps = Q.New(VtepVO.class).eq(VtepVO_.poolUuid, l2vxlan.getPoolUuid()).list();
-
-                if (vteps.size() == 1) {
-                    logger.debug("no need to populate fdb since there are only one vtep");
+                if (vteps == null || vteps.isEmpty()) {
                     trigger.next();
                     return;
                 }
 
-                new While<>(vteps).all((vtep, completion1) -> {
-                    List<String> peers = new ArrayList<>();
-                    for (VtepVO vo : vteps) {
-                        if (peers.contains(vo.getVtepIp()) || vo.getVtepIp().equals(vtep.getVtepIp())) {
-                            continue;
-                        } else {
-                            peers.add(vo.getVtepIp());
-                        }
+                Set<String> hostUuids = vteps.stream()
+                        .map(VtepVO::getHostUuid)
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toSet());
+                Map<String, String> clusterByHost = new HashMap<>();
+                if (!hostUuids.isEmpty()) {
+                    List<Tuple> hostClusters = Q.New(HostVO.class)
+                            .select(HostVO_.uuid, HostVO_.clusterUuid)
+                            .in(HostVO_.uuid, hostUuids)
+                            .listTuple();
+                    for (Tuple tuple : hostClusters) {
+                        clusterByHost.put(tuple.get(0, String.class), tuple.get(1, String.class));
+                    }
+                }
+
+                List<RemoteVtepVO> allRemoteVteps = Q.New(RemoteVtepVO.class)
+                        .eq(RemoteVtepVO_.poolUuid, l2vxlan.getPoolUuid())
+                        .list();
+                Map<String, Set<String>> remoteVtepsByCluster = new HashMap<>();
+                if (allRemoteVteps != null) {
+                    for (RemoteVtepVO rvo : allRemoteVteps) {
+                        remoteVtepsByCluster.computeIfAbsent(rvo.getClusterUuid(), k -> new LinkedHashSet<>()).add(rvo.getVtepIp());
+                    }
+                }
+
+                new While<>(vteps).step((vtep, completion1) -> {
+                    String targetClusterUuid = clusterByHost.get(vtep.getHostUuid());
+                    List<String> peers = getPeersFromTopology(vtep.getHostUuid(), targetClusterUuid, vteps, remoteVtepsByCluster);
+                    if (peers.isEmpty()) {
+                        completion1.done();
+                        return;
                     }
 
                     logger.info(String.format("populate fdb for vtep %s in vxlan network %s", vtep.getVtepIp(), l2vxlan.getUuid()));
@@ -374,7 +425,7 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
                     msg.setCommand(cmd);
                     msg.setPath(VXLAN_KVM_POPULATE_FDB_L2VXLAN_NETWORK_PATH);
                     msg.setNoStatusCheck(noStatusCheck);
-                    bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
+                    bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, vtep.getHostUuid());
                     bus.send(msg, new CloudBusCallBack(completion1) {
                         @Override
                         public void run(MessageReply reply) {
@@ -384,7 +435,7 @@ public class KVMRealizeL2VxlanNetworkBackend implements L2NetworkRealizationExte
                             completion1.done();
                         }
                     });
-                }).run(new WhileDoneCompletion(trigger) {
+                }, HOST_FDB_SYNC_CONCURRENCY).run(new WhileDoneCompletion(trigger) {
                     @Override
                     public void done(ErrorCodeList errorCodeList) {
                         trigger.next();

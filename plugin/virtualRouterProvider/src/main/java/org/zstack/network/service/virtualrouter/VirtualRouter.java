@@ -194,11 +194,17 @@ public class VirtualRouter extends ApplianceVmBase {
         }
     }
 
-    void doPing(String vrUuid, ReturnValueCompletion<PingVirtualRouterVmReply> completion) {
+    private void pingAgent(String vrUuid, TimeUnit unit, long timeout, JsonAsyncRESTCallback<PingRsp> callback) {
         PingCmd cmd = new PingCmd();
         cmd.setUuid(vrUuid);
-        restf.asyncJsonPost(buildUrl(vr.getManagementNic().getIp(), VirtualRouterConstant.VR_PING),
-                cmd, vrMgr.buildAgentCallbackUrlHeaders(vr.getManagementNic().getIp()), new JsonAsyncRESTCallback<PingRsp>(completion) {
+        String managementIp = vr.getManagementNic().getIp();
+        restf.asyncJsonPost(buildUrl(managementIp, VirtualRouterConstant.VR_PING),
+                cmd, vrMgr.buildAgentCallbackUrlHeaders(managementIp), callback, unit, timeout);
+    }
+
+    void doPing(String vrUuid, ReturnValueCompletion<PingVirtualRouterVmReply> completion) {
+        pingAgent(vrUuid, TimeUnit.SECONDS, ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value(Integer.class).longValue(),
+                new JsonAsyncRESTCallback<PingRsp>(completion) {
             @Override
             public void fail(ErrorCode err) {
                 completion.fail(err);
@@ -250,7 +256,37 @@ public class VirtualRouter extends ApplianceVmBase {
             public Class<PingRsp> getReturnClass() {
                 return PingRsp.class;
             }
-        }, TimeUnit.SECONDS, (long)ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value(Integer.class));
+        });
+    }
+
+    private void probeAgent(PingVirtualRouterVmMsg msg) {
+        String vrUuid = self.getUuid();
+        PingVirtualRouterVmReply reply = new PingVirtualRouterVmReply(vrUuid);
+        if (vr.getManagementNic() == null) {
+            bus.reply(msg, reply);
+            return;
+        }
+
+        long timeout = msg.getTimeout() > 0 ? msg.getTimeout()
+                : TimeUnit.SECONDS.toMillis(ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value(Integer.class).longValue());
+        pingAgent(vrUuid, TimeUnit.MILLISECONDS, timeout, new JsonAsyncRESTCallback<PingRsp>(msg) {
+            @Override
+            public void fail(ErrorCode errorCode) {
+                reply.setError(errorCode);
+                bus.reply(msg, reply);
+            }
+
+            @Override
+            public void success(PingRsp ret) {
+                reply.setConnected(ret.isSuccess() && vrUuid.equals(ret.getUuid()));
+                bus.reply(msg, reply);
+            }
+
+            @Override
+            public Class<PingRsp> getReturnClass() {
+                return PingRsp.class;
+            }
+        });
     }
 
     private void handle(final VirtualRouterOverlayInnerMsg msg) {
@@ -413,6 +449,12 @@ public class VirtualRouter extends ApplianceVmBase {
     }
 
     private void handle(final PingVirtualRouterVmMsg msg) {
+        if (msg.isProbeOnly()) {
+            // HA already holds the VM queue while it asks for a read-only probe.
+            probeAgent(msg);
+            return;
+        }
+
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {

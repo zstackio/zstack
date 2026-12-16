@@ -1400,6 +1400,9 @@ public class ExponStorageController implements PrimaryStorageControllerSvc, Prim
                 r.run();
                 return;
             } catch (Exception e) {
+                if (retry == 0) {
+                    throw e;
+                }
                 logger.warn("runnable failed, try ", e);
                 try {
                     TimeUnit.SECONDS.sleep(3);

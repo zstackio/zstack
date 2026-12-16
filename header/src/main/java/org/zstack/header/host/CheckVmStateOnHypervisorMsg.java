@@ -10,6 +10,7 @@ import java.util.List;
 public class CheckVmStateOnHypervisorMsg extends NeedReplyMessage implements HostMessage {
     private List<String> vmInstanceUuids;
     private String hostUuid;
+    private boolean noStatusCheck;
 
     public List<String> getVmInstanceUuids() {
         return vmInstanceUuids;
@@ -26,5 +27,13 @@ public class CheckVmStateOnHypervisorMsg extends NeedReplyMessage implements Hos
 
     public void setHostUuid(String hostUuid) {
         this.hostUuid = hostUuid;
+    }
+
+    public boolean isNoStatusCheck() {
+        return noStatusCheck;
+    }
+
+    public void setNoStatusCheck(boolean noStatusCheck) {
+        this.noStatusCheck = noStatusCheck;
     }
 }

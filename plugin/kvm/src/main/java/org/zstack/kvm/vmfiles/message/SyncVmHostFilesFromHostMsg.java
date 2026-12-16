@@ -9,6 +9,16 @@ public class SyncVmHostFilesFromHostMsg extends NeedReplyMessage {
     private String tpmStateFolder;
     private String syncReason;
     private boolean syncToBackup;
+    private boolean requireAllFiles;
+
+    public boolean isRequireAllFiles() {
+        return requireAllFiles;
+    }
+
+    public void setRequireAllFiles(boolean requireAllFiles) {
+        this.requireAllFiles = requireAllFiles;
+    }
+
     private String backupResourceUuid;
 
     public String getHostUuid() {

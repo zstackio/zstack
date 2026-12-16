@@ -581,7 +581,8 @@ public class KVMHost extends HostBase implements Host {
                 .addState(VmInstanceState.Running, AttachVolumeToVmOnHypervisorMsg.class.getName())
                 .addState(VmInstanceState.Paused, AttachVolumeToVmOnHypervisorMsg.class.getName());
         skipOperations
-                .addState(VmInstanceState.Stopped, AttachVolumeToVmOnHypervisorMsg.class.getName());
+                .addState(VmInstanceState.Stopped, AttachVolumeToVmOnHypervisorMsg.class.getName())
+                .addState(VmInstanceState.Recovering, AttachVolumeToVmOnHypervisorMsg.class.getName());
     }
 
     class Http<T> {
@@ -2587,7 +2588,7 @@ public class KVMHost extends HostBase implements Host {
 
     protected void handle(final CheckVmStateOnHypervisorMsg msg) {
         final CheckVmStateOnHypervisorReply reply = new CheckVmStateOnHypervisorReply();
-        if (self.getStatus() != HostStatus.Connected) {
+        if (!msg.isNoStatusCheck() && self.getStatus() != HostStatus.Connected) {
             reply.setError(operr(ORG_ZSTACK_KVM_10047, "the host[uuid:%s, status:%s] is not Connected", self.getUuid(), self.getStatus()));
             bus.reply(msg, reply);
             return;
@@ -2774,6 +2775,7 @@ public class KVMHost extends HostBase implements Host {
         boolean running = Q.New(VmInstanceVO.class)
                 .eq(VmInstanceVO_.uuid, msg.getVmInstanceUuid())
                 .notNull(VmInstanceVO_.hostUuid)
+                .notEq(VmInstanceVO_.state, VmInstanceState.Recovering)
                 .isExists();
         if (!running) {
             logger.debug(String.format("Skip detach nic[uuid=%s] on hypervisor: VM[uuid=%s] is not running",
@@ -3374,23 +3376,22 @@ public class KVMHost extends HostBase implements Host {
             q.select(VmInstanceVO_.state);
             q.add(VmInstanceVO_.uuid, SimpleQuery.Op.EQ, msg.getVmUuid());
             VmInstanceState vmState = q.findValue();
-            if (vmState != VmInstanceState.Running && vmState != VmInstanceState.Stopped && vmState != VmInstanceState.Paused) {
+            boolean online = vmState == VmInstanceState.Running || vmState == VmInstanceState.Paused;
+            if (!online && vmState != VmInstanceState.Stopped && vmState != VmInstanceState.Recovering) {
                 throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10059, "vm[uuid:%s] is not Running or Stopped, current state[%s]", msg.getVmUuid(), vmState));
             }
 
-            if (!HostSystemTags.LIVE_SNAPSHOT.hasTag(self.getUuid())) {
-                if (vmState != VmInstanceState.Stopped) {
-                    reply.setError(err(ORG_ZSTACK_KVM_10060, SysErrors.NO_CAPABILITY_ERROR,
-                            "kvm host[uuid:%s, name:%s, ip:%s] doesn't not support live snapshot. please stop vm[uuid:%s] and try again",
-                                    self.getUuid(), self.getName(), self.getManagementIp(), msg.getVmUuid()
-                    ));
-                    bus.reply(msg, reply);
-                    completion.done();
-                    return;
-                }
+            if (online && !HostSystemTags.LIVE_SNAPSHOT.hasTag(self.getUuid())) {
+                reply.setError(err(ORG_ZSTACK_KVM_10060, SysErrors.NO_CAPABILITY_ERROR,
+                        "kvm host[uuid:%s, name:%s, ip:%s] doesn't not support live snapshot. please stop vm[uuid:%s] and try again",
+                        self.getUuid(), self.getName(), self.getManagementIp(), msg.getVmUuid()
+                ));
+                bus.reply(msg, reply);
+                completion.done();
+                return;
             }
 
-            cmd.setOnline(vmState != VmInstanceState.Stopped);
+            cmd.setOnline(online);
             cmd.setVmUuid(msg.getVmUuid());
         }
 
@@ -3977,6 +3978,7 @@ public class KVMHost extends HostBase implements Host {
         boolean running = Q.New(VmInstanceVO.class)
                 .eq(VmInstanceVO_.uuid, msg.getNicInventory().getVmInstanceUuid())
                 .notNull(VmInstanceVO_.hostUuid)
+                .notEq(VmInstanceVO_.state, VmInstanceState.Recovering)
                 .isExists();
         if (!running) {
             logger.debug(String.format("Skip attach nic[uuid=%s] on hypervisor: VM[uuid=%s] is not running",
@@ -4025,6 +4027,14 @@ public class KVMHost extends HostBase implements Host {
         new Http<>(attachNicPath, cmd, AttachNicResponse.class).call(new ReturnValueCompletion<AttachNicResponse>(msg, completion) {
             @Override
             public void success(AttachNicResponse ret) {
+                if (ret.isSuccess() && VmSystemTags.USER_VM_VF_BOND.hasTag(to.getUuid()) &&
+                        (ret.getVirtualDeviceInfoList() == null || ret.getVirtualDeviceInfoList().size() != 2 ||
+                         ret.getVirtualDeviceInfoList().stream().noneMatch(info ->
+                                 VmNicHelper.getVfSecondaryDeviceUuid(to.getUuid()).equals(info.getResourceUuid())))) {
+                    ret.setSuccess(false);
+                    ret.setError("KVM agent did not confirm both VF devices; check agent version and clean up residual devices before retrying");
+                    ret.setVfBondCleanupRequired(true);
+                }
                 if (!ret.isSuccess()) {
                     if (ret.getError().contains("Device or resource busy")) {
                         reply.setError(operr(ORG_ZSTACK_KVM_10065, "failed to attach nic[uuid:%s, vm:%s] on kvm host[uuid:%s, ip:%s]," +
@@ -4037,33 +4047,92 @@ public class KVMHost extends HostBase implements Host {
                     }
                 }
 
-                bus.reply(msg, reply);
-
-                if (ret.getVirtualDeviceInfoList() != null && !ret.getVirtualDeviceInfoList().isEmpty()) {
-                    ret.getVirtualDeviceInfoList().forEach(info -> vidm.createOrUpdateVmDeviceAddress(msg.getNicInventory().getUuid(),
-                            info.getDeviceAddress(), msg.getNicInventory().getVmInstanceUuid(),
-                            null, null));
+                if (ret.isVfBondCleanupRequired()) {
+                    markVfBondCleanupRequired(to.getUuid(), reply);
                 }
 
-                completion.done();
+                try {
+                    if (ret.isSuccess() && ret.getVirtualDeviceInfoList() != null && !ret.getVirtualDeviceInfoList().isEmpty()) {
+                        ret.getVirtualDeviceInfoList().forEach(info -> vidm.createOrUpdateVmDeviceAddress(
+                                info.getResourceUuid() == null ? msg.getNicInventory().getUuid() : info.getResourceUuid(),
+                                info.getDeviceAddress(), msg.getNicInventory().getVmInstanceUuid(),
+                                null, null));
+                    }
+                } catch (Exception ex) {
+                    if (!VmSystemTags.USER_VM_VF_BOND.hasTag(to.getUuid())) {
+                        // Preserve the ordinary NIC's successful host-attach result.
+                        logger.warn(String.format("failed to record device address for nic[uuid:%s]", to.getUuid()), ex);
+                        replyAttachNic(msg, reply, completion);
+                        return;
+                    }
+                    reply.setError(operr(ORG_ZSTACK_KVM_10066, "failed to record VF bond device addresses: %s", ex.getMessage()));
+                    DetachNicCommand rollbackCmd = new DetachNicCommand();
+                    rollbackCmd.setVmUuid(cmd.getVmUuid());
+                    rollbackCmd.setNic(to);
+                    new Http<>(detachNicPath, rollbackCmd, DetachNicRsp.class).call(new ReturnValueCompletion<DetachNicRsp>(msg, completion) {
+                        @Override
+                        public void success(DetachNicRsp rollbackRsp) {
+                            if (!rollbackRsp.isSuccess()) {
+                                markVfBondCleanupRequired(to.getUuid(), reply);
+                            }
+                            replyAttachNic(msg, reply, completion);
+                        }
+
+                        @Override
+                        public void fail(ErrorCode errorCode) {
+                            markVfBondCleanupRequired(to.getUuid(), reply);
+                            replyAttachNic(msg, reply, completion);
+                        }
+                    });
+                    return;
+                }
+
+                replyAttachNic(msg, reply, completion);
             }
 
             @Override
             public void fail(ErrorCode errorCode) {
                 reply.setError(errorCode);
-                bus.reply(msg, reply);
-                completion.done();
+                if (to.getExtraPciDeviceAddresses() != null && !to.getExtraPciDeviceAddresses().isEmpty()) {
+                    markVfBondCleanupRequired(to.getUuid(), reply);
+                }
+                replyAttachNic(msg, reply, completion);
             }
         });
     }
 
+
+    private void markVfBondCleanupRequired(String nicUuid, VmAttachNicOnHypervisorReply reply) {
+        try {
+            SystemTagCreator creator = VmSystemTags.VF_BOND_CLEANUP_REQUIRED.newSystemTagCreator(nicUuid);
+            creator.ignoreIfExisting = true;
+            creator.create();
+        } catch (Exception ex) {
+            logger.warn(String.format("failed to mark VF bond nic[uuid:%s] as requiring cleanup", nicUuid), ex);
+            reply.setError(operr(ORG_ZSTACK_KVM_10066,
+                    "failed to mark VF bond nic[uuid:%s] as requiring cleanup: %s; check residual devices before retrying",
+                    nicUuid, ex.getMessage()).causedBy(reply.getError()));
+        }
+    }
+
+    private void replyAttachNic(VmAttachNicOnHypervisorMsg msg, VmAttachNicOnHypervisorReply reply,
+                                NoErrorCompletion completion) {
+        try {
+            bus.reply(msg, reply);
+        } catch (Exception ex) {
+            // Do not let the HTTP wrapper re-enter fail() after this callback has completed.
+            logger.warn(String.format("failed to reply to attach nic[uuid:%s]", msg.getNicInventory().getUuid()), ex);
+        } finally {
+            completion.done();
+        }
+    }
 
     private void handle(DetachVolumeFromVmOnHypervisorMsg msg) {
         VmInstanceState state = Q.New(VmInstanceVO.class)
                 .eq(VmInstanceVO_.uuid, msg.getVmInventory().getUuid())
                 .select(VmInstanceVO_.state)
                 .findValue();
-        if (Objects.equals(state, VmInstanceState.Stopped)) {
+        if (Objects.equals(state, VmInstanceState.Stopped) || Objects.equals(state, VmInstanceState.Recovering)) {
             logger.debug(String.format("skip detach volume[uuid=%s] on hypervisor when VM[uuid=%s] is stopped",
                     msg.getInventory().getUuid(), msg.getVmInventory().getUuid()));
             bus.reply(msg, new DetachVolumeFromVmOnHypervisorReply());
@@ -4732,6 +4801,13 @@ public class KVMHost extends HostBase implements Host {
         String tagValue = VmSystemTags.CLEAN_TRAFFIC.getTokenByResourceUuid(nic.getVmInstanceUuid(), VmSystemTags.CLEAN_TRAFFIC_TOKEN);
         to.setCleanTraffic(tagValue == null ? Boolean.FALSE : Boolean.parseBoolean(tagValue));
 
+        DeviceAddress pci = vidm.getVmDeviceAddress(nic.getUuid(), nic.getVmInstanceUuid());
+        if (pci != null) {
+            to.setPci(pci);
+        }
+        to.setResourceUuid(nic.getUuid());
+        to.setSecondaryPci(vidm.getVmDeviceAddress(VmNicHelper.getVfSecondaryDeviceUuid(nic.getUuid()), nic.getVmInstanceUuid()));
+
         VmNicType nicType = VmNicType.valueOf(nic.getType());
         if (!nicType.isHasAddon()) {
             return to;
@@ -4778,12 +4854,7 @@ public class KVMHost extends HostBase implements Host {
 
         to.setvHostAddOn(vHostAddOn);
 
-        DeviceAddress pci = vidm.getVmDeviceAddress(nic.getUuid(), nic.getVmInstanceUuid());
-        if (pci != null) {
-            to.setPci(pci);
-        }
         to.setL2NetworkUuid(l2inv.getUuid());
-        to.setResourceUuid(nic.getUuid());
         to.setState(nic.getState());
         to.setIsolated(l2inv.getIsolated());
         return to;
@@ -5190,6 +5261,9 @@ public class KVMHost extends HostBase implements Host {
                     Set<String> matchedNicUuids = new HashSet<>();
 
                     for (VmNicInfo vmNicInfo : ret.getNicInfos()) {
+                        if (vmNicInfo.getAlias() != null && vmNicInfo.getAlias().endsWith("-slave1")) {
+                            continue;
+                        }
                         VmNicInventory nic = null;
                         if (!StringUtils.isEmpty(vmNicInfo.getNicInternalName())) {
                             nic = orderedNics.stream()

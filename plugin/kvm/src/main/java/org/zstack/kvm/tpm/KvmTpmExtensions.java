@@ -24,6 +24,9 @@ import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.core.workflow.NoRollbackFlow;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.core.NoErrorCompletion;
+import org.zstack.header.core.NopeNoErrorCompletion;
+import org.zstack.header.host.CheckVmStateOnHypervisorMsg;
+import org.zstack.header.host.CheckVmStateOnHypervisorReply;
 import org.zstack.header.host.HostConstant;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.keyprovider.EncryptedResourceKeyManager;
@@ -66,6 +69,7 @@ import org.zstack.kvm.KVMHostInventory;
 import org.zstack.kvm.KVMStartVmExtensionPoint;
 import org.zstack.kvm.efi.KvmSecureBootExtensions;
 import org.zstack.kvm.efi.KvmSecureBootExtensions.*;
+import org.zstack.utils.StringDSL;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -104,6 +108,7 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
     private CloudBus bus;
 
     private final Object hostFileLock = new Object();
+    private final Map<String, String> createdMigrationSecretHosts = new ConcurrentHashMap<>();
     private final Map<String, String> volumeMigratingSourceHostCache = new ConcurrentHashMap<>();
 
     @Override
@@ -211,7 +216,7 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
         }
         context.keyVersion = resourceKeyBackend.findKeyVersionByTpm(context.tpmUuid);
         context.instantiateForNewVm = spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.NewCreate;
-        context.enableKeyProvider = !VmGlobalConfig.ALLOWED_TPM_VM_WITHOUT_KMS.value(Boolean.class);
+        context.enableKeyProvider = needsTpmKey(context.tpmUuid);
 
         final SimpleFlowChain chain = new SimpleFlowChain();
         chain.setName("prepare-tpm-resources-for-vm-" + spec.getVmInventory().getUuid());
@@ -400,6 +405,7 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
                 }
 
                 SecretHostDefineMsg innerMsg = new SecretHostDefineMsg();
+                innerMsg.setSecretUuid(StringDSL.transToTfUuid(context.tpmUuid));
                 innerMsg.setHostUuid(spec.getDestHost().getUuid());
                 innerMsg.setVmUuid(spec.getVmInventory().getUuid());
                 innerMsg.setDekBase64(context.dekBase64);
@@ -634,18 +640,17 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
             return;
         }
         String srcHostUuid = inv.getHostUuid();
-        if (StringUtils.isBlank(srcHostUuid)) {
+        if (StringUtils.isBlank(srcHostUuid) || srcHostUuid.equals(destHostUuid)) {
             completion.success();
             return;
         }
         VtpmMigratePreAgentContext ctx = new VtpmMigratePreAgentContext(inv.getUuid(), srcHostUuid, destHostUuid);
-        ctx.setEnableKeyProvider(!VmGlobalConfig.ALLOWED_TPM_VM_WITHOUT_KMS.value(Boolean.class));
         String tpmUuid = VmTpmManager.findTpmUuidForVmOrNull(ctx.getVmUuid());
         if (StringUtils.isBlank(tpmUuid)) {
             completion.success();
             return;
         }
-        if (!ctx.isEnableKeyProvider()) {
+        if (!needsTpmKey(tpmUuid)) {
             completion.success();
             return;
         }
@@ -659,16 +664,37 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
         resolveSourceHostVtpmSecretUuid(ctx, new ReturnValueCompletion<String>(completion) {
             @Override
             public void success(String sourceSecretUuid) {
+                if (!StringDSL.transToTfUuid(tpmUuid).equalsIgnoreCase(sourceSecretUuid)) {
+                    completion.fail(operr(ORG_ZSTACK_KVM_10165,
+                            "source host[uuid:%s] uses a different TPM secret for VM[uuid:%s], expected TPM[uuid:%s]",
+                            srcHostUuid, inv.getUuid(), tpmUuid));
+                    return;
+                }
                 ctx.setSourceSecretUuid(sourceSecretUuid);
-                ensureDestinationHostVtpmSecretDefined(ctx, new Completion(completion) {
+                SecretHostGetMsg get = new SecretHostGetMsg();
+                get.setHostUuid(destHostUuid);
+                get.setVmUuid(inv.getUuid());
+                get.setPurpose("vtpm");
+                get.setKeyVersion(ctx.getKeyVersion());
+                get.setUsageInstance(HOST_SECRET_USAGE_INSTANCE_VTPM);
+                bus.makeTargetServiceIdByResourceUuid(get, HostConstant.SERVICE_ID, destHostUuid);
+                bus.send(get, new CloudBusCallBack(completion) {
                     @Override
-                    public void success() {
-                        completion.success();
-                    }
-
-                    @Override
-                    public void fail(ErrorCode errorCode) {
-                        completion.fail(errorCode);
+                    public void run(MessageReply reply) {
+                        if (!reply.isSuccess() && !isVtpmSecretNotFoundOnHost(reply.getError())) {
+                            completion.fail(reply.getError());
+                            return;
+                        }
+                        if (reply.isSuccess()) {
+                            SecretHostGetReply existing = reply.castReply();
+                            if (!sourceSecretUuid.equalsIgnoreCase(existing.getSecretUuid())) {
+                                completion.fail(operr(ORG_ZSTACK_KVM_10165,
+                                        "target host[uuid:%s] already has a different TPM secret for VM[uuid:%s]",
+                                        destHostUuid, inv.getUuid()));
+                                return;
+                            }
+                        }
+                        ensureDestinationHostVtpmSecretDefined(ctx, !reply.isSuccess(), completion);
                     }
                 });
             }
@@ -678,6 +704,39 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
                 completion.fail(errorCode);
             }
         });
+    }
+
+    public void prepareColdMigration(String vmUuid, String srcHostUuid, String destHostUuid, Completion completion) {
+        if (destHostUuid == null || destHostUuid.equals(srcHostUuid)) {
+            completion.success();
+            return;
+        }
+        String tpmUuid = VmTpmManager.findTpmUuidForVmOrNull(vmUuid);
+        if (tpmUuid != null && srcHostUuid == null) {
+            completion.fail(operr(ORG_ZSTACK_KVM_10165, "cannot locate the source host of TPM for VM[uuid:%s]", vmUuid));
+            return;
+        }
+        if (tpmUuid != null && needsTpmKey(tpmUuid)) {
+            VtpmMigratePreAgentContext ctx = new VtpmMigratePreAgentContext(vmUuid, srcHostUuid, destHostUuid);
+            ctx.setTpmUuid(tpmUuid);
+            try {
+                ensureVtpmKeyBindingAndDekLoaded(ctx);
+            } catch (OperationFailureException e) {
+                completion.fail(e.getErrorCode());
+                return;
+            }
+        }
+        secureBootExtensions.copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, completion);
+    }
+
+    public void cleanupColdMigrationSourceSecret(String vmUuid, String sourceHostUuid, NoErrorCompletion completion) {
+        deleteHostSecretBestEffort(sourceHostUuid, vmUuid, findTpmKeyVersionByVmUuid(vmUuid),
+                "local-root-volume-migrated", completion);
+    }
+
+    private boolean needsTpmKey(String tpmUuid) {
+        return !VmGlobalConfig.ALLOWED_TPM_VM_WITHOUT_KMS.value(Boolean.class)
+                || resourceKeyBackend.checkTpmKeyProviderAttached(tpmUuid);
     }
 
     private void ensureVtpmKeyBindingAndDekLoaded(VtpmMigratePreAgentContext ctx) {
@@ -737,7 +796,7 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
         });
     }
 
-    private void ensureDestinationHostVtpmSecretDefined(VtpmMigratePreAgentContext ctx, Completion completion) {
+    private void ensureDestinationHostVtpmSecretDefined(VtpmMigratePreAgentContext ctx, boolean newlyCreated, Completion completion) {
         ResourceKeyResult keyResult = ctx.getResourceKeyResult();
         if (keyResult == null || StringUtils.isBlank(keyResult.getDekBase64())) {
             completion.fail(operr(ORG_ZSTACK_KVM_10165, "missing DEK for tpm[uuid:%s] before ensure secret on destination", ctx.getTpmUuid()));
@@ -763,10 +822,14 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
                 }
 
                 SecretHostDefineReply defR = defReply.castReply();
-                if (StringUtils.isBlank(defR.getSecretUuid())) {
-                    completion.fail(operr(
-                            "define secret on host succeeded but returned empty secretUuid, hostUuid:%s", ctx.getDstHostUuid()));
+                if (!ctx.getSourceSecretUuid().equalsIgnoreCase(defR.getSecretUuid())) {
+                    completion.fail(operr(ORG_ZSTACK_KVM_10165,
+                            "destination host[uuid:%s] did not define the original TPM secret for VM[uuid:%s]",
+                            ctx.getDstHostUuid(), ctx.getVmUuid()));
                     return;
+                }
+                if (newlyCreated) {
+                    createdMigrationSecretHosts.put(ctx.getVmUuid(), ctx.getDstHostUuid());
                 }
                 String destSecretUuid = defR.getSecretUuid();
                 logger.info(String.format(
@@ -778,35 +841,59 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
     }
 
     @Override
-    public void afterMigrateVm(VmInstanceInventory inv, String srcHostUuid, NoErrorCompletion completion) {
-        String vmUuid = inv == null ? null : inv.getUuid();
-        String destHostUuid = inv == null ? null : inv.getHostUuid();
-        if (StringUtils.isBlank(vmUuid) || StringUtils.isBlank(srcHostUuid) || srcHostUuid.equals(destHostUuid)) {
-            completion.done();
+    public void finalizeMigrateVm(VmInstanceInventory inv, String srcHostUuid, Completion completion) {
+        String destHostUuid = inv.getHostUuid();
+        if (destHostUuid == null || destHostUuid.equals(srcHostUuid)) {
+            completion.success();
             return;
         }
+        createdMigrationSecretHosts.remove(inv.getUuid(), destHostUuid);
+        secureBootExtensions.syncMigratedHostFiles(inv.getUuid(), destHostUuid, new Completion(completion) {
+            @Override
+            public void success() {
+                if (isVmCurrentlyOnExpectedHost(inv.getUuid(), destHostUuid)) {
+                    deleteHostSecretBestEffort(srcHostUuid, inv.getUuid(),
+                            findTpmKeyVersionByVmUuid(inv.getUuid()), "after-migrate");
+                }
+                completion.success();
+            }
 
-        if (!isVmCurrentlyOnExpectedHost(vmUuid, destHostUuid)) {
-            completion.done();
-            return;
-        }
-
-        Integer keyVersion = findTpmKeyVersionByVmUuid(vmUuid);
-        deleteHostSecretBestEffort(srcHostUuid, vmUuid, keyVersion, "after-migrate");
-        completion.done();
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
     }
 
     @Override
     public void failedToMigrateVm(VmInstanceInventory inv, String destHostUuid, ErrorCode reason, NoErrorCompletion completion) {
         String vmUuid = inv == null ? null : inv.getUuid();
-        if (StringUtils.isBlank(vmUuid) || StringUtils.isBlank(destHostUuid)) {
+        Integer keyVersion = findTpmKeyVersionByVmUuid(vmUuid);
+        if (keyVersion == null || StringUtils.isBlank(destHostUuid)
+                || !createdMigrationSecretHosts.remove(vmUuid, destHostUuid) || destHostUuid.equals(inv.getHostUuid())
+                || isVmCurrentlyOnExpectedHost(vmUuid, destHostUuid)) {
             completion.done();
             return;
         }
 
-        Integer keyVersion = findTpmKeyVersionByVmUuid(vmUuid);
-        deleteHostSecretBestEffort(destHostUuid, vmUuid, keyVersion, "failed-migrate");
-        completion.done();
+        // libvirt can complete a migration even when the source reports an error.
+        CheckVmStateOnHypervisorMsg check = new CheckVmStateOnHypervisorMsg();
+        check.setVmInstanceUuids(java.util.Collections.singletonList(vmUuid));
+        check.setHostUuid(destHostUuid);
+        bus.makeTargetServiceIdByResourceUuid(check, HostConstant.SERVICE_ID, destHostUuid);
+        bus.send(check, new CloudBusCallBack(completion) {
+            @Override
+            public void run(MessageReply reply) {
+                if (reply.isSuccess()) {
+                    CheckVmStateOnHypervisorReply state = reply.castReply();
+                    if (state.getStates() != null && VmInstanceState.Stopped.toString().equals(state.getStates().get(vmUuid))) {
+                        deleteHostSecretBestEffort(destHostUuid, vmUuid, keyVersion, "failed-migrate", completion);
+                        return;
+                    }
+                }
+                completion.done();
+            }
+        });
     }
 
     @Override
@@ -845,6 +932,9 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
         }
 
         String srcHostUuid = volumeMigratingSourceHostCache.remove(vmUuid);
+        if (newState != VmInstanceState.Stopped) {
+            return; // Live migration releases the source secret after verifying the target files.
+        }
         if (StringUtils.isBlank(srcHostUuid)) {
             logger.info(String.format(
                     "vmStateChanged skip delete: no cached source host, vm[uuid:%s], oldState=%s, newState=%s",
@@ -930,10 +1020,16 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
     }
 
     private void deleteHostSecretBestEffort(String hostUuid, String vmUuid, Integer keyVersion, String reason) {
+        deleteHostSecretBestEffort(hostUuid, vmUuid, keyVersion, reason, new NopeNoErrorCompletion());
+    }
+
+    private void deleteHostSecretBestEffort(String hostUuid, String vmUuid, Integer keyVersion, String reason,
+                                          NoErrorCompletion completion) {
         if (StringUtils.isBlank(hostUuid) || StringUtils.isBlank(vmUuid) || keyVersion == null) {
             logger.info(String.format(
                     "skip delete host secret: reason=%s, hostUuid=%s, vmUuid=%s, keyVersion=%s",
                     reason, hostUuid, vmUuid, keyVersion));
+            completion.done();
             return;
         }
 
@@ -947,7 +1043,7 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
         dmsg.setKeyVersion(keyVersion);
         dmsg.setUsageInstance(HOST_SECRET_USAGE_INSTANCE_VTPM);
         bus.makeTargetServiceIdByResourceUuid(dmsg, HostConstant.SERVICE_ID, hostUuid);
-        bus.send(dmsg, new CloudBusCallBack(null) {
+        bus.send(dmsg, new CloudBusCallBack(completion) {
             @Override
             public void run(MessageReply reply) {
                 if (!reply.isSuccess()) {
@@ -957,6 +1053,7 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
                             "best-effort delete host secret failed on %s for vm[uuid:%s], host[uuid:%s]: %s",
                             reason, vmUuid, hostUuid, errMsg));
                 }
+                completion.done();
             }
         });
     }

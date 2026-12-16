@@ -66,8 +66,8 @@ public class ZbsApiInterceptor implements GlobalApiMessageInterceptor {
         if (current == null || CollectionUtils.isEmpty(current.getMdsUrls())) {
             return;
         }
-        Set<String> addresses = MdsInfo.valueOf(current.getMdsUrls()).stream()
-                .map(MdsInfo::getAddr).collect(Collectors.toSet());
+        Set<String> addresses = current.getMdsUrls().stream().map(url -> new MdsUri(url, storageUuid != null))
+                .map(MdsUri::getHostname).collect(Collectors.toSet());
         Q query = Q.New(ExternalPrimaryStorageVO.class).select(ExternalPrimaryStorageVO_.config)
                 .eq(ExternalPrimaryStorageVO_.identity, ZbsConstants.IDENTITY);
         if (storageUuid != null) {

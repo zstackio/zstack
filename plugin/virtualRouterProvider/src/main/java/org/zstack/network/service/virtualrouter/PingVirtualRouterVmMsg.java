@@ -8,6 +8,7 @@ import org.zstack.header.vm.VmInstanceMessage;
  */
 public class PingVirtualRouterVmMsg extends NeedReplyMessage implements VmInstanceMessage {
     private String virtualRouterVmUuid;
+    private boolean probeOnly;
 
     @Override
     public String getVmInstanceUuid() {
@@ -20,5 +21,13 @@ public class PingVirtualRouterVmMsg extends NeedReplyMessage implements VmInstan
 
     public void setVirtualRouterVmUuid(String virtualRouterVmUuid) {
         this.virtualRouterVmUuid = virtualRouterVmUuid;
+    }
+
+    public boolean isProbeOnly() {
+        return probeOnly;
+    }
+
+    public void setProbeOnly(boolean probeOnly) {
+        this.probeOnly = probeOnly;
     }
 }

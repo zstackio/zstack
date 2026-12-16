@@ -58,6 +58,10 @@ public class MdsUri {
     }
 
     public MdsUri(String url) {
+        this(url, false);
+    }
+
+    MdsUri(String url, boolean passwordOptional) {
         try {
             int at = url.lastIndexOf("@");
             if (at == -1) {
@@ -66,19 +70,19 @@ public class MdsUri {
             }
 
             String userInfo = url.substring(0, at);
-            if (!userInfo.contains(":")) {
+            if (!passwordOptional && !userInfo.contains(":")) {
                 throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_ZBS_10002, "invalid mdsUrl[%s], the sshUsername:sshPassword part is invalid. A valid mdsUrl is" +
                         " in format of %s", url, MDS_URL_FORMAT));
             }
 
             String rest = url.substring(at+1);
             String[] ssh = userInfo.split(":", 2);
-            if (ssh.length != 2 || ssh[0].isEmpty() || ssh[1].isEmpty()) {
+            if (ssh[0].isEmpty() || (ssh.length == 2 && ssh[1].isEmpty())) {
                 throw new OperationFailureException(operr(ORG_ZSTACK_STORAGE_ZBS_10003, "invalid mdsUrl[%s]. SSH username and password must be separated by ':' and cannot be empty. A valid monUrl format is %s", url, MDS_URL_FORMAT));
             }
 
             username = ssh[0];
-            password = ssh[1];
+            password = ssh.length == 2 ? ssh[1] : null;
 
             URI uri = new URI(String.format("ssh://%s", rest));
             hostname = IPv6NetworkUtils.stripHostUrlBrackets(uri.getHost());
