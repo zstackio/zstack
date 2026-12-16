@@ -6,4 +6,5 @@ public enum VmHostFileOperation {
     UpgradeNvRam,
     RestorePlainNvRam,
     Delete,
+    Check,
 }

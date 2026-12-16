@@ -101,9 +101,9 @@ class KvmModuleParametersMigrationCase extends SubCase {
             }
             return rsp
         }
-        env.simulator(KVMConstant.CLEAN_FIRMWARE_FLASH) { HttpEntity<String> entity ->
+        env.afterSimulator(KVMConstant.CLEAN_FIRMWARE_FLASH) { rsp, HttpEntity<String> entity ->
             firmwareHosts.add(entity.headers.getFirst(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID))
-            return new KVMAgentCommands.AgentResponse()
+            return rsp
         }
         env.afterSimulator(KVMConstant.KVM_MIGRATE_VM_PATH) { rsp, HttpEntity<String> entity ->
             migrations.add([
