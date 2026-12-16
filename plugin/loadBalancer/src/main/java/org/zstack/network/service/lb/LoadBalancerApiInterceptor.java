@@ -754,7 +754,7 @@ public class LoadBalancerApiInterceptor implements ApiMessageInterceptor, Global
         boolean isNoneHealthCheck = LoadBalancerConstants.HEALTH_CHECK_TARGET_PROTOCL_NONE.equals(healthCheckProtocol);
 
         if (isUdpListener) {
-            return !(isUdpHealthCheck || isNoneHealthCheck);
+            return !(isUdpHealthCheck || isTcpHealthCheck || isHttpBasedHealthCheck(healthCheckProtocol) || isNoneHealthCheck);
         }
 
         if (isTcpIpvsListener) {
@@ -1744,7 +1744,7 @@ public class LoadBalancerApiInterceptor implements ApiMessageInterceptor, Global
                 throw new OperationFailureException(argerr(ORG_ZSTACK_NETWORK_SERVICE_LB_10119, "invalid health target[%s], the format is targetCheckProtocol:port, for example, tcp:default", target));
             }
 
-            if (LoadBalancerConstants.HEALTH_CHECK_TARGET_PROTOCL_TCP.equals(ts[0]) && (msg.getHealthCheckMethod() == null || msg.getHealthCheckURI() == null)) {
+            if (!isHttpBasedHealthCheck(ts[0]) && (msg.getHealthCheckMethod() == null || msg.getHealthCheckURI() == null)) {
                 throw new ApiMessageInterceptionException(
                         operr(ORG_ZSTACK_NETWORK_SERVICE_LB_10121, "the http health check protocol must be specified its healthy checking parameters including healthCheckMethod and healthCheckURI"));
             }
