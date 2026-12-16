@@ -13,6 +13,7 @@ import org.zstack.header.allocator.HostAllocatorSpec
 import org.zstack.header.errorcode.ErrorCode
 import org.zstack.header.errorcode.OperationFailureException
 import org.zstack.header.host.HostVO
+import org.zstack.header.tag.SystemTagInventory
 import org.zstack.header.vm.VmInstanceInventory
 import org.zstack.kvm.KVMGlobalConfig
 import org.zstack.kvm.KVMHostAllocatorFilterExtensionPoint
@@ -23,9 +24,11 @@ import static org.mockito.ArgumentMatchers.anyString
 import static org.mockito.Mockito.*
 
 class KVMHostCpuModelCheckCase {
+    private GlobalConfig originalCompatibilityCheck
     private GlobalConfig originalConfig
     private GlobalConfig originalCpuMode
     private Map<String, PatternedSystemTag> originalTags = [:]
+    private Set<String> missingModuleHosts = []
     private MockedStatic<Q> queries
     private MockedStatic<Platform> platform
     private boolean globalEnabled
@@ -35,6 +38,9 @@ class KVMHostCpuModelCheckCase {
 
     @Before
     void setUp() {
+        originalCompatibilityCheck = KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY
+        KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY = mock(GlobalConfig)
+        when(KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY.value(Boolean.class)).thenReturn(true)
         originalConfig = KVMGlobalConfig.CHECK_HOST_CPU_MODEL_NAME
         KVMGlobalConfig.CHECK_HOST_CPU_MODEL_NAME = mock(GlobalConfig)
         when(KVMGlobalConfig.CHECK_HOST_CPU_MODEL_NAME.value(Boolean.class)).thenAnswer { globalEnabled }
@@ -42,7 +48,8 @@ class KVMHostCpuModelCheckCase {
         KVMGlobalConfig.NESTED_VIRTUALIZATION = mock(GlobalConfig)
         when(KVMGlobalConfig.NESTED_VIRTUALIZATION.value(String.class)).thenReturn('none')
 
-        ['CPU_MODEL_NAME', 'CHECK_CLUSTER_CPU_MODEL', 'QEMU_IMG_VERSION', 'LIBVIRT_VERSION', 'EPT_CPU_FLAG', 'HVM_CPU_FLAG'].each { name ->
+        ['CPU_MODEL_NAME', 'CHECK_CLUSTER_CPU_MODEL', 'QEMU_IMG_VERSION', 'LIBVIRT_VERSION',
+         'EPT_CPU_FLAG', 'HVM_CPU_FLAG', 'KVM_MODULE_EPT', 'KVM_MODULE_NESTED'].each { name ->
             def field = KVMSystemTags.getField(name)
             originalTags[name] = field.get(null) as PatternedSystemTag
             field.set(null, mock(PatternedSystemTag))
@@ -53,6 +60,15 @@ class KVMHostCpuModelCheckCase {
         when(KVMSystemTags.HVM_CPU_FLAG.getTokenByResourceUuid(anyString(), anyString())).thenAnswer { virtualizationFlags[it.arguments[0]] }
         [KVMSystemTags.QEMU_IMG_VERSION, KVMSystemTags.LIBVIRT_VERSION, KVMSystemTags.EPT_CPU_FLAG].each { tag ->
             when(tag.getTokenByResourceUuid(anyString(), anyString())).thenReturn('same')
+        }
+
+        [KVMSystemTags.KVM_MODULE_EPT, KVMSystemTags.KVM_MODULE_NESTED].each { tag ->
+            when(tag.getTagInventories(anyList())).thenAnswer { call ->
+                call.arguments[0].findAll { !missingModuleHosts.contains(it) }.collect {
+                    new SystemTagInventory(resourceUuid: it, tag: 'enabled', inherent: true)
+                }
+            }
+            when(tag.getTokenByTag(eq('enabled'), anyString())).thenReturn('true')
         }
 
         String queriedHost
@@ -74,6 +90,7 @@ class KVMHostCpuModelCheckCase {
 
     @After
     void tearDown() {
+        KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY = originalCompatibilityCheck
         queries?.close()
         platform?.close()
         KVMGlobalConfig.CHECK_HOST_CPU_MODEL_NAME = originalConfig
@@ -86,6 +103,38 @@ class KVMHostCpuModelCheckCase {
         def spec = new HostAllocatorSpec(hypervisorType: 'KVM', vmOperation: operation, vmInstance: vm)
         def target = new HostVO(uuid: 'target', clusterUuid: 'target-cluster')
         return !new KVMHostAllocatorFilterExtensionPoint().filterHostCandidates([target], spec).isEmpty()
+    }
+
+    @Test
+    void disabledCompatibilityKeepsPausedMigrationCandidatesWithoutReadingHostFacts() {
+        when(KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY.value(Boolean.class)).thenReturn(false)
+        globalEnabled = true
+        virtualizationFlags.putAll([source: 'vmx', target: 'svm'])
+        assert canMigrate('MigrateVolume', 'Paused')
+        verifyNoInteractions(KVMSystemTags.HVM_CPU_FLAG, KVMSystemTags.CPU_MODEL_NAME,
+                KVMSystemTags.KVM_MODULE_EPT, KVMSystemTags.KVM_MODULE_NESTED)
+    }
+
+    @Test
+    void moduleFactsAreReadInBatchesAndOnlyMissingTargetsAreExcluded() {
+        missingModuleHosts.add('missing')
+        def vm = new VmInstanceInventory(uuid: 'vm', hostUuid: 'source', state: 'Migrating')
+        def spec = new HostAllocatorSpec(hypervisorType: 'KVM', vmOperation: 'MigrateVolume', vmInstance: vm)
+        def hosts = [new HostVO(uuid: 'missing'), new HostVO(uuid: 'eligible')]
+        assert new KVMHostAllocatorFilterExtensionPoint().filterHostCandidates(hosts, spec)*.uuid == ['eligible']
+        [KVMSystemTags.KVM_MODULE_EPT, KVMSystemTags.KVM_MODULE_NESTED].each { tag ->
+            verify(tag).getTagInventories(['source', 'missing', 'eligible'])
+        }
+    }
+
+    @Test
+    void sameHostDoesNotRequireModuleFacts() {
+        missingModuleHosts.add('source')
+        def vm = new VmInstanceInventory(uuid: 'vm', hostUuid: 'source', state: 'Paused')
+        def spec = new HostAllocatorSpec(hypervisorType: 'KVM', vmOperation: 'MigrateVolume', vmInstance: vm)
+        def hosts = [new HostVO(uuid: 'source')]
+        assert new KVMHostAllocatorFilterExtensionPoint().filterHostCandidates(hosts, spec) == hosts
+        verifyNoInteractions(KVMSystemTags.KVM_MODULE_EPT, KVMSystemTags.KVM_MODULE_NESTED)
     }
 
     @Test

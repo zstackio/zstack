@@ -3499,30 +3499,8 @@ public class KVMHost extends HostBase implements Host {
 
     @Transactional(readOnly = true)
     private ErrorCode checkKvmModuleParametersForMigration(MigrateStruct s) {
-        ErrorCode error = compareKvmModuleParameter(s, KVMSystemTags.KVM_MODULE_EPT, KVM_EPT_TOKEN);
-        return error != null ? error : compareKvmModuleParameter(s, KVMSystemTags.KVM_MODULE_NESTED, KVM_NESTED_TOKEN);
-    }
-
-    private ErrorCode compareKvmModuleParameter(MigrateStruct s, PatternedSystemTag tag, String name) {
-        List<String> hosts = Arrays.asList(s.srcHostUuid, s.dstHostUuid);
-        Map<String, String> values = new HashMap<>();
-        for (SystemTagInventory inv : tag.getTagInventories(hosts)) {
-            if (inv.isInherent()) {
-                values.put(inv.getResourceUuid(), tag.getTokenByTag(inv.getTag(), name));
-            }
-        }
-        for (String hostUuid : hosts) {
-            if (values.get(hostUuid) == null) {
-                return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] " +
-                        "is unavailable on host[uuid:%s]; reconnect the host to refresh its facts", s.vmUuid, name, hostUuid);
-            }
-        }
-        if (!values.get(s.srcHostUuid).equals(values.get(s.dstHostUuid))) {
-            return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] differs " +
-                    "between source host[uuid:%s, value:%s] and destination host[uuid:%s, value:%s]",
-                    s.vmUuid, name, s.srcHostUuid, values.get(s.srcHostUuid), s.dstHostUuid, values.get(s.dstHostUuid));
-        }
-        return null;
+        return new KvmMigrationCompatibility.ModuleParameters(s.vmUuid, s.srcHostUuid,
+                Collections.singletonList(s.dstHostUuid)).check(s.dstHostUuid);
     }
 
     private void migrateVm(final MigrateStruct s, final Completion completion) {
@@ -3566,7 +3544,7 @@ public class KVMHost extends HostBase implements Host {
 
                     @Override
                     public boolean skip(Map data) {
-                        return Objects.equals(srcHostUuid, dstHostUuid)
+                        return !KvmMigrationCompatibility.isEnabled() || Objects.equals(srcHostUuid, dstHostUuid)
                                 || VmInstanceState.Stopped.toString().equals(s.vmState);
                     }
 
