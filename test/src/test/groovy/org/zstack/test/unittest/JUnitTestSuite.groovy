@@ -10,8 +10,11 @@ import org.zstack.test.unittest.compute.VmDataVolumeTemplateQuotaCase
 import org.zstack.test.unittest.core.DatabaseUpgradeSqlCase
 import org.zstack.test.unittest.core.MessageTimeoutContextCase
 import org.zstack.test.unittest.kvm.HypervisorMetadataTimeoutCase
+import org.zstack.test.unittest.kvm.KVMHostCpuModelCheckCase
+import org.zstack.test.unittest.kvm.KVMHostSshCredentialTimeoutCase
 import org.zstack.test.unittest.utils.NetworkUtilsCase
 import org.zstack.test.unittest.utils.OfferingUserConfigUtilsCase
+import org.zstack.test.unittest.utils.ShellTimeoutCase
 import org.zstack.test.unittest.utils.SystemTagUtilsCase
 import org.zstack.test.unittest.utils.SizeUnitUtilsCase
 
@@ -25,6 +28,9 @@ import java.util.stream.Collectors
 @Suite.SuiteClasses([
         MessageTimeoutContextCase.class,
         HypervisorMetadataTimeoutCase.class,
+        KVMHostCpuModelCheckCase.class,
+        KVMHostSshCredentialTimeoutCase.class,
+        ShellTimeoutCase.class,
         DatabaseUpgradeSqlCase.class,
         VmDataVolumeTemplateQuotaCase.class,
         NetworkUtilsCase.class,

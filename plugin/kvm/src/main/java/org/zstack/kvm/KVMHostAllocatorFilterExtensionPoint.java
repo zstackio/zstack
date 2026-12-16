@@ -1,9 +1,12 @@
 package org.zstack.kvm;
 
 import org.zstack.core.Platform;
+import org.zstack.core.db.Q;
 import org.zstack.header.allocator.HostAllocatorFilterExtensionPoint;
 import org.zstack.header.allocator.HostAllocatorSpec;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.host.HostVO;
+import org.zstack.header.host.HostVO_;
 import org.zstack.header.vm.VmInstanceConstant.VmOperation;
 import org.zstack.header.vm.VmInstanceState;
 import org.zstack.utils.Utils;
@@ -59,11 +62,11 @@ public class KVMHostAllocatorFilterExtensionPoint implements HostAllocatorFilter
 
         /**
          * used for condition check because some property
-         * check could be control by global config in order
+         * check could be controlled by cluster or global config in order
          * to not break the default usage
          * @return need check this property return true else false
          */
-        default boolean needCheck() {
+        default boolean needCheck(String hostUuid) {
             return true;
         }
     }
@@ -104,7 +107,14 @@ public class KVMHostAllocatorFilterExtensionPoint implements HostAllocatorFilter
         }
 
         @Override
-        public boolean needCheck() {
+        public boolean needCheck(String hostUuid) {
+            String clusterUuid = Q.New(HostVO.class).select(HostVO_.clusterUuid)
+                    .eq(HostVO_.uuid, hostUuid).findValue();
+            if (KVMSystemTags.CHECK_CLUSTER_CPU_MODEL.hasTag(clusterUuid)) {
+                return Boolean.parseBoolean(KVMSystemTags.CHECK_CLUSTER_CPU_MODEL.getTokenByResourceUuid(
+                        clusterUuid, KVMSystemTags.CHECK_CLUSTER_CPU_MODEL_TOKEN));
+            }
+
             return KVMGlobalConfig.CHECK_HOST_CPU_MODEL_NAME.value(Boolean.class);
         }
     }
@@ -133,13 +143,35 @@ public class KVMHostAllocatorFilterExtensionPoint implements HostAllocatorFilter
     public static Map<KVMPropertyName, String> getPropertyMapOfHost(String hostUuid) {
         Map<KVMPropertyName, String> hostPropertyMap = new HashMap<>();
         propertyCheckerMap.forEach((key, checker) -> {
-            if (!checker.needCheck()) {
+            if (!checker.needCheck(hostUuid)) {
                 return;
             }
 
             hostPropertyMap.put(key, checker.getKVMHostProperty(hostUuid));
         });
         return hostPropertyMap;
+    }
+
+    // Compare the same properties on both hosts, using the source host's check policy.
+    public static Map<KVMPropertyName, String> getPropertyMapOfHost(String hostUuid, Set<KVMPropertyName> propertyNames) {
+        Map<KVMPropertyName, String> hostPropertyMap = new HashMap<>();
+        propertyNames.forEach(name -> hostPropertyMap.put(name, propertyCheckerMap.get(name).getKVMHostProperty(hostUuid)));
+        return hostPropertyMap;
+    }
+
+    public static String getCpuVendorMismatchError(String srcHostUuid, String dstHostUuid) {
+        String srcFlag = KVMSystemTags.HVM_CPU_FLAG.getTokenByResourceUuid(srcHostUuid, KVMSystemTags.HVM_CPU_FLAG_TOKEN);
+        String dstFlag = KVMSystemTags.HVM_CPU_FLAG.getTokenByResourceUuid(dstHostUuid, KVMSystemTags.HVM_CPU_FLAG_TOKEN);
+        // AMD and Hygon both use SVM. Unknown flags retain the existing checks.
+        if (!("vmx".equals(srcFlag) && "svm".equals(dstFlag))
+                && !("svm".equals(srcFlag) && "vmx".equals(dstFlag))) {
+            return null;
+        }
+
+        return String.format("cannot live migrate between Intel (VMX) and AMD/Hygon (SVM) hosts: "
+                        + "source host[uuid:%s, CPU virtualization:%s], destination host[uuid:%s, CPU virtualization:%s]; "
+                        + "use cold migration instead",
+                srcHostUuid, srcFlag, dstHostUuid, dstFlag);
     }
 
     private boolean allPropertiesMatched(Map<KVMPropertyName, String> srcHostProperties, Map<KVMPropertyName, String> dstHostProperties) {
@@ -188,14 +220,30 @@ public class KVMHostAllocatorFilterExtensionPoint implements HostAllocatorFilter
         String srcHostUuid = spec.getVmInstance().getHostUuid();
         // nothing to check
         Map<KVMPropertyName, String> srcHostPropertyMap = getPropertyMapOfHost(srcHostUuid);
+        int cpuVendorRejectedHosts = 0;
+        String cpuVendorError = null;
         for (HostVO host : candidates) {
-            Map<KVMPropertyName, String> candidateHostPropertyMap = getPropertyMapOfHost(host.getUuid());
+            String mismatch = getCpuVendorMismatchError(srcHostUuid, host.getUuid());
+            if (mismatch != null) {
+                cpuVendorRejectedHosts++;
+                cpuVendorError = mismatch;
+                logger.debug(mismatch);
+                continue;
+            }
+
+            Map<KVMPropertyName, String> candidateHostPropertyMap = getPropertyMapOfHost(host.getUuid(), srcHostPropertyMap.keySet());
             if (allPropertiesMatched(srcHostPropertyMap, candidateHostPropertyMap)) {
                 result.add(host);
             } else {
                 logger.debug(String.format("cannot migrate vm[uuid:%s] to host[uuid:%s] because kvm properties mismatch detected",
                         spec.getVmInstance().getUuid(), host.getUuid()));
             }
+        }
+
+        if (cpuVendorError != null && cpuVendorRejectedHosts == candidates.size()) {
+            throw new OperationFailureException(Platform.operr(
+                    "after filtering, HostAllocatorFilterExtensionPoint[%s] returns zero candidate host, it means: %s",
+                    getClass().getSimpleName(), cpuVendorError));
         }
 
         return result;
