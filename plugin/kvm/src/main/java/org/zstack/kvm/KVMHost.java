@@ -3721,6 +3721,11 @@ public class KVMHost extends HostBase implements Host {
 
                                             trigger.fail(err);
                                         } else {
+                                            String[] memory = memoryLifecycleHooks.migrationOutcome(vmUuid, cmd.getSwapDirect(), ret.getSwapDirect());
+                                            if (memory != null) {
+                                                s.memoryMigrationMethod = memory[0];
+                                                s.memoryMigrationFallbackReason = memory[1];
+                                            }
                                             String info = String.format("successfully migrated vm[uuid:%s] from kvm host[uuid:%s, ip:%s] to dest host[ip:%s]",
                                                     vmUuid, srcHostUuid, srcHostMigrateIp, dstHostMigrateIp);
                                             logger.debug(info);
@@ -3760,6 +3765,11 @@ public class KVMHost extends HostBase implements Host {
                                                 CheckVmStateOnHypervisorReply rsp = reply.castReply();
                                                 String state = rsp.getStates() == null ? null : rsp.getStates().get(vmUuid);
                                                 if (VmInstanceState.Running.toString().equals(state)) {
+                                                    String[] memory = memoryLifecycleHooks.recoveredMigrationOutcome(vmUuid);
+                                                    if (memory != null) {
+                                                        s.memoryMigrationMethod = memory[0];
+                                                        s.memoryMigrationFallbackReason = memory[1];
+                                                    }
                                                     trigger.next();
                                                 } else {
                                                     trigger.fail(failure);
@@ -3888,6 +3898,8 @@ public class KVMHost extends HostBase implements Host {
         Map<String, String> diskMigrationMap;
         boolean reload;
         long bandwidth;
+        String memoryMigrationMethod;
+        String memoryMigrationFallbackReason;
     }
 
     private MigrateStruct buildMigrateStuct(final MigrateVmOnHypervisorMsg msg){
@@ -3930,6 +3942,8 @@ public class KVMHost extends HostBase implements Host {
         migrateVm(s, new Completion(msg, completion) {
             @Override
             public void success() {
+                reply.setMemoryMigrationMethod(s.memoryMigrationMethod);
+                reply.setMemoryMigrationFallbackReason(s.memoryMigrationFallbackReason);
                 bus.reply(msg, reply);
                 completion.done();
             }

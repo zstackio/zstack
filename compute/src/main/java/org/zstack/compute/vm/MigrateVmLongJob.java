@@ -194,6 +194,8 @@ public class MigrateVmLongJob implements LongJob {
 
                     auditResourceUuid = r.getInventory().getUuid();
                     evt.setInventory(r.getInventory());
+                    evt.setMemoryMigrationMethod(r.getMemoryMigrationMethod());
+                    evt.setMemoryMigrationFallbackReason(r.getMemoryMigrationFallbackReason());
                     completion.success(evt);
                 } else {
                     auditResourceUuid = msg.getVmInstanceUuid();

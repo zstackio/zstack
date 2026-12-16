@@ -278,6 +278,10 @@ public class MemoryRepository {
             }
             String resource = resourceUuid == null ? "global" : resourceUuid;
             String refusal = resourceRefusal(scope, resource);
+            if (refusal == null && field == MemoryStandardField.RECLAIM_BACKEND) {
+                return backendChangeRefusal(em, scope, resource,
+                        MemoryStandardConfigCodec.decode(field.path(), newValue), CapacityChange.SET_VALUE);
+            }
             if (refusal != null || (field != MemoryStandardField.ZRAM_LOGICAL_CAPACITY && field != MemoryStandardField.ZRAM_RAM_LIMIT)) {
                 return refusal;
             }
@@ -292,6 +296,93 @@ public class MemoryRepository {
         changes.put(field, candidate);
         return capacityChangesRefusal(em, scope, resource, changes,
                 candidate == null ? CapacityChange.REMOVE_OVERRIDE : CapacityChange.SET_VALUE);
+    }
+
+    /**
+     * Why a reclaim backend change cannot be stored, or null. Memory compression and a swap disk never serve a
+     * Host together: a Host moves to swap only once its fresh state proves no ZRAM pool is left, and back to
+     * ZRAM only once it proves no swap disk is configured. Every Host whose effective backend changes is checked
+     * and all refused Hosts are named.
+     */
+    private String backendChangeRefusal(EntityManager em, String scope, String resource, Object candidate,
+            CapacityChange kind) {
+        MemoryStandardField field = MemoryStandardField.RECLAIM_BACKEND;
+        List<String> hosts = targets(em, scope, resource);
+        if (hosts.isEmpty()) {
+            return null;
+        }
+        Map<String, String> clusters = new HashMap<>();
+        Set<String> resources = new LinkedHashSet<>(hosts);
+        for (Tuple row : Q.New(HostVO.class).select(HostVO_.uuid, HostVO_.clusterUuid)
+                .in(HostVO_.uuid, hosts).listTuple()) {
+            clusters.put(row.get(0, String.class), row.get(1, String.class));
+            if (row.get(1, String.class) != null) {
+                resources.add(row.get(1, String.class));
+            }
+        }
+        Map<String, Map<MemoryStandardField, Object>> overrides = standardConfigs.readOverridesOwn(em, resources);
+        long now = System.currentTimeMillis();
+        List<String> refused = new ArrayList<>();
+        for (String host : hosts) {
+            String cluster = clusters.get(host);
+            boolean hostOwn = overrides.getOrDefault(host, Collections.emptyMap()).get(field) != null;
+            boolean clusterOwn = cluster != null && overrides.getOrDefault(cluster, Collections.emptyMap()).get(field) != null;
+            if ("Cluster".equals(scope) && hostOwn || "Global".equals(scope) && (hostOwn || clusterOwn)) {
+                continue;
+            }
+            Object before = effectiveValues(host, cluster, overrides).get(field);
+            Object after = kind == CapacityChange.REMOVE_OVERRIDE ? inheritedCapacityValue(field, scope, cluster, overrides) : candidate;
+            if (backendName(before).equals(backendName(after))) {
+                continue;
+            }
+            String why = backendSwitchRefusal(backendName(before), backendName(after), em.find(MemoryStateVO.class, host), now);
+            if (why != null) {
+                refused.add("Host " + host + ": " + why);
+            }
+        }
+        return refused.isEmpty() ? null : "Memory compression and disk swap cannot serve a Host together; "
+                + String.join("; ", refused);
+    }
+
+    private static String backendName(Object value) {
+        return "swap".equals(value) ? "swap" : "zram";
+    }
+
+    /** Why a Host cannot move from one reclaim backend to the other now, or null. */
+    static String backendSwitchRefusal(String before, String after, MemoryStateVO state, long now) {
+        if (before.equals(after)) {
+            return null;
+        }
+        if (state == null || !freshSample(state.getLastSampleTime(), now)) {
+            return "its memory state is not current; reconnect the Host and retry";
+        }
+        if ("swap".equals(after)) {
+            return MemoryLifecycleHooks.hasProvenNoPoolGeneration(state.getState()) ? null
+                    : "MEMORY_SERVICE_NOT_STOPPED: turn memory compression off first and wait until its pool is drained";
+        }
+        Map<?, ?> observed = MemoryObservationRules.readJson(state.getState(), LinkedHashMap.class,
+                String.format("Host[%s] stored memory observation is unreadable", state.getHostUuid()));
+        return observed != null && observedWithoutSwapDisk(observed.get("reclaim")) ? null
+                : "SWAP_DISK_ALREADY_CONFIGURED: disable the swap disk first";
+    }
+
+    /** The Agent reports a ZRAM backend, or nothing at all, only when no swap disk record exists. */
+    static boolean observedWithoutSwapDisk(Object reclaim) {
+        if (reclaim == null) {
+            return true;
+        }
+        return reclaim instanceof Map && "zram".equals(((Map<?, ?>) reclaim).get("backend"))
+                && ((Map<?, ?>) reclaim).get("reason") == null && ((Map<?, ?>) reclaim).get("reasons") == null;
+    }
+
+    /** Whether a VM migrating its cold pages to or from this Host's swap disk holds the disk. */
+    public boolean swapMigrationHeld(String host) {
+        return transaction(em -> {
+            Long held = SQL.New("select count(m) from MemoryMigrationVO m where m.swapDirect = true"
+                    + " and (m.sourceHostUuid = :host or m.targetHostUuid = :host) and m.status in (:held)", Long.class)
+                    .param("host", host).param("held", Arrays.asList("Preparing", "Held")).find();
+            return held != null && held > 0;
+        });
     }
 
     /** The first Host whose effective capacity pair would violate the RAM-limit envelope. */
@@ -364,6 +455,16 @@ public class MemoryRepository {
                 break;
             }
         }
+        MemoryStandardField backend = MemoryStandardField.RECLAIM_BACKEND;
+        if (backend.category().equals(category) && backend.configName().equals(name)) {
+            return transaction(em -> {
+                String scope = standardScopeOrNull(resourceUuid);
+                if (scope == null || resourceRefusal(scope, resourceUuid) != null || !backend.allows(scopeOf(scope))) {
+                    return NOT_HOST_OR_CLUSTER;
+                }
+                return backendChangeRefusal(em, scope, resourceUuid, null, CapacityChange.REMOVE_OVERRIDE);
+            });
+        }
         MemoryStandardField field = capacityField(category, name);
         if (field == null) {
             return null;
@@ -387,12 +488,19 @@ public class MemoryRepository {
                 defaults.put(field, value == null || value.trim().isEmpty() ? null
                         : MemoryStandardConfigCodec.decode(field.path(), value));
             }
-            return capacityChangesRefusal(em, "Global", "global", defaults, CapacityChange.SET_VALUE);
+            String refusal = capacityChangesRefusal(em, "Global", "global", defaults, CapacityChange.SET_VALUE);
+            return refusal != null ? refusal : backendChangeRefusal(em, "Global", "global", null, CapacityChange.REMOVE_OVERRIDE);
         });
     }
 
     /** Validate one GlobalConfig API update that restores a capacity setting to its default. */
     public String capacityGlobalUpdateRefusal(String category, String name, String value) {
+        MemoryStandardField backend = MemoryStandardField.RECLAIM_BACKEND;
+        // Restoring the default skips the GlobalConfig validators, which check every other backend change.
+        if (backend.category().equals(category) && backend.configName().equals(name)
+                && MemoryStandardConfigurationCoordinator.restoresDefault(backend, value)) {
+            return transaction(em -> backendChangeRefusal(em, "Global", "global", null, CapacityChange.REMOVE_OVERRIDE));
+        }
         MemoryStandardField field = capacityField(category, name);
         if (field == null || !(value == null || value.trim().isEmpty()
                 || MemoryStandardConfigurationCoordinator.restoresDefault(field, value))) {

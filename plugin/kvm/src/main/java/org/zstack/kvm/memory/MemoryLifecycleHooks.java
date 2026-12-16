@@ -551,6 +551,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     public void prepareMigrationCommand(MigrateVmCmd cmd, String source, String target, Completion completion) {
         final long started = System.nanoTime();
         String vm = cmd.getVmUuid();
+        // An earlier migration of this VM that failed leaves its choice behind.
+        selections.remove(vm);
         AtomicBoolean answered = new AtomicBoolean();
         // The direct path holds the answer as a Runnable, not the Completion: a lambda that captures a Completion
         // is woven by AsyncSafeAspect, which would fail the migration instead of letting safely() go ordinary.
@@ -718,7 +720,36 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         ProgressReportService.taskProgress(fmt, args);
     }
 
+    /** The method chosen for each VM's migration in flight and why it is not cold-page direct. */
+    private final Map<String, String[]> selections = new ConcurrentHashMap<>();
+
+    /**
+     * The memory migration method a successful migration used and why it is not cold-page direct, or null when no
+     * method was chosen. The Agent may still fall back to the ordinary way after a direct method was chosen.
+     */
+    public String[] migrationOutcome(String vm, Map<String, Object> sent, Map<String, Object> answered) {
+        return migrationOutcome(selections.remove(vm), sent, answered);
+    }
+
+    /**
+     * The outcome of a migration the Agent finished without its answer: only the ordinary way is certain, a direct
+     * method may still have fallen back.
+     */
+    public String[] recoveredMigrationOutcome(String vm) {
+        String[] selected = selections.remove(vm);
+        return selected != null && METHOD_ORDINARY.equals(selected[0]) ? selected : null;
+    }
+
+    static String[] migrationOutcome(String[] selected, Map<String, Object> sent, Map<String, Object> answered) {
+        if (selected == null) {
+            return null;
+        }
+        Object fallback = answered == null ? null : answered.get("fallback");
+        return sent != null && fallback != null ? new String[]{METHOD_ORDINARY, String.valueOf(fallback)} : selected;
+    }
+
     private void migrationSelection(String vm, String method, String reason, long started) {
+        selections.put(vm, new String[]{method, reason});
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
         String detail = String.format("VM[%s] migration method=%s, direct eligibility elapsed=%d ms%s", vm,
                 method, elapsed, reason == null ? "" : ", reason=" + reason);

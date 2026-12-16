@@ -41,6 +41,18 @@ public class MemoryLifecycleHooksTest {
         assertNull(MemoryLifecycleHooks.instanceGeneration(response, "vm-2"));
     }
 
+    @Test public void aMigrationReportsTheMethodItUsedAndWhyItWentTheOrdinaryWay() {
+        Map<String, Object> direct = Collections.singletonMap("mode", "full");
+        assertArrayEquals(new String[]{"cold-page-direct", null},
+                MemoryLifecycleHooks.migrationOutcome(new String[]{"cold-page-direct", null}, direct, Collections.emptyMap()));
+        assertArrayEquals(new String[]{"ordinary", "SOURCE_MIGRATION_HOLD_UNCONFIRMED"}, MemoryLifecycleHooks.migrationOutcome(
+                new String[]{"ordinary", "SOURCE_MIGRATION_HOLD_UNCONFIRMED"}, null, null));
+        // The Agent fell back after a direct method was chosen.
+        assertArrayEquals(new String[]{"ordinary", "TARGET_SWAP_DISK_CHANGED"}, MemoryLifecycleHooks.migrationOutcome(
+                new String[]{"cold-page-direct", null}, direct, Collections.singletonMap("fallback", "TARGET_SWAP_DISK_CHANGED")));
+        assertNull(MemoryLifecycleHooks.migrationOutcome((String[]) null, direct, null));
+    }
+
     @Test public void aRoundOfAgentCallsReportsItsFailuresOnceWhenTheLastOneReturns() {
         List<String> errors = new ArrayList<>();
         MemoryLifecycleHooks.Round round = new MemoryLifecycleHooks.Round("Host[host-a] VM bindings", 3, errors::add);
