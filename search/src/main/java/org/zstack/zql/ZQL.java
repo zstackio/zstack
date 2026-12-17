@@ -24,11 +24,14 @@ import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.identity.SessionInventory;
+import org.zstack.header.longjob.LongJobDataSanitizer;
+import org.zstack.header.longjob.LongJobInventory;
 import org.zstack.header.vo.ResourceInventory;
 import org.zstack.header.vo.ResourceVO;
 import org.zstack.header.vo.ToInventory;
 import org.zstack.header.zql.*;
 import org.zstack.query.QueryGlobalConfig;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.search.SearchErrors;
 import org.zstack.utils.BeanUtils;
 import org.zstack.utils.Utils;
@@ -138,6 +141,15 @@ public class ZQL {
         }
     }
 
+    private List<?> toPublicSumRow(Object row, String groupByField) {
+        Object[] values = ((Object[]) row).clone();
+        if ("jobData".equals(groupByField) && values[0] instanceof String
+                && LongJobInventory.class.isAssignableFrom(astResult.inventoryMetadata.selfInventoryClass)) {
+            values[0] = LongJobDataSanitizer.sanitize((String) values[0]);
+        }
+        return Arrays.asList(values);
+    }
+
     private static void callExtensions(ASTNode.Query node) {
         Platform.getComponentLoader().getComponent(PluginRegistry.class)
                 .getExtensionList(MarshalZQLASTTreeExtensionPoint.class)
@@ -146,6 +158,7 @@ public class ZQL {
 
     private Runnable prepareZQLContext(ASTNode.Query node) {
         ZQLMetadata.InventoryMetadata inventory = ZQLMetadata.findInventoryMetadata(node.getTarget().getEntity());
+        LongJobQueryGuard.checkOrderBy(inventory.selfInventoryClass, node.getOrderBy());
         org.zstack.zql.ZQLContext.setQueryTargetInventoryName(inventory.fullInventoryName());
 
         List<Runnable> cleanUps = new ArrayList<>();
@@ -358,7 +371,7 @@ public class ZQL {
                     }
                 }.execute();
 
-                qr.inventories = (List) ret.vos.stream().map(vo -> Arrays.asList((Object[]) vo)).collect(Collectors.toList());
+                qr.inventories = (List) ret.vos.stream().map(vo -> toPublicSumRow(vo, sum.getGroupByField())).collect(Collectors.toList());
                 qr.name = sum.getName();
 
                 clean.run();
