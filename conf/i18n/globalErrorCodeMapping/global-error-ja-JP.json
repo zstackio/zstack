@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "VM %s はホスト %s で移行用 TLS を使用できません。理由：%s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls には true または false のいずれか一方のみを指定してください",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "DPU Baremetal2インスタンスを作成するためのネットワークパラメーターが無効です。",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "指定されたL3ネットワーク[uuid:%s]は存在しません。",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "インスタンス作成時のネットワークパラメーターはDPUシャーシでのみサポートされます。",

@@ -1,5 +1,6 @@
 package org.zstack.compute.vm;
 
+import org.zstack.header.message.NeedReplyMessage;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -49,6 +50,9 @@ public class VmMigrateOnHypervisorFlow implements Flow {
         }
 
         MigrateVmOnHypervisorMsg msg = new MigrateVmOnHypervisorMsg();
+        if (spec.getMessage() instanceof NeedReplyMessage) {
+            msg.setSystemTags(((NeedReplyMessage) spec.getMessage()).getSystemTags());
+        }
         msg.setVmInventory(spec.getVmInventory());
         msg.setDestHostInventory(spec.getDestHost());
         msg.setSrcHostUuid(spec.getVmInventory().getHostUuid());

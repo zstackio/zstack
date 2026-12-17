@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "VM %s에서 호스트 %s의 마이그레이션 TLS를 사용할 수 없습니다. 이유: %s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls에는 true 또는 false 중 하나만 지정할 수 있습니다",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "DPU Baremetal2 인스턴스 생성을 위한 네트워크 매개변수가 올바르지 않습니다.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "지정한 L3 네트워크[uuid:%s]가 존재하지 않습니다.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "인스턴스 생성 네트워크 매개변수는 DPU 섀시에서만 지원됩니다.",

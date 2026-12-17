@@ -503,6 +503,7 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor, APIResou
     }
 
     private void validate(APIMigrateVmMsg msg) {
+        VmSystemTags.migrationTlsOverride(msg.getSystemTags());
         new SQLBatch() {
             @Override
             protected void scripts() {

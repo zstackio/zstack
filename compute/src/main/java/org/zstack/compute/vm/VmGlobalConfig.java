@@ -14,6 +14,10 @@ import org.zstack.header.vm.VmInstanceVO;
 public class VmGlobalConfig {
     public static final String CATEGORY = "vm";
 
+    @GlobalConfigDef(defaultValue = "false", type = Boolean.class, description = "Require TLS for memory and disk data transferred during cross-host live VM migration")
+    @GlobalConfigValidation(validValues = {"true", "false"})
+    public static GlobalConfig MIGRATION_TLS_ENABLED = new GlobalConfig(CATEGORY, "migration.tls.enabled");
+
     @GlobalConfigValidation
     public static GlobalConfig DELETE_DATA_VOLUME_ON_VM_DESTROY = new GlobalConfig(CATEGORY, "dataVolume.deleteOnVmDestroy");
     @GlobalConfigValidation

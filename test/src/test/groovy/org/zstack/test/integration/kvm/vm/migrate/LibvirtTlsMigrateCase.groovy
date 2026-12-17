@@ -10,6 +10,7 @@ import org.zstack.kvm.KVMHost
 import org.zstack.kvm.KVMHostUtils
 import org.zstack.kvm.KvmHostConfigChecker
 import org.zstack.sdk.HostInventory
+import org.zstack.sdk.MigrateVmAction
 import org.zstack.sdk.UpdateGlobalConfigAction
 import org.zstack.sdk.VmInstanceInventory
 import org.zstack.test.integration.kvm.KvmTest
@@ -139,7 +140,38 @@ class LibvirtTlsMigrateCase extends SubCase {
             testMigrateWithTlsDisabled()
             testMigrateWithRestartLibvirtdDisabled()
             testGlobalConfigValidation()
+            testRequiredMigrationTls()
         }
+    }
+
+    void testRequiredMigrationTls() {
+        def vm = env.inventoryByName("vm") as VmInstanceInventory
+        def target = env.inventoryByName("kvm1") as HostInventory
+        def commands = []
+        env.afterSimulator(KVMConstant.KVM_MIGRATE_VM_PATH) { rsp, HttpEntity<String> e ->
+            commands.add(JSONObjectUtil.toObject(e.body, KVMAgentCommands.MigrateVmCmd.class).requireTls)
+            return rsp
+        }
+
+        def migrate = { List<String> tags ->
+            new MigrateVmAction(sessionId: adminSession(), vmInstanceUuid: vm.uuid,
+                    hostUuid: target.uuid, systemTags: tags).call()
+        }
+        def on = "ephemeral::migrationTls::true"
+        assert migrate([on, "ephemeral::migrationTls::false"]).error != null
+        assert commands.empty
+
+        assert migrate([on, on]).error == null
+        assert commands == [true]
+
+        env.simulator(KVMConstant.KVM_MIGRATE_VM_PATH) {
+            return new KVMAgentCommands.MigrateVmResponse(success: false, error: "CRYPTO.TLS_UNAVAILABLE: missing certificate")
+        }
+        def failed = new MigrateVmAction(sessionId: adminSession(), vmInstanceUuid: vm.uuid,
+                hostUuid: env.inventoryByName("kvm2").uuid, systemTags: [on]).call()
+        def error = JSONObjectUtil.toJsonString(failed.error)
+        assert error.contains("CRYPTO.TLS_UNAVAILABLE")
+        assert error.contains(target.uuid)
     }
 
     /**

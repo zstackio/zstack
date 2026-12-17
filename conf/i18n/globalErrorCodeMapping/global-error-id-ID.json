@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "TLS migrasi tidak tersedia untuk VM %s di host %s: %s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls hanya menerima satu nilai, yaitu true atau false",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "Parameter jaringan tidak valid untuk membuat instans Baremetal2 DPU.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "Jaringan L3 yang ditentukan[uuid:%s] tidak ada.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "Parameter jaringan untuk pembuatan instans hanya didukung oleh chassis DPU.",

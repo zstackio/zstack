@@ -1,5 +1,7 @@
 package org.zstack.compute.vm;
 
+import org.zstack.header.apimediator.ApiMessageInterceptionException;
+import org.zstack.tag.EphemeralPatternSystemTag;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.zstack.header.tag.AdminOnlyTag;
@@ -14,8 +16,12 @@ import org.zstack.utils.YamlUtils;
 
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+
+import static org.zstack.core.Platform.argerr;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_10377;
 
 /**
  */
@@ -27,6 +33,33 @@ public class VmSystemTags {
     // Persistent dual-VF NIC identity, independent of guest configuration ownership.
     @AdminOnlyTag
     public static SystemTag USER_VM_VF_BOND = new SystemTag("userVmVfBond", VmNicVO.class);
+
+    private static final String MIGRATION_TLS_PREFIX = "ephemeral::migrationTls";
+    public static EphemeralPatternSystemTag MIGRATION_TLS = new EphemeralPatternSystemTag("migrationTls::{enabled}", VmInstanceVO.class);
+
+    public static boolean requiresMigrationTls(List<String> tags) {
+        Boolean selected = migrationTlsOverride(tags);
+        return selected == null ? VmGlobalConfig.MIGRATION_TLS_ENABLED.value(Boolean.class) : selected;
+    }
+
+    public static Boolean migrationTlsOverride(List<String> tags) {
+        Boolean selected = null;
+        if (tags == null) {
+            return null;
+        }
+        for (String tag : tags) {
+            if (tag == null || !(tag.equals(MIGRATION_TLS_PREFIX) || tag.startsWith(MIGRATION_TLS_PREFIX + "::"))) {
+                continue;
+            }
+            boolean enabled = tag.equals(MIGRATION_TLS_PREFIX + "::true");
+            if ((!enabled && !tag.equals(MIGRATION_TLS_PREFIX + "::false")) || (selected != null && selected != enabled)) {
+                throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_COMPUTE_VM_10377,
+                        "migrationTls expects one value, true or false"));
+            }
+            selected = enabled;
+        }
+        return selected;
+    }
 
     public static String HOSTNAME_TOKEN = "hostname";
     public static PatternedSystemTag HOSTNAME = new PatternedSystemTag(String.format("hostname::{%s}", HOSTNAME_TOKEN), VmInstanceVO.class);

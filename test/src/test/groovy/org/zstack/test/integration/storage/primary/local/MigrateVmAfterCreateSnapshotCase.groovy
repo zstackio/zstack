@@ -1,14 +1,21 @@
 package org.zstack.test.integration.storage.primary.local
 
+import org.zstack.compute.vm.VmGlobalConfig
 import org.zstack.core.db.DatabaseFacade
+import org.zstack.core.db.SQL
+import org.zstack.header.volume.VolumeVO
+import org.zstack.header.volume.VolumeVO_
 import org.zstack.sdk.HostInventory
+import org.zstack.sdk.MigrateVmAction
 import org.zstack.sdk.VmInstanceInventory
 import org.zstack.storage.primary.local.LocalStorageKvmBackend
+import org.zstack.storage.primary.local.LocalStorageKvmMigrateVmFlow
 import org.zstack.storage.primary.local.LocalStoragePrimaryStorageGlobalConfig
 import org.zstack.test.integration.storage.StorageTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
+import org.zstack.utils.gson.JSONObjectUtil
 
 /**
  * Created by lining on 2017-12-21.
@@ -119,9 +126,38 @@ class MigrateVmAfterCreateSnapshotCase extends SubCase {
         env.create {
             LocalStoragePrimaryStorageGlobalConfig.ALLOW_LIVE_MIGRATION.updateValue(Boolean.TRUE.toString())
 
+            testMissingBaseImageWithTls()
             testLiveMigrateWithoutSnapshot()
             testLiveMigrateAfterCreateSnapshot()
             testLiveMigrateAfterReset()
+        }
+    }
+
+    void testMissingBaseImageWithTls() {
+        def vm = env.inventoryByName("vm") as VmInstanceInventory
+        def target = env.inventoryByName("kvm1") as HostInventory
+        def image = dbFindByUuid(vm.rootVolumeUuid, VolumeVO).rootImageUuid
+        def originalTls = VmGlobalConfig.MIGRATION_TLS_ENABLED.value()
+        boolean copied = false
+        try {
+            SQL.New(VolumeVO).eq(VolumeVO_.uuid, vm.rootVolumeUuid).set(VolumeVO_.rootImageUuid, null).update()
+            VmGlobalConfig.MIGRATION_TLS_ENABLED.updateValue("true")
+            env.simulator(LocalStorageKvmBackend.GET_BASE_IMAGE_PATH) {
+                VmGlobalConfig.MIGRATION_TLS_ENABLED.updateValue("false")
+                return new LocalStorageKvmBackend.GetVolumeBaseImagePathRsp(otherPaths: ["/base.qcow2"])
+            }
+            env.simulator(LocalStorageKvmBackend.CHECK_BITS_PATH) {
+                return new LocalStorageKvmBackend.CheckBitsRsp(existing: false)
+            }
+            env.preSimulator(LocalStorageKvmMigrateVmFlow.COPY_TO_REMOTE_BITS_PATH) { copied = true }
+            def result = new MigrateVmAction(sessionId: adminSession(), vmInstanceUuid: vm.uuid,
+                    hostUuid: target.uuid).call()
+            assert JSONObjectUtil.toJsonString(result.error).contains("CRYPTO.TLS_UNAVAILABLE")
+            assert !copied
+        } finally {
+            env.cleanSimulatorHandlers()
+            VmGlobalConfig.MIGRATION_TLS_ENABLED.updateValue(originalTls)
+            SQL.New(VolumeVO).eq(VolumeVO_.uuid, vm.rootVolumeUuid).set(VolumeVO_.rootImageUuid, image).update()
         }
     }
 
@@ -152,9 +188,23 @@ class MigrateVmAfterCreateSnapshotCase extends SubCase {
             volumeUuid = vm.rootVolumeUuid
         }
 
-        migrateVm {
-            vmInstanceUuid = vm.getUuid()
-            hostUuid = dstHost.uuid
+        def originalTls = VmGlobalConfig.MIGRATION_TLS_ENABLED.value()
+        try {
+            [false, true].each { global ->
+                VmGlobalConfig.MIGRATION_TLS_ENABLED.updateValue(global.toString())
+                def result = new MigrateVmAction(sessionId: adminSession(), vmInstanceUuid: vm.uuid,
+                        hostUuid: dstHost.uuid, systemTags: global ? null : ["ephemeral::migrationTls::true"]).call()
+                assert result.error != null
+                assert JSONObjectUtil.toJsonString(result.error).contains("CRYPTO.TLS_UNAVAILABLE")
+            }
+
+            migrateVm {
+                vmInstanceUuid = vm.getUuid()
+                hostUuid = dstHost.uuid
+                systemTags = ["ephemeral::migrationTls::false"]
+            }
+        } finally {
+            VmGlobalConfig.MIGRATION_TLS_ENABLED.updateValue(originalTls)
         }
 
         migrateVm {

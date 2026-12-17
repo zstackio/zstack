@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "TLS est indisponible pour la migration de la VM %s sur l’hôte %s : %s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls n’accepte qu’une seule valeur : true ou false",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "Paramètres réseau non valides pour la création d’une instance Baremetal2 DPU.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "Le réseau L3 spécifié[uuid:%s] n’existe pas.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "Les paramètres réseau de création d’instance sont pris en charge uniquement par les châssis DPU.",
