@@ -797,6 +797,23 @@ public class MemoryLifecycleHooksCallbackTest {
                 ((Set<String>) privateField(hooks, "reconcilingHolds")).contains("op-1"));
     }
 
+    @Test public void aFailedMigrationFromASourceWithoutAPoolReleasesItsHoldWithoutABind() throws Exception {
+        FakeRepository repository = heldMigration();
+        PlacementManager manager = new PlacementManager();
+        manager.instances.put("host-a", "instance-source"); manager.noPoolHosts.add("host-a");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", manager);
+        VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1");
+        AtomicDone done = new AtomicDone();
+
+        hooks.failedToMigrateVm(vm, "host-b", null, done);
+
+        assertEquals("the migration failure callback is answered once", 1, done.calls);
+        assertEquals("a source that reclaims to a swap disk runs no service to bind the VM to",
+                Collections.singletonList("host-a:release"), manager.calls);
+        assertEquals("Released", repository.hold.status);
+    }
+
     @Test public void aFailedMigrationKeepsTheHoldUnlessTheSourceAloneStillRunsTheHeldInstance() throws Exception {
         for (String obstacle : Arrays.asList("target-has-it", "source-restarted", "target-unreachable")) {
             FakeRepository repository = heldMigration();
