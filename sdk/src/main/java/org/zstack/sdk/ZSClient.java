@@ -603,14 +603,18 @@ public class ZSClient {
             }
 
             Map body = gson.fromJson(response.body().string(), LinkedHashMap.class);
-            Object location = body.get(Constants.LOCATION);
-            HttpUrl url = location instanceof String ? HttpUrl.parse((String) location) : null;
-            if (url == null) {
-                throw new ApiException(String.format("[Internal Error] the api[%s] is an async API but the server" +
-                        " doesn't return a valid polling location URL", action.getClass().getSimpleName()));
+            String pollingUrl = (String) body.get(Constants.LOCATION);
+            if (pollingUrl == null) {
+                throw new ApiException(String.format("Internal Error] the api[%s] is an async API but the server" +
+                        " doesn't return the polling location url", action.getClass().getSimpleName()));
             }
 
-            String pollingUrl = url.newBuilder().host(config.getHostname()).port(config.getPort()).build().toString();
+            String configHost = String.format("%s:%s", config.getHostname(), config.getPort());
+            if (!pollingUrl.contains(configHost)) {
+                String splitRegex = Boolean.parseBoolean(System.getProperty("unitTestOn"))
+                        && !pollingUrl.contains("/zstack/v1/api-jobs") ? "/v1/api-jobs" : "/zstack/v1/api-jobs";
+                pollingUrl = String.format("http://%s%s%s", configHost, splitRegex ,pollingUrl.split(splitRegex)[1]);
+            }
 
             if (completion == null) {
                 // sync polling
