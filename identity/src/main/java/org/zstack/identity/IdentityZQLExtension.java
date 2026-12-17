@@ -43,6 +43,22 @@ public class IdentityZQLExtension implements MarshalZQLASTTreeExtensionPoint, Re
         return null;
     }
 
+    protected String getAccountScope(SessionInventory session) {
+        List<String> restrictAccountUuids = getRestrictAccountUuids(session);
+        String accountUuid = session.getAccountUuid();
+        if (AccountConstant.INITIAL_SYSTEM_ADMIN_UUID.equals(accountUuid) && restrictAccountUuids == null) {
+            throw new SkipThisRestrictExprException();
+        }
+
+        if (restrictAccountUuids == null) {
+            restrictAccountUuids = new ArrayList<>();
+        }
+        restrictAccountUuids.add(accountUuid);
+        return restrictAccountUuids.stream()
+                .map(uuid -> String.format("'%s'", uuid))
+                .collect(Collectors.joining(","));
+    }
+
     @Override
     public String restrictByExpr(ZQLExtensionContext context, ASTNode.RestrictExpr expr) {
         if (!ENTITY_NAME.equals(expr.getEntity()) || !ENTITY_FIELD.equals(expr.getField())) {
@@ -55,18 +71,7 @@ public class IdentityZQLExtension implements MarshalZQLASTTreeExtensionPoint, Re
             throw new SkipThisRestrictExprException();
         }
 
-        List<String> restrictAccountUuids = getRestrictAccountUuids(context.getAPISession());
-        String accountUuid = context.getAPISession().getAccountUuid();
-        if (AccountConstant.INITIAL_SYSTEM_ADMIN_UUID.equals(accountUuid) && restrictAccountUuids == null) {
-            throw new SkipThisRestrictExprException();
-        }
-
-        if (restrictAccountUuids == null) {
-            restrictAccountUuids = new ArrayList<>();
-        }
-
-        restrictAccountUuids.add(context.getAPISession().getAccountUuid());
-
+        String accountScope = getAccountScope(context.getAPISession());
         ZQLMetadata.InventoryMetadata src = ZQLMetadata.getInventoryMetadataByName(context.getQueryTargetInventoryName());
         if (!acntMgr.isResourceHavingAccountReference(src.inventoryAnnotation.mappingVOClass())) {
             throw new SkipThisRestrictExprException();
@@ -74,11 +79,7 @@ public class IdentityZQLExtension implements MarshalZQLASTTreeExtensionPoint, Re
 
         String primaryKey = EntityMetadata.getPrimaryKeyField(src.inventoryAnnotation.mappingVOClass()).getName();
 
-        String accountStr = restrictAccountUuids.stream()
-                .map(uuid -> String.format("'%s'", uuid))
-                .collect(Collectors.joining(","));
-
-        return getAccountResourceSql(src.simpleInventoryName(), primaryKey, accountStr);
+        return getAccountResourceSql(src.simpleInventoryName(), primaryKey, accountScope);
     }
 
     protected String getAccountResourceSql(String inventoryName, String primaryKey, String accountStr) {
