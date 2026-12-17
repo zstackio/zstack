@@ -1218,10 +1218,12 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         afterApplyInFlight(host, deadline, () -> call(host, "swap-disks", command, response -> {
             String outcome = swapDiskOutcome(response);
-            if ("success".equals(outcome)) {
-                saveSwapDevices(host, response.state);
+            if (!"success".equals(outcome)) {
+                done.accept(outcome);
+                return;
             }
-            done.accept(outcome);
+            saveSwapDevices(host, response.state);
+            sampleThen(host, () -> done.accept(outcome));
         }), done);
     }
 
@@ -1271,7 +1273,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (succeeded || response != null && MemoryRepository.FAILED.equals(response.status)
                 && "BACKEND_RELEASE_NOT_CONFIGURED".equals(response.reasonCode)) {
             repository.releasePreparedBackend(host);
-            done.accept("success");
+            sampleThen(host, () -> done.accept("success"));
             return;
         }
         if (response == null || response.status == null) {
@@ -1292,6 +1294,17 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         thdf.submitTimeoutTask(() -> call(host, "writeback-backends", command,
                 next -> releaseReplied(host, command, deadline, done, next)), TimeUnit.MILLISECONDS, delay);
+    }
+
+    /**
+     * Records a sample taken after a disk operation, then goes on. A backend switch is judged by the stored sample,
+     * and one taken while the Agent held the Host for the operation tells neither its pool nor its swap disk.
+     */
+    private void sampleThen(String host, Runnable next) {
+        call(host, "state", command(host, Platform.getUuid()), sample -> {
+            recordObservation(host, sample, round(String.format("Host[%s] memory observation", host), 1));
+            next.run();
+        });
     }
 
     /** Update the Host tag only from a reported value after the disk operation succeeded. */
