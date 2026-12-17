@@ -27,6 +27,8 @@ import org.zstack.header.image.ImageConstant.ImageMediaType;
 import org.zstack.header.image.*;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.identity.APIResourceReferenceExtensionPoint;
+import org.zstack.header.identity.IdentityErrors;
+import org.zstack.identity.CheckIfSessionCanOperationAdminPermission;
 import org.zstack.header.network.l2.*;
 import org.zstack.header.network.l3.*;
 import org.zstack.header.storage.primary.PrimaryStorageClusterRefVO;
@@ -39,6 +41,8 @@ import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupVO_;
 import org.zstack.header.tag.SystemTagVO;
 import org.zstack.header.tag.SystemTagVO_;
 import org.zstack.header.vm.*;
+import org.zstack.header.vm.metadata.ResourceMetadata;
+import org.zstack.header.vm.metadata.VmInstanceMetadataDTO;
 import org.zstack.header.vm.cdrom.*;
 import org.zstack.header.vm.devices.VmInstanceDeviceAddressGroupVO;
 import org.zstack.header.vm.devices.VmInstanceDeviceAddressGroupVO_;
@@ -58,6 +62,7 @@ import org.zstack.utils.network.NicIpAddressInfo;
 import org.zstack.utils.network.NetworkUtils;
 import javax.persistence.Tuple;
 import javax.persistence.TypedQuery;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -162,8 +167,72 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor, APIResou
     }
 
 
+    static void parseRegistrationMetadata(APIRegisterVmInstanceFromMetadataMsg msg, long payloadLimit) {
+        String metadata = msg.getMetadata();
+        if (StringUtils.isBlank(metadata)) {
+            throw new IllegalArgumentException("metadata cannot be blank");
+        }
+        int size = metadata.getBytes(StandardCharsets.UTF_8).length;
+        if (size > payloadLimit) {
+            throw new IllegalArgumentException(String.format(
+                    "metadata payload size[%s bytes] exceeds threshold[%s bytes]", size, payloadLimit));
+        }
+        VmInstanceMetadataDTO dto;
+        try {
+            dto = JSONObjectUtil.toObject(metadata, VmInstanceMetadataDTO.class);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("metadata must be valid VM metadata JSON", e);
+        }
+        if (dto == null || dto.getVm() == null || StringUtils.isBlank(dto.getVm().getResourceUuid()) ||
+                CollectionUtils.isEmpty(dto.getVolumes())) {
+            throw new IllegalArgumentException("metadata requires a VM identity and volumes");
+        }
+
+        msg.setPrimaryStorageUuid(resolveRegistrationStorage(dto.getVolumes()));
+        msg.setDto(dto);
+    }
+
+    private static String resolveRegistrationStorage(List<ResourceMetadata> disks) {
+        String primaryStorageUuid = null;
+        for (ResourceMetadata disk : disks) {
+            String uuid = getVolumePrimaryStorageUuid(disk);
+            if (primaryStorageUuid != null && !primaryStorageUuid.equals(uuid)) {
+                throw new IllegalArgumentException("all volumes must belong to the same target primary storage");
+            }
+            primaryStorageUuid = uuid;
+        }
+        return primaryStorageUuid;
+    }
+
+    private static String getVolumePrimaryStorageUuid(ResourceMetadata disk) {
+        VolumeVO volume;
+        try {
+            volume = disk == null ? null : JSONObjectUtil.toObject(disk.getVo(), VolumeVO.class);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("invalid JSON for VolumeVO", e);
+        }
+        if (volume == null || StringUtils.isBlank(volume.getPrimaryStorageUuid())) {
+            throw new IllegalArgumentException("missing target primary storage UUID for volume " +
+                    (disk == null ? null : disk.getResourceUuid()));
+        }
+        return volume.getPrimaryStorageUuid();
+    }
+
     private void setServiceId(APIMessage msg) {
-        if (msg instanceof VmInstanceMessage) {
+        if (msg instanceof APIRegisterVmInstanceFromMetadataMsg) {
+            if (!new CheckIfSessionCanOperationAdminPermission().check(msg.getSession())) {
+                throw new ApiMessageInterceptionException(Platform.err(ORG_ZSTACK_VM_REGISTRATION_10001,
+                        IdentityErrors.PERMISSION_DENIED, "VM registration requires administrator access"));
+            }
+            APIRegisterVmInstanceFromMetadataMsg rmsg = (APIRegisterVmInstanceFromMetadataMsg) msg;
+            try {
+                parseRegistrationMetadata(rmsg, VmGlobalConfig.VM_METADATA_PAYLOAD_REJECT_THRESHOLD.value(Long.class));
+            } catch (IllegalArgumentException e) {
+                throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_VM_REGISTRATION_10002,
+                        "invalid VM registration metadata: %s", e.getMessage()));
+            }
+            bus.makeTargetServiceIdByResourceUuid(msg, VmInstanceConstant.SERVICE_ID, rmsg.getPrimaryStorageUuid());
+        } else if (msg instanceof VmInstanceMessage) {
             VmInstanceMessage vmsg = (VmInstanceMessage) msg;
             bus.makeTargetServiceIdByResourceUuid(msg, VmInstanceConstant.SERVICE_ID, vmsg.getVmInstanceUuid());
         }

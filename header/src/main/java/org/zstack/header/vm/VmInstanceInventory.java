@@ -232,6 +232,8 @@ public class VmInstanceInventory implements Serializable, Cloneable {
      * @desc last time this resource gets operated
      */
     private Timestamp lastOpDate;
+
+    private Boolean hasEncryptionResource;
     /**
      * @desc - Created: the vm is just created in database, having not been started
      * - Starting: the vm is starting, having not run on host
@@ -286,6 +288,7 @@ public class VmInstanceInventory implements Serializable, Cloneable {
         this.setHypervisorType(vo.getHypervisorType());
         this.setCreateDate(vo.getCreateDate());
         this.setLastOpDate(vo.getLastOpDate());
+        this.setHasEncryptionResource(false);
         this.setState(vo.getState().toString());
         this.setRootVolumeUuid(vo.getRootVolumeUuid());
         this.setAllVolumes(VolumeInventory.valueOf(vo.getAllVolumes()));
@@ -375,6 +378,7 @@ public class VmInstanceInventory implements Serializable, Cloneable {
         this.setInstanceOfferingUuid(inv.getInstanceOfferingUuid());
         this.setLastHostUuid(inv.getLastHostUuid());
         this.setLastOpDate(inv.getLastOpDate());
+        this.setHasEncryptionResource(inv.getHasEncryptionResource());
         this.setName(inv.getName());
         this.setRootVolumeUuid(inv.getRootVolumeUuid());
         this.setState(inv.getState());
@@ -603,6 +607,14 @@ public class VmInstanceInventory implements Serializable, Cloneable {
 
     public void setLastOpDate(Timestamp lastOpDate) {
         this.lastOpDate = lastOpDate;
+    }
+
+    public Boolean getHasEncryptionResource() {
+        return hasEncryptionResource;
+    }
+
+    public void setHasEncryptionResource(Boolean hasEncryptionResource) {
+        this.hasEncryptionResource = hasEncryptionResource;
     }
 
     public List<VmCdRomInventory> getVmCdRoms() {

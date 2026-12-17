@@ -118,6 +118,12 @@ doc {
 		since "5.5.32"
 	}
 	field {
+		name "encrypted"
+		desc "云盘是否加密。当前版本固定返回 false。"
+		type "Boolean"
+		since "5.7.10"
+	}
+	field {
 		name "volumeQos"
 		desc ""
 		type "String"

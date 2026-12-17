@@ -1,4 +1,7 @@
 {
+  "ORG_ZSTACK_VM_REGISTRATION_10001": "注册虚拟机需要管理员权限",
+  "ORG_ZSTACK_VM_REGISTRATION_10002": "虚拟机注册元数据无效：%s",
+  "ORG_ZSTACK_VM_REGISTRATION_10003": "无法注册虚拟机：%s",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "创建 DPU 弹性裸金属实例时，网络参数配置无效",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "指定的三层网络[uuid:%s]不存在",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "仅 DPU 机箱支持创建实例时指定网络参数",

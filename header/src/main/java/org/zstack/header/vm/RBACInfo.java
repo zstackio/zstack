@@ -12,6 +12,11 @@ public class RBACInfo implements RBACDescription {
                 .targetResources(VmInstanceVO.class)
                 .build();
 
+        permissionBuilder()
+                .name("registerVmFromMetadata")
+                .adminOnlyAPIs(APIRegisterVmInstanceFromMetadataMsg.class)
+                .build();
+
         expandedpermissionBuilder()
                 .basicApi(APICreateVmInstanceMsg.class)
                 .fieldName("dataDiskOfferingUuids")

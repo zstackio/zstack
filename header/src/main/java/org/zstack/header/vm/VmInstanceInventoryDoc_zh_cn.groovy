@@ -3,6 +3,7 @@ package org.zstack.header.vm
 import java.lang.Long
 import java.lang.Integer
 import java.sql.Timestamp
+import java.lang.Boolean
 import org.zstack.header.vm.VmNicInventory
 import org.zstack.header.volume.VolumeInventory
 import org.zstack.header.vm.cdrom.VmCdRomInventory
@@ -142,6 +143,12 @@ doc {
 		desc "最后一次修改时间"
 		type "Timestamp"
 		since "5.5.32"
+	}
+	field {
+		name "hasEncryptionResource"
+		desc "云主机配置或已挂载的根云盘、数据云盘是否加密。当前版本固定返回 false。"
+		type "Boolean"
+		since "5.7.10"
 	}
 	field {
 		name "state"
