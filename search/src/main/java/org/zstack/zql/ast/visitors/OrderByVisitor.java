@@ -1,5 +1,7 @@
 package org.zstack.zql.ast.visitors;
 
+import org.zstack.query.LongJobQueryGuard;
+
 import org.apache.logging.log4j.util.Strings;
 import org.zstack.core.Platform;
 import org.zstack.header.zql.ASTNode;
@@ -16,6 +18,9 @@ public class OrderByVisitor implements ASTVisitor<String, ASTNode.OrderBy> {
         String inventoryName = ZQLContext.peekQueryTargetInventoryName();
         ZQLMetadata.InventoryMetadata m = ZQLMetadata.getInventoryMetadataByName(inventoryName);
         for (ASTNode.OrderByExpr orderByExpr : node.getExprs()) {
+            for (String field : orderByExpr.getExpr().getFields()) {
+                LongJobQueryGuard.check(m.selfInventoryClass, field);
+            }
             orderByExpr.getExpr().getFields().stream()
                     .filter(f -> !hasInventoryField(f, m))
                     .findFirst().ifPresent(f -> {
