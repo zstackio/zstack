@@ -1117,7 +1117,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 finish.run(); return;
             }
             claimedOperation.set(hold.operationUuid);
-            verifyMigrationIdentities(hold, result, safe -> safely(vm, "migration identity verification", () -> {
+            verifyMigrationIdentities(hold, result, (safe, source) -> safely(vm, "migration identity verification", () -> {
                     if (!safe) {
                         finish.run();
                         return;
@@ -1134,7 +1134,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                         // The source VM is still the verified instance after a failed
                         // migration. Restore its VM binding; revoking it here would
                         // silently drop optimization for the still-running VM.
-                        rebind(recoveryOperation(hold), Side.SOURCE, rebound -> safely(vm, "source VM rebinding", () -> {
+                        rebindSource(recoveryOperation(hold), source, rebound -> safely(vm, "source VM rebinding", () -> {
                                 if (rebound) {
                                     releaseRecoveredHold(hold, releaseThenFinish(hold, "after failed migration", finish));
                                 } else {
@@ -1159,8 +1159,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         };
     }
 
-    private void verifyMigrationIdentities(MemoryMigrationVO hold, MigrationResult result, Consumer<Boolean> completion) {
-        Runnable onFailure = () -> completion.accept(false);
+    private void verifyMigrationIdentities(MemoryMigrationVO hold, MigrationResult result,
+                                           BiConsumer<Boolean, VmIdentity> completion) {
+        Runnable onFailure = () -> completion.accept(false, null);
         safely(hold.vmUuid, "migration identity query", () -> inspectMigrationIdentities(hold, TargetReplyPolicy.ALLOW_UNKNOWN, (source, target) -> {
             safely(hold.vmUuid, "migration identity result", () -> {
                     if (target.authoritative && target.present) {
@@ -1179,7 +1180,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                         hold.reason = "Source/target VM instance identity was not conclusively verified";
                         record(hold);
                     }
-                    completion.accept(safe);
+                    completion.accept(safe, source);
             }, onFailure);
         }, onFailure), onFailure);
     }
@@ -1278,6 +1279,18 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     private void rebind(MemoryMigrationVO hold, Side side, Consumer<Boolean> completion) {
         rebind(hold, side, BindingRequirement.ALLOW_NO_POOL, completion);
+    }
+
+    /**
+     * A source Host that its fresh state shows without a service-owned pool, like one that reclaims to a swap
+     * disk, has no VM binding to restore: its ZRAM service is not running and would fail the bind.
+     */
+    private void rebindSource(MemoryMigrationVO hold, VmIdentity source, Consumer<Boolean> completion) {
+        if (!source.poolUnread && (source.featureAbsent || source.poolAbsent)) {
+            completion.accept(true);
+            return;
+        }
+        rebind(hold, Side.SOURCE, completion);
     }
 
     private void rebind(MemoryMigrationVO hold, Side side, BindingRequirement requirement, Consumer<Boolean> completion) {
@@ -1806,7 +1819,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             // The hold keeps its acquire identity, which tells whether the acquire was sent.
             MemoryMigrationVO operation = recoveryOperation(hold);
             operation.sourceInstanceGeneration = source.generation;
-            rebind(operation, Side.SOURCE, rebound -> {
+            rebindSource(operation, source, rebound -> {
                 if (rebound) {
                     releaseRecoveredHold(hold, done);
                 } else {
@@ -2081,7 +2094,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     // continue to be optimized. The hold keeps its acquire identity for the release.
                     MemoryMigrationVO operation = recoveryOperation(hold);
                     operation.sourceInstanceGeneration = source.generation;
-                    rebind(operation, Side.SOURCE, rebound -> {
+                    rebindSource(operation, source, rebound -> {
                         if (!rebound) {
                             once.fail(error("MEMORY_RESULT_UNKNOWN", "Source VM rebinding remains unknown"));
                             return;
