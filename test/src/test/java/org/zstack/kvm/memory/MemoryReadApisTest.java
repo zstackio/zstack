@@ -12,21 +12,44 @@ public class MemoryReadApisTest {
         observed.put("control", "active");
         observed.put("ksm", Collections.singletonMap("enabled", true));
         observed.put("zram", Collections.singletonMap("poolGeneration", "pool"));
-        assertEquals("Active", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE));
-        assertEquals(java.util.Arrays.asList("query", "pause", "drain"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed));
-        assertEquals(java.util.Arrays.asList("query", "resume"), MemoryRepository.allowedActions("paused", MemoryRepository.SUCCEEDED, observed));
-        assertEquals(java.util.Arrays.asList("query", "resume"), MemoryRepository.allowedActions("drained", MemoryRepository.SUCCEEDED, observed));
+        assertEquals("Active", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, false));
+        assertEquals(java.util.Arrays.asList("query", "pause", "drain"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed, false));
+        assertEquals(java.util.Arrays.asList("query", "resume"), MemoryRepository.allowedActions("paused", MemoryRepository.SUCCEEDED, observed, false));
+        assertEquals(java.util.Arrays.asList("query", "resume"), MemoryRepository.allowedActions("drained", MemoryRepository.SUCCEEDED, observed, false));
         observed.put("zram", Collections.singletonMap("poolGeneration", "none"));
-        assertEquals(java.util.Arrays.asList("query", "pause"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed));
+        assertEquals(java.util.Arrays.asList("query", "pause"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed, false));
         observed.put("control", "drained");
-        assertEquals("Drained", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE));
-        assertEquals("Unknown", MemoryRepository.featureState(Collections.emptyMap(), MemoryRepository.ZramExpectation.NONE));
-        assertEquals(Collections.singletonList("query"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, Collections.emptyMap()));
+        assertEquals("Drained", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, false));
+        assertEquals("Unknown", MemoryRepository.featureState(Collections.emptyMap(), MemoryRepository.ZramExpectation.NONE, false));
+        assertEquals(Collections.singletonList("query"), MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, Collections.emptyMap(), false));
         // A Host that gave up, or is still observed drained, can be retried with resume.
         assertEquals(java.util.Arrays.asList("query", "resume"),
-                MemoryRepository.allowedActions("active", MemoryRepository.FAILED, Collections.emptyMap()));
+                MemoryRepository.allowedActions("active", MemoryRepository.FAILED, Collections.emptyMap(), false));
         assertEquals(java.util.Arrays.asList("query", "resume"),
-                MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, Collections.singletonMap("control", "drained")));
+                MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, Collections.singletonMap("control", "drained"), false));
+    }
+
+    @Test public void aHostReclaimingToASwapDiskIsNotShownDrained() {
+        Map<String, Object> observed = new LinkedHashMap<>();
+        observed.put("control", "drained");
+        observed.put("ksm", Collections.singletonMap("enabled", false));
+        observed.put("reclaim", Collections.singletonMap("backend", "swap"));
+        assertEquals("the swap disk is in use", "Active",
+                MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, true));
+        assertEquals(Collections.singletonList("query"),
+                MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed, true));
+        // Without a usable swap disk only KSM decides.
+        observed.put("reclaim", Collections.singletonMap("reasons", Collections.singletonList("SWAP_DISK_NOT_FOUND")));
+        assertEquals("Disabled", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, true));
+        observed.put("ksm", Collections.singletonMap("enabled", true));
+        assertEquals("Active", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, true));
+        // A Host that gave up is still retried with resume.
+        assertEquals(Arrays.asList("query", "resume"),
+                MemoryRepository.allowedActions("active", MemoryRepository.FAILED, observed, true));
+        // The same observation on a Host that reclaims to ZRAM is a drained Host.
+        assertEquals("Drained", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, false));
+        assertEquals(Arrays.asList("query", "resume"),
+                MemoryRepository.allowedActions("active", MemoryRepository.SUCCEEDED, observed, false));
     }
 
     @Test public void supportedCapabilitiesBecomeHostTagsAndUnknownOnesKeepThem() {
@@ -72,7 +95,7 @@ public class MemoryReadApisTest {
         observed.put("capabilities", capabilities);
         assertFalse("a Host that reports itself unsupported, without a ZRAM verdict, cannot run ZRAM",
                 MemoryRepository.zramSupported(observed));
-        assertEquals("Unsupported", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE));
+        assertEquals("Unsupported", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, false));
     }
 
     @Test public void aSampleTheAgentCouldNotCompleteIsAFailedObservation() {
