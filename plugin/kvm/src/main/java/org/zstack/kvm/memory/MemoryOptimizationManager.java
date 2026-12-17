@@ -489,7 +489,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) || MemorySwapDiskRules.DISABLE.equals(msg.getAction())) {
             if (MemorySwapDiskRules.PREPARE.equals(msg.getAction())) { MemoryBackendPreparationRules.validate(msg.getCandidateId()); }
-            swapDiskOperation(host, msg, deadline, finish);
+            swapDiskOperation(host, msg, actor, deadline, finish);
             return;
         }
         String control = PAUSE.equals(msg.getAction()) ? "paused" : RESUME.equals(msg.getAction()) ? "active"
@@ -1189,7 +1189,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
      * and refuses what it cannot do. It holds the Host like a writeback preparation, so the two never interleave.
      */
     @Deferred
-    private void swapDiskOperation(String host, MemoryHostOperationMsg msg, long deadline, Consumer<String> finish) {
+    private void swapDiskOperation(String host, MemoryHostOperationMsg msg, String actor, long deadline,
+                                   Consumer<String> finish) {
         if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) && !repository.wantsSwap(host)) {
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", "Select the swap reclaim backend before preparing a disk"));
         }
@@ -1223,8 +1224,20 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                 return;
             }
             saveSwapDevices(host, response.state);
+            if (prepare) {
+                resumeAfterSwapDiskPreparation(host, actor);
+            }
             sampleThen(host, () -> done.accept(outcome));
         }), done);
+    }
+
+    /**
+     * The enabled swap disk ends the drain the administrator ran to switch the backend. When the platform cannot
+     * record it, the Host stays drained and the administrator resumes it.
+     */
+    @ExceptionSafe
+    private void resumeAfterSwapDiskPreparation(String host, String actor) {
+        repository.planAfterSwapDiskPreparation(host, actor, license());
     }
 
     /**
