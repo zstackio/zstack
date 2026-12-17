@@ -63,7 +63,7 @@ public class MemoryZramStateTest {
         // KSM keeps the Host's overall feature state Active while ZRAM is off.
         Map<String, Object> observed = reclaiming();
         zram(observed).put("efficiencyEnabled", false);
-        assertEquals("Active", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE));
+        assertEquals("Active", MemoryRepository.featureState(observed, MemoryRepository.ZramExpectation.NONE, false));
         assertEquals("Disabled", state(observed, zramOff(), "Applied"));
     }
 

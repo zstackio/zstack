@@ -1188,9 +1188,11 @@ public class MemoryRepository {
             reason = MemoryObservationRules.writebackBackendFault(desired, observed);
         }
         row.setReason(trim(reason));
-        row.setFeatureState(featureState(observed, zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE));
+        boolean swapBackend = desired != null && swapWanted(desired);
+        row.setFeatureState(featureState(observed, zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE,
+                swapBackend));
         row.setZramState(zramState(observed, desired, row.getStatus()));
-        row.setAllowedActions(JSONObjectUtil.toJsonString(allowedActions(state.getControl(), state.getStatus(), observed)));
+        row.setAllowedActions(JSONObjectUtil.toJsonString(allowedActions(state.getControl(), state.getStatus(), observed, swapBackend)));
         row.setLastObservedAt(state.getLastSampleTime());
         row.setSwapDirectCapability(swapDirectCapability(observed));
         if (created) {
@@ -1262,10 +1264,14 @@ public class MemoryRepository {
                 || "SERVICE_RECLAIM_CAPABILITY_UNKNOWN".equals(field(capabilities, "zramReasonCode"));
     }
 
+    /** The Host is configured active and to reclaim to a swap disk. */
+    private static boolean swapWanted(Map<String, Object> desired) {
+        return "active".equals(desired.get("control")) && "swap".equals(field(desired.get("reclaim"), "backend"));
+    }
+
     /** The observed Host contradicts its applied desired configuration. */
     private static boolean swapMissing(Map<String, Object> desired, Map<String, Object> observed) {
-        return "active".equals(desired.get("control")) && "swap".equals(field(desired.get("reclaim"), "backend"))
-                && (observed == null || !"swap".equals(field(observed.get("reclaim"), "backend")));
+        return swapWanted(desired) && (observed == null || !"swap".equals(field(observed.get("reclaim"), "backend")));
     }
 
     static boolean drifted(Map<String, Object> desired, Map<String, Object> observed) {
@@ -1352,7 +1358,7 @@ public class MemoryRepository {
         return "Active";
     }
 
-    static String featureState(Map<String, Object> observed, ZramExpectation zram) {
+    static String featureState(Map<String, Object> observed, ZramExpectation zram, boolean swapBackend) {
         if (observed.isEmpty()) {
             return "Unknown";
         }
@@ -1361,7 +1367,9 @@ public class MemoryRepository {
             return "Unsupported";
         }
         Object control = observed.get("control");
-        if ("drained".equals(control)) {
+        // A Host that reclaims to a swap disk keeps its ZRAM pool drained for as long as it does; that pool
+        // is not the state of its memory optimization.
+        if ("drained".equals(control) && !swapBackend) {
             return "Drained";
         }
         if ("paused".equals(control)) {
@@ -1370,6 +1378,10 @@ public class MemoryRepository {
         // A wanted ZRAM whose service is not running cannot be observed.
         if (zram == ZramExpectation.RUNNING && !"active".equals(field(observed.get("zram"), "serviceState"))) {
             return "Unknown";
+        }
+        // The Agent reports the swap backend only for a swap disk in use without a fault.
+        if (swapBackend && "swap".equals(field(observed.get("reclaim"), "backend"))) {
+            return "Active";
         }
         Object ksm = field(observed.get("ksm"), "enabled");
         Object zramEnabled = field(observed.get("zram"), "efficiencyEnabled");
@@ -1400,18 +1412,20 @@ public class MemoryRepository {
         return JSONObjectUtil.toJsonString(summary);
     }
 
-    static List<String> allowedActions(String control, String status, Map<String, Object> observed) {
+    static List<String> allowedActions(String control, String status, Map<String, Object> observed, boolean swapBackend) {
         List<String> actions = new ArrayList<>();
         actions.add("query");
         Object observedControl = observed.get("control");
-        // Resume also retries a Host that gave up or is still observed paused or drained.
-        if (!"active".equals(control) || FAILED.equals(status) || "paused".equals(observedControl) || "drained".equals(observedControl)) {
+        // Resume also retries a Host that gave up or is still observed paused or drained. The drained pool of
+        // a Host that reclaims to a swap disk is its normal state: a resume changes nothing there.
+        if (!"active".equals(control) || FAILED.equals(status) || "paused".equals(observedControl)
+                || "drained".equals(observedControl) && !swapBackend) {
             actions.add("resume");
         }
         if (!"active".equals(control)) {
             return actions;
         }
-        if ("active".equals(observedControl) && !"Disabled".equals(featureState(observed, ZramExpectation.NONE))) {
+        if ("active".equals(observedControl) && !"Disabled".equals(featureState(observed, ZramExpectation.NONE, swapBackend))) {
             actions.add("pause");
         }
         if (hasPool(observed.get("zram"))) {
