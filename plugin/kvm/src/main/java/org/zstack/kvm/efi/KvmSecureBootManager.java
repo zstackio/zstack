@@ -14,8 +14,6 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.db.SQLBatch;
-import org.zstack.core.db.SimpleQuery.Op;
-import org.zstack.core.timeout.TimeHelper;
 import org.zstack.core.workflow.SimpleFlowChain;
 import org.zstack.header.AbstractService;
 import org.zstack.header.core.Completion;
@@ -110,8 +108,6 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
     private ResourceConfigFacade resourceConfigFacade;
     @Autowired
     private KvmVmHostFileFactory vmHostFileFactory;
-    @Autowired
-    private TimeHelper timeHelper;
     @Autowired
     private ResourceDestinationMaker resourceDestinationMaker;
     @Autowired
@@ -238,7 +234,7 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
             return;
         }
 
-        Timestamp now = new Timestamp(timeHelper.getCurrentTimeMillis());
+        long now = System.currentTimeMillis();
         long updated = SQL.New(VmHostFileVO.class)
                 .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
                 .eq(VmHostFileVO_.hostUuid, hostUuid)
@@ -304,7 +300,7 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
             to.setType(VmHostFileType.NvRam.toString());
             cmd.getHostFiles().add(to);
         }
-        long now = timeHelper.getCurrentTimeMillis();
+        long now = System.currentTimeMillis();
 
         SyncVmHostFilesFromHostReply reply = new SyncVmHostFilesFromHostReply();
         sender.send(cmd, READ_VM_HOST_FILE_PATH, wrapper -> {
@@ -374,8 +370,6 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
         }
 
         Timestamp syncTime = new Timestamp(timeBeforeSync);
-        // Shutdown marks the files just before reading them, often in the same database second.
-        Op changeDateOp = VmShutdown.reason().equals(msg.getSyncReason()) ? Op.LTE : Op.LT;
         List<ErrorCode> errors = new ArrayList<>();
         for (String path : cmd.getPaths()) {
             KVMAgentCommands.VmHostFileTO to = findOneOrNull(readRsp.getHostFiles(), item -> item.getPath().equals(path));
@@ -407,7 +401,7 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
                                 .update();
                         sql(VmHostFileVO.class)
                                 .eq(VmHostFileVO_.uuid, fileUuid)
-                                .condAnd(VmHostFileVO_.changeDate, changeDateOp, syncTime)
+                                .lt(VmHostFileVO_.changeDate, timeBeforeSync)
                                 .set(VmHostFileVO_.changeDate, null) // CAS update
                                 .update();
                     }

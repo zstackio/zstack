@@ -21,7 +21,6 @@ import org.zstack.core.config.GlobalConfig
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
-import org.zstack.core.db.SimpleQuery.Op
 import org.zstack.core.db.TransactionalCallback.Operation
 import org.zstack.core.db.UpdateQuery
 import org.zstack.core.gc.GarbageCollectorVO
@@ -50,6 +49,7 @@ import org.zstack.header.vm.additions.VmHostBackupFileVO
 import org.zstack.header.vm.additions.VmHostFileContentFormat
 import org.zstack.header.vm.additions.VmHostFileContentVO
 import org.zstack.header.vm.additions.VmHostFileDeletionMsg
+import org.zstack.header.vm.additions.VmHostFileInventory
 import org.zstack.header.vm.additions.VmHostFileSyncReason
 import org.zstack.header.vm.additions.VmHostFileType
 import org.zstack.header.vm.additions.VmHostFileVO
@@ -268,7 +268,15 @@ class KvmPlainUefiColdMigrationCase {
     }
 
     @Test
-    void onlyShutdownSyncClearsAnEqualChangeDate() {
+    void hostFileInventoryPreservesChangeDate() {
+        def file = new VmHostFileVO(type: VmHostFileType.NvRam)
+        assert VmHostFileInventory.valueOf(file).changeDate == null
+        file.changeDate = 1791583200123L
+        assert VmHostFileInventory.valueOf(file).changeDate == new Timestamp(1791583200123L)
+    }
+
+    @Test
+    void syncOnlyClearsChangesBeforeReadInMilliseconds() {
         def file = new VmHostFileVO(uuid: 'nvram', path: 'vm.fd')
         when(files.list()).thenReturn([file])
         db.when({ Q.New(VmHostFileContentVO) } as MockedStatic.Verification).thenReturn(files)
@@ -284,12 +292,12 @@ class KvmPlainUefiColdMigrationCase {
             sql.when({ SQL.New(VmHostFileVO) } as MockedStatic.Verification).thenReturn(update)
             sql.when({ SQL.New(VmHostFileContentVO) } as MockedStatic.Verification).thenReturn(update)
             msg.syncReason = VmHostFileSyncReason.VmShutdown.reason()
-            assert manager.syncToHostFiles(msg, cmd, rsp, 1000L) == null
-            verify(update).condAnd(VmHostFileVO_.changeDate, Op.LTE, new Timestamp(1000L))
+            assert manager.syncToHostFiles(msg, cmd, rsp, 1791583200123L) == null
+            verify(update).lt(VmHostFileVO_.changeDate, 1791583200123L)
 
             msg.syncReason = VmHostFileSyncReason.PeriodicDirtyCheck.reason()
-            assert manager.syncToHostFiles(msg, cmd, rsp, 2000L) == null
-            verify(update).condAnd(VmHostFileVO_.changeDate, Op.LT, new Timestamp(2000L))
+            assert manager.syncToHostFiles(msg, cmd, rsp, 1791583200124L) == null
+            verify(update).lt(VmHostFileVO_.changeDate, 1791583200124L)
         } finally {
             sql.close()
         }

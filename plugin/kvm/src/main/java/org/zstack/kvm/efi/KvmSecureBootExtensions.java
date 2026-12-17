@@ -536,7 +536,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                 boolean hasContent = Q.New(VmHostFileContentVO.class)
                         .eq(VmHostFileContentVO_.uuid, context.vmHostFile.getUuid())
                         .isExists();
-                Timestamp latestChangeDate = Q.New(VmHostFileVO.class)
+                Long latestChangeDate = Q.New(VmHostFileVO.class)
                         .select(VmHostFileVO_.changeDate)
                         .eq(VmHostFileVO_.uuid, context.vmHostFile.getUuid())
                         .findValue();
@@ -1124,12 +1124,13 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                         file.setPath(buildPathForVmHostFileType(type, vmUuid));
                         file.setCreateDate(now);
                         file.setResourceName(type + " file for " + vmUuid);
-                        file.setChangeDate(now);
+                        file.setChangeDate(now.getTime());
                         file.setLastOpDate(now);
                         databaseFacade.persist(file);
                     } else {
                         SQL.New(VmHostFileVO.class).eq(VmHostFileVO_.uuid, file.getUuid())
-                                .set(VmHostFileVO_.changeDate, now).set(VmHostFileVO_.lastOpDate, now).update();
+                                .set(VmHostFileVO_.changeDate, now.getTime())
+                                .set(VmHostFileVO_.lastOpDate, now).update();
                     }
                 }
                 completion.fail(errorCode);
