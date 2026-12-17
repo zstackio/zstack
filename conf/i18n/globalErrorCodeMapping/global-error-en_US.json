@@ -4319,6 +4319,7 @@
   "ORG_ZSTACK_CORE_REST_10013": "kvmagent on host[uuid:%s] restarted at %s, pending HTTP call sent before %s aborted",
   "ORG_ZSTACK_CORE_REST_10014": "Failed to handle REST API: %s",
   "ORG_ZSTACK_CORE_REST_10015": "REST API request failed: %s",
+  "ORG_ZSTACK_QUERY_10022": "LongJob field[jobData] cannot be used in query conditions, sorting or calculations",
   "ORG_ZSTACK_QUERY_10021": "field[%s] is not a primitive of the inventory %s; you cannot specify it in the parameter \u0027fields\u0027; valid fields are %s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCP server IP [%s] already exists within L3 network [%s]",
   "ORG_ZSTACK_QUERY_10020": "entity metadata class[%s] lacks field[%s]",

@@ -11,6 +11,25 @@ import static org.junit.Assert.*;
 
 public class TestLongJobInventorySecurity {
     @Test
+    public void publicTextAndTagsDoNotExposeSecretsOrDropModelSettings() {
+        JsonObject data = new JsonObject();
+        data.addProperty("sshPrivKey", "fixture-key");
+        data.addProperty("tag", "password::fixture-first::fixture-second");
+        data.addProperty("message", "password=fixture-password Authorization: Bearer fixture-bearer");
+        data.addProperty("max_tokens", 512);
+        data.addProperty("isSecret", false);
+        data.addProperty("label", "[gpu:0] training");
+
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        assertFalse(inv.getJobData().contains("fixture-"));
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertEquals(512, safe.get("max_tokens").getAsInt());
+        assertFalse(safe.get("isSecret").getAsBoolean());
+        assertEquals("[gpu:0] training", safe.get("label").getAsString());
+    }
+
+    @Test
     public void publicInventoryDoesNotExposeInternalSession() {
         String raw = "{\"session\":{\"uuid\":\"owner-test-session\"},\"resourceUuid\":\"resource-id\",\"cpuNum\":4}";
         LongJobVO vo = new LongJobVO();

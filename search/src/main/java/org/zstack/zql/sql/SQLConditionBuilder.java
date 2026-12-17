@@ -1,7 +1,5 @@
 package org.zstack.zql.sql;
 
-import org.zstack.query.LongJobQueryGuard;
-
 import org.apache.commons.lang.StringUtils;
 import org.zstack.core.db.EntityMetadata;
 import org.zstack.header.core.StaticInit;
@@ -10,6 +8,7 @@ import org.zstack.header.query.Queryable;
 import org.zstack.header.search.Inventory;
 import org.zstack.header.tag.SystemTagVO;
 import org.zstack.header.tag.UserTagVO;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.utils.BeanUtils;
 import org.zstack.utils.FieldUtils;
 import org.zstack.utils.StringDSL;

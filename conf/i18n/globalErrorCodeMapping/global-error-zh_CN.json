@@ -4320,6 +4320,7 @@
   "ORG_ZSTACK_CORE_REST_10013": "物理机[uuid:%s]上的 kvmagent 于 %s 重启，丢弃发出于 %s 之前的待处理 HTTP 请求",
   "ORG_ZSTACK_CORE_REST_10014": "处理 REST API 失败：%s",
   "ORG_ZSTACK_CORE_REST_10015": "REST API 请求失败：%s",
+  "ORG_ZSTACK_QUERY_10022": "LongJob 的 jobData 字段不能用于查询条件、排序或计算",
   "ORG_ZSTACK_QUERY_10021": "字段[%s]不是库存%s中的原始类型；你无法在参数\u0027fields\u0027中指定它；有效的字段是%s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCP服务器IP [%s] 已存在于L3网络 [%s] 中",
   "ORG_ZSTACK_QUERY_10020": "实体元类[%s]不存在字段[%s]",

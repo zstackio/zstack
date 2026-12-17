@@ -53,7 +53,16 @@ class LongJobPublicQuerySecurityCase extends SubCase {
             rejected { queryLongJob { conditions = ["jobData~=%fixture-query-owner%"] } }
             rejected { queryLongJob { conditions = ["jobData=$raw"]; count = true } }
             rejected { queryLongJob { sortBy = "jobData" } }
-            ["query longjob.uuid where jobData like '%fixture-query-owner%'",
+            rejected { queryLongJob { sortBy = "longjob.jobData" } }
+            ["query longjob.uuid where longjob.jobData = longjob.name",
+             "query vminstance inner join longjob on vminstance.name = longjob.jobData",
+             "query longjob.uuid where name in (query longjob.jobData)",
+             "query longjob.uuid order by longjob.jobData asc",
+             "count longjob order by hex(longjob.jobData) desc",
+             "query longjob.uuid order by (longjob.jobData) asc",
+             "query max(longjob.jobData)",
+             "query min(longjob.jobData)",
+             "query longjob.uuid where jobData like '%fixture-query-owner%'",
              "count longjob where jobData like '%fixture-query-owner%'",
              "sum longjob.executeTime by name where jobData like '%fixture-query-owner%'",
              "query longjob.uuid order by jobData asc",

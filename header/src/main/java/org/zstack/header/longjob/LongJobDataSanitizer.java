@@ -29,7 +29,9 @@ public final class LongJobDataSanitizer {
     private static final Pattern URI_SCHEME = Pattern.compile("(?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]*+://");
     private static final Pattern URI_IN_TEXT = Pattern.compile("(?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]*+://[^\\s<>]++");
     private static final Pattern SYSTEM_TAG = Pattern.compile("(?<![a-zA-Z0-9_.-])([a-zA-Z][a-zA-Z0-9_.-]*+)::");
-    private static final Pattern CREDENTIAL_SUFFIX = Pattern.compile(".*(?:pwd|sessionids?|sessionuuids?|passphrases?|tokens?|tokenids?|accesskeys?|accesskeyids?|privatekeys?|privatekeycontent|apikeys?|cookies?|signature)$");
+    private static final Pattern INLINE_CREDENTIAL = Pattern.compile(
+            "(?i)(?<![\\w])(?:bearer\\h++|(?:password|passwd|pwd|token|api[_-]?key)\\h*+=\\h*+)[^\\r\\n]*+");
+    private static final Pattern CREDENTIAL_SUFFIX = Pattern.compile(".*(?:pwd|sessionids?|sessionuuids?|passphrases?|tokens?|tokenids?|accesskeys?|accesskeyids?|privkeys?|privatekeys?|privatekeycontent|apikeys?|cookies?|signature)$");
 
     private LongJobDataSanitizer() {
     }
@@ -96,7 +98,7 @@ public final class LongJobDataSanitizer {
         if (value.isJsonObject()) {
             JsonObject safe = new JsonObject();
             for (Map.Entry<String, JsonElement> entry : value.getAsJsonObject().entrySet()) {
-                if (!isCredential(entry.getKey())) {
+                if (!isCredential(entry.getKey()) || isModelSetting(entry.getKey(), entry.getValue())) {
                     safe.add(entry.getKey(), sanitize(entry.getValue(), depth + 1));
                 }
             }
@@ -128,6 +130,11 @@ public final class LongJobDataSanitizer {
         return value;
     }
 
+    private static boolean isModelSetting(String name, JsonElement value) {
+        return value.isJsonPrimitive() && (("max_tokens".equals(name) && value.getAsJsonPrimitive().isNumber())
+                || ("isSecret".equals(name) && value.getAsJsonPrimitive().isBoolean()));
+    }
+
     private static boolean hasJsonStructure(String text) {
         int start = 0;
         while (start < text.length() && (Character.isWhitespace(text.charAt(start))
@@ -145,6 +152,10 @@ public final class LongJobDataSanitizer {
             return true;
         }
         char token = text.charAt(first);
+        if (text.charAt(start) == '[' && Character.isLetter(token) && text.indexOf(']', first) >= 0
+                && text.indexOf('"', first) < 0 && text.indexOf('{', first) < 0 && text.indexOf(',', first) < 0) {
+            return false;
+        }
         if (token == '{' || token == '[' || token == '}' || token == ']' || token == '-'
                 || Character.isDigit(token)) {
             return true;
@@ -182,7 +193,7 @@ public final class LongJobDataSanitizer {
             urls.appendReplacement(safe, Matcher.quoteReplacement(stripUriCredentials(url, depth + 1) + (quoted ? quote : "")));
         }
         urls.appendTail(safe);
-        return safe.toString();
+        return INLINE_CREDENTIAL.matcher(safe).replaceAll("*****");
     }
 
     private static String stripEmbeddedUserInfo(String text) {
@@ -248,30 +259,19 @@ public final class LongJobDataSanitizer {
         Matcher tags = SYSTEM_TAG.matcher(text);
         StringBuilder safe = new StringBuilder();
         int cursor = 0;
-        boolean sensitive = false;
-        while (tags.find()) {
-            appendTagValue(safe, text, cursor, tags.start(), sensitive);
-            safe.append(text, tags.start(), tags.end());
+        while (tags.find(cursor)) {
+            if (!isCredential(tags.group(1))) {
+                safe.append(text, cursor, tags.end());
+                cursor = tags.end();
+                continue;
+            }
+            safe.append(text, cursor, tags.end()).append("*****");
             cursor = tags.end();
-            sensitive = isCredential(tags.group(1));
+            while (cursor < text.length() && text.charAt(cursor) != '\r' && text.charAt(cursor) != '\n') {
+                cursor++;
+            }
         }
-        appendTagValue(safe, text, cursor, text.length(), sensitive);
-        return safe.toString();
-    }
-
-    private static void appendTagValue(StringBuilder safe, String text, int start, int end, boolean sensitive) {
-        if (!sensitive) {
-            safe.append(text, start, end);
-            return;
-        }
-        int lineEnd = start;
-        while (lineEnd < end && text.charAt(lineEnd) != '\r' && text.charAt(lineEnd) != '\n') {
-            lineEnd++;
-        }
-        while (lineEnd > start && Character.isWhitespace(text.charAt(lineEnd - 1))) {
-            lineEnd--;
-        }
-        safe.append("*****").append(text, lineEnd, end);
+        return safe.append(text, cursor, text.length()).toString();
     }
 
     private static String sanitizeEmbeddedJson(String text, int depth) {
@@ -307,7 +307,6 @@ public final class LongJobDataSanitizer {
     }
 
     private static String sanitizeEmbeddedCandidate(String candidate, int depth) {
-        checkNestingDepth(candidate);
         try {
             JsonElement parsed = parseJson(candidate);
             JsonElement safe = sanitize(parsed, depth + 1);
@@ -319,7 +318,6 @@ public final class LongJobDataSanitizer {
             } catch (JsonParseException invalid) {
                 return malformedEmbeddedJson(candidate);
             }
-            checkNestingDepth(decoded);
             try {
                 JsonElement parsed = parseJson(decoded);
                 return sanitize(parsed, depth + 1).toString();

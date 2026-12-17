@@ -4112,6 +4112,7 @@
   "ORG_ZSTACK_POLICYROUTE_10013": "Vorgang fehlgeschlagen, IP-Format unterstützt nur IPv4/IP-Bereich/CIDR, aber gefunden: %s",
   "ORG_ZSTACK_POLICYROUTE_10010": "NextHopIp muss im IPv4-Format sein, aber gefunden: [%s]",
   "ORG_ZSTACK_CORE_REST_10012": "%s kann nicht innerhalb von %sms abgerufen werden",
+  "ORG_ZSTACK_QUERY_10022": "Das Feld LongJob.jobData darf nicht in Abfragebedingungen, Sortierungen oder Berechnungen verwendet werden",
   "ORG_ZSTACK_QUERY_10021": "field[%s] ist kein Primitiv des Inventars %s; Sie können es nicht im Parameter 'fields' angeben; gültige Felder sind %s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCP-Server-IP [%s] existiert bereits im L3-Netzwerk [%s]",
   "ORG_ZSTACK_QUERY_10020": "Entitäts-Metadaten-Klasse [%s] fehlt das Feld [%s]",

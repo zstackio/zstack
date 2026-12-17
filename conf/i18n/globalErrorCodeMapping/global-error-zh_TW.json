@@ -4202,6 +4202,7 @@
   "ORG_ZSTACK_POLICYROUTE_10013": "操作失敗，IP格式仅支持ipv4/iprange/cidr，但發现%s",
   "ORG_ZSTACK_POLICYROUTE_10010": "下一跳IP必須是ipv4格式，但發现[%s]",
   "ORG_ZSTACK_CORE_REST_10012": "無法在 %sms 内回显 %s",
+  "ORG_ZSTACK_QUERY_10022": "LongJob 的 jobData 欄位不能用於查詢條件、排序或計算",
   "ORG_ZSTACK_QUERY_10021": "字段[%s]不是库儲%s中的原始類型；你無法在參數'fields'中指定它；有效的字段是%s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCP服務器IP [%s] 已儲在於L3网络 [%s] 中",
   "ORG_ZSTACK_QUERY_10020": "实体元類[%s]不儲在字段[%s]",

@@ -1,7 +1,5 @@
 package org.zstack.zql.ast.visitors;
 
-import org.zstack.query.LongJobQueryGuard;
-
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -12,6 +10,7 @@ import org.zstack.header.zql.ASTNode;
 import org.zstack.header.zql.ASTVisitor;
 import org.zstack.header.zql.RestrictByExprExtensionPoint;
 import org.zstack.header.zql.ZQLExtensionContext;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.zql.ZQLContext;
 import org.zstack.zql.ZQLGlobalProperty;
 import org.zstack.zql.ast.ZQLMetadata;

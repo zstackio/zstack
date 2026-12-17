@@ -193,7 +193,7 @@ public class ZQL {
 
     private Runnable prepareZQLContext(ASTNode.Query node) {
         ZQLMetadata.InventoryMetadata inventory = ZQLMetadata.findInventoryMetadata(node.getTarget().getEntity());
-        LongJobQueryGuard.checkOrderBy(inventory.selfInventoryClass, node.getOrderBy());
+        LongJobQueryGuard.checkQuery(inventory.selfInventoryClass, node);
         org.zstack.zql.ZQLContext.setQueryTargetInventoryName(inventory.fullInventoryName());
 
         List<Runnable> cleanUps = new ArrayList<>();
