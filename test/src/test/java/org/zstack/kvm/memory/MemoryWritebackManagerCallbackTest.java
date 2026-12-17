@@ -568,11 +568,16 @@ public class MemoryWritebackManagerCallbackTest {
 
     @Test
     public void onlyAReleasedDiskClearsTheBackendRecordedForTheHost() throws Exception {
-        MemoryOptimizationManager manager = manager(new Capture());
+        Capture capture = new Capture();
+        MemoryOptimizationManager manager = manager(capture);
         AtomicInteger cleared = new AtomicInteger();
+        AtomicInteger sampled = new AtomicInteger();
         set(manager, "repository", new MemoryRepository() {
             @Override public void releasePreparedBackend(String host) {
                 assertEquals(HOST, host); cleared.incrementAndGet();
+            }
+            @Override public boolean observe(String host, MemoryAgentResponse response) {
+                sampled.incrementAndGet(); return false;
             }
         });
         Map<String, String> outcomes = new LinkedHashMap<>();
@@ -584,9 +589,21 @@ public class MemoryWritebackManagerCallbackTest {
             response.status = reason == null ? MemoryRepository.SUCCEEDED : MemoryRepository.FAILED;
             response.reasonCode = reason;
             cleared.set(0);
+            int sends = capture.sends.get();
             manager.releaseReplied(HOST, new LinkedHashMap<>(), System.currentTimeMillis() + 60_000L,
                     outcome -> outcomes.put(String.valueOf(reason), outcome), response);
             clears.put(String.valueOf(reason), cleared.get());
+            if (cleared.get() == 1) {
+                // The sample stored while the Agent released the disk is replaced before the release is reported.
+                assertNull(outcomes.get(String.valueOf(reason)));
+                assertEquals(sends + 1, capture.sends.get());
+                assertEquals("/memory/optimization/state", capture.request.get().getPath());
+                int before = sampled.get();
+                capture.callback.get().run(agentReply(HOST, Collections.singletonMap("sampleTime", 100L)));
+                assertEquals(before + 1, sampled.get());
+            } else {
+                assertEquals(sends, capture.sends.get());
+            }
         }
         assertEquals("success", outcomes.get("null"));
         // A Host with no writeback disk left has nothing to release; its record is cleared all the same.
