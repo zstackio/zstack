@@ -18,7 +18,7 @@ import java.util.Map;
 
 import static org.junit.Assert.*;
 
-public class TestLongJobFieldQuerySecurity {
+public class LongJobFieldQuerySecurityTest {
     private static final String RAW = "{\"session\":{\"uuid\":\"fixture-field-session\"},\"name\":\"download\"}";
 
     private Object field(Object object, String name) throws Exception {

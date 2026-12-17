@@ -61,6 +61,8 @@ class LongJobPublicQuerySecurityCase extends SubCase {
              "count longjob order by hex(longjob.jobData) desc",
              "query longjob.uuid order by (longjob.jobData) asc",
              "query max(longjob.jobData)",
+             "query lower(LongJob.jobData)",
+             "query distinct(lower(longjob.jobData))",
              "query min(longjob.jobData)",
              "query longjob.uuid where jobData like '%fixture-query-owner%'",
              "count longjob where jobData like '%fixture-query-owner%'",

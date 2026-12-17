@@ -9,7 +9,7 @@ import org.junit.runners.Suite
 import org.zstack.configuration.OfferingUserConfigUtils
 import org.zstack.core.ansible.AnsibleAgentRestartCase
 import org.zstack.storage.ceph.backup.CephUploadCancelRecoveryCase
-import org.zstack.test.longjob.TestLongJobFieldQuerySecurity
+import org.zstack.test.longjob.LongJobFieldQuerySecurityTest
 import org.zstack.test.longjob.TestLongJobInventorySecurity
 import org.zstack.test.longjob.TestLongJobAggregateSecurity
 import org.zstack.test.core.rest.TestProtectedRestLogging
@@ -87,7 +87,7 @@ import org.zstack.kvm.memory.MemoryWritebackManagerCallbackTest
         SystemTagUtilsCase.class,
         VFSMetadataReadWriteTest.class,
         TestLongJobInventorySecurity.class,
-        TestLongJobFieldQuerySecurity.class,
+        LongJobFieldQuerySecurityTest.class,
         TestLongJobAggregateSecurity.class,
         TestProtectedRestLogging.class,
         TestModelDownloadErrorElaboration.class,

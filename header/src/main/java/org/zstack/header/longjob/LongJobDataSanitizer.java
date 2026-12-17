@@ -178,11 +178,15 @@ public final class LongJobDataSanitizer {
         return depth >= MAX_DEPTH ? "{}" : sanitizeEmbeddedJson(original, depth);
     }
 
-    private static String sanitizePlainText(String original, int depth) {
+    // A credential in the last line also covers any following JSON on that line.
+    private static boolean appendPlainText(StringBuilder result, String original, int depth) {
         if (hasMalformedAuthority(original)) {
-            return "{}";
+            result.append("{}");
+            return true;
         }
-        String text = stripEmbeddedUserInfo(sanitizeSystemTags(original));
+        StringBuilder tagged = new StringBuilder();
+        boolean maskedTail = sanitizeSystemTags(original, tagged);
+        String text = stripEmbeddedUserInfo(tagged.toString());
         Matcher urls = URI_IN_TEXT.matcher(text);
         StringBuffer safe = new StringBuffer();
         while (urls.find()) {
@@ -193,7 +197,15 @@ public final class LongJobDataSanitizer {
             urls.appendReplacement(safe, Matcher.quoteReplacement(stripUriCredentials(url, depth + 1) + (quoted ? quote : "")));
         }
         urls.appendTail(safe);
-        return INLINE_CREDENTIAL.matcher(safe).replaceAll("*****");
+        Matcher credentials = INLINE_CREDENTIAL.matcher(safe);
+        int cursor = 0;
+        while (credentials.find()) {
+            result.append(safe, cursor, credentials.start()).append("*****");
+            cursor = credentials.end();
+            maskedTail |= cursor == safe.length();
+        }
+        result.append(safe, cursor, safe.length());
+        return maskedTail;
     }
 
     private static String stripEmbeddedUserInfo(String text) {
@@ -255,9 +267,8 @@ public final class LongJobDataSanitizer {
         return false;
     }
 
-    private static String sanitizeSystemTags(String text) {
+    private static boolean sanitizeSystemTags(String text, StringBuilder safe) {
         Matcher tags = SYSTEM_TAG.matcher(text);
-        StringBuilder safe = new StringBuilder();
         int cursor = 0;
         while (tags.find(cursor)) {
             if (!isCredential(tags.group(1))) {
@@ -270,8 +281,12 @@ public final class LongJobDataSanitizer {
             while (cursor < text.length() && text.charAt(cursor) != '\r' && text.charAt(cursor) != '\n') {
                 cursor++;
             }
+            if (cursor == text.length()) {
+                return true;
+            }
         }
-        return safe.append(text, cursor, text.length()).toString();
+        safe.append(text, cursor, text.length());
+        return false;
     }
 
     private static String sanitizeEmbeddedJson(String text, int depth) {
@@ -291,19 +306,26 @@ public final class LongJobDataSanitizer {
             }
             int end = jsonEnd(text, i);
             if (end < 0) {
-                return safe.append(sanitizePlainText(text.substring(cursor, i), depth)).append("{}").toString();
+                appendPlainText(safe, text.substring(cursor, i), depth);
+                return safe.append("{}").toString();
             }
             String candidate = text.substring(i, end + 1);
             if (isIpv6Literal(candidate)) {
                 i = end;
                 continue;
             }
-            safe.append(sanitizePlainText(text.substring(cursor, i), depth));
-            safe.append(sanitizeEmbeddedCandidate(candidate, depth));
+            if (appendPlainText(safe, text.substring(cursor, i), depth)) {
+                while (end + 1 < text.length() && text.charAt(end + 1) != '\r' && text.charAt(end + 1) != '\n') {
+                    end++;
+                }
+            } else {
+                safe.append(sanitizeEmbeddedCandidate(candidate, depth));
+            }
             cursor = end + 1;
             i = end;
         }
-        return safe.append(sanitizePlainText(text.substring(cursor), depth)).toString();
+        appendPlainText(safe, text.substring(cursor), depth);
+        return safe.toString();
     }
 
     private static String sanitizeEmbeddedCandidate(String candidate, int depth) {
@@ -316,24 +338,28 @@ public final class LongJobDataSanitizer {
             try {
                 decoded = parseJson("\"" + candidate + "\"").getAsString();
             } catch (JsonParseException invalid) {
-                return malformedEmbeddedJson(candidate);
+                return malformedEmbeddedJson(candidate, depth);
             }
             try {
                 JsonElement parsed = parseJson(decoded);
                 return sanitize(parsed, depth + 1).toString();
             } catch (JsonParseException invalid) {
-                return malformedEmbeddedJson(candidate);
+                return malformedEmbeddedJson(candidate, depth);
             }
         }
     }
 
-    private static String malformedEmbeddedJson(String text) {
-        if (isIpv6Literal(text)) {
-            return text;
-        }
+    private static String malformedEmbeddedJson(String text, int depth) {
         boolean marker = text.contains("{") && text.indexOf(':') < 0
                 && text.indexOf(',') < 0 && text.indexOf('=') < 0;
-        return !hasJsonStructure(text) || marker ? text : "{}";
+        if (hasJsonStructure(text) && !marker) {
+            return "{}";
+        }
+        StringBuilder safe = new StringBuilder();
+        safe.append(text.charAt(0));
+        appendPlainText(safe, text.substring(1, text.length() - 1), depth);
+        safe.append(text.charAt(text.length() - 1));
+        return safe.toString();
     }
 
     private static boolean isIpv6Literal(String text) {

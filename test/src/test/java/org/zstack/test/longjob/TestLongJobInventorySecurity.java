@@ -396,6 +396,32 @@ public class TestLongJobInventorySecurity {
     }
 
     @Test
+    public void credentialValuesRemainMaskedAcrossJsonBoundaries() {
+        JsonObject data = new JsonObject();
+        data.addProperty("message", "start password=first[1]fixture-tail\nnext [2]");
+        data.addProperty("tag", "password::first[1]fixture-tail");
+        data.addProperty("auth", "Bearer first{}fixture-tail");
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertEquals("start *****\nnext [2]", safe.get("message").getAsString());
+        assertEquals("password::*****", safe.get("tag").getAsString());
+        assertEquals("*****", safe.get("auth").getAsString());
+    }
+
+    @Test
+    public void nonJsonBracketsStillFilterPlainTextCredentials() {
+        JsonObject data = new JsonObject();
+        data.addProperty("message", "prefix [token=fixture] suffix");
+        data.addProperty("marker", "run [gpu:0] [test] finished");
+        LongJobInventory inv = new LongJobInventory();
+        inv.setJobData(data.toString());
+        JsonObject safe = new JsonParser().parse(inv.getJobData()).getAsJsonObject();
+        assertEquals("prefix [*****] suffix", safe.get("message").getAsString());
+        assertEquals("run [gpu:0] [test] finished", safe.get("marker").getAsString());
+    }
+
+    @Test
     public void embeddedJsonWithEscapedPathKeepsTheFollowingBusinessText() {
         JsonObject nested = new JsonObject();
         nested.addProperty("path", "C:\\models\\");
