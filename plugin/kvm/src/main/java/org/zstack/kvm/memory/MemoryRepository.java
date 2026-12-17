@@ -700,6 +700,24 @@ public class MemoryRepository {
         return planWithDrainResume(host, action, DrainResumePolicy.ALLOW_RESUME, actor, license);
     }
 
+    /** An enabled swap disk resumes only a still-drained Host whose current config reclaims to a swap disk. */
+    Planned planAfterSwapDiskPreparation(String host, String actor, License license) {
+        return transaction(em -> {
+            validateResource(em, "Host", host);
+            MemoryStateVO state = lockState(em, host);
+            if (!shouldResumeAfterSwapDiskPreparation(state.getControl(),
+                    effectiveValues(em, host, hostCluster(host)).get(MemoryStandardField.RECLAIM_BACKEND))) {
+                return null;
+            }
+            state.setControl("active");
+            return planLocked(em, host, state, "resume", actor, license, Origin.SYSTEM);
+        });
+    }
+
+    static boolean shouldResumeAfterSwapDiskPreparation(String control, Object backend) {
+        return "drained".equals(control) && "swap".equals(backend);
+    }
+
     /** Whether this plan may bring a drained Host back when its effective config wants ZRAM. */
     private enum DrainResumePolicy { ALLOW_RESUME, KEEP_DRAINED }
 

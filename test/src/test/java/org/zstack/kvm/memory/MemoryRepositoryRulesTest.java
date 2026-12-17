@@ -430,6 +430,14 @@ public class MemoryRepositoryRulesTest {
         assertTrue(MemoryRepository.shouldResumeAfterBackendPreparation("drained", MemoryRepository.ZramExpectation.RUNNING));
     }
 
+    @Test public void anEnabledSwapDiskResumesOnlyADrainedHostThatReclaimsToIt() {
+        assertTrue(MemoryRepository.shouldResumeAfterSwapDiskPreparation("drained", "swap"));
+        assertFalse(MemoryRepository.shouldResumeAfterSwapDiskPreparation("paused", "swap"));
+        assertFalse(MemoryRepository.shouldResumeAfterSwapDiskPreparation("active", "swap"));
+        assertFalse(MemoryRepository.shouldResumeAfterSwapDiskPreparation("drained", "zram"));
+        assertFalse(MemoryRepository.shouldResumeAfterSwapDiskPreparation("drained", null));
+    }
+
     @Test public void aDrainedHostWithoutAPoolHeldPausedHasNotDrifted() {
         Map<String, Object> desired = Collections.singletonMap("control", "drained");
         Map<String, Object> observed = new LinkedHashMap<>();
