@@ -2,6 +2,7 @@ package org.zstack.kvm.tpm;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.compute.vm.VmGlobalConfig;
+import org.zstack.compute.vm.VmSystemTags;
 import org.zstack.compute.vm.devices.TpmEncryptedResourceKeyBackend;
 import org.zstack.compute.vm.devices.VmTpmManager;
 import org.zstack.core.Platform;
@@ -877,6 +878,11 @@ public class KvmTpmManager extends AbstractService {
             context.keyVersion = tpmKeyBackend.findKeyVersionByTpm(context.tpmUuid);
         }
 
+        VmInstanceVO vm = databaseFacade.findByUuid(vmUuid, VmInstanceVO.class);
+        String nvRamHost = vm != null && KvmSecureBootExtensions.isX86Uefi(vm.getArchitecture(),
+                VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN))
+                ? secureBootExtensions.getNvRamSourceHost(vm.getRootVolumeUuid(), vm.getLastHostUuid()) : null;
+
         SimpleFlowChain.of("reset-vm-tpm-" + vmUuid)
             .then(Flow.of("collect-vm-host-files")
                 .handle(trigger -> {
@@ -898,6 +904,20 @@ public class KvmTpmManager extends AbstractService {
                     }
                     trigger.next();
                 })
+                .build())
+            .then(Flow.of("clear-plain-nvram-before-deleting-registered-files")
+                .skipIf(data -> nvRamHost == null)
+                .handle(trigger -> secureBootExtensions.cleanUnregisteredNvRam(vmUuid, nvRamHost, new Completion(trigger) {
+                    @Override
+                    public void success() {
+                        trigger.next();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        trigger.fail(errorCode);
+                    }
+                }))
                 .build())
             .then(Flow.of("send-delete-commands-to-hosts-exclude-last-modified")
                 .skipIf(data -> context.hostFiles.isEmpty())
@@ -1120,7 +1140,12 @@ public class KvmTpmManager extends AbstractService {
                 })
                 .build())
             .propagateExceptionTo(completion)
-            .done(completion::success)
+            .done(() -> {
+                if (nvRamHost != null) {
+                    VM_EDK.deleteInherentTag(vmUuid);
+                }
+                completion.success();
+            })
             .error(completion::fail)
             .start();
     }

@@ -44,6 +44,7 @@ import org.zstack.xinfini.sdk.pool.PoolModule;
 import org.zstack.xinfini.sdk.vhost.BdcBdevModule;
 import org.zstack.xinfini.sdk.vhost.BdcModule;
 import org.zstack.xinfini.sdk.vhost.BdcRunState;
+import org.zstack.xinfini.sdk.vhost.BdcStorageFencedState;
 import org.zstack.xinfini.sdk.volume.VolumeModule;
 import org.zstack.xinfini.sdk.volume.VolumeSnapshotModule;
 import org.zstack.xinfini.sdk.volume.XinfiniVolumeQos;
@@ -286,6 +287,20 @@ public class XInfiniStorageController implements PrimaryStorageControllerSvc, Pr
 
     @Override
     public void blacklist(String installPath, String protocol, HostInventory h) {
+        if (VolumeProtocol.Vhost.toString().equals(protocol)) {
+            BdcModule bdc = apiHelper.queryBdcByIp(h.getManagementIp());
+            String fenced = BdcStorageFencedState.fenced.toString();
+            if (fenced.equals(bdc.getSpec().getStorageFencedState())
+                    && fenced.equals(bdc.getStatus().getStorageFencedState())) {
+                int volumeId = getVolIdFromPath(installPath);
+                BdcBdevModule bdev = apiHelper.queryBdcBdevByVolumeIdAndBdcId(volumeId, bdc.getSpec().getId());
+                if (bdev != null
+                        && MetadataState.deleting.toString().equals(bdev.getMetadata().getState().getState())) {
+                    return;
+                }
+            }
+        }
+
         throw new OperationFailureException(operr("xinfini does not support volume path isolation yet, " +
                         "abort starting VM on host[uuid:%s, ip:%s] to prevent split-brain on volume[path:%s, protocol:%s]",
                 h.getUuid(), h.getManagementIp(), installPath, protocol));

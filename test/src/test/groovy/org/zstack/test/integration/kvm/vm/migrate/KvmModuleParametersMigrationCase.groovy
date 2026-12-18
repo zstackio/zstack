@@ -1,6 +1,7 @@
 package org.zstack.test.integration.kvm.vm.migrate
 
 import org.springframework.http.HttpEntity
+import org.zstack.compute.vm.VmInstanceExtensionPointEmitter
 import org.zstack.core.CoreGlobalProperty
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
@@ -8,6 +9,8 @@ import org.zstack.header.Constants
 import org.zstack.header.host.HostVO
 import org.zstack.header.tag.SystemTagVO
 import org.zstack.header.tag.SystemTagVO_
+import org.zstack.header.vm.VmInstanceInventory as HeaderVmInventory
+import org.zstack.header.vm.VmInstanceMigrateExtensionPoint
 import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.kvm.KVMAgentCommands
@@ -69,6 +72,7 @@ class KvmModuleParametersMigrationCase extends SubCase {
             testAmdAndNonX86Hosts()
             testUnavailableParametersClearOldTag()
             testMissingParameterTag()
+            testModuleTagLostAfterAllocation()
             testMigrateFromDestination()
             testSameMacLiveMigration()
             testSameHostAndColdRelocation()
@@ -97,9 +101,9 @@ class KvmModuleParametersMigrationCase extends SubCase {
             }
             return rsp
         }
-        env.simulator(KVMConstant.CLEAN_FIRMWARE_FLASH) { HttpEntity<String> entity ->
+        env.afterSimulator(KVMConstant.CLEAN_FIRMWARE_FLASH) { rsp, HttpEntity<String> entity ->
             firmwareHosts.add(entity.headers.getFirst(Constants.AGENT_HTTP_HEADER_RESOURCE_UUID))
-            return new KVMAgentCommands.AgentResponse()
+            return rsp
         }
         env.afterSimulator(KVMConstant.KVM_MIGRATE_VM_PATH) { rsp, HttpEntity<String> entity ->
             migrations.add([
@@ -168,6 +172,9 @@ class KvmModuleParametersMigrationCase extends SubCase {
             Map disabled = intelParameters(true, true)
             disabled[parameter] = false
             setIntelParameters(enabled, disabled)
+            def candidates = getVmMigrationCandidateHosts { vmInstanceUuid = vm.uuid } as List<HostInventory>
+            assert candidates*.uuid == [env.inventoryByName("kvm2").uuid] :
+                    "Only the host matching the source ${parameter} must remain eligible: ${candidates*.uuid}"
             assertRejected(target.uuid, [source.uuid, target.uuid], parameter)
             setIntelParameters(disabled, enabled)
             assertRejected(target.uuid, [source.uuid, target.uuid], parameter)
@@ -210,7 +217,25 @@ class KvmModuleParametersMigrationCase extends SubCase {
         }
         refreshHost(source.uuid, factData(intelParameters(true, true)))
         refreshHost(target.uuid, factData([nested: true], "x86_64", "svm"))
-        // The existing vendor allocator rejects VMX/SVM before the module-tag check.
+        assertModuleTags(source.uuid, "true", "true")
+        assertModuleTags(target.uuid, "na", "true")
+        assertRejected(target.uuid, [source.uuid, target.uuid], "Intel (VMX)")
+        String originalCheck = KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY.value()
+        try {
+            updateGlobalConfig {
+                category = KVMGlobalConfig.CATEGORY
+                name = KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY.name
+                value = "false"
+            }
+            assertMigrated(target.uuid)
+            assertMigrated(source.uuid)
+        } finally {
+            updateGlobalConfig {
+                category = KVMGlobalConfig.CATEGORY
+                name = KVMGlobalConfig.CHECK_MIGRATION_RUNTIME_COMPATIBILITY.name
+                value = originalCheck
+            }
+        }
         assertRejected(target.uuid, [source.uuid, target.uuid], "Intel (VMX)")
 
         refreshHost(source.uuid, factData([:], "aarch64", "vt"))
@@ -249,10 +274,31 @@ class KvmModuleParametersMigrationCase extends SubCase {
             for (def tag : [KVMSystemTags.KVM_MODULE_EPT, KVMSystemTags.KVM_MODULE_NESTED]) {
                 tag.deleteInherentTag(hostUuid)
                 assert moduleTags(hostUuid).size() == 1
+                def candidates = getVmMigrationCandidateHosts { vmInstanceUuid = vm.uuid } as List<HostInventory>
+                assert !candidates*.uuid.contains(target.uuid) : "Missing module facts must exclude the destination"
                 assertRejected(target.uuid, [hostUuid], "reconnect")
                 refreshHost(hostUuid, factData(intelParameters(true, true)))
                 assertModuleTags(hostUuid, "true", "true")
             }
+        }
+    }
+
+    private void testModuleTagLostAfterAllocation() {
+        def emitter = bean(VmInstanceExtensionPointEmitter)
+        def original = emitter.migrateVmExtensions
+        def extension = new VmInstanceMigrateExtensionPoint() {
+            @Override
+            void beforeMigrateVm(HeaderVmInventory inventory, String destination) {
+                KVMSystemTags.KVM_MODULE_EPT.deleteInherentTag(destination)
+            }
+        }
+        try {
+            emitter.migrateVmExtensions = original + [extension]
+            assertRejected(target.uuid, [target.uuid], "reconnect")
+            assert moduleTags(target.uuid).size() == 1
+        } finally {
+            emitter.migrateVmExtensions = original
+            refreshHost(target.uuid, factData(intelParameters(true, true)))
         }
     }
 

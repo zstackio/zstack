@@ -13,6 +13,7 @@ import org.zstack.network.securitygroup.APIAddSecurityGroupRuleMsg.SecurityGroup
 import org.zstack.network.securitygroup.APISetVmNicSecurityGroupMsg.VmNicSecurityGroupRefAO
 import org.zstack.network.securitygroup.VmNicSecurityGroupRefVO
 import org.zstack.network.securitygroup.VmNicSecurityGroupRefVO_
+import org.zstack.network.securitygroup.VmNicSecurityTO
 import org.zstack.network.securitygroup.VmNicSecurityPolicyVO
 import org.zstack.network.securitygroup.SecurityGroupMembersTO
 import org.zstack.sdk.L3NetworkInventory
@@ -33,6 +34,8 @@ import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.gson.JSONObjectUtil
 
+import java.util.concurrent.atomic.AtomicReference
+
 class CreateSystemtagWithSecurityGroupCase extends SubCase {
     EnvSpec env
 
@@ -41,19 +44,10 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
     ImageInventory image
     VmInstanceInventory vm1, vm2, vm3, vm4
     SecurityGroupInventory sg1, sg2, sg3
+    private final AtomicReference<Map> appliedRules = new AtomicReference<>()
 
     void testCreateVmWithSystemtag() {
-        KVMAgentCommands.ApplySecurityGroupRuleCmd cmd = null
-        Set<KVMAgentCommands.ApplySecurityGroupRuleCmd> allCmds = [] as Set
-        env.afterSimulator(KVMSecurityGroupBackend.SECURITY_GROUP_APPLY_RULE_PATH) { rsp, HttpEntity<String> e ->
-            cmd = JSONObjectUtil.toObject(e.body, KVMAgentCommands.ApplySecurityGroupRuleCmd.class)
-            if (cmd.vmNicTOs != null && !cmd.vmNicTOs.isEmpty()) {
-                allCmds << cmd
-            }
-
-            return rsp
-        }
-
+        appliedRules.set(null)
         vm1 = createVmInstance {
             name = "vm1"
             imageUuid = image.uuid
@@ -67,14 +61,9 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
         assert refvos.get(0).securityGroupUuid == sg1.uuid
         assert refvos.get(0).priority == 1
 
-        retryInSecs {
-            assert allCmds != null
-            assert allCmds.find { it.vmNicTOs.get(0).vmNicUuid == vm1.vmNics[0].uuid }
-        }
+        assertAppliedNics(vm1.vmNics*.uuid)
 
-        cmd = null
-        allCmds = []
-
+        appliedRules.set(null)
         vm2 = createVmInstance {
             name = "vm2"
             imageUuid = image.uuid
@@ -88,13 +77,7 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
         assert refvos.find { it.securityGroupUuid == sg1.uuid }.priority == 1
         assert refvos.find { it.securityGroupUuid == sg2.uuid }.priority == 2
 
-        retryInSecs {
-            assert allCmds != null
-            assert allCmds.find { it.vmNicTOs.get(0).vmNicUuid == vm2.vmNics[0].uuid }
-        }
-
-        cmd = null
-        allCmds = []
+        assertAppliedNics(vm2.vmNics*.uuid)
 
         createSystemTag {
             resourceType = VmInstanceVO.class.simpleName
@@ -102,6 +85,7 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
             tag = String.format("l3::%s::SecurityGroupUuids::%s", l3Net.uuid, sg3.uuid)
         }
 
+        appliedRules.set(null)
         rebootVmInstance {
             uuid = vm2.uuid
         }
@@ -112,24 +96,11 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
         assert refvos.find { it.securityGroupUuid == sg2.uuid }.priority == 2
         assert refvos.find { it.securityGroupUuid == sg3.uuid }.priority == 3
 
-        retryInSecs {
-            assert allCmds != null
-            assert allCmds.find { it.vmNicTOs.get(0).vmNicUuid == vm2.vmNics[0].uuid }
-        }
+        assertAppliedNics(vm2.vmNics*.uuid)
     }
 
     void testAttachNicWithSystemtag() {
-        KVMAgentCommands.ApplySecurityGroupRuleCmd cmd = null
-        Set<KVMAgentCommands.ApplySecurityGroupRuleCmd> allCmds = [] as Set
-        env.afterSimulator(KVMSecurityGroupBackend.SECURITY_GROUP_APPLY_RULE_PATH) { rsp, HttpEntity<String> e ->
-            cmd = JSONObjectUtil.toObject(e.body, KVMAgentCommands.ApplySecurityGroupRuleCmd.class)
-            if (cmd.vmNicTOs != null && !cmd.vmNicTOs.isEmpty()) {
-                allCmds << cmd
-            }
-
-            return rsp
-        }
-
+        appliedRules.set(null)
         vm3 = createVmInstance {
             name = "vm3"
             imageUuid = image.uuid
@@ -142,19 +113,14 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
         assert refvos.size() == 1
         assert refvos.find { it.securityGroupUuid == sg3.uuid }.priority == 1
 
-        retryInSecs {
-            assert allCmds != null
-            assert allCmds.find { it.vmNicTOs.get(0).vmNicUuid == vm3.vmNics[0].uuid }
-        }
-
-        cmd = null
-        allCmds = []
+        assertAppliedNics(vm3.vmNics*.uuid)
 
         attachSecurityGroupToL3Network {
             securityGroupUuid = sg3.uuid
             l3NetworkUuid = l3Net_2.uuid
         }
 
+        appliedRules.set(null)
         vm3 = attachL3NetworkToVm {
             l3NetworkUuid = l3Net_2.uuid
             vmInstanceUuid = vm3.uuid
@@ -165,9 +131,15 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
         assert refvos.size() == 1
         assert refvos.find { it.securityGroupUuid == sg3.uuid }.priority == 1
 
+        assertAppliedNics(vm3.vmNics*.uuid)
+    }
+
+    private void assertAppliedNics(List<String> expectedNicUuids) {
         retryInSecs {
-            assert allCmds != null
-            assert allCmds.find {  it.vmNicTOs.size() == 2  }
+            def observed = appliedRules.get()
+            assert observed?.response?.success : "rule application must succeed: actual=${observed?.response?.error}"
+            Set<String> actualNicUuids = observed.command.vmNicTOs.collect { it.vmNicUuid }.toSet()
+            assert actualNicUuids == expectedNicUuids.toSet() : "rules must apply to the current VM NICs: expected=${expectedNicUuids}, actual=${actualNicUuids}"
         }
     }
 
@@ -220,6 +192,14 @@ class CreateSystemtagWithSecurityGroupCase extends SubCase {
                 securityGroupUuid = sg3.uuid
                 l3NetworkUuid = l3Net.uuid
             }
+        }
+
+        env.afterSimulator(KVMSecurityGroupBackend.SECURITY_GROUP_APPLY_RULE_PATH) { rsp, HttpEntity<String> request ->
+            def command = JSONObjectUtil.toObject(request.body, KVMAgentCommands.ApplySecurityGroupRuleCmd.class)
+            if (command.vmNicTOs && command.vmNicTOs.every { it.actionCode == VmNicSecurityTO.ACTION_CODE_APPLY_CHAIN }) {
+                appliedRules.set([command: command, response: rsp])
+            }
+            return rsp
         }
 
         testCreateVmWithSystemtag()

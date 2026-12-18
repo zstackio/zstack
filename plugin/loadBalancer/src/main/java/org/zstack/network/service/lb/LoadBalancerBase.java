@@ -2596,7 +2596,9 @@ public class LoadBalancerBase {
 
                 if (msg.getHealthCheckTarget() != null) {
                     String[] ts = getHeathCheckTarget(msg.getLoadBalancerListenerUuid());
-                    updateLoadBalancerListenerSystemTag(LoadBalancerSystemTags.HEALTH_TARGET, msg.getUuid(), LoadBalancerSystemTags.HEALTH_TARGET_TOKEN, String.format("%s:%s", ts[0], msg.getHealthCheckTarget()));
+                    if (msg.getHealthCheckProtocol() == null || msg.getHealthCheckProtocol().equals(ts[0])) {
+                        updateLoadBalancerListenerSystemTag(LoadBalancerSystemTags.HEALTH_TARGET, msg.getUuid(), LoadBalancerSystemTags.HEALTH_TARGET_TOKEN, String.format("%s:%s", ts[0], msg.getHealthCheckTarget()));
+                    }
                 }
 
                 if (msg.getHealthyThreshold() != null) {
@@ -2634,7 +2636,7 @@ public class LoadBalancerBase {
 
                 String[] ts = getHeathCheckTarget(msg.getUuid());
                 if (msg.getHealthCheckProtocol() != null && !msg.getHealthCheckProtocol().equals(ts[0])) {
-                    if (LoadBalancerConstants.HEALTH_CHECK_TARGET_PROTOCL_TCP.equals(ts[0]) &&
+                    if (!isHttpBasedHealthCheck(ts[0]) &&
                             isHttpBasedHealthCheck(msg.getHealthCheckProtocol())) {
                         DebugUtils.Assert(msg.getHealthCheckMethod() != null && msg.getHealthCheckURI() != null,
                                 "the http health check protocol must be specified its healthy checking parameters including healthCheckMethod and healthCheckURI");
@@ -2643,6 +2645,7 @@ public class LoadBalancerBase {
                             code = msg.getHealthCheckHttpCode();
                         }
                         SystemTagCreator creator = LoadBalancerSystemTags.HEALTH_PARAMETER.newSystemTagCreator(msg.getUuid());
+                        creator.recreate = true;
                         creator.setTagByTokens(map(e(LoadBalancerSystemTags.HEALTH_PARAMETER_TOKEN,
                                 String.format("%s:%s:%s", msg.getHealthCheckMethod(), msg.getHealthCheckURI(), code))
                             ));
@@ -2650,11 +2653,18 @@ public class LoadBalancerBase {
                     }
 
                     if (isHttpBasedHealthCheck(ts[0]) &&
-                            LoadBalancerConstants.HEALTH_CHECK_TARGET_PROTOCL_TCP.equals(msg.getHealthCheckProtocol())) {
+                            !isHttpBasedHealthCheck(msg.getHealthCheckProtocol())) {
                         LoadBalancerSystemTags.HEALTH_PARAMETER.delete(msg.getUuid());
                     }
 
-                    String target = LoadBalancerConstants.HEALTH_CHECK_TARGET_PROTOCL_NONE.equals(msg.getHealthCheckProtocol()) ? "default" : ts[1];
+                    String target;
+                    if (LoadBalancerConstants.HEALTH_CHECK_TARGET_PROTOCL_NONE.equals(msg.getHealthCheckProtocol())) {
+                        target = LoadBalancerConstants.HEALTH_CHECK_TARGET_DEFAULT;
+                    } else if (msg.getHealthCheckTarget() != null) {
+                        target = msg.getHealthCheckTarget();
+                    } else {
+                        target = ts[1];
+                    }
                     LoadBalancerSystemTags.HEALTH_TARGET.update(msg.getUuid(),
                                 LoadBalancerSystemTags.HEALTH_TARGET.instantiateTag(map(
                                         e(LoadBalancerSystemTags.HEALTH_TARGET_TOKEN, String.format("%s:%s", msg.getHealthCheckProtocol(), target)))

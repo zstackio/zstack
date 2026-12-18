@@ -4,6 +4,7 @@ import org.springframework.http.HttpEntity
 import org.zstack.appliancevm.ApplianceVmVO
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
+import org.zstack.core.db.SQL
 import org.zstack.header.network.service.NetworkServiceType
 import org.zstack.network.service.eip.EipConstant
 import org.zstack.network.service.lb.LoadBalancerConstants
@@ -12,7 +13,9 @@ import org.zstack.network.service.lb.LoadBalancerSystemTags
 import org.zstack.network.service.lb.LoadBalancerVO
 import org.zstack.network.service.portforwarding.PortForwardingConstant
 import org.zstack.network.service.vip.VipVO
+import org.zstack.network.service.virtualrouter.VirtualRouterConstant
 import org.zstack.network.service.virtualrouter.VirtualRouterVmVO
+import org.zstack.network.service.virtualrouter.VirtualRouterVmVO_
 import org.zstack.network.service.virtualrouter.lb.VirtualRouterLoadBalancerBackend
 import org.zstack.network.service.virtualrouter.lb.VirtualRouterLoadBalancerRefVO
 import org.zstack.network.service.virtualrouter.vyos.VyosConstants
@@ -179,6 +182,7 @@ class VirtualRouterLoadBalancerUDPCase extends SubCase{
         dbf = bean(DatabaseFacade.class)
         env.create {
             TestCreateLoadBalancerListener()
+            TestUdpCrossProtocolHealthCheck()
 
             TestVirtualRouterDownReconnectVm()
             TestLoadBalancerListenerReservedPort()
@@ -349,6 +353,179 @@ class VirtualRouterLoadBalancerUDPCase extends SubCase{
 
         deleteLoadBalancerListener {
             uuid = listenerWithDisabledHealthCheck.uuid
+        }
+    }
+
+    void TestUdpCrossProtocolHealthCheck() {
+        VmInstanceInventory vm = env.inventoryByName("vm")
+        LoadBalancerInventory lb = env.inventoryByName("lb")
+        VirtualRouterVmVO vr = dbf.listAll(VirtualRouterVmVO.class).get(0)
+        String originalGuestOsType = vr.getGuestOsType()
+
+        VirtualRouterLoadBalancerBackend.RefreshLbCmd lastCmd = null
+        env.afterSimulator(VirtualRouterLoadBalancerBackend.REFRESH_LB_PATH) { rsp, HttpEntity<String> e ->
+            lastCmd = JSONObjectUtil.toObject(e.body, VirtualRouterLoadBalancerBackend.RefreshLbCmd.class)
+            return rsp
+        }
+
+        // 1. Create UDP listener with TCP health check on independent port 8080
+        LoadBalancerListenerInventory udpTcpHcListener = createLoadBalancerListener {
+            protocol = "udp"
+            loadBalancerUuid = lb.uuid
+            loadBalancerPort = 10053
+            instancePort = 30398
+            name = "udp-tcp-hc"
+            healthCheckProtocol = "tcp"
+            healthCheckTarget = "8080"
+        }
+        assert LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(udpTcpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_TARGET_TOKEN) == "tcp:8080"
+        assert !LoadBalancerSystemTags.HEALTH_PARAMETER.hasTag(udpTcpHcListener.uuid)
+
+        lastCmd = null
+        addVmNicToLoadBalancer {
+            listenerUuid = udpTcpHcListener.uuid
+            vmNicUuids = [vm.getVmNics().get(0).getUuid()]
+        }
+        assert lastCmd != null
+        assert lastCmd.lbs.any { VirtualRouterLoadBalancerBackend.LbTO to ->
+            to.listenerUuid == udpTcpHcListener.uuid &&
+                    to.mode == "udp" &&
+                    to.getParameters().contains("healthCheckTarget::tcp:8080")
+        }
+
+        // 2. Create UDP listener with HTTP health check missing healthCheckURI must fail (LB_10063)
+        CreateLoadBalancerListenerAction missingUriAction = new CreateLoadBalancerListenerAction()
+        missingUriAction.loadBalancerUuid = lb.uuid
+        missingUriAction.name = "udp-http-hc-missing-uri"
+        missingUriAction.loadBalancerPort = 10054
+        missingUriAction.instancePort = 30398
+        missingUriAction.protocol = "udp"
+        missingUriAction.healthCheckProtocol = "http"
+        missingUriAction.healthCheckTarget = "8080"
+        missingUriAction.sessionId = adminSession()
+        def missingUriRes = missingUriAction.call()
+        assert missingUriRes.error != null
+        assert missingUriRes.error.globalErrorCode == "ORG_ZSTACK_NETWORK_SERVICE_LB_10063"
+
+        // 3. Create UDP listener with HTTP health check (GET /healthz, http_2xx,http_3xx, port 8080)
+        LoadBalancerListenerInventory udpHttpHcListener = createLoadBalancerListener {
+            protocol = "udp"
+            loadBalancerUuid = lb.uuid
+            loadBalancerPort = 10054
+            instancePort = 30398
+            name = "udp-http-hc"
+            healthCheckProtocol = "http"
+            healthCheckTarget = "8080"
+            healthCheckMethod = "GET"
+            healthCheckURI = "/healthz"
+            healthCheckHttpCode = "http_2xx,http_3xx"
+        }
+        assert LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_TARGET_TOKEN) == "http:8080"
+        assert LoadBalancerSystemTags.HEALTH_PARAMETER.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_PARAMETER_TOKEN) == "GET:/healthz:http_2xx,http_3xx"
+
+        lastCmd = null
+        addVmNicToLoadBalancer {
+            listenerUuid = udpHttpHcListener.uuid
+            vmNicUuids = [vm.getVmNics().get(0).getUuid()]
+        }
+        assert lastCmd != null
+        assert lastCmd.lbs.any { VirtualRouterLoadBalancerBackend.LbTO to ->
+            to.listenerUuid == udpHttpHcListener.uuid &&
+                    to.mode == "udp" &&
+                    to.getParameters().contains("healthCheckTarget::http:8080") &&
+                    to.getParameters().contains("healthCheckParameter::GET:/healthz:http_2xx,http_3xx")
+        }
+
+        // 4. Switch protocols via ChangeLoadBalancerListener on UDP listener:
+        //    http:8080 -> udp:default (deletes HEALTH_PARAMETER)
+        changeLoadBalancerListener {
+            uuid = udpHttpHcListener.uuid
+            healthCheckProtocol = "udp"
+            healthCheckTarget = "default"
+        }
+        assert LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_TARGET_TOKEN) == "udp:default"
+        assert !LoadBalancerSystemTags.HEALTH_PARAMETER.hasTag(udpHttpHcListener.uuid)
+
+        //    udp:default -> http:8080 without URI must fail
+        ChangeLoadBalancerListenerAction badSwitchToHttp = new ChangeLoadBalancerListenerAction()
+        badSwitchToHttp.uuid = udpHttpHcListener.uuid
+        badSwitchToHttp.healthCheckProtocol = "http"
+        badSwitchToHttp.healthCheckTarget = "8080"
+        badSwitchToHttp.sessionId = adminSession()
+        assert badSwitchToHttp.call().error != null
+
+        //    udp:default -> http:8080 with URI creates HEALTH_PARAMETER cleanly (no NPE)
+        lastCmd = null
+        changeLoadBalancerListener {
+            uuid = udpHttpHcListener.uuid
+            healthCheckProtocol = "http"
+            healthCheckTarget = "8080"
+            healthCheckMethod = "GET"
+            healthCheckURI = "/ready"
+            healthCheckHttpCode = "http_2xx"
+        }
+        assert LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_TARGET_TOKEN) == "http:8080"
+        assert LoadBalancerSystemTags.HEALTH_PARAMETER.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_PARAMETER_TOKEN) == "GET:/ready:http_2xx"
+        assert lastCmd != null
+        assert lastCmd.lbs.any { VirtualRouterLoadBalancerBackend.LbTO to ->
+            to.listenerUuid == udpHttpHcListener.uuid &&
+                    to.getParameters().contains("healthCheckTarget::http:8080") &&
+                    to.getParameters().contains("healthCheckParameter::GET:/ready:http_2xx")
+        }
+
+        //    http:8080 -> none (resets target to default and deletes HEALTH_PARAMETER)
+        changeLoadBalancerListener {
+            uuid = udpHttpHcListener.uuid
+            healthCheckProtocol = "none"
+        }
+        assert LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_TARGET_TOKEN) == "none:default"
+        assert !LoadBalancerSystemTags.HEALTH_PARAMETER.hasTag(udpHttpHcListener.uuid)
+
+        //    none:default -> tcp:9090 in a single change call (must not transiently fail none:9090 validation)
+        changeLoadBalancerListener {
+            uuid = udpHttpHcListener.uuid
+            healthCheckProtocol = "tcp"
+            healthCheckTarget = "9090"
+        }
+        assert LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                LoadBalancerSystemTags.HEALTH_TARGET_TOKEN) == "tcp:9090"
+
+        //    tcp:9090 -> https:8443 on openEuler VR
+        try {
+            SQL.New(VirtualRouterVmVO.class)
+                    .eq(VirtualRouterVmVO_.uuid, vr.getUuid())
+                    .set(VirtualRouterVmVO_.guestOsType, VirtualRouterConstant.X86_VPC_EULER_GUEST_OS_TYPE)
+                    .update()
+
+            changeLoadBalancerListener {
+                uuid = udpHttpHcListener.uuid
+                healthCheckProtocol = "https"
+                healthCheckTarget = "8443"
+                healthCheckURI = "/secure"
+            }
+            assert LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                    LoadBalancerSystemTags.HEALTH_TARGET_TOKEN) == "https:8443"
+            assert LoadBalancerSystemTags.HEALTH_PARAMETER.getTokenByResourceUuid(udpHttpHcListener.uuid,
+                    LoadBalancerSystemTags.HEALTH_PARAMETER_TOKEN) == "HEAD:/secure:http_2xx"
+        } finally {
+            SQL.New(VirtualRouterVmVO.class)
+                    .eq(VirtualRouterVmVO_.uuid, vr.getUuid())
+                    .set(VirtualRouterVmVO_.guestOsType, originalGuestOsType)
+                    .update()
+        }
+
+        deleteLoadBalancerListener {
+            uuid = udpTcpHcListener.uuid
+        }
+        deleteLoadBalancerListener {
+            uuid = udpHttpHcListener.uuid
         }
     }
 

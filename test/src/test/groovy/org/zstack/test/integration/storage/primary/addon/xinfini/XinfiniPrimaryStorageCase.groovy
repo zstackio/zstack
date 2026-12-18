@@ -611,7 +611,8 @@ class XinfiniPrimaryStorageCase extends SubCase {
         int nodeFenceRequests = 0
         int confirmedDeletes = 0
         int deleteRequests = 0
-        boolean nodeFenced = false
+        String desiredFence = "unfenced"
+        String actualFence = "unfenced"
 
         env.simulator("/afa/v1/bdcs/\\d+") { HttpServletRequest req, HttpEntity<String> e, EnvSpec spec ->
             if (req.method == "PATCH") {
@@ -621,9 +622,9 @@ class XinfiniPrimaryStorageCase extends SubCase {
             return [
                 metadata: [id: 1, name: "bdc-1", state: [state: "active"]],
                 spec    : [id: 1, name: "bdc-1", ip: "127.0.0.1", port: 9500,
-                           storage_fenced_state: nodeFenced ? "fenced" : "unfenced"],
+                           storage_fenced_state: desiredFence],
                 status  : [id: 1, run_state: bdcInactive[0] ? "Offline" : "Active",
-                           storage_fenced_state: nodeFenced ? "fenced" : "unfenced",
+                           storage_fenced_state: actualFence,
                            installed: true, hostname: "localhost", version: "1.0.0"]
             ]
         }
@@ -634,10 +635,10 @@ class XinfiniPrimaryStorageCase extends SubCase {
             def store = ExternalPrimaryStorageSpec.XinfiniSimulators.bdcBdevs
             if (req.getMethod() == "DELETE") {
                 deleteRequests++
-                if (simMode[0] == 1) {
+                if (bdevId == bdev.spec.id && simMode[0] == 1) {
                     return [message: "delete bdev failed on purpose"]
                 }
-                if (simMode[0] != 2) {
+                if (bdevId != bdev.spec.id || simMode[0] != 2) {
                     store.remove(bdevId)
                 }
                 return [:]
@@ -645,10 +646,12 @@ class XinfiniPrimaryStorageCase extends SubCase {
 
             def stored = store.get(bdevId)
             if (stored == null) {
-                confirmedDeletes++
+                if (bdevId == bdev.spec.id) {
+                    confirmedDeletes++
+                }
                 throw new HttpError(404, "not found")
             }
-            String state = simMode[0] == 2 ? "deleting" : "active"
+            String state = bdevId == bdev.spec.id && simMode[0] == 2 ? "deleting" : "active"
             return [metadata: [id: stored.spec?.id, name: stored.spec?.name, state: [state: state]],
                     spec: stored.spec, status: stored.status]
         }
@@ -687,46 +690,76 @@ class XinfiniPrimaryStorageCase extends SubCase {
         def oldMapping = store.get(bdev.spec.id)
         stopVmInstance { uuid = vm.uuid }
         store.put(bdev.spec.id, oldMapping)
+        String bdcs = "/afa/v1/bdcs"
+        String bdevs = "/afa/v1/bdc-bdevs"
+        Closure queryBdcs = env.getSimulator(bdcs)
+        Closure queryBdevs = env.getSimulator(bdevs)
+        env.simulator(bdcs) { HttpServletRequest req, HttpEntity<String> e, EnvSpec spec ->
+            def rsp = queryBdcs.call(req, e, spec)
+            def item = rsp.items.first()
+            item.status.run_state = bdcInactive[0] ? "Offline" : "Active"
+            item.spec.storage_fenced_state = desiredFence
+            item.status.storage_fenced_state = actualFence
+            return rsp
+        }
+        env.simulator(bdevs) { HttpServletRequest req, HttpEntity<String> e, EnvSpec spec ->
+            def rsp = queryBdevs.call(req, e, spec)
+            rsp.items?.each {
+                if (simMode[0] == 2 && it.spec.id == bdev.spec.id) {
+                    it.metadata.state.state = "deleting"
+                }
+            }
+            return rsp
+        }
         Closure startSimulator = env.getPostSimulator(KVMConstant.KVM_START_VM_PATH)
         int targetStarts = 0
         env.afterSimulator(KVMConstant.KVM_START_VM_PATH) { rsp, HttpEntity<String> e ->
             String uuid = JSONObjectUtil.toObject(e.body, KVMAgentCommands.StartVmCmd.class).vmInstanceUuid
             if (uuid == vm.uuid) {
-                assert confirmedDeletes > 0:
-                        "an unfenced old client must reach DELETE confirmation before target KVM start"
                 targetStarts++
+                assert confirmedDeletes > 0: "target start must wait for the old mapping to be removed"
             }
             return startSimulator.call(rsp, e)
         }
         try {
-            [1, 2].each { int failure ->
-                simMode[0] = failure
-                bdcInactive[0] = failure == 2
-                nodeFenced = failure == 2
-                confirmedDeletes = 0
-                deleteRequests = 0
-                def started = new StartVmInstanceAction(uuid: vm.uuid, hostUuid: host2.uuid, timeout: 180000,
-                        sessionId: adminSession()).call()
-                assert started.error != null && deleteRequests > 0:
-                        "startup must attempt to remove the old mapping; mode=${failure}, nodeFenced=${nodeFenced}"
-                assert nodeFenceRequests == 0 && targetStarts == 0 && confirmedDeletes == 0:
-                        "DELETE failure or persistent deleting must block KVM start without node PATCH"
-                assert dbFindByUuid(vm.uuid, VmInstanceVO.class).state == VmInstanceState.Stopped:
-                        "the VM must remain stopped while its old client cannot be deactivated"
+            desiredFence = actualFence = "fenced"
+            simMode[0] = 1
+            deleteRequests = 0
+            confirmedDeletes = 0
+            def rejected = new StartVmInstanceAction(uuid: vm.uuid, hostUuid: host2.uuid, timeout: 180000,
+                    sessionId: adminSession()).call()
+            assert rejected.error != null && deleteRequests > 0 && targetStarts == 0:
+                    "a fenced BDC with an active mapping and a rejected DELETE must still block startup"
+            assert dbFindByUuid(vm.uuid, VmInstanceVO.class).state == VmInstanceState.Stopped
+
+            simMode[0] = 2
+            bdcInactive[0] = true
+            controller.blacklist(rootVolPath, "Vhost", headerHost)
+            assert confirmedDeletes == 0 && nodeFenceRequests == 0
+
+            [["fenced", "fencing"], ["unfenced", "fenced"]].each { desired, actual ->
+                desiredFence = desired
+                actualFence = actual
+                expect(OperationFailureException.class) { controller.blacklist(rootVolPath, "Vhost", headerHost) }
             }
+
             simMode[0] = 0
             bdcInactive[0] = false
-            nodeFenced = false
+            desiredFence = actualFence = "unfenced"
+            confirmedDeletes = 0
             startVmInstance { uuid = vm.uuid; hostUuid = host2.uuid }
             assert targetStarts == 1 && confirmedDeletes > 0 && nodeFenceRequests == 0:
                     "confirmed old-client DELETE must allow startup without node isolation"
+            stopVmInstance { uuid = vm.uuid }
         } finally {
             simMode[0] = 0
             bdcInactive[0] = false
-            nodeFenced = false
+            desiredFence = actualFence = "unfenced"
+            env.simulator(bdcs, queryBdcs)
+            env.simulator(bdevs, queryBdevs)
             env.afterSimulator(KVMConstant.KVM_START_VM_PATH, startSimulator)
         }
-        stopVmInstance { uuid = vm.uuid }
+        reconnectHost { uuid = host1.uuid }
         startVmInstance { uuid = vm.uuid; hostUuid = host1.uuid }
     }
 
