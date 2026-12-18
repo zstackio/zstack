@@ -68,6 +68,9 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 public class VirtualRouter extends ApplianceVmBase {
     private static final CLogger logger = Utils.getLogger(VirtualRouter.class);
 
+    private static final int PING_MAX_RETRY_TIMES = 3;
+    private static final int PING_RETRY_INTERVAL_SECONDS = 1;
+
     private enum GrayscaleUpgradeCheck {
         REQUIRED,
         SKIPPED
@@ -203,7 +206,7 @@ public class VirtualRouter extends ApplianceVmBase {
     }
 
     void doPing(String vrUuid, ReturnValueCompletion<PingVirtualRouterVmReply> completion) {
-        pingAgent(vrUuid, TimeUnit.SECONDS, ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value(Integer.class).longValue(),
+        pingAgent(vrUuid, TimeUnit.SECONDS, VirtualRouterGlobalConfig.PING_TIMEOUT.value(Integer.class).longValue(),
                 new JsonAsyncRESTCallback<PingRsp>(completion) {
             @Override
             public void fail(ErrorCode err) {
@@ -268,7 +271,7 @@ public class VirtualRouter extends ApplianceVmBase {
         }
 
         long timeout = msg.getTimeout() > 0 ? msg.getTimeout()
-                : TimeUnit.SECONDS.toMillis(ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value(Integer.class).longValue());
+                : TimeUnit.SECONDS.toMillis(VirtualRouterGlobalConfig.PING_TIMEOUT.value(Integer.class).longValue());
         pingAgent(vrUuid, TimeUnit.MILLISECONDS, timeout, new JsonAsyncRESTCallback<PingRsp>(msg) {
             @Override
             public void fail(ErrorCode errorCode) {
@@ -476,13 +479,24 @@ public class VirtualRouter extends ApplianceVmBase {
                     return;
                 }
 
-                /* retry 3 times */
                 List<Integer> steps = new ArrayList<>();
-                for (int i = 0; i < 3; i++) {
+                for (int i = 0; i < PING_MAX_RETRY_TIMES; i++) {
                     steps.add(i);
                 }
                 List<PingVirtualRouterVmReply> replies = new ArrayList<>();
                 new While<>(steps).each((s, wcompl) -> {
+                    if (s > 0) {
+                        refreshVO();
+                        if ((VmInstanceState.Running != self.getState() && VmInstanceState.Unknown != self.getState())
+                                || ApplianceVmStatus.Connecting == getSelf().getStatus()) {
+                            replies.clear();
+                            reply.setDoReconnect(false);
+                            replies.add(reply);
+                            wcompl.allDone();
+                            return;
+                        }
+                    }
+
                     doPing(self.getUuid(), new ReturnValueCompletion<PingVirtualRouterVmReply>(wcompl) {
                         @Override
                         public void success(PingVirtualRouterVmReply returnValue) {
@@ -493,21 +507,23 @@ public class VirtualRouter extends ApplianceVmBase {
 
                         @Override
                         public void fail(ErrorCode errorCode) {
-                            logger.warn(String.format("failed to ping the virtual router vm[uuid:%s], %s. We will try again", self.getUuid(), reply.getError()));
+                            logger.warn(String.format("failed to ping the virtual router vm[uuid:%s], %s. We will try again", self.getUuid(), errorCode));
                             PingVirtualRouterVmReply reply1 = new PingVirtualRouterVmReply(self.getUuid());
 
                             reply1.setDoReconnect(true);
                             reply1.setConnected(false);
                             reply1.setError(errorCode);
                             replies.add(reply1);
-                            /* wait 1 second and try again */
-                            new Retry<Boolean>() {
-                                @Override
-                                @RetryCondition(times = 1, interval = 1)
-                                protected Boolean call() {
-                                    return false;
-                                }
-                            }.run();
+                            if (s + 1 < PING_MAX_RETRY_TIMES) {
+                                /* wait 1 second and try again */
+                                new Retry<Boolean>() {
+                                    @Override
+                                    @RetryCondition(times = 1, interval = PING_RETRY_INTERVAL_SECONDS)
+                                    protected Boolean call() {
+                                        return false;
+                                    }
+                                }.run();
+                            }
                             wcompl.done();
                         }
                     });

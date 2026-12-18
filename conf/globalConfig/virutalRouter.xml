@@ -43,6 +43,13 @@
         <type>java.lang.Integer</type>
     </config>
     <config>
+        <name>ping.timeout</name>
+        <description>The timeout of each ping request to the virtual router agent, in seconds</description>
+        <defaultValue>15</defaultValue>
+        <category>virtualRouter</category>
+        <type>java.lang.Integer</type>
+    </config>
+    <config>
         <name>ping.parallelismDegree</name>
         <description>The max number of virtual router VMs that management nodes will ping concurrently</description>
         <defaultValue>60</defaultValue>
