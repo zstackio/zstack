@@ -364,7 +364,7 @@ public class MemoryRepository {
             // later rebuild, so it never reports the pool as none.
             boolean drained = observed != null && "drained".equals(observed.get("control"));
             return drained || MemoryLifecycleHooks.hasProvenNoPoolGeneration(state.getState()) ? null
-                    : "MEMORY_SERVICE_NOT_STOPPED: turn memory compression off first and wait until its pool is drained";
+                    : "MEMORY_SERVICE_NOT_STOPPED: drain memory optimization on the Host first, then switch";
         }
         return observed != null && observedWithoutSwapDisk(observed.get("reclaim")) ? null
                 : "SWAP_DISK_ALREADY_CONFIGURED: disable the swap disk first";
