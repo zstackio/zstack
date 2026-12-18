@@ -126,7 +126,7 @@ public class VmHostFileTracker implements Component {
                     return;
                 }
 
-                Timestamp now = new Timestamp(timeHelper.getCurrentTimeMillis());
+                long now = System.currentTimeMillis();
                 for (String type : types) {
                     VmHostFileType fileType;
                     try {

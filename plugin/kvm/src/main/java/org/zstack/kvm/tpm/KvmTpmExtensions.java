@@ -716,17 +716,13 @@ public class KvmTpmExtensions implements KVMStartVmExtensionPoint,
             completion.fail(operr(ORG_ZSTACK_KVM_10165, "cannot locate the source host of TPM for VM[uuid:%s]", vmUuid));
             return;
         }
-        if (tpmUuid != null && needsTpmKey(tpmUuid)) {
-            VtpmMigratePreAgentContext ctx = new VtpmMigratePreAgentContext(vmUuid, srcHostUuid, destHostUuid);
-            ctx.setTpmUuid(tpmUuid);
-            try {
+        secureBootExtensions.copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, () -> {
+            if (tpmUuid != null && needsTpmKey(tpmUuid)) {
+                VtpmMigratePreAgentContext ctx = new VtpmMigratePreAgentContext(vmUuid, srcHostUuid, destHostUuid);
+                ctx.setTpmUuid(tpmUuid);
                 ensureVtpmKeyBindingAndDekLoaded(ctx);
-            } catch (OperationFailureException e) {
-                completion.fail(e.getErrorCode());
-                return;
             }
-        }
-        secureBootExtensions.copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, completion);
+        }, completion);
     }
 
     public void cleanupColdMigrationSourceSecret(String vmUuid, String sourceHostUuid, NoErrorCompletion completion) {

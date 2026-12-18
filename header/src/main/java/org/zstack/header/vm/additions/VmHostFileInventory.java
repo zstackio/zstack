@@ -33,7 +33,7 @@ public class VmHostFileInventory {
         inv.setType(vo.getType().toString());
         inv.setPath(vo.getPath());
         inv.setLastSyncReason(vo.getLastSyncReason());
-        inv.setChangeDate(vo.getChangeDate());
+        inv.setChangeDate(vo.getChangeDate() == null ? null : new Timestamp(vo.getChangeDate()));
         inv.setLastSyncDate(vo.getLastSyncDate());
         inv.setCreateDate(vo.getCreateDate());
         inv.setLastOpDate(vo.getLastOpDate());
