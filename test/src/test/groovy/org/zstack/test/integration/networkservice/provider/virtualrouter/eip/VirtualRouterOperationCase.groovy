@@ -175,11 +175,11 @@ class VirtualRouterOperationCase extends SubCase {
         assert VirtualRouterGlobalConfig.PING_TIMEOUT.value(Integer.class) == 15
         assert ApplianceVmGlobalConfig.CONNECT_TIMEOUT.value(Integer.class) == 300
 
-        expect(AssertionError.class) {
+        def setPingTimeout = { long seconds ->
             updateGlobalConfig {
                 name = VirtualRouterGlobalConfig.PING_TIMEOUT.name
                 category = VirtualRouterGlobalConfig.CATEGORY
-                value = 0
+                value = seconds.toString()
                 sessionId = adminSession()
             }
         }
@@ -191,12 +191,11 @@ class VirtualRouterOperationCase extends SubCase {
                 value = 600
                 sessionId = adminSession()
             }
-            updateGlobalConfig {
-                name = VirtualRouterGlobalConfig.PING_TIMEOUT.name
-                category = VirtualRouterGlobalConfig.CATEGORY
-                value = 1
-                sessionId = adminSession()
-            }
+            expect(AssertionError.class) { setPingTimeout(0) }
+            def upperBound = setPingTimeout(Integer.MAX_VALUE)
+            assert upperBound.value == Integer.MAX_VALUE.toString()
+            expect(AssertionError.class) { setPingTimeout(Integer.MAX_VALUE + 1L) }
+            setPingTimeout(1)
 
             retryInSecs(10, 1) {
                 VirtualRouterVmVO vo = dbFindByUuid(vrUuid, VirtualRouterVmVO.class)
@@ -254,12 +253,7 @@ class VirtualRouterOperationCase extends SubCase {
             assert vo.status == ApplianceVmStatus.Connected
         } finally {
             env.cleanSimulatorAndMessageHandlers()
-            updateGlobalConfig {
-                name = VirtualRouterGlobalConfig.PING_TIMEOUT.name
-                category = VirtualRouterGlobalConfig.CATEGORY
-                value = 15
-                sessionId = adminSession()
-            }
+            setPingTimeout(15)
             updateGlobalConfig {
                 name = VirtualRouterGlobalConfig.PING_INTERVAL.name
                 category = VirtualRouterGlobalConfig.CATEGORY

@@ -26,7 +26,7 @@ public class VirtualRouterGlobalConfig {
     public static GlobalConfig DNSMASQ_CACHE_SIZE = new GlobalConfig(CATEGORY, "dnsmasq.cacheSize");
     @GlobalConfigValidation(numberGreaterThan = 1)
     public static GlobalConfig PING_INTERVAL = new GlobalConfig(CATEGORY, "ping.interval");
-    @GlobalConfigValidation(numberGreaterThan = 1)
+    @GlobalConfigValidation(numberGreaterThan = 1, numberLessThan = Integer.MAX_VALUE)
     public static GlobalConfig PING_TIMEOUT = new GlobalConfig(CATEGORY, "ping.timeout");
     @GlobalConfigValidation
     public static GlobalConfig PING_PARALLELISM_DEGREE = new GlobalConfig(CATEGORY, "ping.parallelismDegree");
