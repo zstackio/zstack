@@ -613,6 +613,7 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
                     .findValue();
             if (vmState != null
                     && vmState != VmInstanceState.Starting  // some configs are set while vm is starting
+                    && vmState != VmInstanceState.Recovering
                     && !VmInstanceState.offlineStates.contains(vmState)) {
                 throw new GlobalConfigException("Can not change vm.cpuMode while VM is living.");
             }
@@ -1246,7 +1247,9 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
     @Override
     @MessageSafe
     public void handleMessage(Message msg) {
-        if (msg instanceof APIKvmRunShellMsg) {
+        if (msg instanceof GetVmSkipTraceSnapshotMsg) {
+            pingTask.handle((GetVmSkipTraceSnapshotMsg) msg);
+        } else if (msg instanceof APIKvmRunShellMsg) {
             handle((APIKvmRunShellMsg) msg);
         } else {
             bus.dealWithUnknownMessage(msg);

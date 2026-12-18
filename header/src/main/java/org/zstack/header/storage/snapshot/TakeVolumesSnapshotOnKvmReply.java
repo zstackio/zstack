@@ -1,5 +1,6 @@
 package org.zstack.header.storage.snapshot;
 
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.message.MessageReply;
 
 import java.util.List;
@@ -10,6 +11,15 @@ import java.util.List;
 public class TakeVolumesSnapshotOnKvmReply extends MessageReply {
     private List<TakeSnapshotsOnKvmResultStruct> snapshotsResults;
     private String hostBackupTempResourceUuid;
+    private ErrorCode hostBackupError;
+
+    public ErrorCode getHostBackupError() {
+        return hostBackupError;
+    }
+
+    public void setHostBackupError(ErrorCode hostBackupError) {
+        this.hostBackupError = hostBackupError;
+    }
 
     public List<TakeSnapshotsOnKvmResultStruct> getSnapshotsResults() {
         return snapshotsResults;

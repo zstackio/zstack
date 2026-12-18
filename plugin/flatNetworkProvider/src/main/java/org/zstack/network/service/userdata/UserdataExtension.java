@@ -17,6 +17,7 @@ import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.network.NetworkOperationContext;
 import org.zstack.header.network.l3.L3NetworkInventory;
 import org.zstack.header.network.l3.L3NetworkVO;
 import org.zstack.header.network.l3.L3NetworkVO_;
@@ -45,6 +46,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class UserdataExtension extends AbstractNetworkServiceExtension implements Component,
         SecurityGroupGetDefaultRuleExtensionPoint, VmAfterAttachNicExtensionPoint, UserdataMetadataManager {
+    private static final NetworkServiceType REGISTERED_USERDATA_TYPE = UserdataConstant.USERDATA_TYPE;
     private static final int APPLY_USERDATA_AFTER_ATTACH_NIC_RETRY_TIMES = 3;
     private static final long APPLY_USERDATA_AFTER_ATTACH_NIC_INITIAL_DELAY_SECONDS = 0;
     private static final long APPLY_USERDATA_AFTER_ATTACH_NIC_RETRY_DELAY_SECONDS = 5;
@@ -64,6 +66,7 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
 
     @Override
     public boolean start() {
+        Objects.requireNonNull(REGISTERED_USERDATA_TYPE, "Userdata NetworkServiceType must not be null");
         populateExtensions();
         return true;
     }
@@ -137,14 +140,15 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
             return;
         }
 
-        if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4)) {
-            // userdata depends on the ipv4 address
+        NetworkServiceProviderInventory provider = findProvider(defaultL3);
+        if (provider == null) {
             completion.success();
             return;
         }
 
-        NetworkServiceProviderInventory provider = findProvider(defaultL3);
-        if (provider == null) {
+        UserdataBackend bkd = getUserdataBackend(provider.getType());
+        if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4) && !bkd.supportsIpv6Only()) {
+            // userdata depends on the ipv4 address unless backend explicitly supports IPv6-only
             completion.success();
             return;
         }
@@ -156,7 +160,6 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         if (defaultNic != null) {
             struct.getVmNics().add(defaultNic);
         }
-        UserdataBackend bkd = getUserdataBackend(provider.getType());
         bkd.applyUserdata(struct, completion);
     }
 
@@ -312,13 +315,14 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         }
 
         L3NetworkInventory defaultL3 = L3NetworkInventory.valueOf(defaultL3VO);
-        if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4)) {
+        NetworkServiceProviderInventory provider = findProvider(defaultL3);
+        if (provider == null) {
             completion.success();
             return;
         }
 
-        NetworkServiceProviderInventory provider = findProvider(defaultL3);
-        if (provider == null) {
+        UserdataBackend bkd = getUserdataBackend(provider.getType());
+        if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4) && !bkd.supportsIpv6Only()) {
             completion.success();
             return;
         }
@@ -328,7 +332,6 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         struct.setParametersFromVmInventory(vm);
         struct.setUserdataList(new UserdataBuilder().buildByVmUuid(vm.getUuid()));
 
-        UserdataBackend bkd = getUserdataBackend(provider.getType());
         bkd.applyUserdata(struct, completion);
     }
 
@@ -364,14 +367,15 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
             return;
         }
 
-        if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4)) {
-            // userdata depends on the ipv4 address
+        NetworkServiceProviderInventory provider = findProvider(defaultL3);
+        if (provider == null) {
             completion.done();
             return;
         }
 
-        NetworkServiceProviderInventory provider = findProvider(defaultL3);
-        if (provider == null) {
+        UserdataBackend bkd = getUserdataBackend(provider.getType());
+        if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4) && !bkd.supportsIpv6Only()) {
+            // userdata depends on the ipv4 address unless backend explicitly supports IPv6-only
             completion.done();
             return;
         }
@@ -381,7 +385,6 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         struct.setParametersFromVmSpec(servedVm);
         struct.setUserdataList(servedVm.getUserdataList());
 
-        UserdataBackend bkd = getUserdataBackend(provider.getType());
         bkd.releaseUserdata(struct, new Completion(completion) {
             @Override
             public void success() {
@@ -399,11 +402,33 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
 
     @Override
     public void enableNetworkService(L3NetworkVO l3VO, NetworkServiceProviderType providerType, List<String> systemTags, Completion completion) {
-        completion.success();
+        enableNetworkService(l3VO, providerType, systemTags, null, completion);
+    }
+
+    @Override
+    public void enableNetworkService(L3NetworkVO l3VO, NetworkServiceProviderType providerType, List<String> systemTags,
+                                     NetworkOperationContext operation, Completion completion) {
+        UserdataBackend bkd = providerType == null ? null : backends.get(providerType.toString());
+        if (bkd == null) {
+            completion.success();
+            return;
+        }
+        bkd.enableUserdata(l3VO, systemTags, operation, completion);
     }
 
     @Override
     public void disableNetworkService(L3NetworkVO l3VO, NetworkServiceProviderType providerType, Completion completion) {
-        completion.success();
+        disableNetworkService(l3VO, providerType, null, completion);
+    }
+
+    @Override
+    public void disableNetworkService(L3NetworkVO l3VO, NetworkServiceProviderType providerType,
+                                      NetworkOperationContext operation, Completion completion) {
+        UserdataBackend bkd = providerType == null ? null : backends.get(providerType.toString());
+        if (bkd == null) {
+            completion.success();
+            return;
+        }
+        bkd.disableUserdata(l3VO, operation, completion);
     }
 }

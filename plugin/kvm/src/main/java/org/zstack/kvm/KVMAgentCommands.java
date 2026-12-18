@@ -225,6 +225,11 @@ public class KVMAgentCommands {
     }
 
     public static class AttachNicResponse extends AgentResponse {
+        private boolean vfBondCleanupRequired;
+
+        public boolean isVfBondCleanupRequired() { return vfBondCleanupRequired; }
+        public void setVfBondCleanupRequired(boolean value) { vfBondCleanupRequired = value; }
+
         @GrayVersion(value = "5.0.0")
         List<VirtualDeviceInfo> virtualDeviceInfoList;
 
@@ -1602,6 +1607,15 @@ public class KVMAgentCommands {
         private String vlanId;
         private String pciDeviceAddress;
         private List<String> extraPciDeviceAddresses;
+        private DeviceAddress secondaryPci;
+
+        public DeviceAddress getSecondaryPci() {
+            return secondaryPci;
+        }
+
+        public void setSecondaryPci(DeviceAddress secondaryPci) {
+            this.secondaryPci = secondaryPci;
+        }
         // only for tf nic
         private String ipForTf;
         private String l2NetworkUuid;
@@ -2190,6 +2204,8 @@ public class KVMAgentCommands {
         public String vmUuid;
         @GrayVersion(value = "5.6.0")
         public boolean cleanupInactiveDomain;
+        @GrayVersion(value = "5.7.0")
+        public boolean cleanupUnregisteredNvRam;
     }
 
     public static class CleanVmFirmwareFlashRsp extends AgentResponse {
@@ -2697,6 +2713,7 @@ public class KVMAgentCommands {
         // used when bootMode == 'UEFI'
         @GrayVersion(value = "5.0.0")
         private boolean secureBoot;
+        private boolean modernOvmf;
         private String edkVersion;
 
         @GrayVersion(value = "5.0.0")
@@ -2863,6 +2880,14 @@ public class KVMAgentCommands {
 
         public void setSecureBoot(boolean secureBoot) {
             this.secureBoot = secureBoot;
+        }
+
+        public boolean isModernOvmf() {
+            return modernOvmf;
+        }
+
+        public void setModernOvmf(boolean modernOvmf) {
+            this.modernOvmf = modernOvmf;
         }
 
         public String getEdkVersion() {
@@ -3387,6 +3412,8 @@ public class KVMAgentCommands {
     }
 
     public static class VmHostFileTO {
+        // Plain UEFI migration identifies the variable store by VM. Other callers supply a path.
+        private String vmUuid;
         private String path;
         /**
          * maybe "NvRam" or "TpmState" ...
@@ -3399,17 +3426,39 @@ public class KVMAgentCommands {
          */
         private String fileFormat;
         /**
-         * operation: Write, Prepare, or Delete
          * only use in WriteVmHostFileContentCmd
          * @see org.zstack.header.vm.additions.VmHostFileOperation
          */
         private String operation;
-        /**
-         * null if operation is Prepare or Delete
-         */
+        private String sha256;
+        private Boolean secureBoot;
         @NoLogging(type = NoLogging.Type.LongText)
         private String contentBase64;
         private String error;
+
+        public String getSha256() {
+            return sha256;
+        }
+
+        public void setSha256(String sha256) {
+            this.sha256 = sha256;
+        }
+
+        public Boolean getSecureBoot() {
+            return secureBoot;
+        }
+
+        public void setSecureBoot(Boolean secureBoot) {
+            this.secureBoot = secureBoot;
+        }
+
+        public String getVmUuid() {
+            return vmUuid;
+        }
+
+        public void setVmUuid(String vmUuid) {
+            this.vmUuid = vmUuid;
+        }
 
         public String getPath() {
             return path;
@@ -3581,6 +3630,15 @@ public class KVMAgentCommands {
 
     public static class WriteVmHostFileContentCmd extends AgentCommand {
         private List<VmHostFileTO> hostFiles = new ArrayList<>();
+        private boolean cleanupNewFilesOnFailure;
+
+        public boolean isCleanupNewFilesOnFailure() {
+            return cleanupNewFilesOnFailure;
+        }
+
+        public void setCleanupNewFilesOnFailure(boolean cleanupNewFilesOnFailure) {
+            this.cleanupNewFilesOnFailure = cleanupNewFilesOnFailure;
+        }
 
         public List<VmHostFileTO> getHostFiles() {
             return hostFiles;
@@ -3610,6 +3668,15 @@ public class KVMAgentCommands {
     }
 
     public static class VmNicInfo {
+        private String alias;
+
+        public String getAlias() {
+            return alias;
+        }
+
+        public void setAlias(String alias) {
+            this.alias = alias;
+        }
         private String macAddress;
         private String nicInternalName;
         private String pciDeviceAddress;
@@ -5654,6 +5721,8 @@ public class KVMAgentCommands {
         public Map<String, String> nicVmInstanceUuidMap = new HashMap<>();
         @GrayVersion(value = "5.5.22")
         public Map<String, String> ifaceIdMap = new HashMap<>();
+        @GrayVersion(value = "5.7.0")
+        public Map<String, String> txSteeringMap = new HashMap<>();
     }
 
     public static class OvsAddPortRsp extends AgentResponse {
@@ -5668,6 +5737,8 @@ public class KVMAgentCommands {
         public String vmUuid;
         @GrayVersion(value = "5.5.22")
         public Map<String, String> ifaceIdMap = new HashMap<>();
+        @GrayVersion(value = "5.7.0")
+        public Map<String, String> txSteeringMap = new HashMap<>();
     }
 
     public static class OvsSyncPortRsp extends AgentResponse {

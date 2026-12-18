@@ -14,10 +14,19 @@ public class MigrateVmMsg extends NeedReplyMessage implements VmInstanceMessage,
     private List<String> avoidHostUuids;
     private AllocationScene allocationScene;
     private String targetHostUuid;
+    private boolean queuedInVm = true;
     private boolean migrateFromDestination;
     private boolean allowUnknown;
     private Integer downTime;
     private long bandwidth;
+
+    public boolean isQueuedInVm() {
+        return queuedInVm;
+    }
+
+    public void setQueuedInVm(boolean queuedInVm) {
+        this.queuedInVm = queuedInVm;
+    }
 
     @Override
     public long getBandwidth() {

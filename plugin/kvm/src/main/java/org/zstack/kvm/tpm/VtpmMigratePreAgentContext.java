@@ -17,7 +17,6 @@ public final class VtpmMigratePreAgentContext {
     private final String vmUuid;
     private final String srcHostUuid;
     private final String dstHostUuid;
-    private boolean enableKeyProvider = true;
 
     private String tpmUuid;
     private String providerUuid;
@@ -42,14 +41,6 @@ public final class VtpmMigratePreAgentContext {
 
     public String getDstHostUuid() {
         return dstHostUuid;
-    }
-
-    public boolean isEnableKeyProvider() {
-        return enableKeyProvider;
-    }
-
-    public void setEnableKeyProvider(boolean enableKeyProvider) {
-        this.enableKeyProvider = enableKeyProvider;
     }
 
     public String getTpmUuid() {
