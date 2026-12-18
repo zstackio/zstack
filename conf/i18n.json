@@ -36958,7 +36958,7 @@
   {
     "raw": "the metric[%s] doesn\u0027t have the label[%s]",
     "en_US": "the metric[{0}] doesn\u0027t have the label[{1}]",
-    "zh_CN": "时序数据[{0}]没有标签[{0}]",
+    "zh_CN": "时序数据[{0}]没有标签[{1}]",
     "arguments": [
       "templateVO.getMetricName()",
       "l.getKey()"
