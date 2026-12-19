@@ -2447,12 +2447,19 @@ public class MemoryLifecycleHooksCallbackTest {
         }
     }
 
+    /** A ZRAM pool whose service is running and reclaiming. */
+    private static Map<String, Object> reclaimingZram(String pool) {
+        Map<String, Object> zram = new HashMap<>();
+        zram.put("poolGeneration", pool); zram.put("serviceState", "active"); zram.put("efficiencyEnabled", true);
+        return zram;
+    }
+
     private static String directHostObservation(String boot, String pool, boolean supported) {
         Map<String, Object> proof = new HashMap<>();
         proof.put("bootId", boot); proof.put("poolGeneration", pool); proof.put("supported", supported);
         proof.put("reasonCode", "SWAP_DIRECT_LIBVIRT_CAPABILITY_UNCONFIRMED");
         Map<String, Object> raw = new HashMap<>();
-        raw.put("bootId", "boot"); raw.put("zram", Collections.singletonMap("poolGeneration", "pool-1"));
+        raw.put("bootId", "boot"); raw.put("zram", reclaimingZram("pool-1"));
         raw.put("capabilities", Collections.singletonMap("swapDirect", proof));
         return new com.google.gson.Gson().toJson(raw);
     }
@@ -2488,6 +2495,108 @@ public class MemoryLifecycleHooksCallbackTest {
         assertNull(cmd.getSwapDirect());
         assertFalse(repository.hold.swapDirect);
         assertEquals("the earlier hold is left as it was", "prior", repository.hold.reason);
+    }
+
+    /** Chooses the method on a management node that did not confirm the hold itself; returns the method and reason. */
+    private static List<Object> selectOnAnotherNode(FakeRepository repository, List<String> steps) throws Exception {
+        List<Object> progress = new ArrayList<>();
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks() {
+            @Override void taskProgress(String fmt, Object... args) { progress.addAll(Arrays.asList(args)); }
+        };
+        inject(hooks, "repository", repository); inject(hooks, "manager", swapManager(steps, new ArrayList<>()));
+        inject(hooks, "rcf", Proxy.newProxyInstance(org.zstack.resourceconfig.ResourceConfigFacade.class.getClassLoader(),
+                new Class<?>[]{org.zstack.resourceconfig.ResourceConfigFacade.class}, (proxy, method, args) -> true));
+        boolean[] result = new boolean[2];
+        hooks.prepareMigrationCommand(migrationCommand(true), "host-a", "host-b", new org.zstack.header.core.Completion(null) {
+            @Override public void success() { result[0] = true; }
+            @Override public void fail(org.zstack.header.errorcode.ErrorCode error) { result[1] = true; }
+        });
+        assertArrayEquals(new boolean[]{true, false}, result);
+        return progress;
+    }
+
+    /**
+     * ZSTAC-94932: the hold is confirmed on the management node that runs the VM's preflight and the method is
+     * chosen on the node of the source Host. Both run in the migration's API, which names the hold's operation.
+     */
+    @Test public void aHoldConfirmedOnAnotherManagementNodeIsRecognizedByTheMigrationsApi() throws Exception {
+        try {
+            org.apache.logging.log4j.ThreadContext.put(org.zstack.header.Constants.THREAD_CONTEXT_API, "api-1");
+            FakeRepository repository = new FakeRepository();
+            repository.sourceState = swapObservation("swap-host-a", true);
+            List<String> steps = new ArrayList<>();
+            FakeManager swap = swapManager(steps, new ArrayList<>());
+            MemoryLifecycleHooks preflight = new MemoryLifecycleHooks();
+            inject(preflight, "repository", repository); inject(preflight, "manager", new FakeManager() {
+                @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                    swap.call(host, action, command, answer -> {
+                        if ("state".equals(action)) {
+                            answer.state.put("vms", Collections.singletonMap("vm-1",
+                                    Collections.singletonMap("instanceGeneration", "instance-source")));
+                        }
+                        callback.accept(answer);
+                    });
+                }
+            });
+            VmInstanceInventory vm = new VmInstanceInventory(); vm.setUuid("vm-1"); vm.setHostUuid("host-a");
+            AtomicInteger successes = new AtomicInteger();
+            preflight.preMigrateVm(vm, "host-b", new org.zstack.header.core.Completion(new org.zstack.header.core.AsyncBackup() {}) {
+                @Override public void success() { successes.incrementAndGet(); }
+                @Override public void fail(org.zstack.header.errorcode.ErrorCode errorCode) { org.junit.Assert.fail(errorCode.getDetails()); }
+            });
+            assertEquals(1, successes.get());
+            assertEquals("Held", repository.hold.status);
+            assertEquals(MemoryLifecycleHooks.migrationOperation("vm-1"), repository.hold.operationUuid);
+
+            repository.hostObservations.put("host-a", swapObservation("swap-host-a", true));
+            repository.hostObservations.put("host-b", sourceReadObservation(true, true, null, 2, "zram"));
+            steps.clear();
+            assertEquals(Arrays.asList(MemoryLifecycleHooks.METHOD_SOURCE_READ, "SWAP_DIRECT_BACKEND_MISMATCH"),
+                    selectOnAnotherNode(repository, steps));
+            assertEquals(Collections.singletonList("preflight-host-a-source"), steps);
+        } finally {
+            org.apache.logging.log4j.ThreadContext.remove(org.zstack.header.Constants.THREAD_CONTEXT_API);
+        }
+    }
+
+    /** A Held hold of another API, or of an earlier hold with a random operation, is never taken over. */
+    @Test public void aHoldOfAnotherOperationIsNotTakenOverOnAnotherManagementNode() throws Exception {
+        try {
+            org.apache.logging.log4j.ThreadContext.put(org.zstack.header.Constants.THREAD_CONTEXT_API, "api-earlier");
+            String earlier = MemoryLifecycleHooks.migrationOperation("vm-1");
+            org.apache.logging.log4j.ThreadContext.put(org.zstack.header.Constants.THREAD_CONTEXT_API, "api-1");
+            for (String operation : Arrays.asList(earlier, "op-1")) {
+                FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+                repository.hold.operationUuid = operation; repository.hold.poolGeneration = "swap-host-a";
+                repository.hostObservations.put("host-a", swapObservation("swap-host-a", true));
+                repository.hostObservations.put("host-b", sourceReadObservation(true, true, null, 2, "zram"));
+                List<String> steps = new ArrayList<>();
+                assertEquals(operation, Arrays.asList(MemoryLifecycleHooks.METHOD_ORDINARY, "SOURCE_MIGRATION_HOLD_UNCONFIRMED"),
+                        selectOnAnotherNode(repository, steps));
+                assertTrue(operation, steps.isEmpty());
+                assertEquals(operation, repository.hold.operationUuid); assertNull(repository.hold.swapDirectState);
+            }
+        } finally {
+            org.apache.logging.log4j.ThreadContext.remove(org.zstack.header.Constants.THREAD_CONTEXT_API);
+        }
+    }
+
+    /** One API, a Host maintenance for example, migrates several VMs: each has its own hold operation. */
+    @Test public void theVmsOfOneApiHoldWithTheirOwnOperations() {
+        assertNull(MemoryLifecycleHooks.migrationOperation("vm-1"));
+        try {
+            org.apache.logging.log4j.ThreadContext.put(org.zstack.header.Constants.THREAD_CONTEXT_TASK, "task-1");
+            String byTask = MemoryLifecycleHooks.migrationOperation("vm-1");
+            org.apache.logging.log4j.ThreadContext.put(org.zstack.header.Constants.THREAD_CONTEXT_API, "api-1");
+            String one = MemoryLifecycleHooks.migrationOperation("vm-1");
+            assertNotNull(byTask); assertNotEquals(byTask, one);
+            assertEquals(32, one.length());
+            assertEquals(one, MemoryLifecycleHooks.migrationOperation("vm-1"));
+            assertNotEquals(one, MemoryLifecycleHooks.migrationOperation("vm-2"));
+        } finally {
+            org.apache.logging.log4j.ThreadContext.remove(org.zstack.header.Constants.THREAD_CONTEXT_API);
+            org.apache.logging.log4j.ThreadContext.remove(org.zstack.header.Constants.THREAD_CONTEXT_TASK);
+        }
     }
 
     @Test public void aBindingRequestThatCannotBeSentReleasesTheVmForTheNextObservation() throws Exception {
@@ -2967,7 +3076,7 @@ public class MemoryLifecycleHooksCallbackTest {
         }
         proof.put("protocol", protocol); proof.put("backend", backend); proof.put("backendGeneration", "pool-1");
         Map<String, Object> raw = new HashMap<>();
-        raw.put("bootId", "boot"); raw.put("zram", Collections.singletonMap("poolGeneration", "pool-1"));
+        raw.put("bootId", "boot"); raw.put("zram", reclaimingZram("pool-1"));
         raw.put("capabilities", Collections.singletonMap("swapDirect", proof));
         return new com.google.gson.Gson().toJson(raw);
     }
@@ -3054,6 +3163,47 @@ public class MemoryLifecycleHooksCallbackTest {
         }
     }
 
+    /**
+     * ZSTAC-94939: a reclaim backend turned off or not working is checked before the destination: the source's
+     * makes the migration ordinary, the destination's gets the cold pages read back on the source.
+     */
+    @Test public void aReclaimBackendThatIsOffOrNotWorkingDecidesBeforeTheDestinationCapability() throws Exception {
+        String ready = sourceReadObservation(true, true, null, 2, "zram");
+        String abi = sourceReadObservation(true, false, "SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED", 2, "zram");
+        Map<String, Object> raw = new com.google.gson.Gson().fromJson(ready, Map.class);
+        ((Map<String, Object>) raw.get("zram")).put("efficiencyEnabled", false);
+        String notReclaiming = new com.google.gson.Gson().toJson(raw);
+        // source, destination, the Host whose ZRAM switch is off, method, reason
+        String[][] cases = {
+                {ready, abi, "host-a", MemoryLifecycleHooks.METHOD_ORDINARY, "SOURCE " + MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE},
+                {ready, ready, "host-a", MemoryLifecycleHooks.METHOD_ORDINARY, "SOURCE " + MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE},
+                {notReclaiming, ready, null, MemoryLifecycleHooks.METHOD_ORDINARY, "SOURCE " + MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE},
+                {ready, ready, "host-b", MemoryLifecycleHooks.METHOD_SOURCE_READ, "TARGET " + MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE},
+                {ready, notReclaiming, null, MemoryLifecycleHooks.METHOD_SOURCE_READ, "TARGET " + MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE},
+                {ready, abi, "host-b", MemoryLifecycleHooks.METHOD_SOURCE_READ, "TARGET SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED"},
+        };
+        for (String[] c : cases) {
+            FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+            repository.hostObservations.put("host-a", c[0]); repository.hostObservations.put("host-b", c[1]);
+            if (c[2] != null) {
+                repository.zramOff.add(c[2]);
+            }
+            List<String> steps = new ArrayList<>();
+            List<Object> progress = new ArrayList<>();
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks() {
+                @Override void taskProgress(String fmt, Object... args) { progress.addAll(Arrays.asList(args)); }
+            };
+            inject(hooks, "repository", repository); inject(hooks, "manager", preflightManager(steps, true, "lzo-rle"));
+            MigrateVmCmd cmd = migrationCommand(true);
+            assertArrayEquals(c[4], new boolean[]{true, false}, selectMigration(hooks, cmd));
+            assertEquals(c[4], Arrays.asList(c[3], c[4]), progress);
+            boolean ordinary = MemoryLifecycleHooks.METHOD_ORDINARY.equals(c[3]);
+            assertEquals(c[4], ordinary ? Collections.emptyList() : Collections.singletonList("preflight-host-a-source"), steps);
+            assertEquals(c[4], ordinary, cmd.getSwapDirect() == null);
+            assertEquals(c[4], repository.hold.reason);
+        }
+    }
+
     @Test public void aSourceThatCannotReadItsColdPagesBackMigratesTheOrdinaryWay() throws Exception {
         // The cached observation already says no: no Agent call.
         FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
@@ -3102,6 +3252,43 @@ public class MemoryLifecycleHooksCallbackTest {
         assertEquals("source", cmd.getSwapDirect().get("mode")); assertFalse(cmd.isXbzrle());
         assertFalse(repository.hold.swapDirect); assertEquals("Released", repository.hold.targetHoldStatus);
         assertEquals("SWAP_DIRECT_COMPRESSOR_MISMATCH", repository.hold.reason);
+    }
+
+    /** ZSTAC-94925: a destination that refuses its writeback budget keeps the Agent's reason with its side. */
+    @Test public void aRefusedDestinationBudgetKeepsTheAgentReasonForTheSourceDirectRead() throws Exception {
+        FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+        for (String host : Arrays.asList("host-a", "host-b")) {
+            repository.hostObservations.put(host, sourceReadObservation(true, true, null, 2, "zram"));
+        }
+        List<String> steps = new ArrayList<>();
+        List<String> unknownReasons = new ArrayList<>();
+        FakeManager preflights = preflightManager(steps, true, "lzo-rle");
+        MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+        inject(hooks, "repository", repository); inject(hooks, "manager", new FakeManager() {
+            @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                if ("Unknown".equals(repository.hold.status)) {
+                    unknownReasons.add(repository.hold.targetHoldStatus + ": " + repository.hold.reason);
+                }
+                if (!"migration-hold".equals(action) || !command.containsKey("writebackPages")) {
+                    preflights.call(host, action, command, callback);
+                    return;
+                }
+                steps.add("budget");
+                MemoryAgentResponse refused = response(host, null);
+                refused.setSuccess(false); refused.status = "Failed"; refused.reasonCode = "MIGRATION_HOLD_POOL_CHANGED";
+                callback.accept(refused);
+            }
+        });
+        MigrateVmCmd cmd = migrationCommand(true);
+        assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+        assertEquals(Arrays.asList("acquire", "preflight-host-a-full", "preflight-host-b-full", "budget", "release",
+                "preflight-host-a-source"), steps);
+        // While the destination side was Unknown its status and the Agent's reason were recorded apart.
+        assertEquals(Collections.singletonList(
+                "Unknown: TARGET Migration hold result must be reconciled: MIGRATION_HOLD_POOL_CHANGED"), unknownReasons);
+        assertEquals("source", cmd.getSwapDirect().get("mode"));
+        assertEquals("Released", repository.hold.targetHoldStatus);
+        assertEquals("TARGET Migration hold result must be reconciled: MIGRATION_HOLD_POOL_CHANGED", repository.hold.reason);
     }
 
     @Test public void theCountersOfASourceDirectReadAreRecordedWithItsHold() throws Exception {
@@ -3290,10 +3477,13 @@ public class MemoryLifecycleHooksCallbackTest {
         final Set<String> hostsWithoutPool = new HashSet<>();
         long lastSampleTime = System.currentTimeMillis();
         String sourceState = "{\"zram\":{\"poolGeneration\":\"pool-1\"}}";
+        /** Hosts whose ZRAM switch is off. */
+        final Set<String> zramOff = new HashSet<>();
         @Override public MemoryStateVO state(String host) {
             MemoryStateVO state = new MemoryStateVO(); state.setHostUuid("host-a");
             state.setStatus("Succeeded"); state.setDesiredRevision(1L); state.setAppliedRevision(1L);
-            state.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":false}}");
+            state.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{\"enabled\":"
+                    + !zramOff.contains(host) + "}}");
             state.setLastSampleTime(lastSampleTime);
             state.setState(hostObservations.getOrDefault(host, hostsWithoutPool.contains(host) ? "{}" : sourceState));
             return state;

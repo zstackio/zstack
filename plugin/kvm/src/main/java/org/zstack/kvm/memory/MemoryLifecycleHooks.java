@@ -2,11 +2,13 @@ package org.zstack.kvm.memory;
 
 import com.google.gson.JsonObject;
 import com.google.gson.Gson;
+import org.apache.logging.log4j.ThreadContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.defer.Defer;
 import org.zstack.core.defer.Deferred;
 import org.zstack.core.progress.ProgressReportService;
+import org.zstack.header.Constants;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ExceptionSafe;
 import org.zstack.header.core.NoErrorCompletion;
@@ -18,6 +20,7 @@ import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 import javax.persistence.LockModeType;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -45,6 +48,21 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     private final Map<String, String> confirmedHolds = new ConcurrentHashMap<>();
 
     private MemoryStateVO state(String host) { return repository.state(host); }
+
+    /**
+     * The hold operation of the VM's migration, derived from the API, else the task, that migrates it, the way
+     * WorkFlowChain derives its uuid. The management node choosing the method runs in the same API and task and
+     * so recognizes a hold confirmed on another node; a hold of an earlier operation never has this id. The VM is
+     * part of it because one API may migrate several VMs. Null outside any API or task.
+     */
+    static String migrationOperation(String vm) {
+        String id = ThreadContext.get(Constants.THREAD_CONTEXT_API);
+        if (id == null) {
+            id = ThreadContext.get(Constants.THREAD_CONTEXT_TASK);
+        }
+        return id == null ? null : UUID.nameUUIDFromBytes((id + "/" + vm).getBytes(StandardCharsets.UTF_8))
+                .toString().replace("-", "");
+    }
 
     private static Map<?, ?> capabilities(MemoryAgentResponse response) {
         Object value = response == null || response.state == null ? null : response.state.get("capabilities");
@@ -130,7 +148,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         } else if (confirmedSide != null) {
             if ("Unknown".equals(hold.sourceHoldStatus) || "Unknown".equals(hold.targetHoldStatus)) {
                 hold.status = "Unknown";
-                hold.reason = "Migration hold result must be reconciled on both Hosts";
+                // The side statuses tell which Host is to be reconciled; the reason keeps the Agent's own.
+                if (hold.reason == null) {
+                    hold.reason = "Migration hold result must be reconciled on both Hosts";
+                }
             } else if (!Objects.equals(hold.sourceHoldStatus, hold.targetHoldStatus)) {
                 hold.status = "Preparing";
                 hold.reason = null;
@@ -227,6 +248,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     @Override public void preMigrateVm(VmInstanceInventory vm, String target, Completion completion) {
         confirmedHolds.remove(vm.getUuid());
+        // Read here: the Agent's answers arrive on other threads.
+        String operation = migrationOperation(vm.getUuid());
         AtomicBoolean answered = new AtomicBoolean();
         Runnable allowMigration = () -> {
             if (answered.compareAndSet(false, true)) {
@@ -239,15 +262,16 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 return;
             }
             // After a prior hold is recovered this migration takes its own hold once; meeting a hold again allows it.
-            Runnable reserveAgain = () -> reserveAndHold(vm, target, allowMigration, allowMigration);
-            reserveAndHold(vm, target, () -> recoverPriorHoldBeforeMigration(vm, target, reserveAgain, allowMigration),
-                    allowMigration);
+            Runnable reserveAgain = () -> reserveAndHold(vm, target, operation, allowMigration, allowMigration);
+            reserveAndHold(vm, target, operation,
+                    () -> recoverPriorHoldBeforeMigration(vm, target, reserveAgain, allowMigration), allowMigration);
         }, allowMigration);
     }
 
-    private void reserveAndHold(VmInstanceInventory vm, String target, Runnable onPriorHold, Runnable allowMigration) {
+    private void reserveAndHold(VmInstanceInventory vm, String target, String operation, Runnable onPriorHold,
+                                Runnable allowMigration) {
         MemoryMigrationVO hold = new MemoryMigrationVO();
-        hold.vmUuid = vm.getUuid(); hold.operationUuid = Platform.getUuid();
+        hold.vmUuid = vm.getUuid(); hold.operationUuid = operation != null ? operation : Platform.getUuid();
         hold.sourceHostUuid = vm.getHostUuid(); hold.targetHostUuid = target; hold.status = "Preparing";
         String what = String.format("migration hold %s on source Host[%s] for target Host[%s]",
                 hold.operationUuid, hold.sourceHostUuid, target);
@@ -256,6 +280,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 onPriorHold.run();
                 return;
             }
+            // A retry in the same API reuses the operation: an earlier sighting must not make this hold left behind.
+            settledHolds.remove(hold.sourceHostUuid + "/" + hold.operationUuid);
             // A reserved hold that no later step settled is left Unknown for the reconcile.
             Function<String, Runnable> unresolved = stage -> () -> {
                 if ("Preparing".equals(hold.status)) {
@@ -387,6 +413,8 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     static final String METHOD_SOURCE_READ = "source-direct-read";
     /** Task progress of the chosen method; its arguments are the method and the reason code ("" when none). */
     static final String MIGRATION_METHOD_PROGRESS = "Memory migration method: %s, reason: %s";
+    /** The Host's reclaim backend is not enabled or not working, whatever pool it keeps. */
+    static final String RECLAIM_BACKEND_UNAVAILABLE = "RECLAIM_BACKEND_UNAVAILABLE";
 
     /** What a Host's latest observation proves about cold-page direct migration. */
     static final class DirectCapability {
@@ -402,16 +430,18 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         final String targetReason;
         final Object backend;
         final Object protocol;
+        /** The reclaim backend is enabled and working: a swap disk in use, or an active or paused ZRAM. */
+        final boolean reclaiming;
 
         DirectCapability(String unknown) {
-            this(unknown, false, false, false, unknown, unknown, null, null);
+            this(unknown, false, false, false, unknown, unknown, null, null, false);
         }
 
         DirectCapability(String unknown, boolean legacy, boolean sourceRead, boolean targetInstall,
-                         String sourceReason, String targetReason, Object backend, Object protocol) {
+                         String sourceReason, String targetReason, Object backend, Object protocol, boolean reclaiming) {
             this.unknown = unknown; this.legacy = legacy; this.sourceRead = sourceRead; this.targetInstall = targetInstall;
             this.sourceReason = sourceReason; this.targetReason = targetReason;
-            this.backend = backend; this.protocol = protocol;
+            this.backend = backend; this.protocol = protocol; this.reclaiming = reclaiming;
         }
     }
 
@@ -443,17 +473,23 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 return new DirectCapability("HOST_CAPABILITY_IDENTITY_UNKNOWN");
             }
             boolean pooled = pool instanceof String && !((String) pool).isEmpty() && !"none".equals(pool);
+            // A pool kept after ZRAM was turned off is not a backend in use: the Agent reports a swap disk only
+            // while it is in use without a fault, and ZRAM's state is the one the Host's memory state shows.
+            String zramState = swap != null ? null : MemoryRepository.zramState((Map<String, Object>) raw,
+                    observed.getDesired() == null ? null : new Gson().fromJson(observed.getDesired(), Map.class),
+                    observed.getStatus());
+            boolean reclaiming = swap != null || "Active".equals(zramState) || "Paused".equals(zramState);
             String reason = direct.get("reasonCode") instanceof String ? (String) direct.get("reasonCode") : "HOST_CAPABILITY_UNCONFIRMED";
             if (!direct.containsKey("sourceRead")) {
                 boolean supported = pooled && Boolean.TRUE.equals(direct.get("supported"));
-                return new DirectCapability(null, true, false, supported, reason, reason, null, null);
+                return new DirectCapability(null, true, false, supported, reason, reason, null, null, reclaiming);
             }
             boolean sourceRead = pooled && Boolean.TRUE.equals(direct.get("sourceRead"));
             boolean targetInstall = sourceRead && Boolean.TRUE.equals(direct.get("targetInstall"));
             return new DirectCapability(null, false, sourceRead, targetInstall,
                     direct.get("sourceReasonCode") instanceof String ? (String) direct.get("sourceReasonCode") : reason,
                     direct.get("targetReasonCode") instanceof String ? (String) direct.get("targetReasonCode") : reason,
-                    direct.get("backend"), direct.get("protocol"));
+                    direct.get("backend"), direct.get("protocol"), reclaiming);
         } catch (RuntimeException unreadable) {
             return new DirectCapability("HOST_CAPABILITY_UNREADABLE");
         }
@@ -514,17 +550,25 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             if (!from.targetInstall) {
                 return ordinarySelection("SOURCE " + from.targetReason);
             }
+            if (!from.reclaiming) {
+                return ordinarySelection("SOURCE " + RECLAIM_BACKEND_UNAVAILABLE);
+            }
             if (to.unknown != null) {
                 return ordinarySelection("TARGET " + to.unknown);
             }
             if (!to.legacy) {
                 return ordinarySelection("SWAP_DIRECT_PROTOCOL_MISMATCH");
             }
-            return to.targetInstall ? new Selection(METHOD_DIRECT, null, false)
-                    : ordinarySelection("TARGET " + to.targetReason);
+            return !to.targetInstall ? ordinarySelection("TARGET " + to.targetReason)
+                    : !to.reclaiming ? ordinarySelection("TARGET " + RECLAIM_BACKEND_UNAVAILABLE)
+                    : new Selection(METHOD_DIRECT, null, false);
         }
         if (!from.sourceRead) {
             return ordinarySelection("SOURCE " + from.sourceReason);
+        }
+        // A source whose backend is off or faulty migrates the ordinary way, before any destination check.
+        if (!from.reclaiming) {
+            return ordinarySelection("SOURCE " + RECLAIM_BACKEND_UNAVAILABLE);
         }
         String reason = to.unknown != null ? "TARGET " + to.unknown
                 : to.legacy ? (to.targetInstall ? "SWAP_DIRECT_PROTOCOL_MISMATCH" : "TARGET " + to.targetReason)
@@ -532,6 +576,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 : !from.targetInstall ? "SOURCE " + from.targetReason
                 : !to.targetInstall ? "TARGET " + to.targetReason
                 : !sameProtocol(from.protocol, to.protocol) ? "SWAP_DIRECT_PROTOCOL_MISMATCH"
+                : !to.reclaiming ? "TARGET " + RECLAIM_BACKEND_UNAVAILABLE
                 : null;
         return reason == null ? new Selection(METHOD_DIRECT, null, true) : new Selection(METHOD_SOURCE_READ, reason, true);
     }
@@ -574,8 +619,10 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             migrationSelection(vm, "source".equals(direct.get("mode")) ? METHOD_SOURCE_READ : METHOD_DIRECT, reason, started);
             answerDirect.run();
         };
-        // A prior hold left untouched by this migration's preflight is never taken over.
-        String own = confirmedHolds.remove(vm);
+        // A prior hold left untouched by this migration's preflight is never taken over. A hold confirmed on
+        // another management node is recognized by the operation this migration's API derives.
+        String confirmed = confirmedHolds.remove(vm);
+        String own = confirmed != null ? confirmed : migrationOperation(vm);
         safely(vm, "cold-page direct migration selection", () -> {
             Selection selection = selectMethod(cmd, source, target);
             MemoryMigrationVO hold = repository.transaction(em -> em.find(MemoryMigrationVO.class, vm));
@@ -1024,6 +1071,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             hold.targetHoldStatus = status;
         }
         if (hold.swapDirect) {
+            if (reason != null) {
+                hold.reason = MemoryRepository.trim(side + " " + reason);
+            }
             record(hold, side);
         } else {
             record(hold, status, reason);
