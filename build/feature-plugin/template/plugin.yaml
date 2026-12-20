@@ -8,6 +8,9 @@ requires:
   sdk: ">=1.0 <2"
   plugins: []
 applicability:
+  # Legacy SDK example, checks architecture only. For an exact KVM target set
+  # requires.contract to ">=1.6", replace arch with hosts and list tested pairs.
+  # hosts: [ky10sp3.2403-x86_64]
   arch: [x86_64, aarch64]
 lifecycle:
   uninstall: whenUnused          # whenUnused | forbidden

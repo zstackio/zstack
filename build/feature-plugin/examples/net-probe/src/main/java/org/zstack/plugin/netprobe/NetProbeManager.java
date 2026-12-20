@@ -81,6 +81,8 @@ public class NetProbeManager extends AbstractService implements PluginUsageCheck
             handle((APIDeleteNetProbeTaskMsg) msg);
         } else if (msg instanceof APIGetNetProbeTasksMsg) {
             handle((APIGetNetProbeTasksMsg) msg);
+        } else if (msg instanceof APIGetNetProbeSearchMsg) {
+            handle((APIGetNetProbeSearchMsg) msg);
         } else if (msg instanceof APIGetNetProbeResultsMsg) {
             handle((APIGetNetProbeResultsMsg) msg);
         } else {
@@ -167,6 +169,66 @@ public class NetProbeManager extends AbstractService implements PluginUsageCheck
                 .map(NetProbeTaskInventory::valueOf)
                 .collect(Collectors.toList()));
         bus.reply(msg, reply);
+    }
+
+    private void handle(APIGetNetProbeSearchMsg msg) {
+        APIGetNetProbeSearchReply reply = new APIGetNetProbeSearchReply();
+        String keyword = msg.getKeyword() == null ? "" : msg.getKeyword().trim().toLowerCase(java.util.Locale.ROOT);
+        if (keyword.isEmpty()) {
+            reply.setInventories(Collections.emptyList());
+            bus.reply(msg, reply);
+            return;
+        }
+
+        // Existing net-probe tasks are capped at 100 rows. Resolve their host zones before limiting results.
+        List<NetProbeTaskVO> tasks = Q.New(NetProbeTaskVO.class).list();
+        java.util.Set<String> hostUuids = new java.util.HashSet<>();
+        for (NetProbeTaskVO task : tasks) {
+            if (task.getName() != null && task.getHostUuid() != null
+                    && task.getName().toLowerCase(java.util.Locale.ROOT).contains(keyword)) {
+                hostUuids.add(task.getHostUuid());
+            }
+        }
+
+        Map<String, String> hostZones = new LinkedHashMap<>();
+        if (!hostUuids.isEmpty()) {
+            List<HostVO> hosts = Q.New(HostVO.class).in(HostVO_.uuid, hostUuids).list();
+            for (HostVO host : hosts) {
+                hostZones.put(host.getUuid(), host.getZoneUuid());
+            }
+        }
+        List<NetProbeSearchInventory> inventories = searchInventories(
+                tasks, hostZones, keyword, msg.getZoneUuid(), msg.getLimit() == null ? 5 : msg.getLimit());
+        reply.setInventories(inventories);
+        bus.reply(msg, reply);
+    }
+
+    static List<NetProbeSearchInventory> searchInventories(List<NetProbeTaskVO> tasks,
+            Map<String, String> hostZones, String keyword, String zoneUuid, int requestedLimit) {
+        String normalized = keyword == null ? "" : keyword.trim().toLowerCase(java.util.Locale.ROOT);
+        if (normalized.isEmpty() || requestedLimit <= 0) {
+            return Collections.emptyList();
+        }
+
+        List<NetProbeTaskVO> matches = tasks.stream()
+                .filter(task -> task.getName() != null && task.getHostUuid() != null
+                        && task.getName().toLowerCase(java.util.Locale.ROOT).contains(normalized))
+                .sorted(Comparator.comparing(NetProbeTaskVO::getName, String.CASE_INSENSITIVE_ORDER)
+                        .thenComparing(NetProbeTaskVO::getUuid))
+                .collect(Collectors.toList());
+        int limit = Math.min(5, requestedLimit);
+        List<NetProbeSearchInventory> inventories = new ArrayList<>();
+        for (NetProbeTaskVO task : matches) {
+            String taskZoneUuid = hostZones.get(task.getHostUuid());
+            if (taskZoneUuid == null || (zoneUuid != null && !zoneUuid.equals(taskZoneUuid))) {
+                continue;
+            }
+            inventories.add(NetProbeSearchInventory.valueOf(task, taskZoneUuid));
+            if (inventories.size() == limit) {
+                break;
+            }
+        }
+        return inventories;
     }
 
     private void handle(APIGetNetProbeResultsMsg msg) {

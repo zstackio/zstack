@@ -12,6 +12,9 @@
         <name>org.zstack.plugin.netprobe.APIGetNetProbeTasksMsg</name>
     </message>
     <message>
+        <name>org.zstack.plugin.netprobe.APIGetNetProbeSearchMsg</name>
+    </message>
+    <message>
         <name>org.zstack.plugin.netprobe.APIGetNetProbeResultsMsg</name>
     </message>
 </service>

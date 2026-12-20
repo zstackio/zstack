@@ -3,6 +3,7 @@
 # reference to any other platform class is refused. Same format as hotload-v2.txt: one fnmatch pattern of a class
 # name per line ('*' also matches dots); a line starting with '!' takes a class off, the generated ones included.
 # A pattern with '*' does not admit an interface named *ExtensionPoint: only a line naming it does.
+# A "# @since MAJOR.MINOR" line sets the minimum contract for subsequent additions until the next such line.
 
 # plugin SDK and driver SDK
 org.zstack.header.plugin.sdk.*
@@ -50,6 +51,9 @@ org.zstack.header.query.AutoQuery
 org.zstack.header.rest.RestResponse
 org.zstack.header.other.APIAuditor*
 org.zstack.header.identity.OwnedByAccount
+# The response payload of the existing account quota usage API.
+org.zstack.header.identity.Quota
+org.zstack.header.identity.Quota$QuotaUsage
 org.zstack.header.tag.TagResourceType
 org.zstack.header.configuration.PythonClass*
 org.zstack.header.exception.CloudRuntimeException
@@ -58,6 +62,9 @@ org.zstack.header.exception.CloudRuntimeException
 org.zstack.core.Platform
 org.zstack.core.cloudbus.CloudBus
 org.zstack.core.cloudbus.CloudBusCallBack
+org.zstack.core.cloudbus.CloudBusEventListener
+org.zstack.core.cloudbus.EventSubscriberReceipt
+org.zstack.core.cloudbus.CloudBusListCallBack
 org.zstack.core.cloudbus.EventFacade
 org.zstack.core.cloudbus.EventCallback
 org.zstack.core.db.DatabaseFacade
@@ -67,6 +74,7 @@ org.zstack.core.db.SQLBatch
 org.zstack.core.db.SQLBatchWithReturn
 org.zstack.core.db.GLock
 org.zstack.core.thread.ThreadFacade
+org.zstack.core.thread.TimerTask
 org.zstack.core.thread.ChainTask
 org.zstack.core.thread.SyncTaskChain
 org.zstack.core.thread.Task
@@ -92,6 +100,10 @@ org.zstack.core.db.SimpleQuery$Od
 org.zstack.core.db.UpdateQuery
 # which management node handles a resource
 org.zstack.core.cloudbus.ResourceDestinationMaker
+
+# Read results of GetMetricDataReply. Metric query builders and the rule engine are outside this addition.
+org.zstack.zwatch.datatype.Datapoint
+org.zstack.zwatch.prometheus.HostMetricSubscription
 
 # zwatch: the namespaces and event families a plugin's events use, its preset alarms, and their helpers
 org.zstack.zwatch.namespace.IAM2ProjectNamespace
@@ -149,11 +161,46 @@ org.zstack.header.plugin.contract.AgentCommandPayload
 # allocation (FilterFlow.java:26), it asks the table's filters at each allocation, after every platform filter (its
 # order -10000 is below all of theirs; PluginRegistryImpl sorts by order, the greatest first)
 org.zstack.header.plugin.contract.HostCandidateFilter
+# Contract 1.4, HostCandidateFilterAdapter also handles preferences at SoftAvoidHostSortFlow.
+org.zstack.header.plugin.contract.HostCandidatePreference
 # VmMigrationCheckAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
 # beans of the plugin's own context that implement VmMigrationCheck into its table, featurePluginUnloading drops
 # them; as the platform's VmInstanceMigrateExtensionPoint, whose preMigrateVm VmMigrateCallExtensionFlow calls through
 # VmInstanceExtensionPointEmitter.preMigrateVm at each live migration, it calls the table's checks
 org.zstack.header.plugin.contract.VmMigrationCheck
+# Read-only option matching for admin ZQL queries, scoped to the loaded provider.
+org.zstack.header.plugin.contract.ListColumnFilter
+# Operation checks may refuse a named VM or storage operation.
+org.zstack.header.plugin.contract.OperationCheck
+# Declared count limits for local, account-owned ResourceVO entities.
+org.zstack.header.plugin.contract.ResourceQuota
+# Preserve create-message validators and owner checks without exposing arbitrary TagManager operations.
+org.zstack.header.plugin.contract.ResourceTagWriter
+# The scheduler keeps the action name in its own job data and resolves the current bean at run time.
+org.zstack.header.plugin.contract.ScheduledAction
+# LongJobFor targets the plugin's own API. ProgressReportService only exposes static reportProgress.
+org.zstack.header.longjob.LongJob
+org.zstack.header.longjob.LongJobFor
+org.zstack.core.progress.ProgressReportService
+org.zstack.header.plugin.contract.LoginResultHook
+# The audit writer notifies local hooks with a snapshot of the committed row.
+org.zstack.header.plugin.contract.AuditRecordHook
+org.zstack.header.plugin.contract.AuditRecordHook$Record
+# A plugin can submit records only to a category bean registered for this load.
+org.zstack.header.plugin.contract.LogCategoryDriver
+org.zstack.header.plugin.contract.LogCategoryDriver$Publisher
+# ManagementNodeChangeNotifier observes the platform ring after membership reconciliation.
+org.zstack.header.plugin.contract.ManagementNodeChangeHook
+# ResourceChangeNotifier delivers identifiers only, never managed entities.
+org.zstack.header.plugin.contract.ResourceChangeHook
+org.zstack.header.plugin.contract.ResourceChangeHook$Change
+# Declared checks are registered and removed with the plugin by DeclaredCheck (plugin.xml).
+org.zstack.header.plugin.contract.CheckDecider
+org.zstack.header.plugin.contract.CheckDecider$Decision
+# Typed defaults are validated at construction and registered for the lifetime of the plugin.
+org.zstack.header.plugin.contract.DeclaredDefault
+org.zstack.header.plugin.contract.DeclaredDefault$KvmAgentMemory
+org.zstack.header.plugin.contract.DeclaredDefault$ByteThresholds
 # VmOperationStepAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
 # beans of the plugin's own context that implement VmOperationStep, their operations() and timeoutSeconds() into its
 # table, featurePluginUnloading drops them; as the platform's VmOperationAdditionalFlowExtensionPoint, which
@@ -213,6 +260,14 @@ org.zstack.header.rest.APINoSee
 # itself declares
 org.zstack.core.config.GlobalConfigUpdateExtensionPoint
 
+# the explicitly declared feature-plugin GarbageCollector classes (mn.gc, contract 1.5)
+org.zstack.core.gc.CycleBasedGarbageCollector
+org.zstack.core.gc.EventBasedGarbageCollector
+org.zstack.core.gc.GCCompletion
+org.zstack.core.gc.GarbageCollector
+org.zstack.core.gc.TimeBasedGarbageCollector
+org.zstack.core.gc.Trigger
+
 # internal classes, even where a pattern above matches
 !*Impl
 !*Base
@@ -226,3 +281,42 @@ org.zstack.core.config.GlobalConfigUpdateExtensionPoint
 !org.zstack.header.message.AbstractBeforeSendMessageInterceptor
 !org.zstack.header.message.BeforePublishEventInterceptor
 !org.zstack.header.message.AbstractBeforePublishEventInterceptor
+
+# @since 1.6
+# Conversion for volumes of the plugin owning the external storage.
+org.zstack.kvm.ExternalPrimaryStorageVolumeTOExtensionPoint
+
+# External primary storage builder, controller, node and method signature data.
+org.zstack.header.storage.addon.NodeHealthy
+org.zstack.header.storage.addon.RemoteTarget
+org.zstack.header.storage.addon.StorageCapacity
+org.zstack.header.storage.addon.primary.ActiveVolumeClient
+org.zstack.header.storage.addon.primary.AddonInfo
+org.zstack.header.storage.addon.primary.BaseVolumeInfo
+org.zstack.header.storage.addon.primary.ExternalPrimaryStorageSvcBuilder
+org.zstack.header.storage.addon.primary.HeartbeatVolumeTopology
+org.zstack.header.storage.addon.primary.PingResult
+org.zstack.header.storage.addon.primary.PrimaryStorageControllerSvc
+org.zstack.header.storage.addon.primary.PrimaryStorageNodeSvc
+org.zstack.header.storage.addon.primary.StorageCapabilities
+org.zstack.header.storage.snapshot.VolumeSnapshotStats
+org.zstack.header.volume.VolumeStats
+
+# Public monitor endpoint of the existing Ceph volume transport.
+org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo
+
+# Read-only network link health policy, contract 1.6.
+org.zstack.header.plugin.contract.NetworkLinkHealthPolicy
+# Conditions exposed by APIQueryMessage.getConditions().
+org.zstack.header.query.QueryCondition
+
+# Backend policy for router-owned HTTPS listeners, contract 1.6.
+org.zstack.header.plugin.contract.ListenerBackendPolicy
+# @since 1.6
+# Site-wide resource UUIDs for add-on license usage.
+org.zstack.header.plugin.contract.AddonResourceUsage
+# @since 1.7
+# The cloud router runtime: a plugin's own commands to its program, and its fill-ins in zvr's configuration.
+org.zstack.header.plugin.contract.RouterPluginCommands
+org.zstack.header.plugin.contract.RouterFillIns
+org.zstack.header.plugin.contract.RouterFillInSet*

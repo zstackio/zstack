@@ -1,17 +1,17 @@
 id: net-probe
 name: 网络拨测
-version: 1.1.0
+version: 1.2.0
 category: network
 vendor: zstack
 requires:
-  contract: ">=1.0"
+  contract: ">=1.6"
 lifecycle:
   uninstall: whenUnused
   cleanup:
     - "DELETE FROM NetProbeResultVO"
     - "DELETE FROM NetProbeTaskVO"
 mn:
-  jars: [lib/net-probe-1.1.0.jar]
+  jars: [lib/net-probe-1.2.0.jar]
   config: [classes/pluginSpringConfigXml/net-probe.xml, classes/serviceConfig/net-probe.xml]
   entities: [org.zstack.plugin.netprobe.NetProbeTaskVO, org.zstack.plugin.netprobe.NetProbeResultVO]
   migrations: db/

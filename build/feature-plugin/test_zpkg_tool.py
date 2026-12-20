@@ -1,6 +1,7 @@
 import glob
 import hashlib
 import io
+import json
 import os
 import shutil
 import struct
@@ -44,7 +45,12 @@ def make_class(name, strings=(), supers=(), flags=0x21, annotations=(), methods=
     members = b''.join(struct.pack('>HHHH', f, utf8(n), utf8(d), 0) for f, n, d in methods)
     attributes = b''
     if annotations:
-        body = struct.pack('>H', len(annotations)) + b''.join(struct.pack('>HH', utf8(a), 0) for a in annotations)
+        body = struct.pack('>H', len(annotations))
+        for a in annotations:
+            if isinstance(a, tuple):
+                body += struct.pack('>HHHcH', utf8(a[0]), 1, utf8('value'), b'c', utf8('L%s;' % a[1]))
+            else:
+                body += struct.pack('>HH', utf8(a), 0)
         attributes = struct.pack('>HI', utf8('RuntimeVisibleAnnotations'), len(body)) + body
     head = b'\xca\xfe\xba\xbe' + struct.pack('>HHH', 0, 52, len(pool) + 1)
     interfaces = refs[1:]
@@ -148,6 +154,41 @@ class CheckCase(unittest.TestCase):
 
 
 class TestCheck(CheckCase):
+    def test_host_targets_require_explicit_pairs_and_contract(self):
+        pair = {'hosts': ['ky10sp3-x86_64', 'h84r-aarch64']}
+        d = {'requires': {'contract': '>=1.6'}, 'platform': None}
+        self.assertEqual([], self.run_check(desc=dict(d, applicability=pair)))
+        self.assertIn('host applicability requires contract >=1.6', self.run_check(desc={'applicability': pair}))
+        for bad in ({'hosts': []}, {'hosts': 'h84r-x86_64'}, {'hosts': ['h84r-*']},
+                    dict(pair, arch=['x86_64']), {'hostOs': ['h84r', 'ky10sp3'], 'arch': ['aarch64', 'x86_64']}):
+            self.assertTrue(any('applicability' in e for e in self.run_check(desc=dict(d, applicability=bad))))
+
+    def test_declared_plugin_gc_must_be_a_concrete_owned_gc_class(self):
+        name = 'org.zstack.plugin.tpm.CleanupGC'
+        base = 'org.zstack.core.gc.EventBasedGarbageCollector'
+        self.platform_has(base)
+        good = {'requires': {'sdk': '>=1.0 <2', 'contract': '>=1.5'}, 'platform': None,
+                'mn': {'gc': [name]}}
+        class_files = {name: make_class(name, (), (base,))}
+        self.assertEqual([], self.run_check(desc=good, class_files=class_files))
+
+        for bad_name, bad_class in (
+                ('org.zstack.plugin.other.CleanupGC', class_files[name]),
+                (name, make_class(name, (), ('java.lang.Object',))),
+                (name, make_class(name, (), (base,), flags=0x421))):
+            bad = dict(good, mn={'gc': [bad_name]})
+            problems = self.run_check(desc=bad, class_files={bad_name: bad_class})
+            self.assertTrue(any(p.startswith('invalid plugin mn.gc class:') for p in problems), problems)
+
+    def test_gc_declaration_requires_contract_15_and_unique_names(self):
+        name = 'org.zstack.plugin.tpm.CleanupGC'
+        gc = {'gc': [name]}
+        self.assertIn('mn.gc requires contract >=1.5',
+                      self.run_check(desc={'mn': gc, 'platform': None}))
+        contract = {'requires': {'sdk': '>=1.0 <2', 'contract': '>=1.5'}, 'platform': None}
+        self.assertTrue(any('mn.gc must be a non-empty list of unique' in p
+                            for p in self.run_check(desc=dict(contract, mn={'gc': [name, name]}))))
+
     def test_reference_outside_hot_list_makes_restart(self):
         problems, activation, reasons = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'])
         self.assertEqual([], problems)
@@ -370,9 +411,46 @@ DROP PROCEDURE IF EXISTS addTpm;
         classes = {'org.zstack.tpm.TpmErrors': ('ORG_ZSTACK_PLUGIN_TPM_10000', 'ORG_ZSTACK_CORE_PLUGIN_10002')}
         self.assertEqual(['error-code-prefix: ORG_ZSTACK_CORE_PLUGIN_10002'], self.run_check(classes=classes))
 
+    def test_adoption_names_belong_only_to_the_catalogued_package(self):
+        folder = os.path.join(self.war, 'WEB-INF', 'classes')
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'adoptableModules.yaml'), 'w') as fd:
+            yaml.safe_dump({'sshKeyPair': {'id': 'ssh-key-pair', 'publisherKey': 'zstack.pem',
+                                           'tables': {'KeyVO': {'uuid': 'varchar(32)'}},
+                                           'errorPrefix': 'ORG_ZSTACK_SSHKEYPAIR_'}}, fd)
+        desc = {'id': 'ssh-key-pair', 'adopts': 'sshKeyPair', 'mn': {'jars': ['lib/tpm-1.0.0.jar']},
+                'requires': {'contract': '>=1.5'}, 'platform': {}, 'lifecycle': {'inUse': ['KeyVO']}}
+        classes = {'org.zstack.tpm.Errors': ('ORG_ZSTACK_SSHKEYPAIR_10003',)}
+        baseline = {'V1__adopted_baseline.sql': '-- original platform table'}
+        self.assertEqual([], self.run_check(desc=desc, classes=classes, migrations=baseline))
+        self.assertTrue(self.run_check(desc=desc, classes=classes))
+        for sql in ['CREATE TABLE KeyVO (id int)', 'ALTER TABLE KeyVO DROP uuid',
+                    'ALTER TABLE OtherVO ADD name VARCHAR(20)', '/*! DROP TABLE KeyVO */']:
+            self.assertTrue(self.run_check(desc=desc, classes=classes,
+                                           migrations={**baseline, 'V2__schema.sql': sql}))
+        self.assertEqual([], self.run_check(desc=desc, classes=classes, migrations={
+            **baseline, 'V2__schema.sql': 'ALTER TABLE KeyVO ADD name VARCHAR(20); CREATE INDEX byName ON KeyVO(name);'}))
+        self.assertIn('error-code-prefix: ORG_ZSTACK_CORE_PLUGIN_10002', self.run_check(
+            desc=desc, classes={'org.zstack.tpm.Errors': ('ORG_ZSTACK_CORE_PLUGIN_10002',)}))
+        for invalid in [dict(desc, id='other'), dict(desc, adopts='unknown'), dict(desc, activation='R'),
+                        dict(desc, requires={'contract': '>=1.4'})]:
+            problems = self.run_check(desc=invalid, classes=classes)
+            self.assertIn('error-code-prefix: ORG_ZSTACK_SSHKEYPAIR_10003', problems)
+            self.assertTrue(any('adopt' in p for p in problems))
+        with self.assertRaises(ValueError):
+            zpkg_tool.adopted_module(desc, {BUILD: self.war}, '')
+
     def test_error_code_prefix_of_hyphenated_id(self):
         classes = {'org.zstack.fm.Errors': ('ORG_ZSTACK_PLUGIN_FLOW_METER_10000',)}
         self.assertEqual([], self.run_check(classes=classes, desc={'id': 'flow-meter'}))
+
+    def test_id_cannot_claim_a_platform_config_category(self):
+        folder = os.path.join(self.war, 'WEB-INF', 'classes', 'globalConfig')
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'unrelated-name.xml'), 'w') as f:
+            f.write(self._secret_config(category='  tpm  '))
+        self.assertEqual(['platform-config-category: tpm'], self.run_check())
+        self.assertEqual([], self.run_check(desc={'id': 'another'}))
 
     def test_config_category(self):
         xml = ('<globalConfig xmlns="http://zstack.org/schema/zstack"><config><category>tpm</category></config>'
@@ -686,9 +764,15 @@ FAKE_RBAC = '''package org.zstack.header.identity.rbac;
 public class RBAC {
     public static class PermissionBuilder { public PermissionBuilder name(String v) { return this; }
         public PermissionBuilder normalAPIs(String... v) { return this; }
+        public PermissionBuilder normalAPIs(Class... v) { return this; }
+        public PermissionBuilder targetResources(Class... v) { return this; }
         public PermissionBuilder adminOnlyAPIs(String... v) { return this; }
+        public PermissionBuilder adminOnlyAPIs(Class... v) { return this; }
         public Permission build() { return new Permission(); } }
-    public static class RoleBuilder { public RoleBuilder name(String v) { return this; } public void build() {} }
+    public static class RoleBuilder { public RoleBuilder name(String v) { return this; }
+        public RoleBuilder uuid(String v) { return this; }
+        public RoleBuilder permissionsByName(String... v) { return this; }
+        public void build() {} public RoleBuilder actions(String... v) { return this; } }
     public static class RoleContributorBuilder {
         public RoleContributorBuilder roleName(String v) { return this; } public void build() {} }
     public static class GlobalReadableResourceBuilder { public void build() {} }
@@ -703,6 +787,7 @@ public class RBAC {
 FAKE_RBAC_DESCRIPTION = '''package org.zstack.header.identity.rbac;
 public interface RBACDescription {
     default RBAC.PermissionBuilder permissionBuilder() { return new RBAC.PermissionBuilder(); }
+    default RBAC.RoleBuilder roleBuilder() { return new RBAC.RoleBuilder(); }
     default void registerAPIPermissionChecker(Class c, boolean takeOver, APIPermissionChecker checker) {}
     void permissions(); void contributeToRoles(); void roles(); void globalReadableResources();
 }
@@ -768,6 +853,53 @@ class TestContractPermissions(unittest.TestCase):
 
     def test_contract_mode_refuses_normal_apis(self):
         self.assertEqual([NORMAL_LINE], zpkg_tool.non_admin_permissions(self.stage(NORMAL, CONTRACT)))
+
+    def test_check_uses_contract_15_rbac_allowlist(self):
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+        body = ('new RBAC.PermissionBuilder().normalAPIs(String.class);')
+        roles = rbac_info('roleBuilder().name("reader").uuid("12345678901234567890123456789012")'
+                          '.permissionsByName("read").build();')
+        stage = self.stage(body, {'contract': '>=1.5'}, roles)
+        problems = zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+        self.assertFalse([p for p in problems if p.startswith('contract-non-admin-permission:')])
+        denied = self.stage(NORMAL, {'contract': '>=1.5'})
+        problems = zpkg_tool.check(denied, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+        self.assertIn(NORMAL_LINE, problems)
+
+    def test_contract_15_allows_only_the_class_overload_of_normal_apis(self):
+        self.assertEqual([], zpkg_tool.non_admin_permissions(
+            self.stage('new RBAC.PermissionBuilder().normalAPIs(String.class);', {'contract': '>=1.5'}),
+            {'requires': {'contract': '>=1.5'}}))
+        self.assertEqual([NORMAL_LINE], zpkg_tool.non_admin_permissions(
+            self.stage('new RBAC.PermissionBuilder().normalAPIs("org.zstack.plugin.tpm.**");',
+                       {'contract': '>=1.5'}), {'requires': {'contract': '>=1.5'}}))
+
+    def test_target_resources_requires_a_catalogued_role(self):
+        desc = {'requires': {'contract': '>=1.5'}, 'adopts': 'claimed'}
+        stage = self.stage('new RBAC.PermissionBuilder().targetResources(String.class);', desc['requires'])
+        self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.targetResources')],
+                         zpkg_tool.non_admin_permissions(stage, desc))
+        self.assertEqual([], zpkg_tool.non_admin_permissions(stage, desc, {'role': {'targetResources': ['KeyVO']}}))
+
+    def test_contract_15_allows_only_role_builder_contract_methods(self):
+        body = ('new RBACInfo().roleBuilder().name("trial.reader").uuid("12345678901234567890123456789012")'
+                '.permissionsByName("trial.read").build();')
+        self.assertEqual([], zpkg_tool.non_admin_permissions(
+            self.stage('', {'contract': '>=1.5'}, rbac_info(body)), {'requires': {'contract': '>=1.5'}}))
+        self.assertEqual([line('Rbac', RBAC_CLASS + '$RoleBuilder.actions')], zpkg_tool.non_admin_permissions(
+            self.stage('new RBACInfo().roleBuilder().actions("*");', {'contract': '>=1.5'}, rbac_info('')),
+            {'requires': {'contract': '>=1.5'}}))
+
+    def test_contract_14_does_not_admit_contract_15_rbac_members(self):
+        body = ('new RBAC.PermissionBuilder().normalAPIs(String.class);')
+        self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.normalAPIs')],
+                         zpkg_tool.non_admin_permissions(self.stage(body, {'contract': '>=1.4'}),
+                                                        {'requires': {'contract': '>=1.4'}}))
+        self.assertEqual([line('Rbac', RBAC_PACKAGE + 'RBAC$RoleBuilder')],
+                         zpkg_tool.non_admin_permissions(
+                             self.stage('new RBACInfo().roleBuilder();', {'contract': '>=1.4'}, rbac_info('')),
+                             {'requires': {'contract': '>=1.4'}}))
 
     def test_contract_mode_refuses_roles_role_contributions_and_readable_resources(self):
         body = ('new RBAC.RoleBuilder().name("r").build(); new RBAC.RoleContributorBuilder().roleName("r").build();'
@@ -838,6 +970,16 @@ class TestContractPermissions(unittest.TestCase):
 
     def test_admin_only_apis_pass(self):
         self.assertEqual([], zpkg_tool.non_admin_permissions(self.stage(ADMIN, CONTRACT)))
+
+    def test_admin_only_api_class_overload_remains_supported(self):
+        body = 'new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs(String.class).build();'
+        self.assertEqual([], zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
+
+    def test_contract_2_does_not_implicitly_enable_contract_15_members(self):
+        desc = {'requires': {'contract': '>=2.0'}}
+        stage = self.stage('new RBAC.PermissionBuilder().normalAPIs(String.class);', {'contract': '>=2.0'})
+        self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.normalAPIs')],
+                         zpkg_tool.non_admin_permissions(stage, desc))
 
     def test_an_rbac_info_like_the_existing_plugins_passes(self):
         sources = rbac_info('permissionBuilder().name("tpm").adminOnlyAPIs("org.zstack.plugin.tpm.**").build();')
@@ -1167,6 +1309,57 @@ class TestContractList(CheckCase):
                          '# constants and settings\norg.zstack.header.host.HostConstant\n# data structures\n'
                          'org.zstack.header.vm.VmInstanceVO\n', texts[0])
 
+    def test_query_condition_requires_contract_1_6(self):
+        condition = 'org.zstack.header.query.QueryCondition'
+        self.plain(condition)
+        for floor in ('1.2', '1.5', '1.6'):
+            desc = dict(CONTRACT_DESC, requires={'contract': '>=' + floor})
+            expected = [] if floor == '1.6' else ['contract-reference: ' + condition]
+            self.assertEqual(expected, self.run_check(refs=[condition], desc=desc))
+
+    def test_external_storage_contract_floor(self):
+        builder = 'org.zstack.header.storage.addon.primary.ExternalPrimaryStorageSvcBuilder'
+        hook = 'org.zstack.kvm.ExternalPrimaryStorageVolumeTOExtensionPoint'
+        monitor = 'org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo'
+        self.platform_classes({builder: ((), (), INTERFACE), hook: ((), (), INTERFACE), monitor: ((), (), 0)})
+        refs = [builder, hook, monitor]
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.5'})
+        self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
+        desc['requires']['contract'] = '>=1.6'
+        self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
+
+    def test_network_link_health_contract_floor(self):
+        policy = 'org.zstack.header.plugin.contract.NetworkLinkHealthPolicy'
+        self.platform_classes({policy: ((), (), INTERFACE)})
+        refs = [policy]
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.5'})
+        self.assertEqual(['contract-reference: ' + policy], self.run_check(refs=refs, desc=desc))
+        desc['requires']['contract'] = '>=1.6'
+        self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
+
+    def test_addon_resource_usage_requires_addon_and_contract_16(self):
+        usage = 'org.zstack.header.plugin.contract.AddonResourceUsage'
+        impl = 'org.zstack.plugin.tpm.UsageProvider'
+        self.platform_classes({usage: ((), (), INTERFACE)})
+        refs = [usage]
+        supers = {impl: (usage,)}
+        class_files = {impl: make_class(impl, (), (usage,))}
+
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.6'})
+        problems = self.run_check(refs=refs, desc=desc, supers=supers, class_files=class_files)
+        self.assertIn('AddonResourceUsage requires a non-empty license.addon', problems)
+
+        desc['license'] = {'addon': 'sample-addon'}
+        for floor in ('1.4', '1.5'):
+            low = dict(desc, requires={'contract': '>=' + floor})
+            problems = self.run_check(refs=refs, desc=low, supers=supers, class_files=class_files)
+            self.assertIn('AddonResourceUsage requires contract >=1.6', problems)
+
+        self.assertEqual(([], 'H', []),
+                         self.run_full(refs=refs, desc=desc, supers=supers, class_files=class_files))
+        self.assertEqual(([], 'H', []), self.run_full(desc=desc))
+        self.assertEqual(([], 'H', []), self.run_full())
+
     def test_contract_mode_checks_against_the_generated_list_and_the_services(self):
         self.platform_classes({'org.zstack.header.vm.VmInstanceVO': ((), (), 0x21, ('Ljavax/persistence/Entity;',))})
         self.plain('org.zstack.iam2.attribute.project.Retire')
@@ -1227,6 +1420,23 @@ class TestContractList(CheckCase):
         self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmJob (long job)'],
                          self.run_check(classes={'org.zstack.tpm.TpmJob': ('Lorg/zstack/header/longjob/LongJobFor;',)},
                                         desc=CONTRACT_DESC))
+
+    def test_long_job_requires_own_api_and_matching_uninstall_metadata(self):
+        self.platform_has('org.zstack.header.longjob.LongJob')
+        job = 'org.zstack.tpm.ExportJob'
+        api = 'org.zstack.tpm.APIPlugin_tpm_ExportMsg'
+        desc = {'platform': None, 'requires': {'contract': '>=1.5'}, 'mn': {'longJobs': [api]}}
+        files = {api: make_class(api, supers=('org.zstack.header.message.APIMessage',)),
+                 job: make_class(job, supers=('java.lang.Object', 'org.zstack.header.longjob.LongJob'),
+                                 annotations=(('Lorg/zstack/header/longjob/LongJobFor;', api),))}
+        self.assertEqual([], self.run_check(class_files=files, desc=desc))
+        desc['mn']['longJobs'] = [api, api]
+        self.assertTrue(self.run_check(class_files=files, desc=desc))
+        desc['mn']['longJobs'] = [api]
+        files[api] = make_class(api)
+        self.assertIn('long job target is not a plugin API: ' + api, self.run_check(class_files=files, desc=desc))
+        del files[api]
+        self.assertIn('invalid plugin long job: %s for %s' % (job, api), self.run_check(class_files=files, desc=desc))
 
     def test_contract_mode_admits_tag_definitions(self):
         # TagManagerImpl takes a plugin's @TagDefinition classes when it loads (contract 1.1)
@@ -1311,6 +1521,18 @@ class TestContractList(CheckCase):
                          self.run_check(classes={'org.zstack.tpm.TpmVO': ()},
                                         supers={'org.zstack.tpm.TpmVO': ['org.zstack.header.vo.ResourceVO']},
                                         desc=CONTRACT_DESC))
+
+    def test_contract_resource_must_be_own_declared_direct_entity(self):
+        base, child = 'org.zstack.header.vo.ResourceVO', 'org.zstack.tpm.TpmVO'
+        self.platform_has(base)
+        desc = {'platform': None, 'requires': {'contract': '>=1.5'}, 'mn': {'entities': [child]}}
+        requested = {child: (zpkg_tool.ENTITY,)}
+        self.assertEqual(([], 'H', []), self.run_full(classes=requested, supers={child: [base]}, desc=desc))
+        desc['mn']['entities'] = []
+        self.assertIn('undeclared-entity: ' + child, self.run_check(classes=requested, supers={child: [base]}, desc=desc))
+        desc['mn']['entities'] = [child]
+        self.assertIn('contract-startup-registration: %s (resource)' % child,
+                      self.run_check(classes={child: ()}, supers={child: [base]}, desc=desc))
 
     def test_earlier_design_still_restarts_for_tag_definitions(self):
         self.assertEqual(([], 'R', ['startup-registration: org.zstack.tpm.TpmTags (system tag)']),
@@ -1446,6 +1668,70 @@ class TestAgentCheck(CheckCase):
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         open(jdeps, 'w').close()
         return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+
+    def test_router_part_requires_declared_executable(self):
+        stage = os.path.join(self.tmp, 'router-stage')
+        program = os.path.join(stage, 'agent', 'vrouter', 'x86_64', 'plugin')
+        os.makedirs(os.path.dirname(program))
+        desc = {'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.5'},
+                'vrouter': {'binary': 'agent/vrouter/{arch}/plugin'}}
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+
+        def check():
+            with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+                yaml.safe_dump(desc, f)
+            return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+
+        self.assertTrue(check())
+        with open('/bin/true', 'rb') as f:
+            image = bytearray(f.read())
+        image[18:20] = (62).to_bytes(2, 'little')
+        with open(program, 'wb') as f:
+            f.write(image)
+        os.chmod(program, 0o600)
+        self.assertTrue(check())
+        os.chmod(program, 0o700)
+        self.assertEqual([], check())
+        desc['vrouter']['guestOsTypes'] = ['openEuler 22.03']
+        self.assertEqual([], check())
+        for systems in (None, [], 'VyOS 1.2.0', ['VyOS 1.1.7'], [['unknown']], ['VyOS 1.2.0'] * 2):
+            desc['vrouter']['guestOsTypes'] = systems
+            self.assertTrue(check())
+        del desc['vrouter']['guestOsTypes']
+        for invalid in (image[:20], image[:18] + (183).to_bytes(2, 'little') + image[20:]):
+            with open(program, 'wb') as f:
+                f.write(invalid)
+            self.assertTrue(any('architecture' in reason for reason in check()))
+        with open(program, 'wb') as f:
+            f.write(image)
+        desc['requires']['contract'] = '>=1.4'
+        self.assertTrue(check())
+        desc['requires']['contract'] = '>=1.5'
+        del desc['vrouter']
+        self.assertTrue(check())
+
+    def test_consoleproxy_contract_checks_scope_and_imports(self):
+        stage = os.path.join(self.tmp, 'console-stage')
+        root = os.path.join(stage, 'agent', 'consoleproxy')
+        os.makedirs(root)
+        desc = {'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.5'},
+                'consoleproxy': {'plugins': 'agent/consoleproxy/'}}
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+
+        def check(body, descriptor=desc):
+            with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+                yaml.safe_dump(descriptor, f)
+            with open(os.path.join(root, 'tpm.py'), 'w') as f:
+                f.write(body)
+            return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+
+        code = "from zstacklib.utils import plugin\nself.config['register_sync_uri']('/plugin/tpm/ping', handler)\n"
+        self.assertEqual([], check(code))
+        self.assertTrue(any('agent-path:' in p for p in check(code.replace('/plugin/tpm/ping', '/console/ping'))))
+        self.assertTrue(any('disallowed-agent-import' in p for p in check('from kvmagent import sdk')))
+        self.assertTrue(any('consoleproxy requires' in p for p in check(code, dict(desc, requires={'contract': '>=1.4'}))))
 
     def test_disallowed_agent_import(self):
         self.assertEqual(['disallowed-agent-import: kvmagent.plugins.vm_plugin in agent/kvmagent/tpm.py'],
@@ -1599,12 +1885,14 @@ UI_PART = {'remote': 'ui/remote/', 'routes': 'ui/routes.json', 'menus': 'ui/menu
 
 
 class TestUiCheck(CheckCase):
-    def ui_stage(self, ui=None, files=None, module_packages=(), requires=None):
+    def ui_stage(self, ui=None, files=None, module_packages=(), requires=None, api_classes=None, driver_api_classes=None):
         stage = os.path.join(self.tmp, 'ui-stage')
         shutil.rmtree(stage, ignore_errors=True)
+        os.makedirs(stage)
         with open(os.path.join(self.tmp, 'plugin.yaml'), 'w') as f:
             yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': requires or {'sdk': '>=1.0 <2'},
-                            'ui': ui if ui is not None else dict(UI_PART), 'platform': {'builds': [BUILD]}}, f)
+                            'ui': ui if ui is not None else dict(UI_PART),
+                            'platform': None if (requires or {}).get('contract') else {'builds': [BUILD]}}, f)
         content = {
             'ui/remote/mf-manifest.json': '{}',
             'ui/routes.json': '[{"path": "/plugin/tpm/x", "module": "./X"}]',
@@ -1622,9 +1910,233 @@ class TestUiCheck(CheckCase):
             with open(path, 'w') as f:
                 f.write(text)
         shutil.copy(os.path.join(self.tmp, 'plugin.yaml'), stage)
+        if api_classes:
+            os.makedirs(os.path.join(stage, 'lib'), exist_ok=True)
+            with zipfile.ZipFile(os.path.join(stage, 'lib', 'tpm.jar'), 'w') as jar:
+                for name, supers in api_classes.items():
+                    jar.writestr(name.replace('.', '/') + '.class', make_class(name, supers=supers))
+        if driver_api_classes:
+            os.makedirs(os.path.join(stage, 'drivers'), exist_ok=True)
+            with zipfile.ZipFile(os.path.join(stage, 'drivers', 'driver.jar'), 'w') as jar:
+                for name, supers in driver_api_classes.items():
+                    jar.writestr(name.replace('.', '/') + '.class', make_class(name, supers=supers))
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         open(jdeps, 'w').close()
         return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps}, module_packages)[0]
+
+    def test_project_landing_declaration_is_data_only(self):
+        def check(value, version='>=1.5', extra=None):
+            files = dict.fromkeys(['ui/remote/mf-manifest.json', 'ui/routes.json', 'ui/menus.json',
+                                   'ui/slots.json', 'ui/locale/en-US.json', 'ui/locale/zh-CN.json'])
+            files['ui/defaults.json'] = json.dumps(value) if value is not None else None
+            files.update(extra or {})
+            return self.ui_stage(ui={'defaults': 'ui/defaults.json'}, files=files, requires={'contract': version})
+
+        policy = {'sso.landingProject': 'soleProject'}
+        self.assertEqual([], check(policy))
+        for targets in (['project'], ['zone'], ['project', 'zone'], ['zone', 'project']):
+            self.assertEqual([], check({'iam2.uniqueContext': targets}))
+        for targets in ([], 'project', ['project', 'project'], ['account'], ['zone', 'other']):
+            self.assertIn('ui-defaults: unsupported declaration', check({'iam2.uniqueContext': targets}))
+        for version in ('>=1.4', '>=2.0'):
+            self.assertIn('ui-defaults: requires contract >=1.5', check(policy, version))
+        for bad in ({}, [], dict(policy, projectUuid='a'), {'sso.landingProject': 'first'}):
+            self.assertIn('ui-defaults: unsupported declaration', check(bad))
+        self.assertIn('ui-defaults: expected only ui/defaults.json', check(None))
+        self.assertIn('ui-defaults: expected only ui/defaults.json', check(policy, extra={'ui/remote/app.js': ''}))
+
+    def test_only_published_native_actions_and_widgets(self):
+        ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
+        slot = {'slot': 'action.hide', 'resource': 'L3Network', 'module': 'set.share.mode', 'title': 'tpm.flag'}
+        labels = '{"tpm.flag":"Flag"}'
+
+        def check(entries, contract='>=1.5', **extra):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels,
+                     'ui/locale/zh-CN.json': labels, **extra}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json']))
+            files.setdefault('ui/menus.json', None)
+            return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
+
+        self.assertEqual([], check([slot, dict(slot, module='cancel.share'),
+                                    dict(slot, module='share'), dict(slot, module='revoke')]))
+        self.assertTrue(check([slot], '>=1.4'))
+        self.assertTrue(check([slot], **{'ui/remote/app.js': 'unused'}))
+        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='delete')],
+                        [dict(slot, module='./Other')], [dict(slot, module='name\n')],
+                        [dict(slot, title='tpm.absent')], [dict(slot, handler='run')]):
+            self.assertTrue(check(entries), entries)
+        vm = dict(slot, slot='monitor.widget', resource='Tenant', module='vmState')
+        self.assertEqual([], check([vm, dict(vm, module='volumeState')]))
+        for entries in ([vm, vm], [dict(vm, module='hostState')], [dict(vm, resource='Host')],
+                        [dict(vm, accountUuid='other')], [dict(vm, module='./Remote')]):
+            self.assertTrue(check(entries), entries)
+
+
+    def test_list_declarations_name_a_native_field_only(self):
+        ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
+        slot = {'slot': 'list.filter', 'resource': 'VmInstance', 'module': 'description', 'title': 'tpm.flag'}
+        labels = '{"tpm.flag":"Flag"}'
+
+        def check(entries, contract='>=1.5', **extra):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels,
+                     'ui/locale/zh-CN.json': labels, **extra}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json']))
+            files.setdefault('ui/menus.json', None)
+            return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
+
+        column = dict(slot, slot='list.exportColumn', module='metrics')
+        self.assertEqual([], check([column]))
+        volume = dict(column, resource='Volume')
+        self.assertEqual([], check([column, volume]))
+        self.assertTrue(check([column, volume, volume]))
+        selector = dict(column, slot='list.columnFilter')
+        self.assertEqual([], check([selector, column, volume, dict(selector, resource='Volume')]))
+        for entries in ([selector], [selector, volume], [column, selector, selector],
+                        [column, dict(selector, module='other')], [column, dict(selector, path='/other')]):
+            self.assertTrue(check(entries), entries)
+        for entries in ([column, column], [dict(column, resource='Host')], [dict(column, module='../other')],
+                        [dict(column, path='/other')], [dict(column, title='foreign.title')]):
+            self.assertTrue(check(entries), entries)
+        self.assertTrue(check([column], '>=1.4'))
+        self.assertEqual([], check([slot]))
+        self.assertTrue(check([slot], '>=1.4'))
+        self.assertTrue(check([slot], **{'ui/remote/app.js': 'unused'}))
+        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='vm.name')],
+                        [dict(slot, module='./Other')], [dict(slot, module='name\n')],
+                        [dict(slot, title='tpm.absent')], [dict(slot, query='a')]):
+            self.assertTrue(check(entries), entries)
+
+    def test_boolean_config_fields_are_declarative_and_scoped(self):
+        ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
+        slot = {'slot': 'globalConfig.field', 'resource': 'VmInstance', 'module': 'vm.uniqueVmName', 'title': 'tpm.flag'}
+        labels = '{"tpm.flag":"Flag", "tpm.flag.description":"Toggle flag"}'
+
+        def check(entries, contract='>=1.5', **extra):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels,
+                     'ui/locale/zh-CN.json': labels, **extra}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json']))
+            files.setdefault('ui/menus.json', None)
+            return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
+
+        self.assertEqual([], check([slot]))
+        self.assertTrue(check([slot], '>=1.4'))
+        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='vm.unapproved')],
+                        [dict(slot, module='foreign.flag')], [dict(slot, module='./Other')],
+                        [dict(slot, module=[])], [dict(slot, title='tpm.other')],
+                        [dict(slot, requiredApis=['a.b'])], [dict(slot, title='other.flag')]):
+            self.assertTrue(check(entries), entries)
+        self.assertTrue(check([slot], **{'ui/locale/zh-CN.json': '{"tpm.flag":"Flag"}'}))
+        self.assertTrue(check([slot], **{'ui/remote/app.js': 'unused'}))
+        own = dict(slot, module='tpm.featureEnabled')
+        path = 'classes/globalConfig/tpm.xml'
+        xml = ('<globalConfig><config><name>featureEnabled</name><category>tpm</category>'
+               '<type>java.lang.Boolean</type><defaultValue>false</defaultValue></config></globalConfig>')
+        self.assertTrue(check([own]))
+        self.assertEqual([], check([own], **{path: xml}))
+        self.assertTrue(check([own], **{path: xml.replace('Boolean', 'String')}))
+        self.assertTrue(check([own], **{path: xml.replace('</config>', '<secret>true</secret></config>')}))
+
+    def test_console_action_only_selects_the_native_dialog(self):
+        ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
+        slot = {'slot': 'console.action', 'resource': 'VmInstance', 'module': 'send.file', 'title': 'tpm.sendFile'}
+        labels = '{"tpm.sendFile":"Send file"}'
+
+        def check(entries, contract='>=1.5', **extra):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels,
+                     'ui/locale/zh-CN.json': labels, **extra}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json']))
+            files.setdefault('ui/menus.json', None)
+            return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
+
+        second = dict(slot, module='execute.command', title='tpm.command')
+        translated = json.dumps({'tpm.transfer': 'Transfer', 'tpm.command': 'Command'})
+        entries = [dict(slot, title='tpm.transfer'), second]
+        both = {'ui/locale/en-US.json': translated, 'ui/locale/zh-CN.json': translated}
+        # A button label must not double as a declaration in another UI namespace.
+        reserved = 'tpm.list.defaultOrder.VmInstance.title'
+        texts = json.dumps({reserved: 'Transfer'})
+        self.assertTrue(check([dict(slot, title=reserved)],
+                              **{'ui/locale/en-US.json': texts, 'ui/locale/zh-CN.json': texts}))
+        self.assertEqual([], check(entries, **both))
+        self.assertTrue(check(entries))
+        self.assertTrue(check([entries[0], dict(second, module=slot['module'])], **both))
+        self.assertEqual([], check([slot]))
+        self.assertTrue(check([slot], '>=1.4'))
+        for entries in ([], [slot, slot], [dict(slot, module='./Other')], [dict(slot, requiredApis=['a.b'])],
+                        [dict(slot, module='https://evil.invalid')], [dict(slot, module=[])],
+                        [dict(slot, module='send.file', params={})], [dict(slot, title=None)],
+                        [dict(slot, title='other.label')], [dict(slot, resource='Host')]):
+            self.assertTrue(check(entries), entries)
+        for path, data in [('ui/remote/app.js', 'alert(1)'), ('ui/locale/en-US.json', '{}'),
+                           ('ui/locale/zh-CN.json', '{"tpm.sendFile":"  "}'), ('ui/menus.json', '[]')]:
+            self.assertTrue(check([slot], **{path: data}), path)
+
+    def test_contract_translations_without_a_remote(self):
+        ui = {'i18n': 'ui/locale/'}
+        files = dict.fromkeys(['ui/remote/mf-manifest.json', 'ui/routes.json', 'ui/menus.json', 'ui/slots.json'])
+        missing = 'ui-missing: ui/remote/mf-manifest.json'
+        requires = {'contract': '>=1.4'}
+        self.assertEqual([], self.ui_stage(ui=ui, files=files, requires=requires))
+        self.assertIn(missing, self.ui_stage(ui=ui, files=files, requires={'contract': '>=1.3'}))
+        for extra in ('ui/routes.json', 'ui/remote/app.js', 'ui/slots.json'):
+            self.assertIn(missing, self.ui_stage(ui=ui, files={**files, extra: '[]'}, requires=requires))
+
+    def test_page_toolkit_contract(self):
+        def check(shared, version='>=1.6'):
+            manifest = json.dumps({'shared': shared})
+            return self.ui_stage(files={'ui/remote/mf-manifest.json': manifest}, requires={'contract': version})
+
+        toolkit = {'name': '@zstack/design-biz-cloud/feature-plugin-v1', 'singleton': True}
+        react = {'name': 'react', 'singleton': True, 'requiredVersion': '^19.3.1'}
+        legacy = {'name': '@zstack/design-biz-cloud', 'singleton': True}
+        self.assertEqual([], check([legacy], '>=1.5'))
+        self.assertEqual([], check([react, toolkit]))
+        for version in (None, False, '', '*', '>=1.6.0 <2.0.0'):
+            self.assertEqual([], check([dict(toolkit, requiredVersion=version)]))
+        for invalid in (True, 0, {}, ' ', '>=1.6.0 bogus'):
+            self.assertIn('ui-shared: invalid version range for ' + toolkit['name'],
+                          check([dict(toolkit, requiredVersion=invalid)]))
+        self.assertIn('ui-shared: toolkit requires contract >=1.6', check([toolkit], '>=1.5'))
+        self.assertIn('ui-shared: unsupported module @zstack/design-biz-cloud', check([legacy]))
+        self.assertIn('ui-shared: unsupported module @zstack/private', check([dict(legacy, name='@zstack/private')]))
+        for private in ('@apollo/client', '@apollo/client/react', '@zstack/table'):
+            self.assertIn('ui-shared: unsupported module ' + private, check([toolkit, dict(react, name=private)]))
+        for invalid in (None, 'react', [{}], [dict(toolkit, singleton=False)], [toolkit, toolkit]):
+            self.assertIn('ui-shared: invalid shared modules', check(invalid))
+
+    def test_remote_runs_on_the_shell_react(self):
+        # Chunks of real remotes: network-ip-export 1.0.0 (built in a React 18 tree) bundles React 18's JSX runtime.
+        # A React 19 remote names the old internals only as the compiler runtime's fallback and still knows
+        # react.element (react-is).
+        react18 = ('{Qm(e,r,o){var t=o("Wg"),_=Symbol.for("react.element"),n=Symbol.for("react.fragment"),'
+                   'p=Object.prototype.hasOwnProperty,f=t.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner')
+        react19 = ('{ma(e,r){var o=Symbol.for("react.transitional.element");S=null!=(i=y.__CLIENT_INTERNALS_DO_NOT_USE'
+                   '_OR_WARN_USERS_THEY_CANNOT_UPGRADE)?i:y.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED,'
+                   'l=Symbol.for("react.element")')
+        chunk = 'ui/remote/static/js/4d.js'
+        refused = 'ui-shared: remote built for React 18 (%s)' % chunk
+
+        def shared(files, requires):
+            return [p for p in self.ui_stage(files=files, requires=requires) if p.startswith('ui-shared')]
+        for requires in (None, {'contract': '>=1.5'}):
+            self.assertEqual([refused], shared({chunk: react18}, requires))
+            self.assertEqual([], shared({chunk: react19}, requires))
+
+        toolkit = {'name': '@zstack/design-biz-cloud/feature-plugin-v1', 'singleton': True}
+        react = {'name': 'react', 'singleton': True, 'requiredVersion': '^19.3.1'}
+        runtime = dict(react, name='react/jsx-runtime')
+
+        def check(modules, extra=None):
+            files = {'ui/remote/mf-manifest.json': json.dumps({'shared': modules})}
+            files.update(extra or {})
+            return shared(files, {'contract': '>=1.6'})
+        self.assertEqual([], check([react, runtime, dict(react, name='react-dom'), toolkit]))
+        self.assertEqual([], check([dict(react, requiredVersion='>=19.0.0 <20.0.0')]))
+        for module in (react, runtime):
+            for required in ('^18.3.1', '^19.4.0', None, False, '', '*', '18 || 19', '^0.19.3'):
+                self.assertEqual(['ui-shared: %s must request a version range containing React 19.3.1' % module['name']],
+                                 check([dict(module, requiredVersion=required)]))
+        self.assertEqual([refused], check([react, toolkit], {chunk: react18}))
 
     def test_valid_ui_part(self):
         self.assertEqual([], self.ui_stage())
@@ -1635,6 +2147,235 @@ class TestUiCheck(CheckCase):
 
     def test_nonstandard_path_rejected(self):
         self.assertIn('ui-field: routes', self.ui_stage(ui=dict(UI_PART, routes='ui/r.json'), files={'ui/r.json': '[]'}))
+
+    def test_list_action_targets_one_local_page_with_matching_permissions(self):
+        slot = dict(slot='list.action', resource='VmInstance', module='./X', title='tpm.tab')
+        page = dict(path='/plugin/tpm/x', module='./X')
+        def check(entries, routes, version='>=1.5'):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/routes.json': json.dumps(routes)}
+            return self.ui_stage(files=files, requires={'contract': version})
+        self.assertEqual([], check([slot], [page]))
+        self.assertTrue(check([slot], [page], '>=1.4'))
+        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='./Other')]):
+            self.assertTrue(check(entries, [page]))
+        for path in ('/plugin/other/x', '/plugin/tpm/../x', '/plugin/tpm/:id', '/plugin/tpm/x?y', '/plugin/tpm/x#y'):
+            self.assertTrue(check([slot], [dict(page, path=path)]))
+        for routes in ([], [page, dict(page, module='./Other')], [page, dict(page, path='/plugin/tpm/y')],
+                       [dict(page, requiredApis=['org.zstack.plugin.tpm.APIReadMsg'])]):
+            self.assertTrue(any('list.action' in msg for msg in check([slot], routes)))
+
+    def test_global_search_requires_one_local_authorized_page(self):
+        self.platform_classes({API_MESSAGE: ((), (), 0x21)})
+        slot = dict(slot='search.resource', resource='GlobalSearch', module='./X', title='tpm.tab')
+        page = dict(path='/plugin/tpm/x', module='./X')
+        api = 'org.zstack.plugin.tpm.APIReadMsg'
+        def check(entries, routes, version='>=1.6'):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/routes.json': json.dumps(routes)}
+            files['ui/remote/mf-manifest.json'] = json.dumps({'shared': [
+                {'name': name, 'singleton': True, 'requiredVersion': '^19.3.1' if name in ('react', 'react-dom') else None}
+                for name in ('react', 'react-dom', 'react-intl', '@zstack/design-biz-cloud/feature-plugin-v1')
+            ]})
+            return self.ui_stage(files=files, requires={'contract': version}, api_classes={api: (API_MESSAGE,)})
+        self.assertEqual([], check([slot], [page]))
+        self.assertTrue(check([slot], [page], '>=1.5'))
+        access = dict(requiredApis=[api], iam2Identities=['ProjectNormalUser'])
+        self.assertEqual([], check([dict(slot, **access)], [dict(page, **access)]))
+        self.assertTrue(check([dict(slot, **access)], [dict(page, requiredApis=[api])]))
+        self.assertTrue(check([slot, dict(slot, module='./Y')], [page, dict(path='/plugin/tpm/y', module='./Y')]))
+        self.assertTrue(check([dict(slot, title='other.tab')], [page]))
+        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='./Other')]):
+            self.assertTrue(check(entries, [page]))
+        for path in ('/plugin/other/x', '/plugin/tpm/../x', '/plugin/tpm/:id', '/plugin/tpm/x?y', '/plugin/tpm/x#y'):
+            self.assertTrue(check([slot], [dict(page, path=path)]))
+        for routes in ([], [page, dict(page, module='./Other')], [page, dict(page, path='/plugin/tpm/y')],
+                       [dict(page, requiredApis=['org.zstack.plugin.tpm.APIReadMsg'])]):
+            self.assertTrue(any('search.resource' in msg for msg in check([slot], routes)))
+
+    def test_wizard_and_toolbar_accept_only_distinct_components_at_declared_locations(self):
+        item = {'slot': 'wizard.step', 'resource': 'CreateVmInstance', 'module': './Setup', 'title': 'tpm.tab'}
+        other = dict(item, resource='CreatePrimaryStorage')
+        def check(entries, version='>=1.5'):
+            files = {'ui/slots.json': json.dumps(entries)}
+            if version == '>=1.6':
+                files['ui/remote/mf-manifest.json'] = json.dumps({'shared': [
+                    {'name': name, 'singleton': True, 'requiredVersion': '^19.3.1' if name in ('react', 'react-dom') else None}
+                    for name in ('react', 'react-dom', 'react-intl', '@zstack/design-biz-cloud/feature-plugin-v1')
+                ]})
+            return self.ui_stage(files=files, requires={'contract': version})
+        tools = [dict(item, slot='list.toolbar', resource=r) for r in ('LocalBackupStorage', 'Snapshot', 'Host', 'Vip', 'PublicNetwork', 'BackupJob', 'VmInstance')]
+        required = [dict(item, slot='form.requiredField', resource=r)
+                    for r in ('ResizeRootVolume', 'ResizeDataVolume', 'CreateVmInstance')]
+        backup = [dict(item, slot='detail.field', resource='BackupJob')]
+        self.assertEqual([], check(backup, '>=1.6'))
+        self.assertTrue(check(backup))
+        self.assertEqual([], check(required, '>=1.6'))
+        self.assertTrue(check(required))
+        field = required[0]
+        for invalid in ([field, field], [dict(field, resource='CreatePrimaryStorage')],
+                        [dict(field, module='../Setup')], [dict(field, title='tpm.missing')]):
+            self.assertTrue(check(invalid, '>=1.6'))
+        variant = dict(other, slot='form.variant')
+        self.assertEqual([], check([variant, other], '>=1.6'))
+        self.assertTrue(check([variant]))
+        self.assertTrue(check([dict(variant, resource='CreateVmInstance')], '>=1.6'))
+        self.assertTrue(check([variant, variant], '>=1.6'))
+        self.assertEqual([], check([item] + tools))
+        self.assertTrue(check(tools, '>=1.4'))
+        for bad in ([tools[0], tools[0]], [dict(tools[0], resource='CreateVmInstance')],
+                    [dict(item, resource='Snapshot')], [dict(tools[0], module='../Export')],
+                    [dict(tools[1], title='tpm.missing')]):
+            self.assertTrue(check(bad))
+        self.assertEqual([], check([item, other, dict(item, module='./Extra')]))
+        for invalid in ([item, item], [dict(item, resource='CreateVolume')], [dict(item, module='../Step')],
+                        [dict(item, title='tpm.missing')], [dict(item, title=None)]):
+            self.assertTrue(check(invalid))
+        self.assertTrue(check([item], '>=1.4'))
+
+    def test_replacement_needs_a_unique_platform_block_and_local_component(self):
+        item = {'slot': 'replace.block', 'resource': 'L2Create.nicPicker', 'module': './NicPicker', 'title': 'tpm.tab'}
+        def check(entries, version='>=1.5'):
+            return self.ui_stage(files={'ui/slots.json': json.dumps(entries)}, requires={'contract': version})
+        self.assertEqual([], check([item, dict(item, resource='PerformanceAnalysis.exportFilters')]))
+        order = dict(item, resource='Directory.siblingOrder', module='./Order')
+        self.assertEqual([], check([order]))
+        self.assertTrue(check([order, order]))
+        self.assertTrue(check([dict(order, resource='Directory.move')]))
+        for malformed in (None, {}, [None], [{'slot': 'replace.block'}], [dict(item, resource=[])]):
+            self.assertTrue(check(malformed))
+        for invalid in ([item, item], [dict(item, resource='Login')], [dict(item, module='../Other')]):
+            self.assertTrue(any('invalid or duplicate replace.block' in p for p in check(invalid)))
+        self.assertTrue(check([item], '>=1.4'))
+
+    def test_dashboard_card_slot_is_a_supported_platform_slot(self):
+        self.assertEqual([], self.ui_stage(files={
+            'ui/slots.json': '[{"slot":"dashboard.card","resource":"Dashboard",'
+                             '"module":"./DashboardCard","title":"tpm.card"}]'}))
+        self.assertIn('ui-slot: dashboard.card Host', self.ui_stage(files={
+            'ui/slots.json': '[{"slot":"dashboard.card","resource":"Host",'
+                             '"module":"./DashboardCard","title":"tpm.card"}]'}))
+
+    def test_declared_resource_config_category_and_name_are_bound(self):
+        files = {'ui/slots.json': '[{"slot":"detail.field","resource":"VmInstance",'
+                                  '"module":"./BootDelay","title":"tpm.delay",'
+                                  '"resourceConfigs":[{"category":"vm",'
+                                  '"name":"bootMenuSplashTimeout"}]}]'}
+        self.assertEqual([], self.ui_stage(files=files, requires={'contract': '>=1.5'}))
+        for contract in ('>=1.4', '>=2.0'):
+            self.assertIn('ui-resource-configs: detail.field VmInstance requires contract >=1.5',
+                          self.ui_stage(files=files, requires={'contract': contract}))
+        invalid = [
+            '[]',
+            '[{"category":"vm"}]',
+            '[{"category":"vm","name":"bootMenuSplashTimeout","extra":"x"}]',
+            '[{"category":"vm","name":"bootMenuSplashTimeout"},'
+            '{"category":"vm","name":"bootMenuSplashTimeout"}]',
+            '[{"category":"../vm","name":"bootMenuSplashTimeout"}]',
+        ]
+        for declaration in invalid:
+            bad_files = {'ui/slots.json': files['ui/slots.json'].replace(
+                '[{"category":"vm","name":"bootMenuSplashTimeout"}]', declaration)}
+            self.assertTrue(any(p.startswith('ui-resource-configs: detail.field VmInstance')
+                                for p in self.ui_stage(files=bad_files, requires={'contract': '>=1.5'})),
+                            declaration)
+
+    def test_route_and_slot_required_apis_must_be_package_api_message_classes(self):
+        base = 'org.zstack.plugin.tpm.APIBaseMsg'
+        api = 'org.zstack.plugin.tpm.APIReadMsg'
+        inherited_api = 'org.zstack.plugin.tpm.APIQueryReadMsg'
+        not_api = 'org.zstack.plugin.tpm.NotAnApi'
+        classes = {base: (API_MESSAGE,), api: (base,), inherited_api: ('org.zstack.header.message.APIQueryMessage',),
+                   not_api: ()}
+        self.platform_classes({API_MESSAGE: ((), ('org.zstack.header.message.Message',), 0x21),
+                               'org.zstack.header.message.APIQueryMessage': ((), (API_MESSAGE,), 0x21),
+                               'org.zstack.header.message.Message': ((), (), 0x21)})
+        files = {
+            'ui/routes.json': '[{"path":"/plugin/tpm/x","module":"./Read",'
+                              '"requiredApis":["%s"]}]' % inherited_api,
+            'ui/slots.json': '[{"slot":"detail.tab","resource":"Host","module":"./Tab",'
+                             '"requiredApis":["%s"]}]' % base,
+        }
+        self.assertEqual([], self.ui_stage(files=files, requires={'contract': '>=1.5'}, api_classes=classes))
+        for path in files:
+            entry = json.loads(files[path])[0]
+            audience = dict(entry, iam2Identities=['OrganizationOperator'])
+
+            def scoped(value):
+                scoped_files = dict(files, **{path: json.dumps([value])})
+                return self.ui_stage(files=scoped_files, requires={'contract': '>=1.5'}, api_classes=classes)
+
+            self.assertEqual([], scoped(audience))
+            for invalid in (None, [], 'OrganizationOperator', ['*'], ['Admin'], ['Other'], [[]],
+                            ['ProjectNormalUser', 'ProjectNormalUser']):
+                self.assertTrue(any(p.startswith('ui-iam2-identities:') for p in
+                                    scoped(dict(entry, iam2Identities=invalid))), invalid)
+            for invalid in ({k: v for k, v in audience.items() if k != 'requiredApis'},
+                            dict(audience, resourceConfigs=[dict(category='vm', name='bootMenuSplashTimeout')])):
+                self.assertTrue(any(p.startswith('ui-iam2-identities:') for p in scoped(invalid)))
+        bad = dict(files, **{'ui/routes.json': '[{"path":"/plugin/tpm/x","module":"./Read",'
+                             '"requiredApis":["%s"]}]' % not_api})
+        self.assertIn('ui-required-apis: %s is not a plugin APIMessage class' % not_api,
+                      self.ui_stage(files=bad, requires={'contract': '>=1.5'}, api_classes=classes))
+        driver_api = 'org.zstack.plugin.tpm.APIDriverOnlyMsg'
+        driver_file = {'ui/routes.json': '[{"path":"/plugin/tpm/x","module":"./Read",'
+                                        '"requiredApis":["%s"]}]' % driver_api}
+        self.assertIn('ui-required-apis: %s is not a plugin APIMessage class' % driver_api,
+                      self.ui_stage(files=driver_file, requires={'contract': '>=1.5'},
+                                    driver_api_classes={driver_api: (API_MESSAGE,)}))
+
+    def test_required_apis_contract_shape_and_duplicates_are_checked(self):
+        cases = [
+            ('[]', 'ui-required-apis: /plugin/tpm/x must be a non-empty list of fully qualified API class names'),
+            ('["org.example.ApiMsg", "org.example.ApiMsg"]',
+             'ui-required-apis: /plugin/tpm/x contains duplicate API names'),
+            ('["not-qualified"]', 'ui-required-apis: /plugin/tpm/x must be a non-empty list of fully qualified API class names'),
+        ]
+        for value, expected in cases:
+            files = {'ui/routes.json': '[{"path":"/plugin/tpm/x","module":"./X",'
+                                       '"requiredApis":%s}]' % value}
+            self.assertIn(expected, self.ui_stage(files=files, requires={'contract': '>=1.5'}))
+        files = {'ui/routes.json': '[{"path":"/plugin/tpm/x","module":"./X",'
+                                   '"requiredApis":["org.zstack.plugin.tpm.APIReadMsg"]}]'}
+        self.assertIn('ui-required-apis: /plugin/tpm/x requires contract >=1.5',
+                      self.ui_stage(files=files, requires={'contract': '>=1.4'}))
+        self.assertIn('ui-required-apis: /plugin/tpm/x requires contract >=1.5',
+                      self.ui_stage(files=files, requires={'contract': '>=2.0'}))
+
+    def test_menu_cannot_declare_required_apis_separately(self):
+        files = {'ui/menus.json': '[{"key":"tpm.x","parent":"network.service",'
+                                  '"title":"tpm.menu","route":"/plugin/tpm/x","order":1,'
+                                  '"requiredApis":["org.zstack.plugin.tpm.APIReadMsg"]}]'}
+        self.assertIn('ui-menu-required-apis: tpm.x', self.ui_stage(files=files,
+                      requires={'contract': '>=1.5'}))
+
+    def test_platform_actions_are_limited_to_contract_15_cluster_detail_fields(self):
+        action = 'org.zstack.header.network.l2.APIAttachL2NetworkToClusterMsg'
+        valid = {'ui/slots.json': '[{"slot":"detail.field","resource":"Cluster","module":"./Field",'
+                                  '"platformActions":["%s"]}]' % action}
+        self.assertEqual([], self.ui_stage(files=valid, requires={'contract': '>=1.5'}))
+        for contract in ('>=1.4', '>=2.0'):
+            self.assertIn('ui-platform-actions: detail.field Cluster requires contract >=1.5',
+                          self.ui_stage(files=valid, requires={'contract': contract}))
+        self.assertIn('ui-platform-actions: detail.field Cluster must be a non-empty list of fully qualified action names',
+                      self.ui_stage(files={'ui/slots.json': '[{"slot":"detail.field","resource":"Cluster",'
+                      '"platformActions":["org.example.**"]}]'}, requires={'contract': '>=1.5'}))
+        self.assertIn('ui-platform-actions: org.example.Unknown is not supported',
+                      self.ui_stage(files={'ui/slots.json': '[{"slot":"detail.field","resource":"Cluster",'
+                      '"platformActions":["org.example.Unknown"]}]'}, requires={'contract': '>=1.5'}))
+        duplicate = '[{"slot":"detail.field","resource":"Cluster","platformActions":["%s","%s"]}]' % (action, action)
+        self.assertIn('ui-platform-actions: detail.field Cluster contains duplicate action names',
+                      self.ui_stage(files={'ui/slots.json': duplicate}, requires={'contract': '>=1.5'}))
+        self.assertIn('ui-platform-actions: detail.tab Host requires detail.field on Cluster',
+                      self.ui_stage(files={'ui/slots.json': '[{"slot":"detail.tab","resource":"Host",'
+                      '"platformActions":["%s"]}]' % action}, requires={'contract': '>=1.5'}))
+        mixed = {'ui/slots.json': '[{"slot":"detail.field","resource":"Cluster",'
+                                  '"platformActions":["%s"],"requiredApis":["org.zstack.plugin.tpm.APIReadMsg"]}]' % action}
+        self.assertIn('ui-platform-actions: detail.field Cluster cannot be combined with requiredApis',
+                      self.ui_stage(files=mixed, requires={'contract': '>=1.5'}))
+        for file_name, content in (
+                ('ui/routes.json', '[{"path":"/plugin/tpm/x","platformActions":["%s"]}]' % action),
+                ('ui/menus.json', '[{"key":"tpm.x","route":"/plugin/tpm/x","platformActions":["%s"]}]' % action)):
+            self.assertTrue(any('platform-actions' in problem for problem in
+                                self.ui_stage(files={file_name: content}, requires={'contract': '>=1.5'})))
 
     def test_route_prefix(self):
         self.assertIn('ui-route: /tpm/x', self.ui_stage(files={
@@ -1658,22 +2399,68 @@ class TestUiCheck(CheckCase):
             '[{"slot": "detail.tab", "resource": "VmInstance", "module": "./Tab", "title": "tpm.tab"}, '
             '{"slot": "detail.tab", "resource": "IAM2Project", "module": "./Tab", "title": "tpm.tab"}]')}))
 
+    def test_column_layout_is_opt_in_and_legacy_remote_fields_remain_permissive(self):
+        remote = {'slot': 'list.column', 'resource': 'VmInstance', 'module': './Column', 'title': 'tpm.tab'}
+        self.assertEqual([], self.ui_stage(files={'ui/slots.json': json.dumps([dict(remote, size='legacy')])}))
+        self.assertEqual([], self.ui_stage(files={'ui/slots.json': json.dumps([
+            dict(remote, columnLayout={'size': 300})])}))
+        # Remote declarations are passed through; the BFF treats malformed layout as no layout.
+        self.assertEqual([], self.ui_stage(files={'ui/slots.json': json.dumps([
+            dict(remote, columnLayout={'size': 999})])}))
+
+        ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
+        export = {'slot': 'list.exportColumn', 'resource': 'VmInstance', 'module': 'statistics',
+                  'title': 'tpm.statistics'}
+        selector = dict(export, slot='list.columnFilter')
+        labels = '{"tpm.statistics":"Statistics"}'
+
+        def native(entries):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels,
+                     'ui/locale/zh-CN.json': labels, 'ui/remote/mf-manifest.json': None,
+                     'ui/routes.json': None, 'ui/menus.json': None}
+            return self.ui_stage(ui=ui, files=files, requires={'contract': '>=1.5'})
+
+        for width in (80, 300, 480):
+            self.assertEqual([], native([dict(export, columnLayout={'size': width}), selector]))
+        for layout in ({'size': 79}, {'size': 481}, {'size': True}, {'size': 300.0},
+                       {'size': '300'}, {'size': 300, 'minSize': 200}, [], None):
+            self.assertIn('invalid native UI declaration',
+                          native([dict(export, columnLayout=layout), selector]))
+        self.assertIn('invalid native UI declaration',
+                      native([dict(export, columnLayout={'size': 300}),
+                              dict(selector, columnLayout={'size': 300})]))
+
     def test_stage_2_slots_are_platform_slots(self):
-        slots = [('list.column', 'SecurityGroupRule'), ('detail.field', 'VmInstance'),
+        slots = [('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'), ('detail.field', 'VmInstance'),
                  ('form.field', 'ResizeRootVolume'), ('form.field', 'ResizeDataVolume')]
         self.assertEqual([], self.ui_stage(files={'ui/slots.json': '[%s]' % ', '.join(
             '{"slot": "%s", "resource": "%s", "module": "./T", "title": "tpm.tab"}' % s for s in slots)}))
         # another resource of these kinds is still refused
-        self.assertEqual(['ui-slot: list.column VmInstance'], self.ui_stage(files={
-            'ui/slots.json': '[{"slot": "list.column", "resource": "VmInstance", "module": "./T", "title": "tpm.tab"}]'}))
+        self.assertEqual(['ui-slot: list.column Zone'], self.ui_stage(files={
+            'ui/slots.json': '[{"slot": "list.column", "resource": "Zone", "module": "./T", "title": "tpm.tab"}]'}))
 
     def test_stage_3_slots_are_platform_slots(self):
-        slots = [('form.field', 'CreateVmInstance'), ('detail.field', 'Cluster')]
+        slots = [('form.field', 'CreateVmInstance'), ('form.field', 'CreatePrimaryStorage'), ('detail.field', 'Cluster')]
         self.assertEqual([], self.ui_stage(files={'ui/slots.json': '[%s]' % ', '.join(
             '{"slot": "%s", "resource": "%s", "module": "./T", "title": "tpm.tab"}' % s for s in slots)}))
         # another resource of these kinds is still refused
         self.assertEqual(['ui-slot: form.field CreateCluster'], self.ui_stage(files={
             'ui/slots.json': '[{"slot": "form.field", "resource": "CreateCluster", "module": "./T", "title": "tpm.tab"}]'}))
+
+    def test_optional_form_fields_requiring_toolkit_161(self):
+        for resource in ('CreateL2Network', 'CloneVmInstance'):
+            entry = {'slot': 'form.field', 'resource': resource, 'module': './T', 'title': 'tpm.tab'}
+            files = {'ui/slots.json': json.dumps([entry]),
+                     'ui/remote/mf-manifest.json': json.dumps({'shared': [
+                         {'name': '@zstack/design-biz-cloud/feature-plugin-v1', 'singleton': True}]})}
+            self.assertEqual('1.6.1', zpkg_tool.UI_TOOLKIT_SLOTS[('form.field', resource)])
+            self.assertEqual([], self.ui_stage(files=files, requires={'contract': '>=1.6'}))
+            self.assertIn('invalid or duplicate form.field: ' + resource,
+                          self.ui_stage(files=files, requires={'sdk': '>=1.0 <2'}))
+        unsupported = dict(entry, resource='CreateOtherNetwork')
+        unsupported_files = dict(files, **{'ui/slots.json': json.dumps([unsupported])})
+        self.assertIn('ui-slot: form.field CreateOtherNetwork',
+                      self.ui_stage(files=unsupported_files, requires={'contract': '>=1.6'}))
 
     def test_plugin_may_use_a_slot_of_a_module_package_it_is_checked_with(self):
         l3_tab = {'ui/slots.json': '[{"slot": "detail.tab", "resource": "L3Network", "module": "./Tab", "title": "tpm.tab"}]'}
@@ -1687,6 +2474,28 @@ class TestUiCheck(CheckCase):
     def test_locales_must_match(self):
         self.assertIn('ui-i18n: tpm.a', self.ui_stage(files={
             'ui/locale/zh-CN.json': '{"tpm.menu": "x", "tpm.tab": "y", "tpm.a": "z"}'}))
+
+    def test_optional_locale_translates_a_subset_of_plugin_keys(self):
+        self.assertEqual([], self.ui_stage(files={'ui/locale/fr-FR.json': '{"tpm.tab": "Onglet"}'}))
+        self.assertIn('ui-i18n: menu', self.ui_stage(files={'ui/locale/fr-FR.json': '{"menu": "Menu"}'}))
+        self.assertIn('ui-i18n: tpm.new', self.ui_stage(files={'ui/locale/ja-JP.json': '{"tpm.new": "New"}'}))
+        self.assertIn('ui-i18n: tpm.tab', self.ui_stage(files={'ui/locale/de-DE.json': '{"tpm.tab": 3}'}))
+
+    def test_audit_label_requires_the_plugins_service_message_and_class(self):
+        name = 'org.zstack.plugin.tpm.APIProbeMsg'
+        key = 'tpm.auditApi.' + name
+        labels = '{"tpm.menu":"x","tpm.tab":"y","%s":"Probe"}' % key
+        xml = '<service><message><name>%s</name></message></service>' % name
+        files = {'ui/locale/en-US.json': labels, 'ui/locale/zh-CN.json': labels,
+                 'classes/serviceConfig/tpm.xml': xml}
+        self.assertIn('ui-audit-api: ' + name, self.ui_stage(files=files))
+        stage = os.path.join(self.tmp, 'ui-stage')
+        compile_jar(self.tmp, {'APIProbeMsg.java': 'package org.zstack.plugin.tpm; public class APIProbeMsg {}'},
+                    os.path.join(stage, 'lib', 'tpm.jar'))
+        desc = {'id': 'tpm', 'ui': UI_PART}
+        self.assertEqual([], zpkg_tool.ui_problems(stage, desc))
+        os.remove(os.path.join(stage, 'classes', 'serviceConfig', 'tpm.xml'))
+        self.assertIn('ui-audit-api: ' + name, zpkg_tool.ui_problems(stage, desc))
 
     def test_locale_keys_must_be_prefixed(self):
         self.assertIn('ui-i18n: menu', self.ui_stage(files={
@@ -1880,6 +2689,39 @@ class TestStaging(unittest.TestCase):
                           'ui/slots.json'],
                          self.stage({'id': 'hsm-test', 'version': '1.0.0'}, ui))
 
+    def test_ui_only_unpacked_package_stages_external_ui_and_preserves_payload(self):
+        project = os.path.join(self.tmp, 'ui-only')
+        os.makedirs(os.path.join(project, 'classes'))
+        with open(os.path.join(project, 'plugin.yaml'), 'w') as f:
+            f.write('id: sample\nversion: 1.0.0\n')
+        with open(os.path.join(project, 'classes', 'kept.txt'), 'w') as f:
+            f.write('payload')
+        ui = os.path.join(self.tmp, 'ui-only-source')
+        for name, content in (('dist/mf-manifest.json', '{}'), ('dist/new.js', 'new'),
+                              ('routes.json', 'routes'), ('menus.json', 'menus'),
+                              ('slots.json', 'slots'), ('locale/zh-CN.json', '{}'),
+                              ('locale/en-US.json', '{}')):
+            target = os.path.join(ui, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, 'w') as f:
+                f.write(content)
+        stage = zpkg_tool.staging(project, self.tmp, ui)
+        with open(os.path.join(stage, 'classes', 'kept.txt')) as f:
+            self.assertEqual('payload', f.read())
+        self.assertTrue(os.path.exists(os.path.join(stage, 'ui', 'remote', 'new.js')))
+        self.assertTrue(os.path.exists(os.path.join(stage, 'ui', 'menus.json')))
+        self.assertTrue(os.path.exists(os.path.join(stage, 'ui', 'locale', 'zh-CN.json')))
+        self.assertIn('ui/remote/new.js', zpkg_tool.package_files(stage))
+        self.assertEqual(project, zpkg_tool.staging(project, self.tmp))
+
+    def test_ui_only_package_with_existing_ui_rejects_external_ui_dir(self):
+        project = os.path.join(self.tmp, 'existing-ui')
+        os.makedirs(os.path.join(project, 'ui'))
+        with open(os.path.join(project, 'plugin.yaml'), 'w') as f:
+            f.write('id: sample\nversion: 1.0.0\n')
+        with self.assertRaisesRegex(SystemExit, 'already has ui/'):
+            zpkg_tool.staging(project, self.tmp, self.tmp)
+
     def test_project_jar_goes_to_lib(self):
         self.assertEqual(['lib/hsm-test-1.0.0.jar', 'plugin.yaml'], self.stage({'id': 'hsm-test', 'version': '1.0.0'}))
 
@@ -1955,6 +2797,51 @@ class TestPremiumSpringFiles(unittest.TestCase):
                 f.write(spring % extension)
         self.assertEqual(['facade.xml: Facade'], extensions_premium_lacks(os.path.join(tmp, 'conf'),
                                                                           os.path.join(tmp, 'premium')))
+
+
+class TestMetricCatalog(unittest.TestCase):
+    def test_metric_and_label_additions_are_compatible(self):
+        previous = ('# namespace\tmetric\tlabels\n'
+                    'ZStack/LoadBalancer\tLoadBalancerBackendSessionNumber\tListenerUuid,NicIpAddress\n')
+        current = ('ZStack/LoadBalancer\tLoadBalancerBackendSessionNumber\t'
+                   'ListenerUuid,NicIpAddress,ServerGroupUuid\n'
+                   'ZStack/LoadBalancer\tLoadBalancerBackendRefusedSessionNumber\t'
+                   'ListenerUuid,NicIpAddress\n')
+        self.assertEqual([], zpkg_tool.metric_catalog_problems(previous, current))
+
+    def test_metric_removal_or_rename_is_refused(self):
+        previous = 'ZStack/LoadBalancer\tLoadBalancerBackendSessionNumber\tListenerUuid,NicIpAddress\n'
+        removed = 'ZStack/LoadBalancer\tLoadBalancerBackendRefusedSessionNumber\tListenerUuid,NicIpAddress\n'
+        self.assertEqual(['metric-catalog-removed: ZStack/LoadBalancer/LoadBalancerBackendSessionNumber'],
+                         zpkg_tool.metric_catalog_problems(previous, removed))
+
+    def test_label_removal_is_refused(self):
+        previous = 'ZStack/LoadBalancer\tLoadBalancerBackendSessionNumber\tListenerUuid,NicIpAddress\n'
+        current = 'ZStack/LoadBalancer\tLoadBalancerBackendSessionNumber\tListenerUuid\n'
+        self.assertEqual(['metric-catalog-label-removed: ZStack/LoadBalancer/LoadBalancerBackendSessionNumber label NicIpAddress'],
+                         zpkg_tool.metric_catalog_problems(previous, current))
+
+    def test_real_namespace_catalog_has_stable_labels_and_refuses_removal(self):
+        platform_lib = os.environ.get('ZPKG_TEST_PLATFORM_LIB') or os.path.join(
+            REPO, 'build', 'target', 'zstack', 'WEB-INF', 'lib')
+        if not os.path.isdir(platform_lib):
+            self.skipTest('unpacked platform library is unavailable')
+        baseline_path = os.path.join(HERE, 'metric-catalog-v1.5.txt')
+        with open(baseline_path) as f:
+            baseline = f.read()
+        current = zpkg_tool.metric_catalog_text(platform_lib)
+        self.assertEqual([], zpkg_tool.metric_catalog_problems(baseline, current))
+        entries = zpkg_tool.metric_catalog_entries(current)
+        key = ('ZStack/LoadBalancer', 'LoadBalancerBackendSessionNumber')
+        self.assertEqual(set(['ListenerUuid', 'NicIpAddress']), entries[key])
+
+        removed = '\n'.join(line for line in current.splitlines()
+                              if 'LoadBalancerBackendSessionNumber' not in line) + '\n'
+        self.assertIn('metric-catalog-removed: ZStack/LoadBalancer/LoadBalancerBackendSessionNumber',
+                      zpkg_tool.metric_catalog_problems(baseline, removed))
+        renamed = current.replace('LoadBalancerBackendSessionNumber', 'LoadBalancerBackendConnectionCount')
+        self.assertIn('metric-catalog-removed: ZStack/LoadBalancer/LoadBalancerBackendSessionNumber',
+                      zpkg_tool.metric_catalog_problems(baseline, renamed))
 
 
 if __name__ == '__main__':

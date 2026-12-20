@@ -570,6 +570,21 @@ class TestRelease(FourRepos):
         for word in ('compute', '5.5.48.157.1', 'acme', 'premium', 'I' + '3' * 40):
             self.assertIn(word, missing[0])
 
+    def test_release_keeps_original_migration_and_excludes_transferred_tables(self):
+        registry = os.path.join(self.tmp, 'delivered.yaml')
+        original = 'CREATE TABLE KeyVO (uuid CHAR(32));'
+        catalog = {'keys': {'id': 'keys', 'tables': {'KeyVO': {'uuid': 'char(32)'}},
+                            'platformMigrations': {'V1__schema.sql': module_tool.hashlib.sha256(original.encode()).hexdigest()}}}
+        self.commit({'zstack/conf/adoptableModules.yaml': yaml.safe_dump(catalog),
+                     'zstack/conf/db/upgrade/V1__schema.sql': original})
+        self.assertEqual(([], []), release_check(registry, self.ws, self.refs()))
+        self.commit({'zstack/conf/db/upgrade/V1__schema.sql': original + ' DROP TABLE KeyVO;',
+                     'zstack/conf/db/upgrade/V2__schema.sql': "CALL ADD_COLUMN('KeyVO', 'n', 'int');"})
+        _, missing = release_check(registry, self.ws, self.refs())
+        self.assertEqual(2, len(missing))
+        self.assertIn('changed platform migration', missing[0])
+        self.assertIn('adopted by keys', missing[1])
+
     def test_unmerged_module_migration_fails(self):
         self.commit({'zstack/conf/db/modules/iam2/V1__x.sql': 'CREATE TABLE IF NOT EXISTS `A` (\n  `x` int\n);\n'})
         registry = os.path.join(self.tmp, 'delivered.yaml')
