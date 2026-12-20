@@ -27,6 +27,7 @@ public interface RBACDescription {
     }
 
     default void registerAPIPermissionChecker(Class aClz, boolean takeOver, APIPermissionChecker checker) {
+        RBAC.requirePlatformRbac();
         List<Class> clzs = new ArrayList<>();
         if (aClz == null) {
             clzs.addAll(APIMessage.apiMessageClasses);

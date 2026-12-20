@@ -51,7 +51,10 @@ public class ResourceVO {
         f = FieldUtils.getField(at == null ? "name" : at.nameField(), getClass());
         if (f != null) {
             f.setAccessible(true);
-            nameFields.put(getClass(), f);
+            // A platform static Field must not retain the class loader of an unloaded plugin.
+            if (getClass().getClassLoader() == ResourceVO.class.getClassLoader()) {
+                nameFields.put(getClass(), f);
+            }
         }
 
         return f;

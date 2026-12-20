@@ -25,6 +25,34 @@ public class FeaturePluginPackageInventory {
     private String incompatible;
     // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
     private List<Map<String, String>> requires;
+    private List<String> routerArchitectures;
+    private List<String> routerGuestOsTypes;
+    private String routerContract;
+
+    public List<String> getRouterArchitectures() {
+        return routerArchitectures;
+    }
+
+    public void setRouterArchitectures(List<String> routerArchitectures) {
+        this.routerArchitectures = routerArchitectures;
+    }
+
+    public List<String> getRouterGuestOsTypes() {
+        return routerGuestOsTypes;
+    }
+
+    public void setRouterGuestOsTypes(List<String> routerGuestOsTypes) {
+        this.routerGuestOsTypes = routerGuestOsTypes;
+    }
+
+    public String getRouterContract() {
+        return routerContract;
+    }
+
+    public void setRouterContract(String routerContract) {
+        this.routerContract = routerContract;
+    }
+
 
     public String getActivation() {
         return activation;

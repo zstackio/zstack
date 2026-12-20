@@ -204,6 +204,16 @@ public class RoleInventory {
     private static void applySourceInfo(RoleInventory inv, Collection<ResourceSourceRefVO> refs) {
         if (refs != null) {
             for (ResourceSourceRefVO ref : refs) {
+                if (inv.type == RoleType.Predefined && refs.size() == 1
+                        && RoleVO.class.getSimpleName().equals(ref.getResourceType())
+                        && inv.uuid != null && inv.uuid.equals(ref.getResourceUuid())
+                        && ResourceSourceConstant.SOURCE_TYPE_FEATURE_PLUGIN.equals(ref.getSourceType())
+                        && ResourceSourceConstant.SYNC_TYPE_PLUGIN_INSTALL.equals(ref.getSyncType())
+                        && ref.getSourceName() != null && !ref.getSourceName().trim().isEmpty()) {
+                    inv.sourceType = ref.getSourceType();
+                    inv.sourceName = ref.getSourceName();
+                    inv.syncType = ref.getSyncType();
+                }
                 if (ResourceSourceConstant.SOURCE_TYPE_ZIAM.equals(ref.getSourceType()) &&
                         ResourceSourceConstant.SYNC_TYPE_SCIM.equals(ref.getSyncType())) {
                     inv.sourceCategory = ResourceSourceConstant.SOURCE_CATEGORY_ZIAM_SCIM;

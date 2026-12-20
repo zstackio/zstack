@@ -6,14 +6,65 @@ import org.zstack.header.rest.RestResponse;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
-@RestResponse(fieldsTo = {"inventories", "lastApply", "contractVersion"})
+@RestResponse(fieldsTo = {"inventories", "lastApply", "contractVersion", "loadedIdsByNode", "unknownNodes",
+        "routerRemovalCount", "routerRemovals", "routerStatusUnavailable"})
 public class APIGetFeaturePluginsReply extends APIReply {
     private List<FeaturePluginInventory> inventories;
     // the last restart of the management nodes to apply plugins, as this node recorded it
     private FeaturePluginApplyResult lastApply;
     // the plugin contract version this platform provides
     private String contractVersion;
+
+    // Only nodes that report their loader are present, including an empty list for a known empty loader.
+    private Map<String, List<String>> loadedIdsByNode;
+    private List<String> unknownNodes;
+
+    // Removals remain observable when even the last catalog entry is gone.
+    private Integer routerRemovalCount;
+    private List<Map<String, String>> routerRemovals;
+    private Boolean routerStatusUnavailable;
+
+    public Integer getRouterRemovalCount() {
+        return routerRemovalCount;
+    }
+
+    public void setRouterRemovalCount(Integer count) {
+        routerRemovalCount = count;
+    }
+
+    public List<Map<String, String>> getRouterRemovals() {
+        return routerRemovals;
+    }
+
+    public void setRouterRemovals(List<Map<String, String>> rows) {
+        routerRemovals = rows;
+    }
+
+    public Boolean getRouterStatusUnavailable() {
+        return routerStatusUnavailable;
+    }
+
+    public void setRouterStatusUnavailable(Boolean unavailable) {
+        routerStatusUnavailable = unavailable;
+    }
+
+    public Map<String, List<String>> getLoadedIdsByNode() {
+        return loadedIdsByNode;
+    }
+
+    public void setLoadedIdsByNode(Map<String, List<String>> loadedIdsByNode) {
+        this.loadedIdsByNode = loadedIdsByNode;
+    }
+
+    public List<String> getUnknownNodes() {
+        return unknownNodes;
+    }
+
+    public void setUnknownNodes(List<String> unknownNodes) {
+        this.unknownNodes = unknownNodes;
+    }
 
     public String getContractVersion() {
         return contractVersion;

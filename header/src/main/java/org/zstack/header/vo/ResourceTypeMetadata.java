@@ -5,14 +5,14 @@ import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.utils.BeanUtils;
 
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 import java.util.Set;
 
 public class ResourceTypeMetadata {
     public static Map<Class, Class> concreteBaseTypeMapping = new HashMap<>();
-    public static Set<Class> allResourceTypes = new HashSet<>();
-    public static Set<Class> allBaseResourceTypes = new HashSet<>();
+    public static Set<Class> allResourceTypes = ConcurrentHashMap.newKeySet();
+    public static Set<Class> allBaseResourceTypes = ConcurrentHashMap.newKeySet();
 
     @StaticInit
     static void staticInit() {

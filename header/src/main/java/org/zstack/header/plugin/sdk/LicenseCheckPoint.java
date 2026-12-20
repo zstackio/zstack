@@ -10,7 +10,7 @@ public enum LicenseCheckPoint {
      */
     INSTALL,
     /**
-     * when a management node starts with the plugin loaded
+     * before loading a plugin with a declared add-on, otherwise after loading
      */
     LOAD
 }

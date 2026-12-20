@@ -38,9 +38,14 @@ public class FeaturePluginInventory {
     private String licenseAddon;
     // hosts that do not run the plugin's agent part: they get it when they connect, or they refused or failed it
     private Integer deployingHosts;
+    // Per-router delivery is independent of KVM host deployment and management node loading.
+    private Integer deployingRouters;
+    private List<Map<String, String>> routerStates;
     // at most 20 of those hosts, those that refused or failed it first: [{hostUuid, hostName, state, version, reason}];
     // state is Waiting, Refused or Failed, version the one the host still runs (none if it runs nothing of the plugin)
     private List<Map<String, String>> hostStates;
+    // latest agent health reported by connected hosts: [{hostUuid, hostName, health, version, checkedAt}]
+    private List<Map<String, String>> hostHealth;
     private String activation;
     private String pendingAction;
     private String type;
@@ -91,6 +96,22 @@ public class FeaturePluginInventory {
         this.pendingAction = pendingAction;
     }
 
+    public Integer getDeployingRouters() {
+        return deployingRouters;
+    }
+
+    public void setDeployingRouters(Integer deployingRouters) {
+        this.deployingRouters = deployingRouters;
+    }
+
+    public List<Map<String, String>> getRouterStates() {
+        return routerStates;
+    }
+
+    public void setRouterStates(List<Map<String, String>> routerStates) {
+        this.routerStates = routerStates;
+    }
+
     public Integer getDeployingHosts() {
         return deployingHosts;
     }
@@ -105,6 +126,14 @@ public class FeaturePluginInventory {
 
     public void setHostStates(List<Map<String, String>> hostStates) {
         this.hostStates = hostStates;
+    }
+
+    public List<Map<String, String>> getHostHealth() {
+        return hostHealth;
+    }
+
+    public void setHostHealth(List<Map<String, String>> hostHealth) {
+        this.hostHealth = hostHealth;
     }
 
     public String getId() {

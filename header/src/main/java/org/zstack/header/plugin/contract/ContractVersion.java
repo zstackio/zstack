@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
  * (plugin-contract.version) while the management node is stopped.
  */
 public final class ContractVersion {
-    public static final String CURRENT = "1.3";
+    public static final String CURRENT = "1.7";
 
     // the whole value, ASCII digits only, as zpkg_tool and zstack-ctl match it
     private static final Pattern SPEC = Pattern.compile(">=[0-9]+\\.[0-9]+");
@@ -20,6 +20,24 @@ public final class ContractVersion {
      */
     public enum Requirement {
         NONE, SPEC, MALFORMED
+    }
+
+    // Enforce the same major and maximum minor as zstack-ctl and the agent, including
+    // packages restored at startup. Only a declared floor opts into new capabilities.
+    public static int requiredMinor(Map<String, Object> requires) {
+        if (requiredBy(requires) != Requirement.SPEC) {
+            throw new IllegalArgumentException("expected requires.contract >=MAJOR.MINOR");
+        }
+        String spec = (String) requires.get("contract");
+        int dot = spec.indexOf('.');
+        int major = Integer.parseInt(spec.substring(2, dot));
+        int minor = Integer.parseInt(spec.substring(dot + 1));
+        int separator = CURRENT.indexOf('.');
+        if (major != Integer.parseInt(CURRENT.substring(0, separator))
+                || minor > Integer.parseInt(CURRENT.substring(separator + 1))) {
+            throw new IllegalArgumentException("plugin contract " + CURRENT + " does not satisfy " + spec);
+        }
+        return minor;
     }
 
     private ContractVersion() {

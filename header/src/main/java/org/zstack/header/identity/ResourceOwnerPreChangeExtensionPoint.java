@@ -5,4 +5,9 @@ package org.zstack.header.identity;
  */
 public interface ResourceOwnerPreChangeExtensionPoint {
     void resourceOwnerPreChange(AccountResourceRefInventory ref, String newOwnerUuid);
+
+    /** Only a direct owner-change API request from the initial administrator sets this flag. */
+    default void resourceOwnerPreChange(AccountResourceRefInventory ref, String newOwnerUuid, boolean initiatedByAdmin) {
+        resourceOwnerPreChange(ref, newOwnerUuid);
+    }
 }

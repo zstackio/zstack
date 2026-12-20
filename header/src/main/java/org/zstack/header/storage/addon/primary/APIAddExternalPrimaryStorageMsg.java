@@ -23,6 +23,18 @@ public class APIAddExternalPrimaryStorageMsg extends APIAddPrimaryStorageMsg {
     @APIParam(required = false)
     private String config;
 
+    // Optional expected provider. Authorization still uses the caller's normal API permissions.
+    @APIParam(required = false, maxLength = 255, emptyString = false)
+    private String featurePluginId;
+
+    public String getFeaturePluginId() {
+        return featurePluginId;
+    }
+
+    public void setFeaturePluginId(String featurePluginId) {
+        this.featurePluginId = featurePluginId;
+    }
+
     @Override
     public String getType() {
         return PrimaryStorageConstant.EXTERNAL_PRIMARY_STORAGE_TYPE;
