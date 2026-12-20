@@ -29,6 +29,8 @@
 
     <bean id="RouterPluginDeployment" factory-bean="RouterPluginDirectory" factory-method="deployment" />
 
+    <bean id="RouterPluginServices" class="org.zstack.network.service.virtualrouter.RouterPluginServices" />
+
     <bean id="RouterConnectHookAdapter" class="org.zstack.network.service.virtualrouter.RouterConnectHookAdapter">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.network.service.virtualrouter.VirtualRouterTrackerExtensionPoint" />

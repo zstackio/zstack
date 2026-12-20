@@ -75,7 +75,9 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
     /** The management IP of a running, connected router, or null. */
     String managementIp(String routerUuid) {
         VirtualRouterVmVO vr = dbf.findByUuid(routerUuid, VirtualRouterVmVO.class);
-        if (vr == null || vr.getState() != VmInstanceState.Running || vr.getStatus() != ApplianceVmStatus.Connected) {
+        // SLB instances run their own flows, not the VyOS router hooks: router plugins are for VPC routers only
+        if (vr == null || vr.getState() != VmInstanceState.Running || vr.getStatus() != ApplianceVmStatus.Connected
+                || "SLB".equals(vr.getApplianceVmType())) {
             return null;
         }
         VmNicInventory nic = VirtualRouterVmInventory.valueOf(vr).getManagementNic();
