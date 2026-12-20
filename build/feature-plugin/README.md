@@ -124,7 +124,7 @@ for pair in amd64:x86_64 arm64:aarch64 loong64:loongarch64; do
     out="$STAGE/agent/vrouter/${pair#*:}"
     mkdir -p "$out" || exit 1
     GO111MODULE=off CGO_ENABLED=0 GOOS=linux GOARCH="${pair%:*}" \
-        go build -trimpath -ldflags='-s -w -buildid=' -o "$out/plugin" ./src/main/go/main.go || exit 1
+        go build -trimpath -ldflags='-s -w -buildid=' -o "$out/plugin" ./src/main/go || exit 1
 done
 ```
 
