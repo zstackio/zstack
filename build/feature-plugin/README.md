@@ -98,7 +98,11 @@ lines per listener (allow-listed statements, sample fetches and server options; 
 only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sha256(id)>*` with observe or policy
 jumps (IPv4 and IPv6), and dnsmasq records. zvr checks each set and the resulting configuration; what it refuses
 leaves the router on its own configuration and the plugin Failed on that router. Send the set again from
-`RouterConnectHook.onConnected`, and use `postWithPeer`/`setWithPeer` for HA pairs. `ListenerBackendPolicy` (1.6) is
+`RouterConnectHook.onConnected`, and use `postWithPeer`/`setWithPeer` for HA pairs. A plugin keyed to listeners
+also declares `VirtualRouterLoadBalancerExtensionPoint` (1.7): `afterRefreshLoadBalancerListener(vrUuid, completion)`
+runs after the platform refreshed a router's listeners (a listener or load balancer attached or changed); complete at
+once and send the set from there only when it changed. A set takes at most 128 files of up to 64 KiB, 4 MiB in total;
+the files of all plugins on a router stay within 16 MiB, past which the router refuses the set. `ListenerBackendPolicy` (1.6) is
 superseded by the haproxy server fill-in and has no effect.
 
 Autowire `RouterPluginCommands` and `RouterFillIns` into the plugin's own beans (`@Autowired`): each injection gets

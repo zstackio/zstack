@@ -320,3 +320,6 @@ org.zstack.header.plugin.contract.AddonResourceUsage
 org.zstack.header.plugin.contract.RouterPluginCommands
 org.zstack.header.plugin.contract.RouterFillIns
 org.zstack.header.plugin.contract.RouterFillInSet*
+# called after the platform refreshed a VPC router's load balancer listeners (VirtualRouterLoadBalancerBackend, a
+# listener or load balancer attached, changed or removed): a plugin keyed to listeners sends its fill-ins again
+org.zstack.header.network.service.VirtualRouterLoadBalancerExtensionPoint

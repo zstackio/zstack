@@ -162,11 +162,28 @@ public final class RouterFillInSet {
         return this;
     }
 
-    /** A file the lines refer to as @file:&lt;name&gt;, at most 16 of up to 64 KiB. */
+    /** The router's ceilings of a plugin's files: their count, the size of each and their total size. */
+    public static final int MAX_FILES = 128;
+    public static final int MAX_FILE = 64 * 1024;
+    public static final int MAX_FILE_BYTES = 4 * 1024 * 1024;
+
+    /**
+     * A file the lines refer to as @file:&lt;name&gt;: at most 128 of up to 64 KiB, 4 MiB in total. The router also keeps
+     * the files of all plugins within 16 MiB and refuses the set that would pass it.
+     */
     public RouterFillInSet file(String name, byte[] content) {
-        if (name == null || !FILE.matcher(name).matches() || content == null || content.length > 64 * 1024
-                || files.size() >= 16 && !files.containsKey(name)) {
+        if (name == null || !FILE.matcher(name).matches() || content == null || content.length > MAX_FILE
+                || files.size() >= MAX_FILES && !files.containsKey(name)) {
             throw new IllegalArgumentException("invalid plugin file");
+        }
+        long total = content.length;
+        for (Map.Entry<String, byte[]> e : files.entrySet()) {
+            if (!e.getKey().equals(name)) {
+                total += e.getValue().length;
+            }
+        }
+        if (total > MAX_FILE_BYTES) {
+            throw new IllegalArgumentException("plugin files over 4 MiB");
         }
         files.put(name, content.clone());
         return this;

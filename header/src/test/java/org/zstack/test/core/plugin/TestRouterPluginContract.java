@@ -63,4 +63,31 @@ public class TestRouterPluginContract {
             }
         }
     }
+
+    @Test
+    public void aFillInSetTakesTheRoutersFileCeilings() {
+        assertEquals(128, RouterFillInSet.MAX_FILES);
+        assertEquals(64 * 1024, RouterFillInSet.MAX_FILE);
+        assertEquals(4 * 1024 * 1024, RouterFillInSet.MAX_FILE_BYTES);
+        RouterFillInSet many = new RouterFillInSet();
+        for (int i = 0; i < RouterFillInSet.MAX_FILES; i++) {
+            many.file("f" + i, new byte[16]);
+        }
+        many.file("f0", new byte[32]);
+        try {
+            many.file("one-more", new byte[1]);
+            fail("a file past the count was accepted");
+        } catch (IllegalArgumentException expected) {
+        }
+        RouterFillInSet big = new RouterFillInSet();
+        for (int i = 0; i < RouterFillInSet.MAX_FILE_BYTES / RouterFillInSet.MAX_FILE; i++) {
+            big.file("f" + i, new byte[RouterFillInSet.MAX_FILE]);
+        }
+        try {
+            big.file("over", new byte[1]);
+            fail("more than 4 MiB of files was accepted");
+        } catch (IllegalArgumentException expected) {
+        }
+        big.file("f0", new byte[RouterFillInSet.MAX_FILE]);
+    }
 }
