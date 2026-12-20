@@ -7,6 +7,7 @@ import org.springframework.beans.factory.InitializingBean;
 import org.springframework.http.HttpEntity;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.componentloader.PluginRegistryImpl;
 import org.zstack.core.rest.RESTFacadeImpl;
 import org.zstack.core.thread.SyncTaskStatistic;
 import org.zstack.core.thread.ThreadFacadeImpl;
@@ -242,17 +243,104 @@ public class TestFeaturePluginUnloadOrder {
     }
 
     private static File pluginDir(boolean failing) throws Exception {
-        File dir = Files.createTempDirectory("probe-plugin").toFile();
-        FileUtils.writeStringToFile(new File(dir, "plugin.yaml"), "id: probe\n", StandardCharsets.UTF_8);
         String beans = "<bean id=\"registering\" class=\"" + RegisteringBean.class.getName() + "\"/>"
                 + (failing ? "<bean id=\"failing\" class=\"" + FailingBean.class.getName() + "\"/>" : "");
+        return pluginDir(beans);
+    }
+
+    private static File pluginDir(String beans) throws Exception {
+        return pluginDir(beans, "");
+    }
+
+    private static File pluginDir(String beans, String yamlFields) throws Exception {
+        File dir = Files.createTempDirectory("probe-plugin").toFile();
+        FileUtils.writeStringToFile(new File(dir, "plugin.yaml"), "id: probe\n" + yamlFields, StandardCharsets.UTF_8);
         FileUtils.writeStringToFile(new File(dir, "classes/pluginSpringConfigXml/probe.xml"),
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><beans xmlns=\"http://www.springframework.org/schema/beans\""
+                        + " xmlns:zstack=\"http://zstack.org/schema/zstack\""
                         + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\""
                         + "http://www.springframework.org/schema/beans"
-                        + " http://www.springframework.org/schema/beans/spring-beans-3.0.xsd\">" + beans + "</beans>",
+                        + " http://www.springframework.org/schema/beans/spring-beans-3.0.xsd"
+                        + " http://zstack.org/schema/zstack http://zstack.org/schema/zstack/plugin.xsd\">" + beans + "</beans>",
                 StandardCharsets.UTF_8);
         return dir;
+    }
+
+    @Test
+    public void verifiedLicenseAddonIsAvailableDuringLoadAndUnloadAndAbsentForOldPackages() throws Exception {
+        for (String declaration : Arrays.asList("license:\n  addon: vtpm\n", "")) {
+            String expected = declaration.isEmpty() ? null : "vtpm";
+            List<String> observed = new CopyOnWriteArrayList<>();
+            FeaturePluginRuntimeExtensionPoint observer = new FeaturePluginRuntimeExtensionPoint() {
+                @Override
+                public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+                    observed.add("loaded:" + plugin.getLicenseAddon());
+                }
+
+                @Override
+                public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+                    observed.add("unloading:" + plugin.getLicenseAddon());
+                }
+
+                @Override
+                public void featurePluginDrained(LoadedFeaturePlugin plugin) {
+                    observed.add("drained:" + plugin.getLicenseAddon());
+                }
+            };
+            PluginRegistryImpl registry = new PluginRegistryImpl();
+            registry.getExtensionList(FeaturePluginRuntimeExtensionPoint.class).add(observer);
+            FeaturePluginLoader loader = loader(Collections.emptyList());
+            set(loader, "pluginRgty", registry);
+            File dir = pluginDir("<bean id=\"probe\" class=\"java.lang.StringBuilder\"/>", declaration);
+            try {
+                LoadedFeaturePlugin view = loader.load("probe", dir);
+                assertEquals(expected, view.getLicenseAddon());
+                loader.unload("probe");
+                String value = String.valueOf(expected);
+                assertEquals(Arrays.asList("loaded:" + value, "unloading:" + value, "drained:" + value), observed);
+            } finally {
+                FileUtils.deleteQuietly(dir);
+            }
+        }
+    }
+
+    @Test
+    public void withdrawNewWorkButKeepHandlersUntilDrained() throws Exception {
+        PluginRegistryImpl registry = new PluginRegistryImpl();
+        List<CharSequence> entries = registry.getExtensionList(CharSequence.class);
+        List<Appendable> handlers = registry.getExtensionList(Appendable.class);
+        registry.saveExtensionAsMap(CharSequence.class, CharSequence::length);
+        registry.getExtensionList(FeaturePluginRuntimeExtensionPoint.class).add(new FeaturePluginRuntimeExtensionPoint() {
+            @Override
+            public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+            }
+
+            @Override
+            public List<Class<?>> featurePluginEntryPoints() {
+                return Collections.singletonList(CharSequence.class);
+            }
+
+            @Override
+            public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+                events.add(entries.size() + "/" + handlers.size() + "/" +
+                        (registry.getExtensionFromMap(0, CharSequence.class) == null));
+            }
+        });
+        FeaturePluginLoader loader = loader(Collections.emptyList());
+        set(loader, "pluginRgty", registry);
+        File dir = pluginDir("<bean id=\"probe\" class=\"java.lang.StringBuilder\"><zstack:plugin>"
+                + "<zstack:extension interface=\"java.lang.CharSequence\"/>"
+                + "<zstack:extension interface=\"java.lang.Appendable\"/></zstack:plugin></bean>");
+        try {
+            loader.load("probe", dir);
+            assertEquals(1, entries.size());
+            assertEquals(entries.get(0), registry.getExtensionFromMap(0, CharSequence.class));
+            loader.unload("probe");
+            assertEquals(Collections.singletonList("0/1/true"), events);
+            assertTrue(handlers.isEmpty());
+        } finally {
+            FileUtils.deleteDirectory(dir);
+        }
     }
 
     private static String answer(RESTFacadeImpl facade) throws Exception {
@@ -293,6 +381,60 @@ public class TestFeaturePluginUnloadOrder {
         facade.registerSyncHttpCallHandler(PATH, LinkedHashMap.class,
                 handlerOf(new URLClassLoader(new URL[0], getClass().getClassLoader())));
         assertEquals("answer", answer(facade));
+    }
+
+    @Test
+    public void switchHoldsOnlyTheOwningPluginAndPreservesInterruption() {
+        String id = "switch-probe";
+        FeaturePluginGate.open(id);
+        try {
+            assertTrue(FeaturePluginGate.isSwitching(id));
+            assertTrue(FeaturePluginGate.awaitPlugin(id + "-other"));
+            assertNull(FeaturePluginGate.awaitPath("/" + id + "-other/query"));
+            Thread.currentThread().interrupt();
+            org.junit.Assert.assertFalse(FeaturePluginGate.awaitPlugin(id));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(id, FeaturePluginGate.awaitPath("/" + id + "/query"));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+            FeaturePluginGate.close(id);
+        }
+        org.junit.Assert.assertFalse(FeaturePluginGate.isSwitching(id));
+        assertTrue(FeaturePluginGate.awaitPlugin(id));
+        assertNull(FeaturePluginGate.awaitPath("/" + id));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void busyUpgradeKeepsTheOldLoadAndDropsPreparedHandlers() throws Exception {
+        RESTFacadeImpl facade = new RESTFacadeImpl();
+        RegisteringBean.facade = facade;
+        FeaturePluginLoader loader = loader(Collections.singletonList(facade));
+        Constructor<?> ctor = Class.forName(FeaturePluginLoader.class.getName() + "$Plugin").getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Object p = ctor.newInstance();
+        File dir = pluginDir(false);
+        try (URLClassLoader cl = new URLClassLoader(new URL[0], getClass().getClassLoader())) {
+            LoadedFeaturePlugin old = new LoadedFeaturePlugin("probe", cl, Collections.emptyList(),
+                    Collections.emptyMap(), Collections.emptyList(), null);
+            set(p, "id", old.getId());
+            set(p, "classLoader", cl);
+            set(p, "view", old);
+            ((Map<String, Object>) get(loader, "loaded")).put(old.getId(), p);
+            assertTrue(old.enterCall());
+            try {
+                org.junit.Assert.assertThrows(FeaturePluginLoader.Busy.class, () -> loader.switchTo(old.getId(), dir));
+                assertNull(answer(facade));
+                assertEquals(cl, loader.classLoaders().get(old.getId()));
+            } finally {
+                old.leaveCall();
+            }
+            assertTrue(old.enterCall());
+            old.leaveCall();
+        } finally {
+            FileUtils.deleteQuietly(dir);
+        }
     }
 
     @Test

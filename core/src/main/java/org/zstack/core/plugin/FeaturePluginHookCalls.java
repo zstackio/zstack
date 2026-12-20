@@ -145,6 +145,24 @@ public class FeaturePluginHookCalls {
     }
 
     /**
+     * For synchronous operations which use the loaded plugin's resources. Count the
+     * worker, not its waiting caller: even a timed-out call must release its owner.
+     */
+    public <T> T callOwned(ThreadFacade thdf, LoadedFeaturePlugin owner, String key, String forWhat,
+                           BooleanSupplier loaded, long boundMillis, Callable<T> fn) {
+        return call(thdf, owner.getId(), key, forWhat, loaded, boundMillis, () -> {
+            if (!owner.enterCall()) {
+                throw new IllegalStateException("feature plugin is not accepting calls");
+            }
+            try {
+                return fn.call();
+            } finally {
+                owner.leaveCall();
+            }
+        });
+    }
+
+    /**
      * Runs fn as a call of the hook and waits for it at most boundMillis from now.
      *
      * @param key one per hook and per load of its plugin: names its queue and its calls past their bound

@@ -10,6 +10,9 @@ import org.hibernate.persister.collection.AbstractCollectionPersister;
 import org.hibernate.type.CollectionType;
 import org.hibernate.type.Type;
 
+import org.zstack.core.db.EntityEvent;
+import org.zstack.core.db.EntityListener;
+
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -83,6 +86,7 @@ public class InlineIdsIdsOrClauseDeleteHandlerImpl2 extends InlineIdsIdsOrClause
             //deletes.addAll( currentDeletes );
         }
 
+        EntityListener.afterBulkWrite(EntityEvent.POST_REMOVE, getTargetedQueryable().getMappedClass(), values.getIds());
         return values.getIds().size();
     }
 }

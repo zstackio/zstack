@@ -16,6 +16,7 @@ import org.zstack.core.encrypt.EncryptFacadeImpl;
 import org.zstack.header.Component;
 import org.zstack.header.core.ExceptionSafe;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.header.message.APIListMessage;
 import org.zstack.header.vo.EO;
 import org.zstack.header.vo.SoftDeletionCascade;
@@ -206,8 +207,14 @@ public class DatabaseFacadeImpl implements DatabaseFacade, Component {
             }
         }
 
+        // Plugin entities arrive after populateExtensions(). Use the same owner callbacks without
+        // retaining classes from a plugin loader in the platform's startup maps.
+        private Class deleteExtensionKey(Class entityClass) {
+            return FeaturePluginPersistenceUnits.isAccountResource(entityClass) ? OwnedByAccount.class : entityClass;
+        }
+
         private void fireSoftDeleteExtension(Collection ids, Class entityClass) {
-            List<SoftDeleteEntityExtensionPoint> exts = softDeleteExtensions.get(entityClass);
+            List<SoftDeleteEntityExtensionPoint> exts = softDeleteExtensions.get(deleteExtensionKey(entityClass));
             if (exts != null) {
                 for (SoftDeleteEntityExtensionPoint ext : exts) {
                     ext.postSoftDelete(ids, entityClass);
@@ -351,7 +358,7 @@ public class DatabaseFacadeImpl implements DatabaseFacade, Component {
         }
 
         private void fireHardDeleteExtension(Collection ids) {
-            List<HardDeleteEntityExtensionPoint> exts = hardDeleteExtensions.get(voClass);
+            List<HardDeleteEntityExtensionPoint> exts = hardDeleteExtensions.get(deleteExtensionKey(voClass));
             if (exts != null) {
                 for (HardDeleteEntityExtensionPoint ext : exts) {
                     ext.postHardDelete(ids, voClass);
@@ -982,6 +989,16 @@ public class DatabaseFacadeImpl implements DatabaseFacade, Component {
     @Override
     public boolean stop() {
         return true;
+    }
+
+    void bulkEntityEvent(EntityEvent event, Class<?> type, List<Object[]> ids) {
+        EntityInfo info = entityInfoMap.get(type);
+        List<EntityLifeCycleCallback> callbacks = info == null ? null : info.listeners.get(event);
+        if (callbacks != null) {
+            for (EntityLifeCycleCallback callback : callbacks) {
+                callback.bulkEntityLifeCycleEvent(event, type, ids);
+            }
+        }
     }
 
     void entityEvent(EntityEvent evt, Object entity) {

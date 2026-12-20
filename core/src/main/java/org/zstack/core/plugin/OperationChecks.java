@@ -1,0 +1,119 @@
+package org.zstack.core.plugin;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.OperationFailureException;
+import org.zstack.header.plugin.contract.OperationCheck;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+
+import static org.zstack.header.plugin.contract.OperationCheck.*;
+
+/** Several plugins can independently refuse a platform operation. No extension can waive it. */
+public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
+    private static final List<String> OPERATIONS = Arrays.asList(VM_CREATE, VM_START, VM_STOP, VM_REBOOT,
+            VM_DESTROY, VM_ATTACH_VOLUME, VM_DETACH_VOLUME, VOLUME_CREATE, VOLUME_DELETE,
+            SNAPSHOT_CREATE, SNAPSHOT_REVERT);
+
+    @Autowired
+    ThreadFacade thdf;
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("OperationCheck");
+    private final long boundMillis;
+    private long loads;
+    private volatile Map<String, Map<String, Hook>> hooks = Collections.emptyMap();
+
+    private static final class Hook {
+        final LoadedFeaturePlugin owner;
+        final OperationCheck bean;
+        final String key;
+
+        Hook(LoadedFeaturePlugin owner, OperationCheck bean, String operation, long load) {
+            this.owner = owner;
+            this.bean = bean;
+            this.key = owner.getId() + "-" + operation + "-" + load;
+        }
+    }
+
+    public OperationChecks() {
+        this(TimeUnit.SECONDS.toMillis(30));
+    }
+
+    OperationChecks(long boundMillis) {
+        this.boundMillis = boundMillis;
+    }
+
+    @Override
+    public synchronized void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        Map<String, OperationCheck> beans = plugin.getApplicationContext().getBeansOfType(OperationCheck.class);
+        if (beans.isEmpty()) {
+            return;
+        }
+        Map<String, Map<String, Hook>> next = new HashMap<>(hooks);
+        beans.forEach((operation, bean) -> {
+            if (!OPERATIONS.contains(operation)) {
+                throw new IllegalArgumentException("unknown plugin operation check: " + operation);
+            }
+            Map<String, Hook> checks = new TreeMap<>(next.getOrDefault(operation, Collections.emptyMap()));
+            if (checks.putIfAbsent(plugin.getId(), new Hook(plugin, bean, operation, ++loads)) != null) {
+                throw new IllegalStateException("duplicate operation check for " + plugin.getId());
+            }
+            next.put(operation, checks);
+        });
+        hooks = next;
+    }
+
+    @Override
+    public synchronized void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        Map<String, Map<String, Hook>> next = new HashMap<>(hooks);
+        hooks.forEach((operation, checks) -> {
+            Hook check = checks.get(plugin.getId());
+            if (check != null && check.owner == plugin) {
+                Map<String, Hook> remaining = new TreeMap<>(checks);
+                remaining.remove(plugin.getId());
+                if (remaining.isEmpty()) {
+                    next.remove(operation);
+                } else {
+                    next.put(operation, remaining);
+                }
+            }
+        });
+        hooks = next;
+    }
+
+    public boolean hasChecks(String operation) {
+        return hooks.containsKey(operation);
+    }
+
+    public ErrorCode check(String operation, Supplier<Map<String, String>> facts) {
+        Map<String, Hook> checks = hooks.get(operation);
+        if (checks == null) {
+            return null;
+        }
+        Map<String, String> context = Collections.unmodifiableMap(new HashMap<>(facts.get()));
+        for (Hook hook : checks.values()) {
+            String id = hook.owner.getId();
+            BooleanSupplier current = () -> hooks.getOrDefault(operation, Collections.emptyMap()).get(id) == hook;
+            try {
+                String reason = calls.call(thdf, id, hook.key, operation, current, boundMillis,
+                        () -> hook.bean.refuse(context));
+                if (reason != null && current.getAsBoolean()) {
+                    return calls.failure(id, reason);
+                }
+            } catch (OperationFailureException denied) {
+                if (current.getAsBoolean()) {
+                    return denied.getErrorCode();
+                }
+            }
+        }
+        return null;
+    }
+}

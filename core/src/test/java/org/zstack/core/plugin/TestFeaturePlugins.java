@@ -1,6 +1,7 @@
 package org.zstack.core.plugin;
 
 import org.junit.Test;
+import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginUninstallCheck;
 import org.zstack.utils.gson.JSONObjectUtil;
@@ -178,6 +179,52 @@ public class TestFeaturePlugins {
     }
 
     @Test
+    public void routerStatusTracksCurrentDigestAndPreservesPendingRowsSeparatelyFromHosts() {
+        List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
+        FeaturePluginInventory inv = invs.get(0);
+        FeaturePlugins.setHosts(invs, Collections.singletonMap("p",
+                Collections.singletonList(host("h", "kvm", "Failed", null, "failed"))));
+        List<Map<String, String>> rows = new ArrayList<>();
+        int count = FeaturePlugins.MAX_LISTED_HOSTS + 2;
+        for (int i = 0; i <= count; i++) {
+            Map<String, String> row = new HashMap<>();
+            row.put("routerUuid", "r" + i);
+            row.put("pluginSha", i == 0 ? SHA_B : SHA_A);
+            row.put("state", i == count ? "Waiting" : "Refused");
+            rows.add(row);
+        }
+        FeaturePlugins.setRouters(invs, Collections.singletonMap("p", rows));
+        assertEquals(Integer.valueOf(count), inv.getDeployingRouters());
+        assertEquals(FeaturePlugins.MAX_LISTED_HOSTS, inv.getRouterStates().size());
+        assertTrue(inv.getRouterStates().stream().anyMatch(row -> "Waiting".equals(row.get("state"))));
+        assertTrue(inv.getRouterStates().stream().noneMatch(row -> row.containsKey("pluginSha") || "r0".equals(row.get("routerUuid"))));
+        FeaturePlugins.setRouters(invs, Collections.emptyMap());
+        assertNull(inv.getDeployingRouters());
+        assertNull(inv.getRouterStates());
+        assertEquals(Integer.valueOf(1), inv.getDeployingHosts());
+        assertEquals("h", inv.getHostStates().get(0).get("hostUuid"));
+    }
+
+    @Test
+    public void lastRouterRemovalsAreBoundedAndSeparateFromInstallations() {
+        APIGetFeaturePluginsReply reply = new APIGetFeaturePluginsReply();
+        Map<String, List<Map<String, String>>> pending = new HashMap<>();
+        int count = FeaturePlugins.MAX_LISTED_HOSTS + 1;
+        for (int i = 0; i <= count; i++) {
+            Map<String, String> row = new HashMap<>();
+            row.put("routerUuid", "r");
+            row.put("state", i == count ? "Waiting" : "Failed");
+            row.put(i == 0 ? "pluginSha" : "pluginId", "p" + i);
+            pending.put("p" + i, Collections.singletonList(row));
+        }
+        FeaturePlugins.setRouterRemovals(reply, pending);
+        assertEquals(Integer.valueOf(count), reply.getRouterRemovalCount());
+        assertEquals(FeaturePlugins.MAX_LISTED_HOSTS, reply.getRouterRemovals().size());
+        assertTrue(reply.getRouterRemovals().stream().anyMatch(row -> "Waiting".equals(row.get("state"))));
+        assertTrue(reply.getRouterRemovals().stream().noneMatch(row -> row.containsKey("pluginSha")));
+    }
+
+    @Test
     public void manyHostsAreCountedAndTheListIsCut() {
         List<Map<String, String>> marks = new ArrayList<>();
         for (int i = 0; i < 100; i++) {
@@ -243,4 +290,64 @@ public class TestFeaturePlugins {
         assertEquals("change the policy first: p-1", checks.get(1).getMessage());
         assertNull(checks.get(1).getMessages());
     }
+
+    private static Map<String, String> health(String hostUuid, String health, String checkedAt) {
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("hostUuid", hostUuid);
+        row.put("hostName", hostUuid);
+        row.put("health", health);
+        row.put("version", "1.0.0");
+        row.put("checkedAt", checkedAt);
+        return row;
+    }
+
+    @Test
+    public void hostHealthMergesOnlyMatchingPackageAndKeepsNewestHostSnapshot() {
+        FeaturePluginInventory first = plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null);
+        first.setHostHealth(Arrays.asList(health("host-a", "Healthy", "100"), health("host-b", "Healthy", "110")));
+        FeaturePluginInventory peer = plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null);
+        peer.setHostHealth(Arrays.asList(health("host-a", "Unhealthy", "200"), health("host-c", "Unhealthy", "120")));
+        FeaturePluginInventory differentPackage = plugin("1.0.0", SHA_B, FeaturePluginInventory.STATUS_LOADED, null);
+        differentPackage.setHostHealth(Collections.singletonList(health("stale", "Unhealthy", "300")));
+
+        FeaturePluginInventory result = across("node-a", first, "node-b", peer, "node-c", differentPackage);
+        assertEquals(3, result.getHostHealth().size());
+        assertEquals("Unhealthy", result.getHostHealth().get(0).get("health"));
+        assertEquals("host-a", result.getHostHealth().get(0).get("hostUuid"));
+        assertEquals("200", result.getHostHealth().get(0).get("checkedAt"));
+        assertTrue(result.getHostHealth().stream().noneMatch(h -> "stale".equals(h.get("hostUuid"))));
+    }
+
+    @Test
+    public void hostHealthListsUnhealthyFirstAndCapsAtTwenty() {
+        FeaturePluginInventory inv = plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null);
+        List<Map<String, String>> rows = new ArrayList<>();
+        for (int i = 0; i < 22; i++) {
+            rows.add(health(String.format("host-%02d", i), i == 21 ? "Unhealthy" : "Healthy", String.valueOf(i)));
+        }
+        inv.setHostHealth(rows);
+        FeaturePluginInventory result = across("node-a", inv);
+        assertEquals(20, result.getHostHealth().size());
+        assertEquals("Unhealthy", result.getHostHealth().get(0).get("health"));
+    }
+
+
+    @Test
+    public void localHostHealthRequiresExactPackageAndOmitsInternalDigests() {
+        FeaturePluginInventory inv = plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null);
+        Map<String, String> current = health("host-a", "Healthy", "100");
+        current.put("pluginSha", SHA_A);
+        Map<String, String> stale = health("host-b", "Unhealthy", "200");
+        stale.put("pluginSha", SHA_B);
+        Map<String, String> oldVersion = health("host-c", "Unhealthy", "110");
+        oldVersion.put("pluginSha", SHA_A);
+        oldVersion.put("version", "0.9.0");
+        FeaturePlugins.setHostHealth(Collections.singletonList(inv),
+                Collections.singletonMap("p", Arrays.asList(current, stale, oldVersion)));
+
+        assertEquals(1, inv.getHostHealth().size());
+        assertEquals(5, inv.getHostHealth().get(0).size());
+        assertEquals("host-a", inv.getHostHealth().get(0).get("hostUuid"));
+    }
+
 }

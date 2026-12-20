@@ -165,7 +165,7 @@ public class PluginRegistryImpl implements PluginRegistryIN, BannedModule {
         refreshInterfaces(changed, cl);
     }
 
-    public synchronized void removeExtensions(Collection<PluginExtension> exts, ClassLoader cl) {
+    public synchronized void withdrawExtensions(Collection<PluginExtension> exts, ClassLoader cl) {
         Set<String> changed = new HashSet<>();
         for (PluginExtension ext : exts) {
             List<PluginExtension> lst = extensionsByInterfaceName.get(ext.getReferenceInterface());
@@ -175,6 +175,10 @@ public class PluginRegistryImpl implements PluginRegistryIN, BannedModule {
             changed.add(ext.getReferenceInterface());
         }
         refreshInterfaces(changed, cl);
+    }
+
+    public synchronized void removeExtensions(Collection<PluginExtension> exts, ClassLoader cl) {
+        withdrawExtensions(exts, cl);
         // the extension points the plugin defined itself go with it
         for (Map<Class, ?> m : Arrays.<Map<Class, ?>>asList(extensionsByInterfaceClass, extensionAsMap, extensionListAsMap,
                 extensionAsMapKeys, extensionListAsMapKeys)) {

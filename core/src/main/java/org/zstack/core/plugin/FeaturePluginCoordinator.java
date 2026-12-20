@@ -15,7 +15,9 @@ import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.core.external.plugin.*;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.errorcode.OperationFailureException;
+import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.managementnode.ManagementNodeState;
 import org.zstack.header.managementnode.ManagementNodeVO;
@@ -65,6 +67,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     // plugin id -> sha256 of the package this node has loaded
     private final Map<String, String> loadedSha = new ConcurrentHashMap<>();
+    // Bound to the record checked by apply, even if ctl replaces a record before publication.
+    private final Map<String, String> licensedSha = new HashMap<>();
+    // Includes denied packages. A periodic check must never install a new record on behalf of ctl.
+    private final Map<String, String> checkedAddonSha = new HashMap<>();
+    private boolean licensedPluginPublicationPending;
 
     // what zstack-ctl install reports a first install created, as remove-data --created takes it
     // the name zstack-ctl gives an installed package
@@ -151,13 +158,25 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     ErrorCode licenseError(PluginDescriptor plugin, LicenseCheckPoint point) {
-        for (PluginLicenseChecker checker : pluginRgty.getExtensionList(PluginLicenseChecker.class)) {
-            ErrorCode err = checker.check(plugin, point);
-            if (err != null) {
-                return err;
+        try {
+            List<PluginLicenseChecker> checkers = pluginRgty.getExtensionList(PluginLicenseChecker.class);
+            if (plugin.getLicenseAddon() == null || (!checkers.isEmpty() && !plugin.getLicenseAddon().trim().isEmpty())) {
+                for (PluginLicenseChecker checker : checkers) {
+                    ErrorCode err = checker.check(plugin, point);
+                    if (err != null) {
+                        return err;
+                    }
+                }
+                return null;
             }
+        } catch (RuntimeException e) {
+            if (plugin.getLicenseAddon() == null) {
+                throw e;
+            }
+            logger.warn(String.format("cannot check the add-on of feature plugin %s", plugin.getId()), e);
         }
-        return null;
+        return new ErrorCode(SysErrors.OPERATION_ERROR.toString(), "feature plugin license check failed",
+                String.format("cannot verify license add-on [%s] for feature plugin [%s]", plugin.getLicenseAddon(), plugin.getId()));
     }
 
     /**
@@ -168,19 +187,39 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      */
     synchronized Map<String, String> apply() {
         FeaturePlugins.refresh();
+        checkedAddonSha.clear();
+        licensedSha.clear();
+        return apply(FeaturePlugins.records(), null);
+    }
+
+    private Map<String, String> apply(List<FeaturePluginInventory> records, Set<String> selectedIds) {
         Map<String, FeaturePluginInventory> wanted = new LinkedHashMap<>();
         Map<String, String> failures = new LinkedHashMap<>();
-        for (FeaturePluginInventory r : FeaturePlugins.records()) {
+        for (FeaturePluginInventory r : records) {
             // a record with a status of zstack-ctl's has no files to load; one this node could not lay out fails
             if (r.notLaidOut()) {
                 failures.put(r.getId(), r.getStatus() + ": " + r.getError());
             }
             if (r.getStatus() == null && r.getSha256() != null) {
+                // Old and new descriptors share this check. Do not run a plugin's start hook before authorization.
+                if (r.getLicenseAddon() != null) {
+                    checkedAddonSha.put(r.getId(), r.getSha256());
+                    licensedSha.remove(r.getId());
+                    ErrorCode err = licenseError(new PluginDescriptor(r.getId(), r.getVersion(), r.getLicenseAddon()), LicenseCheckPoint.LOAD);
+                    if (err != null) {
+                        String reason = err.getReadableDetails() == null ? err.toString() : err.getReadableDetails();
+                        FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_UNLICENSED, reason);
+                        failures.put(r.getId(), reason);
+                        continue;
+                    }
+                    licensedSha.put(r.getId(), r.getSha256());
+                }
                 if (FeaturePlugins.isRestart(r)) {
                     // laid into the war, it started with this node; another package of it waits for a restart
                     if (FeaturePlugins.booted(r.getId(), r.getSha256())) {
                         markLoaded(r);
                     } else {
+                        licensedSha.remove(r.getId());
                         FeaturePlugins.clearState(r.getId());
                     }
                 } else if (FeaturePlugins.hasMnPart(r.getId())) {
@@ -193,10 +232,23 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
 
         for (String id : loader.loadedIds()) {
-            if (!wanted.containsKey(id)) {
-                loader.unload(id);
+            if (selectedIds != null && !selectedIds.contains(id)) {
+                continue;
+            }
+            if (!wanted.containsKey(id) || loader.retiring(id)) {
+                try {
+                    loader.unload(id);
+                } catch (FeaturePluginLoader.Busy busy) {
+                    failures.putIfAbsent(id, busy.getMessage());
+                    if (wanted.remove(id) != null) {
+                        FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, busy.getMessage());
+                    }
+                    continue;
+                }
                 loadedSha.remove(id);
-                FeaturePlugins.clearState(id);
+                if (!failures.containsKey(id)) {
+                    FeaturePlugins.clearState(id);
+                }
             }
         }
 
@@ -212,19 +264,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
             File dir = FeaturePlugins.pluginDir(id, r.getSha256());
             try {
-                if (loader.isLoaded(id)) {
-                    loader.switchTo(id, dir);
-                } else {
-                    loader.load(id, dir);
-                }
+                LoadedFeaturePlugin active = loader.isLoaded(id) ? loader.switchTo(id, dir) : loader.load(id, dir);
+                active.bindPackageSha256(r.getSha256());
                 loadedSha.put(id, r.getSha256());
-                FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_LOADED, null);
-                // what an unlicensed plugin is kept from doing waits for the licensing decision, it is only marked
-                ErrorCode err = licenseError(new PluginDescriptor(id, r.getVersion(), r.getLicenseAddon()), LicenseCheckPoint.LOAD);
-                if (err != null) {
-                    logger.warn(String.format("feature plugin[%s] is not licensed: %s", id, err));
-                    FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_UNLICENSED, err.getReadableDetails());
-                }
+                markLoaded(r);
             } catch (Throwable t) {
                 logger.warn(String.format("failed to load feature plugin %s from %s", id, dir), t);
                 failures.put(id, t.getMessage());
@@ -239,39 +282,130 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     private void markLoaded(FeaturePluginInventory r) {
-        FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_LOADED, null);
-        ErrorCode err = licenseError(new PluginDescriptor(r.getId(), r.getVersion(), r.getLicenseAddon()), LicenseCheckPoint.LOAD);
+        // Preserve the advisory behavior of checkers for packages without an add-on.
+        ErrorCode err = r.getLicenseAddon() == null
+                ? licenseError(new PluginDescriptor(r.getId(), r.getVersion(), null), LicenseCheckPoint.LOAD) : null;
         if (err != null) {
+            logger.warn(String.format("feature plugin[%s] is not licensed: %s", r.getId(), err));
             FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_UNLICENSED, err.getReadableDetails());
+        } else {
+            FeaturePlugins.setState(r.getId(), FeaturePluginInventory.STATUS_LOADED, null);
         }
     }
 
     /**
      * Applies the records here, lists the loaded plugins in this node's ui index and deploys changed agent parts.
      */
-    Map<String, String> applyAndPublish(boolean agentChanged) {
+    synchronized Map<String, String> applyAndPublish(boolean agentChanged) {
         Map<String, String> failures = apply();
+        publishParts(agentChanged);
+        return failures;
+    }
+
+    /** The existing license refresh only reconciles packages whose authorization changed. */
+    public synchronized void recheckHotLicensedPlugins() {
+        if (checkedAddonSha.isEmpty() && !licensedPluginPublicationPending) {
+            return;
+        }
+        Set<String> changed = new HashSet<>();
+        for (FeaturePluginInventory record : FeaturePlugins.installed()) {
+            String id = record.getId();
+            String sha = record.getSha256();
+            if (record.getLicenseAddon() == null || sha == null || !sha.equals(checkedAddonSha.get(id))
+                    || FeaturePluginInventory.STATUS_INCOMPATIBLE.equals(record.getStatus())
+                    || FeaturePluginInventory.STATUS_PACKAGE_MISSING.equals(record.getStatus())) {
+                continue;
+            }
+            // Never approve a replacement of a restart package before the node actually boots it.
+            if (FeaturePlugins.isRestart(record) && !FeaturePlugins.booted(id, sha)) {
+                continue;
+            }
+            ErrorCode error = licenseError(new PluginDescriptor(id, record.getVersion(),
+                    record.getLicenseAddon()), LicenseCheckPoint.LOAD);
+            boolean denied = FeaturePluginInventory.STATUS_UNLICENSED.equals(record.getStatus());
+            if (error != null) {
+                if (!denied || licensedSha.containsKey(id) || loader.isLoaded(id)) {
+                    changed.add(id);
+                }
+            } else if (denied || record.getStatus() == null || loader.retiring(id)
+                    || (FeaturePluginInventory.STATUS_LOADED.equals(record.getStatus())
+                    && !sha.equals(licensedSha.get(id)))) {
+                changed.add(id);
+            }
+        }
+        if (!changed.isEmpty()) {
+            // ctl may have removed or replaced a package while its license was being checked.
+            FeaturePlugins.refresh();
+            List<FeaturePluginInventory> records = FeaturePlugins.records();
+            records.removeIf(r -> !changed.contains(r.getId()) || r.getStatus() != null
+                    || r.getLicenseAddon() == null || r.getSha256() == null
+                    || !r.getSha256().equals(checkedAddonSha.get(r.getId())));
+            changed.clear();
+            records.forEach(r -> changed.add(r.getId()));
+            if (!changed.isEmpty()) {
+                Map<String, String> failures = apply(records, changed);
+                reconcileRoles(failures, changed);
+                failures.forEach((id, reason) ->
+                        logger.warn(String.format("feature plugin %s is not loaded: %s", id, reason)));
+            }
+        }
+        if (!changed.isEmpty() || licensedPluginPublicationPending) {
+            publishParts(false);
+        }
+    }
+
+    private void publishParts(boolean agentChanged) {
+        boolean declared = false;
         try {
-            runCtl("reconcile --json --publish-ui");
+            // ctl can lay out files before this node checks a license. Publish only this node's exact loaded packages.
+            List<String> approved = new ArrayList<>();
+            for (FeaturePluginInventory plugin : FeaturePlugins.installed()) {
+                if (plugin.getLicenseAddon() == null) {
+                    continue;
+                }
+                declared = true;
+                if (FeaturePluginInventory.STATUS_LOADED.equals(plugin.getStatus())
+                        && plugin.getSha256() != null && plugin.getSha256().equals(licensedSha.get(plugin.getId()))
+                        && SHA256.matcher(plugin.getSha256()).matches()) {
+                    approved.add(plugin.getSha256());
+                }
+            }
+            // ctl owns the record directory. The MN can report its checked package digests but cannot write there.
+            String args = "reconcile --json --publish-ui";
+            if (declared) {
+                args += " --loaded-sha256=" + String.join(",", approved);
+            }
+            agentChanged |= agentChanged(runCtlJson(args));
+            licensedPluginPublicationPending = false;
         } catch (Exception e) {
-            logger.warn("failed to publish the ui parts of feature plugins", e);
+            logger.warn("failed to publish the ui and agent parts of feature plugins", e);
+            licensedPluginPublicationPending |= declared;
         }
         if (agentChanged) {
             agentPartsChanged();
         }
-        return failures;
     }
 
     /**
      * Loads the installed plugins while the management node starts; start_node has laid their files out and written
      * the ui index. A plugin that fails to load is marked Failed and the node starts anyway.
      */
-    public void loadInstalledPlugins() {
+    public synchronized void loadInstalledPlugins() {
         try {
-            apply().forEach((id, error) -> logger.warn(String.format("feature plugin %s is not loaded: %s", id, error)));
+            Map<String, String> failures = apply();
+            reconcileRoles(failures, null);
+            if (FeaturePlugins.records().stream().anyMatch(r -> r.getLicenseAddon() != null)) {
+                refreshDrivers();
+                publishParts(false);
+            }
+            failures.forEach((id, error) -> logger.warn(String.format("feature plugin %s is not loaded: %s", id, error)));
         } catch (Throwable t) {
             logger.warn("failed to load feature plugins", t);
         }
+    }
+
+    String managementNodeUuid() {
+        return Platform.getManagementServerId();
     }
 
     String managementNodeIp() {
@@ -280,7 +414,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     List<ManagementNodeVO> runningPeers() {
         return Q.New(ManagementNodeVO.class)
-                .notEq(ManagementNodeVO_.uuid, Platform.getManagementServerId())
+                .notEq(ManagementNodeVO_.uuid, managementNodeUuid())
                 .eq(ManagementNodeVO_.state, ManagementNodeState.RUNNING)
                 .list();
     }
@@ -313,9 +447,41 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      * not answer within PEER_QUERY_SECONDS is left out.
      */
     List<FeaturePluginInventory> installedOnAllNodes() {
+        return installedOnAllNodes(null);
+    }
+
+    List<FeaturePluginInventory> installedOnAllNodes(APIGetFeaturePluginsReply result) {
+        Map<String, String> silent = new LinkedHashMap<>();
+        Map<String, List<String>> loaded = new LinkedHashMap<>();
         Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
-        pluginsOnNodes(new LinkedHashMap<>()).forEach((node, reply) -> nodes.put(node, reply.getInventories()));
-        return FeaturePlugins.acrossNodes(nodes);
+        pluginsOnNodes(silent).forEach((node, reply) -> {
+            nodes.put(node, reply.getInventories());
+            if (reply.getLoadedIds() != null) {
+                loaded.put(node, reply.getLoadedIds());
+            } else {
+                silent.put(node, "loader state unavailable");
+            }
+        });
+        if (result != null) {
+            result.setLoadedIdsByNode(loaded);
+            result.setUnknownNodes(new ArrayList<>(silent.keySet()));
+        }
+        List<FeaturePluginInventory> inventories = FeaturePlugins.acrossNodes(nodes);
+        if (result != null) {
+            Map<String, List<Map<String, String>>> routers = new HashMap<>();
+            for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
+                try {
+                    ext.deployingRouters().forEach((id, rows) ->
+                            routers.computeIfAbsent(id, k -> new ArrayList<>()).addAll(rows));
+                } catch (RuntimeException unavailable) {
+                    result.setRouterStatusUnavailable(true);
+                    logger.warn("Could not read router plugin delivery states");
+                }
+            }
+            FeaturePlugins.setRouters(inventories, routers);
+            FeaturePlugins.setRouterRemovals(result, routers);
+        }
+        return inventories;
     }
 
     /**
@@ -339,9 +505,25 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     // its records as the plugin list shows them, and what its loader holds
     GetFeaturePluginsOnNodeReply onThisNode() {
         GetFeaturePluginsOnNodeReply reply = new GetFeaturePluginsOnNodeReply();
-        reply.setInventories(FeaturePlugins.installed());
+        List<FeaturePluginInventory> inventories = FeaturePlugins.installed();
+        FeaturePlugins.setHostHealth(inventories, hostHealth());
+        reply.setInventories(inventories);
         reply.setLoadedIds(new ArrayList<>(new TreeSet<>(loader.loadedIds())));
+        reply.setNodeUuid(managementNodeUuid());
+        reply.setLoadedSha256(new TreeMap<>(loadedSha));
         return reply;
+    }
+
+    private Map<String, List<Map<String, String>>> hostHealth() {
+        Map<String, List<Map<String, String>>> ret = new HashMap<>();
+        for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
+            try {
+                ext.hostHealth().forEach((id, hosts) -> ret.computeIfAbsent(id, k -> new ArrayList<>()).addAll(hosts));
+            } catch (Throwable t) {
+                logger.warn(String.format("%s could not read feature plugin host health", ext.getClass().getSimpleName()), t);
+            }
+        }
+        return ret;
     }
 
     void handle(GetFeaturePluginsOnNodeMsg msg) {
@@ -380,7 +562,62 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             Thread.currentThread().interrupt();
             throw new CloudRuntimeException(e);
         }
+        // Only the installing node writes roles, after every running peer has accepted the package.
+        if (pluginId != null && failures.isEmpty()) {
+            try {
+                installRoles(pluginId);
+            } catch (RuntimeException e) {
+                logger.warn("failed to install roles for feature plugin " + pluginId, e);
+                failures.put(managementNodeIp(), "cannot install roles for " + pluginId);
+            }
+        }
         return failures;
+    }
+
+    synchronized void installRoles(String id) {
+        List<RBAC.Role> roles = loader.contractRoles(id);
+        if (roles.isEmpty()) {
+            // Even a replacement without a management-node part must not orphan existing grants.
+            for (FeaturePluginRoleExtensionPoint provider : pluginRgty.getExtensionList(FeaturePluginRoleExtensionPoint.class)) {
+                provider.installFeaturePluginRoles(id, loadedSha.get(id), roles);
+            }
+            return;
+        }
+        if (!loadedSha.containsKey(id)) {
+            throw new CloudRuntimeException("missing loaded package for " + id);
+        }
+        roleProvider().installFeaturePluginRoles(id, loadedSha.get(id), roles);
+    }
+
+    private FeaturePluginRoleExtensionPoint roleProvider() {
+        List<FeaturePluginRoleExtensionPoint> providers = pluginRgty.getExtensionList(FeaturePluginRoleExtensionPoint.class);
+        if (providers.size() != 1) {
+            throw new CloudRuntimeException("expected one feature plugin identity provider");
+        }
+        return providers.get(0);
+    }
+
+    // A package installed offline may first be loaded by more than one node. Identity serializes
+    // writes against the desired package and verifies an existing grant instead of replacing it.
+    private synchronized void reconcileRoles(Map<String, String> failures, Set<String> selectedIds) {
+        for (String id : loader.loadedIds()) {
+            if (failures.containsKey(id) || (selectedIds != null && !selectedIds.contains(id))) {
+                continue;
+            }
+            try {
+                installRoles(id);
+            } catch (RuntimeException e) {
+                logger.warn("failed to restore roles for feature plugin " + id, e);
+                try {
+                    loader.unload(id);
+                    loadedSha.remove(id);
+                } catch (FeaturePluginLoader.Busy busy) {
+                    failures.put(id, busy.getMessage());
+                }
+                FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, "cannot restore plugin roles");
+                FeaturePlugins.setClassLoaders(loader.classLoaders());
+            }
+        }
     }
 
     /**
@@ -452,6 +689,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         });
     }
 
+    @SuppressWarnings("unchecked")
     void syncFromPeer(SyncFeaturePluginPackageMsg msg) {
         SyncFeaturePluginPackageReply reply = new SyncFeaturePluginPackageReply();
         try {
@@ -463,13 +701,27 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 }
                 addPackage(msg.getPackageName(), content);
             }
+            // Refuse an incompatible upgrade before reconcile removes the running copy.
+            String id = msg.getPluginId();
+            if (id != null) {
+                Map<String, Object> plan = runCtlJson("reconcile --json --dry-run");
+                List<Map<String, Object>> skipped = (List<Map<String, Object>>) plan.get("skipped");
+                if (skipped != null) {
+                    for (Map<String, Object> item : skipped) {
+                        if (id.equals(item.get("id")) && FeaturePluginInventory.STATUS_INCOMPATIBLE.equals(item.get("status"))) {
+                            throw new OperationFailureException(new ErrorCode(SysErrors.OPERATION_ERROR.toString(),
+                                    "incompatible feature plugin " + id, String.valueOf(item.get("reason"))));
+                        }
+                    }
+                }
+            }
             runCtlJson("reconcile --json");
             refreshDrivers();
             // a by-hand zstack-ctl command may have changed this node's index without deploying it, its reconcile
             // then reports no change; the deployers compare and do nothing when the hosts are up to date
             Map<String, String> failures = applyAndPublish(true);
             // a plugin that fails here for another reason does not fail the change of another plugin
-            String failure = msg.getPluginId() == null ? null : failures.get(msg.getPluginId());
+            String failure = id == null ? null : failures.get(id);
             if (failure != null) {
                 reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", failure));
             }
@@ -566,6 +818,17 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     + " could not unload it: %s; its data is kept%s, uninstall it again to delete it once those nodes"
                     + " have unloaded the plugin or are stopped", pluginId, failures.keySet(), failures,
                     backup == null ? "" : String.format(" (backed up to %s on this management node)", backup)));
+        }
+        // The control tool owns the pre-uninstall backup. Recheck assignments under the role
+        // locks only after all nodes have unloaded. Failure keeps the removal record for retry.
+        if (ret.get("roleUuids") != null) {
+            List<String> roles = (List<String>) ret.get("roleUuids");
+            if (!roles.isEmpty()) {
+                if (backup == null || backup.trim().isEmpty()) {
+                    throw new CloudRuntimeException("missing role backup for feature plugin " + pluginId);
+                }
+                roleProvider().removeFeaturePluginRoles(pluginId, sha256, roles);
+            }
         }
         try {
             String removed = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s", pluginId, sha256))
@@ -764,7 +1027,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         refreshDrivers();
         logger.info(String.format("fetched missing feature plugin packages %s from other management nodes, applying the"
                 + " feature plugins; no longer installed: %s", missing, removed));
-        applyAndPublish(agentChanged(result)).forEach((id, error) ->
+        Map<String, String> failures = applyAndPublish(agentChanged(result));
+        reconcileRoles(failures, null);
+        failures.forEach((id, error) ->
                 logger.warn(String.format("feature plugin %s is not loaded: %s", id, error)));
     }
 }

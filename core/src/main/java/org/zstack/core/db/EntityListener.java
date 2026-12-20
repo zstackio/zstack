@@ -3,6 +3,7 @@ package org.zstack.core.db;
 import org.apache.commons.lang.SerializationUtils;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.Platform;
+import org.zstack.header.vo.ResourceVO;
 import org.zstack.header.vo.ShadowEntity;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
@@ -26,6 +27,18 @@ public class EntityListener {
         return dbf;
     }
 
+
+    // The platform bulk strategy already selected these IDs. Never query during a write or
+    // let a notification failure roll back the original statement.
+    public static void afterBulkWrite(EntityEvent event, Class<?> type, java.util.List<Object[]> ids) {
+        if (type != null && ResourceVO.class.isAssignableFrom(type) && !ids.isEmpty()) {
+            try {
+                getDataBaseFacade().bulkEntityEvent(event, type, ids);
+            } catch (RuntimeException ex) {
+                logger.warn("Failed to notify bulk change of " + type.getName(), ex);
+            }
+        }
+    }
 
     @PrePersist
     void onPrePersist(Object o) {

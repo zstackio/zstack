@@ -8,9 +8,13 @@ import org.junit.Test;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.thread.Task;
+import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginVO;
 import org.zstack.header.core.external.plugin.FetchFeaturePluginPackageReply;
+import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
 import org.zstack.header.core.external.plugin.GetFeaturePluginsOnNodeReply;
 import org.zstack.header.core.external.plugin.SyncFeaturePluginPackageMsg;
 import org.zstack.header.errorcode.ErrorCode;
@@ -18,6 +22,10 @@ import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.message.MessageReply;
+import org.zstack.header.plugin.sdk.LicenseCheckPoint;
+import org.zstack.header.plugin.sdk.PluginDescriptor;
+import org.zstack.header.plugin.sdk.PluginLicenseChecker;
+import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -25,9 +33,11 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -56,6 +66,20 @@ public class TestFeaturePluginCoordinator {
         final Map<String, File> loaded = new HashMap<>();
         // the package folder whose version cannot be registered; the loader goes back to the old one
         File refused;
+        String cannotUnload;
+        private final Set<String> retiring = new HashSet<>();
+
+        @Override
+        synchronized boolean retiring(String id) {
+            return retiring.contains(id);
+        }
+
+        final Map<String, List<RBAC.Role>> roles = new HashMap<>();
+
+        @Override
+        List<RBAC.Role> contractRoles(String id) {
+            return roles.getOrDefault(id, Collections.emptyList());
+        }
 
         @Override
         public boolean isLoaded(String id) {
@@ -75,7 +99,8 @@ public class TestFeaturePluginCoordinator {
         @Override
         public LoadedFeaturePlugin load(String id, File dir) {
             loaded.put(id, dir);
-            return null;
+            return new LoadedFeaturePlugin(id, getClass().getClassLoader(), Collections.emptyList(),
+                    Collections.emptyMap(), Collections.emptyList(), null);
         }
 
         @Override
@@ -83,12 +108,16 @@ public class TestFeaturePluginCoordinator {
             if (dir.equals(refused)) {
                 throw new CloudRuntimeException(String.format("feature plugin %s cannot be loaded: refused", id));
             }
-            loaded.put(id, dir);
-            return null;
+            return load(id, dir);
         }
 
         @Override
         public void unload(String id) {
+            if (id.equals(cannotUnload)) {
+                retiring.add(id);
+                throw new Busy(id);
+            }
+            retiring.remove(id);
             loaded.remove(id);
         }
     }
@@ -132,6 +161,411 @@ public class TestFeaturePluginCoordinator {
 
     private static FeaturePluginInventory installed(String id) {
         return FeaturePlugins.installed().stream().filter(p -> p.getId().equals(id)).findFirst().get();
+    }
+
+    @Test
+    public void aFailedAdoptedModuleIsVisibleUntilItLoadsAgain() throws Exception {
+        String id = "module-probe";
+        record(id, "1.0.0", SHA_OLD);
+        File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
+        try {
+            FileUtils.writeStringToFile(path, "adopts: probe\n", StandardCharsets.UTF_8, true);
+            FeaturePlugins.refresh();
+            coordinator.loadInstalledPlugins();
+            assertTrue(FeaturePlugins.failedAdoptions().isEmpty());
+            record(id, "1.0.1", SHA_NEW);
+            FileUtils.writeStringToFile(path, "adopts: probe\n", StandardCharsets.UTF_8, true);
+            FeaturePlugins.refresh();
+            loader.refused = FeaturePlugins.pluginDir(id, SHA_NEW);
+            coordinator.loadInstalledPlugins();
+            assertEquals(Collections.singletonList(id), FeaturePlugins.failedAdoptions());
+            assertEquals(FeaturePluginInventory.STATUS_FAILED, installed(id).getStatus());
+            loader.refused = null;
+            coordinator.loadInstalledPlugins();
+            assertTrue(FeaturePlugins.failedAdoptions().isEmpty());
+        } finally {
+            FileUtils.deleteQuietly(path);
+            FeaturePlugins.clearState(id);
+            FeaturePlugins.refresh();
+        }
+    }
+
+    private void setPermittedPlugins(Set<String> permitted) throws Exception {
+        PluginLicenseChecker checker = (plugin, point) -> plugin.getLicenseAddon() == null || permitted.contains(plugin.getId())
+                ? null : new ErrorCode("test", "expired", "expired");
+        set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> args[0] == PluginLicenseChecker.class
+                        ? Collections.singletonList(checker) : Collections.emptyList()));
+    }
+
+    @Test
+    public void licenseRefreshTracksBootedPackageAndKeepsPendingReplacementOut() throws Exception {
+        String id = "licensed-restart";
+        String publish = "reconcile --json --publish-ui --loaded-sha256=";
+        ScriptedCoordinator current = new ScriptedCoordinator();
+        List<String> publications = current.calls;
+        Set<String> permitted = new HashSet<>();
+        coordinator = current;
+        set("loader", loader);
+        setPermittedPlugins(permitted);
+        File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
+        String parts = "activation: R\nlicense:\n  addon: vtpm\n";
+        try {
+            record(id, "1.0.0", SHA_OLD);
+            FileUtils.writeStringToFile(path, parts, StandardCharsets.UTF_8, true);
+            FeaturePlugins.bootRecords().put(id, JSONObjectUtil.toObject("{\"sha256\":\"" + SHA_OLD + "\"}",
+                    FeaturePlugins.BootRecord.class));
+            coordinator.apply();
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+            permitted.add(id);
+            coordinator.recheckHotLicensedPlugins();
+            assertEquals(FeaturePluginInventory.STATUS_LOADED, installed(id).getStatus());
+            assertEquals(publish + SHA_OLD, publications.get(publications.size() - 1));
+
+            permitted.clear();
+            coordinator.recheckHotLicensedPlugins();
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+            assertEquals(publish, publications.get(publications.size() - 1));
+            int count = publications.size();
+            coordinator.recheckHotLicensedPlugins();
+            assertEquals(count, publications.size());
+
+            record(id, "2.0.0", SHA_NEW);
+            FileUtils.writeStringToFile(path, parts, StandardCharsets.UTF_8, true);
+            permitted.add(id);
+            coordinator.recheckHotLicensedPlugins();
+            assertEquals(FeaturePluginInventory.STATUS_PENDING_RESTART, installed(id).getStatus());
+            assertEquals(publish, publications.get(publications.size() - 1));
+            assertFalse(loader.isLoaded(id));
+        } finally {
+            FeaturePlugins.bootRecords().remove(id);
+            FeaturePlugins.clearState(id);
+            FileUtils.deleteQuietly(path);
+            FeaturePlugins.refresh();
+        }
+    }
+
+    @Test
+    public void restoredLicenseAllowsTheSameHotPackageAfterABusyUnload() throws Exception {
+        String id = "licensed-busy";
+        ScriptedCoordinator current = new ScriptedCoordinator();
+        coordinator = current;
+        set("loader", loader);
+        Set<String> permitted = new HashSet<>();
+        setPermittedPlugins(permitted);
+        File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
+        try {
+            record(id, "1.0.0", SHA_OLD);
+            FileUtils.writeStringToFile(path, "license:\n  addon: vtpm\n", StandardCharsets.UTF_8, true);
+            permitted.add(id);
+            coordinator.apply();
+            assertTrue(loader.isLoaded(id));
+            loader.cannotUnload = id;
+            permitted.clear();
+            coordinator.recheckHotLicensedPlugins();
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+            assertTrue(loader.isLoaded(id));
+            assertEquals("reconcile --json --publish-ui --loaded-sha256=", current.calls.get(current.calls.size() - 1));
+            assertTrue(loader.retiring(id));
+            permitted.add(id);
+            coordinator.recheckHotLicensedPlugins();
+            assertTrue(loader.retiring(id));
+            assertEquals("reconcile --json --publish-ui --loaded-sha256=", current.calls.get(current.calls.size() - 1));
+            loader.cannotUnload = null;
+            coordinator.recheckHotLicensedPlugins();
+            assertEquals(FeaturePluginInventory.STATUS_LOADED, installed(id).getStatus());
+            assertFalse(loader.retiring(id));
+            assertEquals("reconcile --json --publish-ui --loaded-sha256=" + SHA_OLD, current.calls.get(current.calls.size() - 1));
+        } finally {
+            FeaturePlugins.clearState(id);
+            FileUtils.deleteQuietly(path);
+            FeaturePlugins.refresh();
+        }
+    }
+
+    @Test
+    public void restoredLicenseRequiresRoleReconciliationBeforePublication() throws Exception {
+        String id = "licensed-tenant";
+        ScriptedCoordinator current = new ScriptedCoordinator();
+        coordinator = current;
+        set("loader", loader);
+        File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
+        try {
+            record(id, "1.0.0", SHA_OLD);
+            FileUtils.writeStringToFile(path, "license:\n  addon: vtpm\n", StandardCharsets.UTF_8, true);
+            loader.roles.put(id, Collections.singletonList(new RBAC.Role()));
+            coordinator.apply();
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+            setPermittedPlugins(Collections.singleton(id));
+            // No provider can restore the package's roles.
+            coordinator.recheckHotLicensedPlugins();
+            assertFalse(loader.isLoaded(id));
+            assertEquals(FeaturePluginInventory.STATUS_FAILED, installed(id).getStatus());
+            assertEquals(Collections.singletonList("reconcile --json --publish-ui --loaded-sha256="), current.calls);
+        } finally {
+            FeaturePlugins.clearState(id);
+            FileUtils.deleteQuietly(path);
+            FeaturePlugins.refresh();
+        }
+    }
+
+    @Test
+    public void licenseRefreshCannotApplyAConcurrentReplacement() throws Exception {
+        String id = "licensed-changing";
+        ScriptedCoordinator current = new ScriptedCoordinator();
+        coordinator = current;
+        set("loader", loader);
+        File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
+        String addon = "license:\n  addon: vtpm\n";
+        try {
+            record(id, "1.0.0", SHA_OLD);
+            FileUtils.writeStringToFile(path, addon, StandardCharsets.UTF_8, true);
+            coordinator.apply();
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+            PluginLicenseChecker checker = (plugin, point) -> {
+                if ("1.0.0".equals(plugin.getVersion())) {
+                    try {
+                        record(id, "2.0.0", SHA_NEW);
+                        FileUtils.writeStringToFile(path, addon, StandardCharsets.UTF_8, true);
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+                return null;
+            };
+            set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                    (proxy, method, args) -> Collections.singletonList(checker)));
+            coordinator.recheckHotLicensedPlugins();
+            assertEquals(SHA_NEW, installed(id).getSha256());
+            assertFalse(loader.isLoaded(id));
+            coordinator.recheckHotLicensedPlugins();
+            assertFalse(loader.isLoaded(id));
+            assertTrue(current.calls.isEmpty());
+            assertTrue(coordinator.apply().isEmpty());
+            assertTrue(loader.isLoaded(id));
+        } finally {
+            FeaturePlugins.clearState(id);
+            FileUtils.deleteQuietly(path);
+            FeaturePlugins.refresh();
+        }
+    }
+
+    @Test
+    public void declaredAddonIsRequiredBeforeStartAndAgainWhenTheNodeReconciles() throws Exception {
+        String id = "legacy-license";
+        String ordinary = "ordinary";
+        List<String> publications = new ArrayList<>();
+        coordinator = new FeaturePluginCoordinator() {
+            @Override
+            void refreshDrivers() {
+            }
+
+            @Override
+            Map<String, Object> runCtlJson(String args) {
+                publications.add(args);
+                return Collections.emptyMap();
+            }
+        };
+        set("loader", loader);
+        set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> Collections.emptyList()));
+        record(id, "1.0.0", SHA_OLD);
+        record(ordinary, "1.0.0", SHA_OLD);
+        File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
+        List<String> events = new ArrayList<>();
+        try {
+            // An existing record has no new contract marker. A missing checker must not grant the add-on.
+            FileUtils.writeStringToFile(path, "license:\n  addon: vtpm\n", StandardCharsets.UTF_8, true);
+            assertNotNull(coordinator.licenseError(new PluginDescriptor(id, "1.0.0", "vtpm"), LicenseCheckPoint.INSTALL));
+            coordinator.loadInstalledPlugins();
+            assertFalse(loader.isLoaded(id));
+            assertTrue(loader.isLoaded(ordinary));
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+
+            PluginLicenseChecker checker = (plugin, point) -> {
+                if (plugin.getLicenseAddon() == null) {
+                    return null;
+                }
+                assertEquals("vtpm", plugin.getLicenseAddon());
+                assertEquals(LicenseCheckPoint.LOAD, point);
+                events.add(plugin.getId());
+                if (events.size() == 1) {
+                    assertFalse(loader.isLoaded(id));
+                    return new ErrorCode("test", "expired", "expired");
+                }
+                if (events.size() == 3) {
+                    throw new IllegalStateException("unavailable");
+                }
+                return null;
+            };
+            set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                    (proxy, method, args) -> args[0] == PluginLicenseChecker.class
+                            ? Collections.singletonList(checker) : Collections.emptyList()));
+            assertEquals("expired", coordinator.applyAndPublish(false).get(id));
+            assertFalse(loader.isLoaded(id));
+            assertEquals("reconcile --json --publish-ui --loaded-sha256=", publications.get(publications.size() - 1));
+            assertTrue(coordinator.applyAndPublish(false).isEmpty());
+            assertTrue(loader.isLoaded(id));
+            assertEquals(FeaturePluginInventory.STATUS_LOADED, installed(id).getStatus());
+            assertEquals("reconcile --json --publish-ui --loaded-sha256=" + SHA_OLD, publications.get(publications.size() - 1));
+            assertTrue(coordinator.applyAndPublish(false).containsKey(id));
+            assertEquals("reconcile --json --publish-ui --loaded-sha256=", publications.get(publications.size() - 1));
+            assertFalse(loader.isLoaded(id));
+            assertTrue(loader.isLoaded(ordinary));
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+            assertTrue(coordinator.apply().isEmpty());
+            assertTrue(loader.isLoaded(id));
+            assertEquals(4, events.size());
+        } finally {
+            for (String name : Arrays.asList(id, ordinary)) {
+                FileUtils.deleteQuietly(new File(FeaturePlugins.recordDir(), name + ".yaml"));
+                FeaturePlugins.clearState(name);
+            }
+            FeaturePlugins.refresh();
+        }
+    }
+
+    @Test
+    public void tenantGrantNeedsBothTheCurrentLoaderAndSuccessfulLicenseCheck() throws Exception {
+        String id = "tenant-license";
+        record(id, "1.0.0", SHA_OLD);
+        ClassLoader child = new ClassLoader(getClass().getClassLoader()) {};
+        Class<?> api = Proxy.getProxyClass(child, Runnable.class);
+        PluginLicenseChecker checker = (descriptor, point) -> id.equals(descriptor.getId())
+                && "1.0.0".equals(descriptor.getVersion()) ? new ErrorCode("test", "not licensed", "not licensed") : null;
+        set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> args[0] == PluginLicenseChecker.class
+                        ? Collections.singletonList(checker) : Collections.emptyList()));
+        try {
+            assertTrue(coordinator.apply().isEmpty());
+            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
+            FeaturePlugins.setClassLoaders(Collections.singletonMap(id, child));
+            assertFalse(FeaturePlugins.tenantApiReady(id, api));
+            record(id, "1.0.1", SHA_NEW);
+            assertTrue(coordinator.apply().isEmpty());
+            assertFalse(FeaturePlugins.tenantApiReady(id, api));
+            FeaturePlugins.setClassLoaders(Collections.singletonMap(id, child));
+            assertTrue(FeaturePlugins.tenantApiReady(id, api));
+            assertFalse(FeaturePlugins.tenantApiReady(id, Runnable.class));
+            FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, "failed to restore roles");
+            assertFalse(FeaturePlugins.tenantApiReady(id, api));
+        } finally {
+            FeaturePlugins.setClassLoaders(Collections.emptyMap());
+            FeaturePlugins.clearState(id);
+            FileUtils.deleteQuietly(new File(FeaturePlugins.recordDir(), id + ".yaml"));
+            FeaturePlugins.refresh();
+        }
+    }
+
+    static class RoleProvider implements FeaturePluginRoleExtensionPoint {
+        final List<String> writes = new ArrayList<>();
+        boolean refuse;
+
+        @Override
+        public void installFeaturePluginRoles(String id, String sha, List<RBAC.Role> roles) {
+            if (refuse) {
+                throw new CloudRuntimeException("collision");
+            }
+            writes.add(id + "/" + sha);
+        }
+
+        @Override
+        public void checkFeaturePluginRolesUnused(String id) {
+        }
+
+        @Override
+        public void removeFeaturePluginRoles(String id, String sha, List<String> roles) {
+            writes.add(id + "/" + sha + "/" + roles);
+        }
+    }
+
+    @Test
+    public void writesRolesOnceAfterPeerSuccessAndReportsProviderFailure() throws Exception {
+        Map<String, String> peers = new HashMap<>();
+        coordinator = new FeaturePluginCoordinator() {
+            @Override
+            Map<String, String> syncToPeers(String path, String id) {
+                return peers;
+            }
+
+            @Override
+            Map<String, String> applyAndPublish(boolean agentChanged) {
+                return apply();
+            }
+
+            @Override
+            String managementNodeIp() {
+                return "here";
+            }
+        };
+        set("loader", loader);
+        set("thdf", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
+                (proxy, method, args) -> CompletableFuture.completedFuture(((Task<?>) args[0]).call())));
+        RoleProvider provider = new RoleProvider();
+        List<String> writes = provider.writes;
+        List<FeaturePluginRoleExtensionPoint> providers = new ArrayList<>();
+        set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> args[0] == FeaturePluginRoleExtensionPoint.class ? providers : Collections.emptyList()));
+        providers.add(provider);
+        record("tenant", "1.0.0", SHA_NEW);
+        loader.roles.put("tenant", Collections.singletonList(new RBAC.Role()));
+        peers.put("peer", "refused");
+        assertEquals(peers, coordinator.applyOnAllNodes(null, false, "tenant"));
+        assertTrue(writes.isEmpty());
+        peers.clear();
+        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").isEmpty());
+        assertEquals(Collections.singletonList("tenant/" + SHA_NEW), writes);
+        providers.clear();
+        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").containsKey("here"));
+        provider.refuse = true;
+        providers.add(provider);
+        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").containsKey("here"));
+        loader.roles.remove("tenant");
+        // Dropping the whole role list on upgrade must still reach the ownership check.
+        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").containsKey("here"));
+        loader.cannotUnload = "tenant";
+        coordinator.loadInstalledPlugins();
+        assertTrue(loader.isLoaded("tenant"));
+        assertEquals(FeaturePluginInventory.STATUS_FAILED, installed("tenant").getStatus());
+        loader.cannotUnload = null;
+        coordinator.loadInstalledPlugins();
+        assertFalse(loader.isLoaded("tenant"));
+        assertEquals(FeaturePluginInventory.STATUS_FAILED, installed("tenant").getStatus());
+    }
+
+    @Test
+    public void aRetiringLoadIsFinishedBeforeReapplyingTheSameDigest() throws Exception {
+        List<String> events = new ArrayList<>();
+        StubLoader busy = new StubLoader() {
+            @Override
+            boolean retiring(String id) {
+                return id.equals("p") && !events.isEmpty();
+            }
+
+            @Override
+            public void unload(String id) {
+                events.add("unload " + id);
+                super.unload(id);
+            }
+
+            @Override
+            public LoadedFeaturePlugin load(String id, File dir) {
+                events.add("load " + id);
+                return super.load(id, dir);
+            }
+        };
+        set("loader", busy);
+        record("p", "1.0.0", SHA_OLD);
+        assertTrue(coordinator.apply().isEmpty());
+        busy.cannotUnload = "p";
+        record("other", "1.0.0", SHA_NEW);
+        assertTrue(coordinator.apply().containsKey("p"));
+        assertTrue(busy.isLoaded("other"));
+        busy.cannotUnload = null;
+        assertEquals(FeaturePluginInventory.STATUS_FAILED, installed("p").getStatus());
+        assertTrue(coordinator.apply().isEmpty());
+        assertEquals(FeaturePluginInventory.STATUS_LOADED, installed("p").getStatus());
+        assertEquals(Arrays.asList("load p", "unload p", "load other", "unload p", "load p"), events);
     }
 
     @Test
@@ -181,6 +615,10 @@ public class TestFeaturePluginCoordinator {
             Field loader = FeaturePluginCoordinator.class.getDeclaredField("loader");
             loader.setAccessible(true);
             loader.set(this, stubLoader);
+            Field registry = FeaturePluginCoordinator.class.getDeclaredField("pluginRgty");
+            registry.setAccessible(true);
+            registry.set(this, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                    (proxy, method, args) -> Collections.emptyList()));
             Field bus = FeaturePluginCoordinator.class.getDeclaredField("bus");
             bus.setAccessible(true);
             bus.set(this, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
@@ -233,6 +671,11 @@ public class TestFeaturePluginCoordinator {
         }
 
         @Override
+        String managementNodeUuid() {
+            return "node-one";
+        }
+
+        @Override
         String managementNodeIp() {
             return "10.0.0.1";
         }
@@ -256,6 +699,58 @@ public class TestFeaturePluginCoordinator {
 
     private static final String REMOVAL = "{\"id\": \"net\", \"backup\": \"/b/net-1.0.0-t.sql.gz\", \"removal\": true,"
             + " \"sha256\": \"" + SHA_OLD + "\"}";
+
+    @Test
+    public void listReportsTheLoaderIncludingUnlistedIdsAndDistinguishesSilentPeers() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        APIGetFeaturePluginsReply reply = new APIGetFeaturePluginsReply();
+        c.peerLoaded.add("net");
+        c.installedOnAllNodes(reply);
+        assertEquals(Collections.emptyList(), reply.getLoadedIdsByNode().get("10.0.0.1"));
+        assertEquals(Collections.singletonList("net"), reply.getLoadedIdsByNode().get("10.0.0.2"));
+        assertTrue(reply.getUnknownNodes().isEmpty());
+
+        c.peerLoaded = null;
+        c.installedOnAllNodes(reply);
+        assertEquals(Collections.singletonList("10.0.0.2"), reply.getUnknownNodes());
+        assertFalse(reply.getLoadedIdsByNode().containsKey("10.0.0.2"));
+        c.peerPlugins = null;
+        c.installedOnAllNodes(reply);
+        assertEquals(Collections.singletonList("10.0.0.2"), reply.getUnknownNodes());
+        assertFalse(reply.getLoadedIdsByNode().containsKey("10.0.0.2"));
+    }
+
+    @Test
+    public void removeRolesOnlyWithBackupAndAfterAllPeersUnload() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        coordinator = c;
+        RoleProvider provider = new RoleProvider();
+        set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> args[0] == FeaturePluginRoleExtensionPoint.class
+                        ? Collections.singletonList(provider) : Collections.emptyList()));
+        String withRoles = REMOVAL.replace("}", ", \"roleUuids\": [\"r1\"]}");
+        c.answers.put("uninstall net --json", withRoles);
+        c.answers.put("remove-data net --json --sha256 " + SHA_OLD, "{}");
+        c.peerLoaded.add("net");
+        try {
+            c.uninstall("net");
+            fail("peer still loaded");
+        } catch (CloudRuntimeException expected) {
+            assertTrue(expected.getMessage().contains("could not unload"));
+        }
+        c.peerLoaded.clear();
+        c.answers.put("uninstall net --json", withRoles.replace("/b/net-1.0.0-t.sql.gz", ""));
+        try {
+            c.uninstall("net");
+            fail("missing backup");
+        } catch (CloudRuntimeException expected) {
+            assertTrue(expected.getMessage().contains("missing role backup"));
+        }
+        assertTrue(provider.writes.isEmpty());
+        c.answers.put("uninstall net --json", withRoles);
+        c.uninstall("net");
+        assertEquals(Collections.singletonList("net/" + SHA_OLD + "/[r1]"), provider.writes);
+    }
 
     @Test
     public void anUninstallRemovesTheDataOnlyOnceEveryNodeHasUnloadedThePlugin() throws Exception {
@@ -470,16 +965,52 @@ public class TestFeaturePluginCoordinator {
         }
     }
 
-    @Test
-    public void aPeerComparesItsAgentPartsAtEverySync() throws Exception {
-        // a by-hand command changed this node's index without a push: its reconcile reports no change
-        ScriptedCoordinator c = new ScriptedCoordinator();
-        c.answers.put("reconcile --json", "{\"agentChanged\": false}");
+    private List<Object> captureReplies(ScriptedCoordinator c) throws Exception {
         List<Object> replies = new ArrayList<>();
         Field bus = FeaturePluginCoordinator.class.getDeclaredField("bus");
         bus.setAccessible(true);
         bus.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
                 (proxy, method, args) -> method.getName().equals("reply") ? replies.add(args[1]) : null));
+        return replies;
+    }
+
+    @Test
+    public void incompatibleUpgradeLeavesTheRunningPeerAlone() throws Exception {
+        record("test-upgrade", "1.0.0", SHA_OLD);
+        FeaturePlugins.refresh();
+        try {
+            ScriptedCoordinator c = new ScriptedCoordinator();
+            List<Object> replies = captureReplies(c);
+            SyncFeaturePluginPackageMsg msg = new SyncFeaturePluginPackageMsg();
+            msg.setPluginId("test-upgrade");
+            msg.setSha256(SHA_NEW);
+            String preview = "reconcile --json --dry-run";
+            String rejected = "{\"skipped\":[{\"id\":\"test-upgrade\",\"status\":\"Incompatible\",\"reason\":\"missing toolkit\"}]}";
+            c.answers.put(preview, rejected);
+            c.syncFromPeer(msg);
+            assertEquals(Collections.singletonList(preview), c.calls);
+            assertFalse(((MessageReply) replies.get(0)).isSuccess());
+            assertTrue(((MessageReply) replies.get(0)).getError().getReadableDetails().contains("missing toolkit"));
+            assertEquals(SHA_OLD, installed("test-upgrade").getSha256());
+
+            // An unrelated refusal must not block the retry.
+            c.calls.clear();
+            c.answers.put(preview, rejected.replace("test-upgrade", "other"));
+            c.syncFromPeer(msg);
+            assertEquals(Arrays.asList(preview, "reconcile --json", "APPLY HERE"), c.calls);
+            assertTrue(((MessageReply) replies.get(1)).isSuccess());
+        } finally {
+            FileUtils.deleteQuietly(new File(FeaturePlugins.recordDir(), "test-upgrade.yaml"));
+            FeaturePlugins.refresh();
+        }
+    }
+
+    @Test
+    public void aPeerComparesItsAgentPartsAtEverySync() throws Exception {
+        // a by-hand command changed this node's index without a push: its reconcile reports no change
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("reconcile --json", "{\"agentChanged\": false}");
+        List<Object> replies = captureReplies(c);
         c.syncFromPeer(new SyncFeaturePluginPackageMsg());
         assertEquals(Arrays.asList("reconcile --json", "APPLY HERE"), c.calls);
         assertEquals(Collections.singletonList(true), c.agentChanges);

@@ -34,10 +34,13 @@ import org.zstack.header.Service;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.rbac.RBACDescription;
+import org.zstack.core.gc.GarbageCollector;
+import org.zstack.header.longjob.LongJobFor;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.plugin.contract.ContractVersion;
+import org.zstack.header.vo.ResourceVO;
 import org.zstack.utils.FeaturePluginClasses;
 import org.zstack.utils.Utils;
 import org.zstack.utils.YamlUtils;
@@ -94,18 +97,22 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         File dir;
         URLClassLoader classLoader;
         // plugin.yaml requires a plugin contract version (requires.contract)
-        boolean contract;
+        int contractMinor = -1;
         List<Class<?>> classes = new ArrayList<>();
         List<Class<?>> entities = new ArrayList<>();
+        final Set<String> gcClasses = new HashSet<>();
         EntityManagerFactory emf;
         GenericXmlApplicationContext context;
         final List<PluginExtension> extensions = new ArrayList<>();
+        final List<PluginExtension> entryPoints = new ArrayList<>();
         LoadedFeaturePlugin view;
 
         // what activate registered, for deactivate to undo
+        boolean retiring;
         boolean unitRegistered;
         boolean apisAdded;
         RBAC.PluginRbac rbac;
+        AdoptableModules adoption;
         final List<FeaturePluginRuntimeExtensionPoint> runtimeExtensions = new ArrayList<>();
         boolean extensionsAdded;
         final List<Service> services = new ArrayList<>();
@@ -155,6 +162,24 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         return loaded.containsKey(id);
     }
 
+    synchronized List<RBAC.Role> contractRoles(String id) {
+        Plugin plugin = loaded.get(id);
+        return plugin != null && plugin.contractMinor >= 0 ? plugin.rbac.getRoles() : Collections.emptyList();
+    }
+
+    public synchronized Class<?> garbageCollectorClass(String name) {
+        for (Plugin plugin : loaded.values()) {
+            if (plugin.gcClasses.contains(name)) {
+                for (Class<?> candidate : plugin.classes) {
+                    if (candidate.getName().equals(name) && candidate.getClassLoader() == plugin.classLoader) {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     public Set<String> loadedIds() {
         return new HashSet<>(loaded.keySet());
     }
@@ -189,14 +214,45 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         return p.view;
     }
 
-    public synchronized void unload(String id) {
-        Plugin p = loaded.remove(id);
-        if (p == null) {
-            return;
+    static class Busy extends CloudRuntimeException {
+        Busy(String id) {
+            super("feature plugin " + id + " still has running hooks, retry after they finish");
         }
+    }
+
+    synchronized boolean retiring(String id) {
+        Plugin p = loaded.get(id);
+        return p != null && p.retiring;
+    }
+
+    public void unload(String id) {
+        Plugin p;
+        synchronized (this) {
+            p = loaded.get(id);
+            if (p == null) {
+                return;
+            }
+            if (p.view.stopIfIdle()) {
+                finishUnload(p);
+                return;
+            }
+            retire(p);
+        }
+        // Never hold the loader monitor while a worker may need it to finish.
+        if (!p.view.awaitCalls(DRAIN_MILLIS)) {
+            throw new Busy(id);
+        }
+        synchronized (this) {
+            if (loaded.get(id) == p) {
+                finishUnload(p);
+            }
+        }
+    }
+
+    private void finishUnload(Plugin p) {
         deactivate(p);
         release(p);
-        logger.info(String.format("unloaded feature plugin %s", id));
+        logger.info(String.format("unloaded feature plugin %s", p.id));
     }
 
     /**
@@ -210,11 +266,20 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             return load(id, dir);
         }
 
+        if (old.retiring) {
+            throw new Busy(id);
+        }
         reportKeptClassLoaders();
         Plugin next = prepare(id, dir);
+        String previousSha256 = old.view.activePackageSha256();
+        // Do not dismantle the old package if a switch cannot go ahead.
+        if (!old.view.stopIfIdle()) {
+            drained(next);
+            release(next);
+            throw new Busy(id);
+        }
         FeaturePluginGate.open(id);
         try {
-            loaded.remove(id);
             deactivate(old);
             try {
                 activate(next);
@@ -225,6 +290,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                 Plugin back = prepare(id, old.dir);
                 try {
                     activate(back);
+                    back.view.bindPackageSha256(previousSha256);
                 } catch (Throwable t2) {
                     deactivate(back);
                     release(back);
@@ -263,13 +329,19 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             List<String> jars = mn.get("jars") == null ? new ArrayList<>() : (List<String>) mn.get("jars");
             List<String> entityNames = mn.get("entities") == null ? new ArrayList<>() : (List<String>) mn.get("entities");
             Map<String, Object> requires = (Map<String, Object>) desc.get("requires");
+            Map<String, Object> license = desc.get("license") == null
+                    ? Collections.emptyMap() : (Map<String, Object>) desc.get("license");
+            String licenseAddon = license.get("addon") == null ? null : (String) license.get("addon");
             ContractVersion.Requirement contract = ContractVersion.requiredBy(requires);
             if (contract == ContractVersion.Requirement.MALFORMED) {
                 throw new CloudRuntimeException(String.format("feature plugin %s has a malformed requires.contract %s,"
                         + " which must be >=MAJOR.MINOR", id, JSONObjectUtil.toJsonString(requires.get("contract"))));
             }
-            p.contract = contract == ContractVersion.Requirement.SPEC;
+            if (contract == ContractVersion.Requirement.SPEC) {
+                p.contractMinor = ContractVersion.requiredMinor(requires);
+            }
 
+            p.adoption = AdoptableModules.verify(id, dir, desc, p.contractMinor, jars);
             List<URL> urls = new ArrayList<>();
             for (String jar : jars) {
                 urls.add(new File(dir, jar).toURI().toURL());
@@ -285,8 +357,59 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                     }
                 }
             }
+            Object declaredGc = mn.get("gc");
+            if (declaredGc != null || mn.containsKey("gc")) {
+                if (p.contractMinor < 5 || !(declaredGc instanceof List) || ((List<?>) declaredGc).isEmpty()) {
+                    throw new CloudRuntimeException("mn.gc must be a non-empty list and requires contract >=1.5");
+                }
+                String prefix = "org.zstack.plugin." + id.replace("-", "") + ".";
+                for (Object value : (List<?>) declaredGc) {
+                    if (!(value instanceof String)) {
+                        throw new CloudRuntimeException("mn.gc contains an invalid class name");
+                    }
+                    String name = (String) value;
+                    if (!name.startsWith(prefix) || name.length() > 512 || name.contains("$")
+                            || !p.gcClasses.add(name)) {
+                        throw new CloudRuntimeException("mn.gc contains an invalid or duplicate class: " + name);
+                    }
+                    Class<?> gcClass = null;
+                    for (Class<?> candidate : p.classes) {
+                        if (candidate.getName().equals(name)) {
+                            gcClass = candidate;
+                            break;
+                        }
+                    }
+                    int modifiers = gcClass == null ? Modifier.ABSTRACT : gcClass.getModifiers();
+                    if (gcClass == null || gcClass.getClassLoader() != p.classLoader
+                            || !GarbageCollector.class.isAssignableFrom(gcClass)
+                            || Modifier.isAbstract(modifiers) || Modifier.isInterface(modifiers)) {
+                        throw new CloudRuntimeException("mn.gc class must be a concrete plugin GarbageCollector: " + name);
+                    }
+                    for (Plugin loadedPlugin : loaded.values()) {
+                        if (!id.equals(loadedPlugin.id) && loadedPlugin.gcClasses.contains(name)) {
+                            throw new CloudRuntimeException("mn.gc class is already declared by another loaded plugin: " + name);
+                        }
+                    }
+                }
+            }
+            // The offline uninstall guard uses the same names, even after all nodes have stopped.
+            List<String> targets = p.classes.stream().filter(cls -> cls.isAnnotationPresent(LongJobFor.class))
+                    .map(cls -> cls.getAnnotation(LongJobFor.class).value().getName()).collect(Collectors.toList());
+            if (!targets.isEmpty() || mn.containsKey("longJobs")) {
+                Object declared = mn.get("longJobs");
+                if (p.contractMinor < 5 || targets.isEmpty() || !(declared instanceof List)
+                        || ((List<?>) declared).size() != targets.size() || new HashSet<>(targets).size() != targets.size()
+                        || !new HashSet<>(targets).equals(new HashSet<>((List<?>) declared))) {
+                    throw new CloudRuntimeException("mn.longJobs must match this plugin's @LongJobFor APIs (contract >=1.5)");
+                }
+            }
             for (String name : entityNames) {
-                p.entities.add(Class.forName(name, true, p.classLoader));
+                Class<?> entity = Class.forName(name, true, p.classLoader);
+                if (ResourceVO.class.isAssignableFrom(entity) && (p.contractMinor < 5
+                        || entity.getClassLoader() != p.classLoader || entity.getSuperclass() != ResourceVO.class)) {
+                    throw new CloudRuntimeException("a plugin resource must extend ResourceVO directly (contract >=1.5): " + name);
+                }
+                p.entities.add(entity);
             }
 
             Map<String, File> files = new HashMap<>();
@@ -298,11 +421,21 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             }
 
             if (!p.entities.isEmpty()) {
-                p.emf = FeaturePluginPersistenceUnits.build(id, p.classLoader, p.entities, dataSource(), platformJpaProperties());
+                // The controller runs migrations before loading. A parent 'create' setting would drop even
+                // the platform owner table while preparing a plugin, before the API permissions are checked.
+                Map<String, Object> properties = new HashMap<>(platformJpaProperties());
+                if (!"validate".equals(properties.get("hibernate.hbm2ddl.auto"))) {
+                    properties.put("hibernate.hbm2ddl.auto", "none");
+                }
+                properties.remove("javax.persistence.schema-generation.database.action");
+                p.emf = FeaturePluginPersistenceUnits.build(id, p.classLoader, p.entities, dataSource(),
+                        properties, p.adoption.sharedResources);
             }
 
             p.context = springContext(p, files);
-            p.view = new LoadedFeaturePlugin(id, p.classLoader, p.classes, files, p.entities, p.context);
+            p.view = new LoadedFeaturePlugin(id, p.classLoader, p.classes, files, p.entities, p.context,
+                    (String) desc.get("adopts"), licenseAddon, p.contractMinor);
+            p.view.acceptCalls(false);
             return p;
         } catch (Throwable t) {
             // the beans built before the failure may have registered things, e.g. a host call handler
@@ -371,29 +504,60 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
 
     // each step is recorded before it runs, so that deactivate also undoes one that failed halfway
     private void activate(Plugin p) {
+        for (Class<?> clz : p.classes) {
+            int modifiers = clz.getModifiers();
+            if (clz.getClassLoader() == p.classLoader && APIMessage.class.isAssignableFrom(clz)
+                    && !Modifier.isStatic(modifiers) && !Modifier.isAbstract(modifiers)
+                    && RBAC.isContractTenantAPI(clz.getName())) {
+                throw new CloudRuntimeException(String.format(
+                        "feature plugin %s API %s conflicts with a contract tenant API",
+                        p.id, clz.getName()));
+            }
+        }
         FeaturePluginClasses.add(p.classLoader);
         // the REST server masks the @NoLogging fields of the plugin's messages when it adds their routes
         LogSafeGson.addClasses(p.classes);
         if (p.emf != null) {
             checkEntityNames(p);
             p.unitRegistered = true;
-            FeaturePluginPersistenceUnits.register(p.id, p.emf, dataSource(), p.entities);
+            FeaturePluginPersistenceUnits.register(p.id, p.emf, dataSource(), p.entities, p.adoption.sharedResources);
             ((DatabaseFacadeImpl) dbf).addPluginEntities(p.entities);
         }
 
         p.apisAdded = true;
         APIMessage.addPluginApiClasses(p.classes);
         // undoes itself when it fails
-        p.rbac = RBAC.addDescriptions(p.classes.stream().filter(c -> RBACDescription.class.isAssignableFrom(c)
-                && !c.isInterface() && !Modifier.isAbstract(c.getModifiers())).collect(Collectors.toList()));
-        // a contract plugin's APIs are admin only: by its own RBAC description, not only by the account manager
-        if (p.contract) {
+        if (p.contractMinor >= 0) {
+            p.rbac = RBAC.addContractDescriptions(p.id, p.classes, p.classLoader, p.adoption.role);
             List<String> open = RBAC.apisNotAdminOnly(p.classes, p.classLoader);
-            if (!open.isEmpty()) {
+            if (p.contractMinor >= 5) {
+                if (!open.isEmpty() && p.entities.stream().anyMatch(ResourceVO.class::isAssignableFrom)) {
+                    // Only a signed transfer can preserve tenant operations on resources. Every operation must
+                    // belong to its original role and target exactly the registered, account-owned resource types.
+                    Set<Class<?>> resources = p.entities.stream().filter(ResourceVO.class::isAssignableFrom)
+                            .collect(Collectors.toSet());
+                    Set<String> covered = p.classes.stream().filter(RBAC::isAdoptedAPI)
+                            .filter(api -> resources.equals(new HashSet<>(RBAC.contractTenantPermission(api).getTargetResources())))
+                            .map(Class::getName).collect(Collectors.toSet());
+                    if (p.adoption.role == null || !covered.containsAll(open)
+                            || !resources.stream().allMatch(FeaturePluginPersistenceUnits::isAccountResource)) {
+                        throw new CloudRuntimeException("plugin resource APIs currently require an admin-only declaration");
+                    }
+                }
+                // A role covers only this package's exact API classes, never an undeclared operation.
+                open.removeIf(api -> p.id.equals(RBAC.contractTenantOwner(api)));
+                if (!open.isEmpty()) {
+                    throw new CloudRuntimeException("feature plugin " + p.id
+                            + " has APIs without an admin declaration or tenant role: " + String.join(", ", open));
+                }
+            } else if (!open.isEmpty()) {
                 throw new CloudRuntimeException(String.format("feature plugin %s requires a plugin contract, whose APIs"
                         + " must be admin only, but its RBAC description does not declare %s in adminOnlyAPIs",
                         p.id, String.join(", ", open)));
             }
+        } else {
+            p.rbac = RBAC.addDescriptions(p.classes.stream().filter(c -> RBACDescription.class.isAssignableFrom(c)
+                    && !c.isInterface() && !Modifier.isAbstract(c.getModifiers())).collect(Collectors.toList()));
         }
 
         for (FeaturePluginRuntimeExtensionPoint ext : new ArrayList<>(pluginRgty.getExtensionList(FeaturePluginRuntimeExtensionPoint.class))) {
@@ -401,6 +565,14 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             ext.featurePluginLoaded(p.view);
         }
 
+        Set<String> entryTypes = p.runtimeExtensions.stream()
+                .flatMap(ext -> ext.featurePluginEntryPoints().stream())
+                .map(Class::getName).collect(Collectors.toSet());
+        for (PluginExtension ext : p.extensions) {
+            if (entryTypes.contains(ext.getReferenceInterface())) {
+                p.entryPoints.add(ext);
+            }
+        }
         p.extensionsAdded = true;
         ((PluginRegistryImpl) pluginRgty).addExtensions(p.extensions, p.classLoader);
         for (Object o : instancesOf(p, Service.class)) {
@@ -419,6 +591,10 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                 ((ManagementNodeReadyExtensionPoint) o).managementNodeReady();
             }
         }
+        for (FeaturePluginRuntimeExtensionPoint ext : p.runtimeExtensions) {
+            ext.featurePluginActivated(p.view);
+        }
+        p.view.acceptCalls(true);
     }
 
     // JPQL names entities by their simple names, which must stay unique among the platform and the loaded plugins
@@ -500,11 +676,18 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         }
     }
 
-    /**
-     * Undoes what activate registered, whatever fails on the way. REST routes and API dispatch go first; what the
-     * plugin's running operations still need (its host call handlers) goes after they are drained.
-     */
-    private void deactivate(Plugin p) {
+    // Remove public entry points once. A busy plugin stays visible to peers so
+    // data removal cannot proceed, and the next reconcile can finish the unload.
+    private void retire(Plugin p) {
+        if (p.retiring) {
+            return;
+        }
+        p.retiring = true;
+        p.view.acceptCalls(false);
+        if (p.extensionsAdded && !p.entryPoints.isEmpty()) {
+            quietly("withdraw entry points of feature plugin " + p.id, () ->
+                    ((PluginRegistryImpl) pluginRgty).withdrawExtensions(p.entryPoints, p.classLoader));
+        }
         List<FeaturePluginRuntimeExtensionPoint> exts = new ArrayList<>(p.runtimeExtensions);
         Collections.reverse(exts);
         for (FeaturePluginRuntimeExtensionPoint ext : exts) {
@@ -516,6 +699,15 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             quietly(String.format("unregister service %s", s.getId()), () -> bus.unregisterService(s));
         }
         drain(p);
+    }
+
+    /**
+     * Undoes what activate registered, whatever fails on the way. REST routes and API dispatch go first; what the
+     * plugin's running operations still need (its host call handlers) goes after they are drained.
+     */
+    private void deactivate(Plugin p) {
+        loaded.remove(p.id, p);
+        retire(p);
         drained(p);
         stopComponents(p);
         p.services.clear();

@@ -3,6 +3,11 @@ package org.zstack.core.plugin;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
+import org.zstack.core.db.EntityEvent;
+import org.zstack.header.cluster.ClusterVO;
+import org.zstack.header.plugin.contract.ResourceChangeHook;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
@@ -19,6 +24,8 @@ import org.zstack.header.message.BeforePublishEventInterceptor;
 import org.zstack.header.message.Event;
 import org.zstack.header.message.Message;
 import org.zstack.header.managementnode.APIGetVersionMsg;
+import org.zstack.header.managementnode.ManagementNodeInventory;
+import org.zstack.header.plugin.contract.ManagementNodeChangeHook;
 import org.zstack.header.plugin.contract.MessageDoneHook;
 
 import java.lang.reflect.Field;
@@ -60,7 +67,7 @@ public class TestMessageDoneNotifier {
 
     @Before
     public void setUp() throws Exception {
-        Field f = MessageDoneNotifier.class.getDeclaredField("thdf");
+        Field f = FeaturePluginNotifier.class.getDeclaredField("thdf");
         f.setAccessible(true);
         f.set(notifier, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
                 (proxy, method, args) -> {
@@ -294,7 +301,7 @@ public class TestMessageDoneNotifier {
         // the first call does not return: none of the queued calls runs
         inline = false;
         notifier.add("p1", Collections.singletonList(new Recorder()));
-        MessageDoneNotifier.Hook hook = notifier.hooksFor(APIUpdateInstanceOfferingMsg.class).get(0);
+        FeaturePluginNotifier<MessageDoneHook>.Hook hook = notifier.hooksFor(APIUpdateInstanceOfferingMsg.class).get(0);
         for (int i = 0; i <= MessageDoneNotifier.MAX_QUEUED_CALLS; i++) {
             notifier.delivered(msg("m" + i));
             notifier.published(new APIUpdateInstanceOfferingEvent("m" + i));
@@ -390,6 +397,114 @@ public class TestMessageDoneNotifier {
     }
 
     @Test
+    public void resourceNotificationsFollowTheTransactionAndOriginalSubscription() throws Exception {
+        ResourceChangeNotifier resources = new ResourceChangeNotifier() {
+            @Override
+            List<Class<?>> topics(Hook hook) {
+                return Collections.singletonList(ClusterVO.class);
+            }
+        };
+        Field field = FeaturePluginNotifier.class.getDeclaredField("thdf");
+        field.setAccessible(true);
+        field.set(resources, field.get(notifier));
+        List<String> changes = new ArrayList<>();
+        ResourceChangeHook listener = new ResourceChangeHook() {
+            @Override
+            public List<String> resourceTypes() {
+                return Collections.singletonList("ClusterVO");
+            }
+
+            @Override
+            public void changed(String type, String uuid, Change change) {
+                changes.add(type + " " + uuid + " " + change);
+            }
+        };
+        resources.add("p", Collections.singletonList(listener));
+        ClusterVO row = new ClusterVO();
+        row.setUuid("new");
+        resources.entityLifeCycleEvent(EntityEvent.POST_PERSIST, row);
+        assertTrue(queued.isEmpty());
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            TransactionSynchronizationManager.initSynchronization();
+            resources.entityLifeCycleEvent(EntityEvent.POST_PERSIST, row);
+            resources.entityLifeCycleEvent(EntityEvent.POST_UPDATE, row);
+            row.setUuid("gone");
+            resources.postHardDelete(Collections.singletonList("gone"), ClusterVO.class);
+            resources.entityLifeCycleEvent(EntityEvent.POST_REMOVE, row);
+            row.setUuid("temporary");
+            resources.entityLifeCycleEvent(EntityEvent.POST_PERSIST, row);
+            resources.postHardDelete(Collections.singletonList("temporary"), ClusterVO.class);
+            resources.entityLifeCycleEvent(EntityEvent.POST_REMOVE, row);
+            resources.postSoftDelete(Arrays.asList("a", "b"), ClusterVO.class);
+            resources.bulkEntityLifeCycleEvent(EntityEvent.POST_UPDATE, ClusterVO.class,
+                    Arrays.asList(new Object[]{"b"}, new Object[]{"updated"}));
+            assertTrue(queued.isEmpty());
+            TransactionSynchronizationUtils.triggerAfterCommit();
+            assertEquals(Arrays.asList("ClusterVO new CREATE", "ClusterVO gone DELETE",
+                    "ClusterVO a DELETE", "ClusterVO b DELETE", "ClusterVO updated UPDATE"), changes);
+            TransactionSynchronizationManager.clearSynchronization();
+            TransactionSynchronizationManager.initSynchronization();
+            resources.entityLifeCycleEvent(EntityEvent.POST_UPDATE, row);
+            resources.remove("p");
+            resources.add("p", Collections.singletonList(listener));
+            TransactionSynchronizationUtils.triggerAfterCommit();
+            assertEquals(5, changes.size());
+        } finally {
+            TransactionSynchronizationManager.clear();
+        }
+    }
+
+    @Test
+    public void peerChangesUseSnapshotsAndSkipUnloadedListeners() throws Exception {
+        ManagementNodeChangeNotifier nodes = new ManagementNodeChangeNotifier();
+        Field field = FeaturePluginNotifier.class.getDeclaredField("thdf");
+        field.setAccessible(true);
+        field.set(nodes, field.get(notifier));
+        inline = false;
+        List<String> events = new ArrayList<>();
+        ManagementNodeInventory peer = new ManagementNodeInventory();
+        peer.setUuid("first");
+        nodes.nodeJoin(peer);
+        try (GenericApplicationContext ctx = new GenericApplicationContext()) {
+            ctx.getBeanFactory().registerSingleton("listener", new ManagementNodeChangeHook() {
+                @Override
+                public void nodeJoin(String uuid) {
+                    events.add("join " + uuid);
+                }
+
+                @Override
+                public void nodeLeft(String uuid) {
+                    events.add("left " + uuid);
+                }
+            });
+            ctx.refresh();
+            LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("probe", getClass().getClassLoader(),
+                    Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), ctx);
+            nodes.featurePluginLoaded(plugin);
+            nodes.iJoin(peer);
+            nodes.iAmDead(peer);
+            nodes.nodeJoin(peer);
+            peer.setUuid("second");
+            nodes.nodeLeft(peer);
+            assertTrue(events.isEmpty());
+            assertEquals(2, queued.size());
+            assertEquals(queued.get(0).getSyncSignature(), queued.get(1).getSyncSignature());
+            queued.forEach(t -> t.run(CHAIN));
+            nodes.nodeLeft(peer);
+            nodes.featurePluginUnloading(plugin);
+            nodes.nodeLeft(peer);
+            nodes.featurePluginLoaded(plugin);
+            queued.get(2).run(CHAIN);
+            nodes.nodeJoin(peer);
+            assertEquals(4, queued.size());
+            queued.get(3).run(CHAIN);
+            assertEquals(Arrays.asList("join first", "left second", "join second"), events);
+            nodes.featurePluginUnloading(plugin);
+        }
+    }
+
+    @Test
     public void aPluginsHooksAreTheBeansOfItsOwnContext() {
         GenericApplicationContext platform = new GenericApplicationContext();
         platform.getBeanFactory().registerSingleton("platformHook", new Recorder());
@@ -400,7 +515,7 @@ public class TestMessageDoneNotifier {
         plugin.refresh();
         notifier.featurePluginLoaded(new LoadedFeaturePlugin("p1", getClass().getClassLoader(), Collections.emptyList(),
                 Collections.emptyMap(), Collections.emptyList(), plugin));
-        List<MessageDoneNotifier.Hook> hooks = notifier.hooksFor(APIUpdateInstanceOfferingMsg.class);
+        List<FeaturePluginNotifier<MessageDoneHook>.Hook> hooks = notifier.hooksFor(APIUpdateInstanceOfferingMsg.class);
         assertEquals(1, hooks.size());
         assertSame(own, hooks.get(0).hook);
     }

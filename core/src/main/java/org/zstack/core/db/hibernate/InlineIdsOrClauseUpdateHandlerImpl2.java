@@ -10,6 +10,9 @@ import org.hibernate.hql.spi.id.inline.InlineIdsOrClauseUpdateHandlerImpl;
 import org.hibernate.param.ParameterSpecification;
 import org.hibernate.sql.Update;
 
+import org.zstack.core.db.EntityEvent;
+import org.zstack.core.db.EntityListener;
+
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.*;
@@ -98,6 +101,7 @@ public class InlineIdsOrClauseUpdateHandlerImpl2 extends InlineIdsOrClauseUpdate
 
         // deletes.addAll(currentUpdates);
 
+        EntityListener.afterBulkWrite(EntityEvent.POST_UPDATE, getTargetedQueryable().getMappedClass(), values.getIds());
         return values.getIds().size();
     }
 }

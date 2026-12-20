@@ -31,4 +31,14 @@ public interface FeaturePluginAgentExtensionPoint {
     default Map<String, List<Map<String, String>>> deployingHosts() {
         return Collections.emptyMap();
     }
+
+    /** Outstanding router deliveries keyed by plugin id, with pluginSha for deployments or pluginId for removals. */
+    default Map<String, List<Map<String, String>>> deployingRouters() {
+        return Collections.emptyMap();
+    }
+
+    /** Latest in-memory health snapshots for connected hosts, keyed by plugin id. */
+    default Map<String, List<Map<String, String>>> hostHealth() {
+        return Collections.emptyMap();
+    }
 }

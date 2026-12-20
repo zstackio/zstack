@@ -2,6 +2,7 @@ package org.zstack.core.plugin;
 
 import org.apache.commons.io.FileUtils;
 import org.zstack.core.CoreGlobalProperty;
+import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
 import org.zstack.header.core.external.plugin.FeaturePluginApplyResult;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.utils.Utils;
@@ -31,10 +32,11 @@ public class FeaturePlugins {
     private static long recordsStamp;
     // ids of the recorded plugins with a management node part; drivers and agent parts have nothing to load here
     private static volatile Set<String> mnParts = Collections.emptySet();
+    private static Set<String> adopted = Collections.emptySet();
     // plugin id -> {status, error} of loading it; a record's own status (left by zstack-ctl) comes first
     private static final Map<String, String[]> states = new ConcurrentHashMap<>();
     // class loader -> id of the plugin loaded by it
-    private static final Map<ClassLoader, String> classLoaders = new ConcurrentHashMap<>();
+    private static volatile Map<ClassLoader, String> classLoaders = Collections.emptyMap();
     // what the plugins taking effect with a restart had laid into the war when this node started
     private static Map<String, BootRecord> bootRecords;
     // file laid into the war -> id of the plugin taking effect with a restart
@@ -181,6 +183,7 @@ public class FeaturePlugins {
             if (pending == null) {
                 FeaturePluginInventory worst = worstAcrossNodes(byNode, id);
                 if (worst != null) {
+                    mergeHostHealth(worst, byNode, id);
                     ret.add(worst);
                 }
                 continue;
@@ -197,9 +200,25 @@ public class FeaturePlugins {
                 }
             });
             pending.setAppliedNodes(applied.isEmpty() ? null : applied);
+            mergeHostHealth(pending, byNode, id);
             ret.add(pending);
         }
         return ret;
+    }
+
+    private static void mergeHostHealth(FeaturePluginInventory chosen,
+                                        Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
+        List<Map<String, String>> rows = new ArrayList<>();
+        for (Map<String, FeaturePluginInventory> node : byNode.values()) {
+            FeaturePluginInventory inv = node.get(id);
+            if (inv != null && Objects.equals(chosen.getVersion(), inv.getVersion())
+                    && Objects.equals(chosen.getSha256(), inv.getSha256()) && inv.getHostHealth() != null) {
+                rows.addAll(inv.getHostHealth());
+            }
+        }
+        if (!rows.isEmpty()) {
+            chosen.setHostHealth(orderedHealth(rows));
+        }
     }
 
     private static FeaturePluginInventory worstAcrossNodes(Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
@@ -268,17 +287,103 @@ public class FeaturePlugins {
                 continue;
             }
             inv.setDeployingHosts(list.size());
-            List<Map<String, String>> sorted = list.stream()
-                    .sorted(Comparator.comparing((Map<String, String> h) -> "Waiting".equals(h.get("state")))
-                            .thenComparing(h -> String.valueOf(h.get("hostName")))
-                            .thenComparing(h -> String.valueOf(h.get("hostUuid"))))
+            inv.setHostStates(listedTargets(list, "host"));
+        }
+    }
+
+    static void setRouters(List<FeaturePluginInventory> inventories, Map<String, List<Map<String, String>>> routers) {
+        for (FeaturePluginInventory inv : inventories) {
+            inv.setDeployingRouters(null);
+            inv.setRouterStates(null);
+            List<Map<String, String>> matches = routers.getOrDefault(inv.getId(), Collections.emptyList()).stream()
+                    .filter(row -> inv.getSha256() != null && inv.getSha256().equals(row.get("pluginSha")))
                     .collect(Collectors.toList());
-            List<Map<String, String>> listed = new ArrayList<>(sorted.subList(0, Math.min(MAX_LISTED_HOSTS, sorted.size())));
-            Map<String, String> firstWaiting = sorted.stream().filter(h -> "Waiting".equals(h.get("state"))).findFirst().orElse(null);
-            if (firstWaiting != null && !listed.contains(firstWaiting)) {
-                listed.set(listed.size() - 1, firstWaiting);
+            if (!matches.isEmpty()) {
+                inv.setDeployingRouters(matches.size());
+                List<Map<String, String>> listed = listedTargets(matches, "router");
+                listed.replaceAll(row -> {
+                    Map<String, String> copy = new HashMap<>(row);
+                    copy.remove("pluginSha");
+                    return copy;
+                });
+                inv.setRouterStates(listed);
             }
-            inv.setHostStates(listed);
+        }
+    }
+
+    static void setRouterRemovals(APIGetFeaturePluginsReply reply, Map<String, List<Map<String, String>>> routers) {
+        List<Map<String, String>> removals = new ArrayList<>();
+        routers.forEach((id, rows) -> rows.stream()
+                .filter(row -> id.equals(row.get("pluginId")) && !row.containsKey("pluginSha"))
+                .forEach(removals::add));
+        if (!removals.isEmpty()) {
+            reply.setRouterRemovalCount(removals.size());
+            reply.setRouterRemovals(listedTargets(removals, "router"));
+        }
+    }
+
+    private static List<Map<String, String>> listedTargets(List<Map<String, String>> list, String target) {
+        List<Map<String, String>> sorted = list.stream()
+                .sorted(Comparator.comparing((Map<String, String> h) -> "Waiting".equals(h.get("state")))
+                        .thenComparing(h -> String.valueOf(h.get(target + "Name")))
+                        .thenComparing(h -> String.valueOf(h.get(target + "Uuid")))
+                        .thenComparing(h -> String.valueOf(h.get("pluginId"))))
+                .collect(Collectors.toList());
+        List<Map<String, String>> listed = new ArrayList<>(sorted.subList(0, Math.min(MAX_LISTED_HOSTS, sorted.size())));
+        Map<String, String> firstWaiting = sorted.stream().filter(h -> "Waiting".equals(h.get("state"))).findFirst().orElse(null);
+        if (firstWaiting != null && !listed.contains(firstWaiting)) {
+            listed.set(listed.size() - 1, firstWaiting);
+        }
+        return listed;
+    }
+
+    /** Attaches only snapshots for the exact package and version reported by this management node. */
+    static void setHostHealth(List<FeaturePluginInventory> inventories, Map<String, List<Map<String, String>>> hosts) {
+        for (FeaturePluginInventory inv : inventories) {
+            List<Map<String, String>> matching = hosts.getOrDefault(inv.getId(), Collections.emptyList()).stream()
+                    .filter(h -> Objects.equals(inv.getVersion(), h.get("version"))
+                            && Objects.equals(inv.getSha256(), h.get("pluginSha")))
+                    .map(FeaturePlugins::publicHealthRow).collect(Collectors.toList());
+            if (!matching.isEmpty()) {
+                inv.setHostHealth(orderedHealth(matching));
+            }
+        }
+    }
+
+    private static Map<String, String> publicHealthRow(Map<String, String> row) {
+        Map<String, String> ret = new LinkedHashMap<>();
+        for (String key : Arrays.asList("hostUuid", "hostName", "health", "version", "checkedAt")) {
+            if (row.get(key) != null) {
+                ret.put(key, row.get(key));
+            }
+        }
+        return ret;
+    }
+
+    private static List<Map<String, String>> orderedHealth(List<Map<String, String>> rows) {
+        Map<String, Map<String, String>> byHost = new HashMap<>();
+        for (Map<String, String> row : rows) {
+            String uuid = row.get("hostUuid");
+            if (uuid == null) {
+                continue;
+            }
+            Map<String, String> old = byHost.get(uuid);
+            if (old == null || checkedAt(row) > checkedAt(old)) {
+                byHost.put(uuid, row);
+            }
+        }
+        return byHost.values().stream()
+                .sorted(Comparator.comparing((Map<String, String> h) -> !"Unhealthy".equals(h.get("health")))
+                        .thenComparing(h -> String.valueOf(h.get("hostName")))
+                        .thenComparing(h -> String.valueOf(h.get("hostUuid"))))
+                .limit(MAX_LISTED_HOSTS).collect(Collectors.toList());
+    }
+
+    private static long checkedAt(Map<String, String> row) {
+        try {
+            return Long.parseLong(row.get("checkedAt"));
+        } catch (RuntimeException ignored) {
+            return Long.MIN_VALUE;
         }
     }
 
@@ -349,6 +454,13 @@ public class FeaturePlugins {
         return new ArrayList<>(records);
     }
 
+    /** Local startup failures only. Never put exception details in alarm labels. */
+    public static synchronized List<String> failedAdoptions() {
+        return installed().stream().filter(p -> adopted.contains(p.getId()))
+                .filter(p -> p.notLaidOut() || FeaturePluginInventory.STATUS_PACKAGE_MISSING.equals(p.getStatus()))
+                .map(FeaturePluginInventory::getId).collect(Collectors.toList());
+    }
+
     static boolean hasMnPart(String id) {
         return mnParts.contains(id);
     }
@@ -370,8 +482,19 @@ public class FeaturePlugins {
      * @param loaded plugin id -> the class loader the plugin is loaded by now
      */
     static void setClassLoaders(Map<String, ClassLoader> loaded) {
-        classLoaders.clear();
-        loaded.forEach((id, cl) -> classLoaders.put(cl, id));
+        Map<ClassLoader, String> current = new HashMap<>();
+        loaded.forEach((id, cl) -> current.put(cl, id));
+        classLoaders = current;
+    }
+
+    // A role can outlive a package switch. Only the published, successfully loaded class
+    // may accept a tenant grant. A failed or unlicensed package retains no tenant access.
+    public static boolean tenantApiReady(String id, Class<?> api) {
+        if (id == null || api == null || !id.equals(classLoaders.get(api.getClassLoader()))) {
+            return false;
+        }
+        String[] state = states.get(id);
+        return state != null && FeaturePluginInventory.STATUS_LOADED.equals(state[0]);
     }
 
     /**
@@ -439,14 +562,16 @@ public class FeaturePlugins {
         recordsStamp = recordDir().lastModified();
         List<FeaturePluginInventory> ret = new ArrayList<>();
         Set<String> withMn = new HashSet<>();
+        Set<String> adoptions = new HashSet<>();
         File[] files = recordDir().listFiles((d, n) -> n.endsWith(".yaml"));
         if (files != null) {
             for (File f : files) {
-                ret.add(loadRecord(f, withMn));
+                ret.add(loadRecord(f, withMn, adoptions));
             }
         }
         ret.sort(Comparator.comparing(FeaturePluginInventory::getId));
         mnParts = withMn;
+        adopted = adoptions;
         return ret;
     }
 
@@ -477,12 +602,15 @@ public class FeaturePlugins {
     }
 
     @SuppressWarnings("unchecked")
-    private static FeaturePluginInventory loadRecord(File file, Set<String> withMn) {
+    private static FeaturePluginInventory loadRecord(File file, Set<String> withMn, Set<String> adoptions) {
         FeaturePluginInventory inv = new FeaturePluginInventory();
         inv.setId(file.getName().replaceAll("\\.yaml$", ""));
         try {
             Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(FileUtils.readFileToString(file, StandardCharsets.UTF_8));
             inv.setId(String.valueOf(desc.get("id")));
+            if (desc.containsKey("adopts")) {
+                adoptions.add(inv.getId());
+            }
             inv.setName(String.valueOf(desc.get("name")));
             // a module package has no category
             inv.setCategory(desc.get("category") == null ? null : String.valueOf(desc.get("category")));
@@ -497,7 +625,9 @@ public class FeaturePlugins {
                 withMn.add(inv.getId());
             }
             Map<String, Object> license = (Map<String, Object>) desc.get("license");
-            inv.setLicenseAddon(license == null ? null : (String) license.get("addon"));
+            if (license != null && license.containsKey("addon")) {
+                inv.setLicenseAddon(license.get("addon") == null ? "" : (String) license.get("addon"));
+            }
 
             // zstack-ctl leaves a record without files when a plugin cannot be brought to its desired state
             Map<String, Object> skip = (Map<String, Object>) desc.get("skip");

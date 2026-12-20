@@ -1,0 +1,62 @@
+# A module can be transferred only to this platform-signed package.
+sshKeyPair:
+  id: ssh-key-pair
+  publisherKey: zstack.pem
+  platformMigrations:
+    V4.7.21__schema.sql: 6a3847e74bca01e9851be429606ecf8ad4cc939b3de41d9df3f8b591931f6926
+  tables:
+    SshKeyPairVO:
+      uuid: varchar(32)
+      name: varchar(128)
+      description: varchar(2048)
+      publicKey: varchar(4096)
+      lastOpDate: timestamp
+      createDate: timestamp
+    SshKeyPairRefVO:
+      id: int
+      resourceUuid: varchar(32)
+      sshKeyPairUuid: varchar(32)
+      resourceType: varchar(32)
+      lastOpDate: timestamp
+      createDate: timestamp
+  errorPrefix: ORG_ZSTACK_SSHKEYPAIR_
+  writePaths:
+    - /ssh-key-pair
+    - /ssh-key-pair/generate
+    - /ssh-key-pair/{uuid}
+    - /ssh-key-pair/{uuid}/actions
+    - /ssh-key-pair/{sshKeyPairUuid}/vm-instance/{vmInstanceUuid}
+  quotas: [ssh_key_pair.num]
+  sharedResources: [org.zstack.header.sshkeypair.SshKeyPairVO]
+  # Exact dependencies retained by this platform-woven module. No package wildcards.
+  compatibilityClasses:
+    - com.jcraft.jsch.JSch
+    - com.jcraft.jsch.JSchException
+    - com.jcraft.jsch.KeyPair
+    - org.zstack.core.aspect.AsyncBackupAspect
+    - org.zstack.core.aspect.AsyncSafeAspect
+    - org.zstack.core.aspect.CompletionSingleCallAspect
+    - org.zstack.core.aspect.LogSafeAspect
+    - org.zstack.core.aspect.MessageSafeAspect
+    - org.zstack.core.aspect.SetThreadContextAspect
+    - org.zstack.core.cloudbus.MessageSafe
+    - org.zstack.core.upgrade.GrayVersion
+    - org.zstack.header.HasThreadContext
+    - org.zstack.header.HasThreadContextAspect
+    - org.zstack.header.PassMaskWords
+    - org.zstack.header.PassMaskWordsAspect
+    - org.zstack.header.aspect.OwnedByAccountAspect
+  role:
+    targetResources: [org.zstack.header.sshkeypair.SshKeyPairVO]
+    name: sshKeyPair
+    uuid: 2ae2f3bdb0ff4296bda2447aa7b334e7
+    permission: sshKeyPair
+    legacyActions: [org.zstack.sshkeypair.**, org.zstack.header.sshkeypair.**]
+    apis:
+      - org.zstack.header.sshkeypair.APIAttachSshKeyPairToVmInstanceMsg
+      - org.zstack.header.sshkeypair.APICreateSshKeyPairMsg
+      - org.zstack.header.sshkeypair.APIDeleteSshKeyPairMsg
+      - org.zstack.header.sshkeypair.APIDetachSshKeyPairFromVmInstanceMsg
+      - org.zstack.header.sshkeypair.APIGenerateSshKeyPairMsg
+      - org.zstack.header.sshkeypair.APIQuerySshKeyPairMsg
+      - org.zstack.header.sshkeypair.APIUpdateSshKeyPairMsg

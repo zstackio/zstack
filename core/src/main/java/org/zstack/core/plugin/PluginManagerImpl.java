@@ -74,7 +74,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 public class PluginManagerImpl extends AbstractService implements PluginManager {
     private static final CLogger logger = Utils.getLogger(PluginManagerImpl.class);
     private static final long PLUGIN_DRIVER_REGISTRATION_LOCK_TIMEOUT = TimeUnit.MINUTES.toSeconds(2);
-    private static final String FEATURE_PLUGIN_OPERATION_SIGNATURE = "feature-plugin-operation";
+    public static final String FEATURE_PLUGIN_OPERATION_SIGNATURE = "feature-plugin-operation";
     // the transient systemd unit zstack-ctl plugin apply runs in, it outlives the management node it stops
     private static final String APPLY_UNIT = "zstack-feature-plugin-apply";
     // what restarting one management node is expected to take
@@ -102,7 +102,34 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private final Map<Class<? extends PluginDriver>, PluginValidator>
             pluginValidators = new HashMap<>();
     private final Map<String, URLClassLoader> pluginClassLoaders = new ConcurrentHashMap<>();
+    private final Map<String, FeaturePluginDriverRegistration> featurePluginDriverRegistrations = new ConcurrentHashMap<>();
+    private FeaturePluginDriverScan currentFeaturePluginDriverScan;
     private String fileDirPath = PathUtil.join(CoreGlobalProperty.DATA_DIR, "/plugins/");
+
+    private static class FeaturePluginDriverScan {
+        private final String jarPath;
+        private final Map<String, PluginDriver> registrations = new HashMap<>();
+        private final boolean featurePluginOwned;
+        private ClassLoader classLoader;
+        private boolean complete = true;
+
+        private FeaturePluginDriverScan(String jarPath, boolean featurePluginOwned) {
+            this.jarPath = jarPath;
+            this.featurePluginOwned = featurePluginOwned;
+        }
+    }
+
+    private static class FeaturePluginDriverRegistration {
+        private final String jarPath;
+        private final String jarKey;
+        private final PluginDriver driver;
+
+        private FeaturePluginDriverRegistration(String jarPath, String jarKey, PluginDriver driver) {
+            this.jarPath = jarPath;
+            this.jarKey = jarKey;
+            this.driver = driver;
+        }
+    }
 
     public String getFileDirPath() {
         return fileDirPath;
@@ -412,37 +439,45 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
 
     protected List<File> getJarFiles(String dirPath) {
         File dir = new File(dirPath);
-        List<File> jarFiles = new ArrayList<>();
-
-        if (!dir.exists() || !dir.isDirectory()) {
-            return jarFiles;
+        if (!dir.isDirectory() || !dir.canRead()) {
+            throw new CloudRuntimeException(String.format("plugin driver directory[%s] is not readable", dirPath));
         }
 
         File[] files = dir.listFiles((file) -> file.isFile() && file.getName().endsWith(".jar"));
-        if (files != null) {
-            for (File file : files) {
-                jarFiles.add(file);
-            }
+        if (files == null) {
+            throw new CloudRuntimeException(String.format("cannot list plugin driver directory[%s]", dirPath));
         }
+
+        List<File> jarFiles = new ArrayList<>();
+        Collections.addAll(jarFiles, files);
         return jarFiles;
     }
 
-    protected void loadPluginsFromJar(File jarFile) {
+    protected synchronized void loadPluginsFromJar(File jarFile) {
+        loadPluginsFromJar(jarFile, currentFeaturePluginDriverScan);
+    }
+
+    private void loadPluginsFromJar(File jarFile, FeaturePluginDriverScan scan) {
         URL jarUrl;
         String classLoaderKey;
         try {
             jarUrl = jarFile.toURI().toURL();
-            classLoaderKey = String.format("%s:%s:%s", jarFile.getCanonicalPath(),
-                    jarFile.length(), jarFile.lastModified());
+            classLoaderKey = pluginJarKey(jarFile);
         } catch (IOException e) {
             throw new CloudRuntimeException(String.format("invalid plugin jar path[%s]",
                     jarFile.getAbsolutePath()), e);
         }
 
+        if (scan != null) {
+            scan.classLoader = pluginClassLoaders.get(classLoaderKey);
+        }
         URLClassLoader classLoader = pluginClassLoaders.get(classLoaderKey);
         boolean newClassLoader = classLoader == null;
         if (newClassLoader) {
             classLoader = new URLClassLoader(new URL[]{jarUrl}, getClass().getClassLoader());
+        }
+        if (scan != null) {
+            scan.classLoader = classLoader;
         }
         logger.debug(String.format("plugin jar[%s] uses class loader[%s], reused[%s], key[%s]",
                 jarFile.getAbsolutePath(), System.identityHashCode(classLoader),
@@ -473,6 +508,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                     try {
                         tempClazz = classLoader.loadClass(className);
                     } catch (Throwable t) {
+                        if (scan != null) {
+                            scan.complete = false;
+                        }
                         logger.warn(String.format("failed to load class[%s] from plugin jar[%s]",
                                 className, jarFile.getAbsolutePath()), t);
                         continue;
@@ -491,7 +529,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                             continue;
                         }
 
-                        registerPluginAsSingleton((Class<? extends PluginDriver>) tempClazz, (Class<? extends PluginDriver>) tempClazz.getInterfaces()[0]);
+                        registerPluginAsSingleton((Class<? extends PluginDriver>) tempClazz,
+                                (Class<? extends PluginDriver>) tempClazz.getInterfaces()[0]);
                     } catch (Throwable t) {
                         logger.error(String.format("failed to register plugin class[%s] from jar[%s]",
                                 className, jarFile.getAbsolutePath()), t);
@@ -507,6 +546,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 retainClassLoader = true;
             }
         } catch (IOException | SecurityException t) {
+            if (scan != null) {
+                scan.complete = false;
+            }
             logger.warn(String.format("skip unreadable plugin jar[%s]",
                     jarFile.getAbsolutePath()), t);
         } finally {
@@ -524,18 +566,221 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
         }
     }
 
-    protected void scanAndLoadPlugins(String directoryPath) {
+    protected synchronized void scanAndLoadPlugins(String directoryPath) {
         List<Throwable> loadFailures = new ArrayList<>();
         List<File> jarFiles = getJarFiles(directoryPath);
+        Set<String> denied = new HashSet<>();
+        Set<String> featurePluginDriverJars;
+        try {
+            featurePluginDriverJars = featurePluginDriverJars(directoryPath, denied);
+        } catch (IOException e) {
+            // Do not execute jars while ownership and the required add-ons are unknown.
+            throw new CloudRuntimeException(e);
+        }
+        boolean complete = true;
+        Map<String, String> jarKeys = new HashMap<>();
         for (File jarFile : jarFiles) {
             try {
+                String path = jarFile.getCanonicalPath();
+                if (!denied.contains(path)) {
+                    jarKeys.put(path, pluginJarKey(jarFile));
+                }
+            } catch (IOException e) {
+                loadFailures.add(e);
+                complete = false;
+            }
+        }
+        if (complete) {
+            for (FeaturePluginDriverRegistration registration : featurePluginDriverRegistrations.values()) {
+                if (registration.jarKey.equals(jarKeys.get(registration.jarPath))) {
+                    featurePluginDriverJars.add(registration.jarPath);
+                }
+            }
+        }
+        Map<String, Map<String, PluginDriver>> scannedDrivers = new HashMap<>();
+        for (File jarFile : jarFiles) {
+            FeaturePluginDriverScan scan;
+            try {
+                String jarPath = jarFile.getCanonicalPath();
+                if (denied.contains(jarPath)) {
+                    continue;
+                }
+                scan = new FeaturePluginDriverScan(jarPath, featurePluginDriverJars.contains(jarPath));
+            } catch (IOException e) {
+                loadFailures.add(e);
+                complete = false;
+                continue;
+            }
+
+            currentFeaturePluginDriverScan = scan;
+            try {
                 loadPluginsFromJar(jarFile);
+                if (scan.classLoader == null) {
+                    scan.complete = false;
+                } else if (scan.featurePluginOwned) {
+                    for (PluginDriver driver : pluginInstances.values()) {
+                        if (driver.getClass().getClassLoader() == scan.classLoader) {
+                            scan.registrations.put(driver.uuid(), driver);
+                        }
+                    }
+                }
             } catch (Throwable t) {
                 logger.error(String.format("failed to load plugin jar[%s]", jarFile.getAbsolutePath()), t);
                 loadFailures.add(t);
+                scan.complete = false;
+            } finally {
+                currentFeaturePluginDriverScan = null;
+            }
+            if (scan.complete) {
+                scannedDrivers.put(scan.jarPath, scan.registrations);
+            } else {
+                complete = false;
             }
         }
+
+        if (complete && loadFailures.isEmpty()) {
+            Set<String> obsoleteFeaturePluginJars = new HashSet<>();
+            for (Map.Entry<String, Map<String, PluginDriver>> jarEntry : scannedDrivers.entrySet()) {
+                for (Map.Entry<String, PluginDriver> driverEntry : jarEntry.getValue().entrySet()) {
+                    if (pluginInstances.get(driverEntry.getKey()) == driverEntry.getValue()) {
+                        FeaturePluginDriverRegistration previous =
+                                featurePluginDriverRegistrations.get(driverEntry.getKey());
+                        if (previous != null && !previous.jarPath.equals(jarEntry.getKey())
+                                && !featurePluginDriverJars.contains(previous.jarPath)) {
+                            obsoleteFeaturePluginJars.add(previous.jarPath);
+                        }
+                        featurePluginDriverRegistrations.put(driverEntry.getKey(),
+                                new FeaturePluginDriverRegistration(jarEntry.getKey(),
+                                        jarKeys.get(jarEntry.getKey()), driverEntry.getValue()));
+                    }
+                }
+            }
+            unregisterRemovedFeaturePluginDrivers(scannedDrivers, featurePluginDriverJars);
+            closeUnusedFeaturePluginClassLoaders(obsoleteFeaturePluginJars);
+        }
         throwPluginLoadFailures(String.format("plugin directory[%s]", directoryPath), loadFailures);
+    }
+
+    private String pluginJarKey(File jarFile) throws IOException {
+        return String.format("%s:%s:%s", jarFile.getCanonicalPath(), jarFile.length(), jarFile.lastModified());
+    }
+
+    private Set<String> featurePluginDriverJars(String directoryPath, Set<String> denied) throws IOException {
+        File recordDir = FeaturePlugins.recordDir();
+        if (!recordDir.exists()) {
+            return new HashSet<>();
+        }
+        File[] records = recordDir.listFiles((dir, name) -> name.endsWith(".files"));
+        if (records == null) {
+            throw new CloudRuntimeException(String.format("cannot list feature plugin records[%s]", recordDir));
+        }
+
+        String driverDir = new File(directoryPath).getCanonicalPath() + File.separator;
+        Set<String> jars = new HashSet<>();
+        FeaturePlugins.refresh();
+        Map<String, FeaturePluginInventory> owners = new HashMap<>();
+        for (FeaturePluginInventory plugin : FeaturePlugins.records()) {
+            owners.put(plugin.getId(), plugin);
+        }
+        for (File record : records) {
+            String id = record.getName().substring(0, record.getName().length() - ".files".length());
+            FeaturePluginInventory owner = owners.get(id);
+            Boolean allowed = null;
+            for (String path : FileUtils.readLines(record, StandardCharsets.UTF_8)) {
+                if (!path.endsWith(".jar")) {
+                    continue;
+                }
+                String canonicalPath = new File(path).getCanonicalPath();
+                if (canonicalPath.startsWith(driverDir)) {
+                    if (allowed == null) {
+                        allowed = owner != null && owner.getStatus() == null && (owner.getLicenseAddon() == null ||
+                                coordinator.licenseError(new PluginDescriptor(id, owner.getVersion(), owner.getLicenseAddon()),
+                                        LicenseCheckPoint.LOAD) == null);
+                    }
+                    (allowed ? jars : denied).add(canonicalPath);
+                }
+            }
+        }
+        jars.removeAll(denied);
+        return jars;
+    }
+
+    private void unregisterRemovedFeaturePluginDrivers(Map<String, Map<String, PluginDriver>> scannedDrivers,
+                                                        Set<String> featurePluginDriverJars) {
+        Set<String> removedJars = new HashSet<>();
+        for (Map.Entry<String, FeaturePluginDriverRegistration> entry :
+                new ArrayList<>(featurePluginDriverRegistrations.entrySet())) {
+            String uuid = entry.getKey();
+            FeaturePluginDriverRegistration registration = entry.getValue();
+            if (pluginInstances.get(uuid) != registration.driver) {
+                featurePluginDriverRegistrations.remove(uuid, registration);
+                if (!featurePluginDriverJars.contains(registration.jarPath)
+                        && !scannedDrivers.containsKey(registration.jarPath)) {
+                    removedJars.add(registration.jarPath);
+                }
+                continue;
+            }
+
+            Map<String, PluginDriver> scanned = scannedDrivers.get(registration.jarPath);
+            if (scannedDrivers.containsKey(registration.jarPath)
+                    && !featurePluginDriverJars.contains(registration.jarPath)) {
+                continue;
+            }
+            if (featurePluginDriverJars.contains(registration.jarPath) && scanned == null) {
+                continue;
+            }
+            if (scanned != null && scanned.get(uuid) == registration.driver) {
+                continue;
+            }
+
+            unregisterPluginDriverInstance(uuid, registration.driver);
+            featurePluginDriverRegistrations.remove(uuid, registration);
+            if (!featurePluginDriverJars.contains(registration.jarPath)) {
+                removedJars.add(registration.jarPath);
+            }
+        }
+        closeUnusedFeaturePluginClassLoaders(removedJars);
+    }
+
+    private void closeUnusedFeaturePluginClassLoaders(Set<String> removedJars) {
+        for (Map.Entry<String, URLClassLoader> entry : new ArrayList<>(pluginClassLoaders.entrySet())) {
+            URLClassLoader classLoader = entry.getValue();
+            String jarPath = pluginClassLoaderJarPath(classLoader);
+            if (jarPath == null || !removedJars.contains(jarPath)) {
+                continue;
+            }
+
+            pluginValidators.entrySet().removeIf(validator -> validator.getKey().getClassLoader() == classLoader
+                    || validator.getValue().getClass().getClassLoader() == classLoader);
+            boolean inUse = pluginInstances.values().stream()
+                    .anyMatch(driver -> driver.getClass().getClassLoader() == classLoader)
+                    || pluginValidators.values().stream()
+                    .anyMatch(validator -> validator.getClass().getClassLoader() == classLoader);
+            if (!inUse && pluginClassLoaders.remove(entry.getKey(), classLoader)) {
+                closePluginClassLoader(entry.getKey(), classLoader);
+            }
+        }
+    }
+
+    private String pluginClassLoaderJarPath(URLClassLoader classLoader) {
+        for (URL url : classLoader.getURLs()) {
+            try {
+                if ("file".equals(url.getProtocol())) {
+                    return new File(url.toURI()).getCanonicalPath();
+                }
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private boolean unregisterPluginDriverInstance(String uuid, PluginDriver expected) {
+        if (expected == null || !pluginInstances.remove(uuid, expected)) {
+            return false;
+        }
+        pluginRegisters.values().forEach(registered -> registered.removeIf(driver -> driver == expected));
+        return true;
     }
 
     private void throwPluginLoadFailures(String source, List<Throwable> failures) {
@@ -578,7 +823,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
 
     private void handle(DeletePluginDriversMsg msg) {
         DeletePluginDriversReply reply = new DeletePluginDriversReply();
-        pluginInstances.remove(msg.getUuid());
+        unregisterPluginDriverInstance(msg.getUuid(), pluginInstances.get(msg.getUuid()));
         if (msg.getDeletionMode() == APIDeleteMessage.DeletionMode.Permissive) {
             SQL.New(PluginDriverVO.class).eq(PluginDriverVO_.uuid, msg.getUuid()).set(PluginDriverVO_.deleted, true).update();
         } else {
@@ -625,7 +870,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             public Void call() {
                 APIGetFeaturePluginsReply reply = new APIGetFeaturePluginsReply();
                 try {
-                    List<FeaturePluginInventory> inventories = coordinator.installedOnAllNodes();
+                    List<FeaturePluginInventory> inventories = coordinator.installedOnAllNodes(reply);
                     FeaturePlugins.setHosts(inventories, coordinator.deployingHosts());
                     reply.setInventories(inventories);
                     reply.setLastApply(FeaturePlugins.lastApply());
@@ -772,6 +1017,24 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
         });
     }
 
+    private void checkPlatformFeaturePluginUninstallable(String pluginId) {
+        List<String> reasons = new ArrayList<>();
+        for (FeaturePluginRuntimeExtensionPoint provider : pluginRgty.getExtensionList(FeaturePluginRuntimeExtensionPoint.class)) {
+            try {
+                List<String> r = provider.featurePluginUninstallRefusals(pluginId);
+                if (r != null) {
+                    reasons.addAll(r);
+                }
+            } catch (Throwable t) {
+                reasons.add("cannot verify platform resources owned by the plugin");
+            }
+        }
+        if (!reasons.isEmpty()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10006,
+                    "feature plugin[%s] is in use: %s", pluginId, String.join("; ", reasons)));
+        }
+    }
+
     /**
      * the checks that need the management node; zstack-ctl then checks the in-use tables of plugin.yaml
      */
@@ -789,6 +1052,14 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
         }
 
         List<String> reasons = new ArrayList<>();
+        for (FeaturePluginRoleExtensionPoint provider : pluginRgty.getExtensionList(FeaturePluginRoleExtensionPoint.class)) {
+            try {
+                provider.checkFeaturePluginRolesUnused(pluginId);
+            } catch (RuntimeException e) {
+                logger.warn("failed to verify roles of feature plugin " + pluginId, e);
+                reasons.add("cannot remove plugin roles: check role assignments and ownership");
+            }
+        }
         for (PluginUsageChecker checker : pluginRgty.getExtensionList(PluginUsageChecker.class)) {
             if (!pluginId.equals(FeaturePlugins.pluginIdOf(checker.getClass()))) {
                 continue;
@@ -825,7 +1096,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private void handle(APIUninstallFeaturePluginMsg msg) {
         APIUninstallFeaturePluginEvent event = new APIUninstallFeaturePluginEvent(msg.getId());
         submitFeaturePluginOperation(msg, event, String.format("uninstall-feature-plugin-%s", msg.getPluginId()), () -> {
-            if (!removalInterrupted(msg.getPluginId())) {
+            boolean interrupted = removalInterrupted(msg.getPluginId());
+            checkPlatformFeaturePluginUninstallable(msg.getPluginId());
+            if (!interrupted) {
                 checkUninstallable(msg.getPluginId());
             }
             // zstack-ctl backs up the plugin's data on this node, the nodes unload the plugin, then its data goes
@@ -850,6 +1123,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             } catch (OperationFailureException e) {
                 // the refusals found here are still answered; without any, the caller gets zstack-ctl's error
                 try {
+                    checkPlatformFeaturePluginUninstallable(msg.getPluginId());
                     checkUninstallable(msg.getPluginId());
                 } catch (OperationFailureException refusal) {
                     reply.setRefusals(Collections.singletonList(refusal.getErrorCode().getDetails()));
@@ -860,6 +1134,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 throw e;
             }
             try {
+                checkPlatformFeaturePluginUninstallable(msg.getPluginId());
                 if (!Boolean.TRUE.equals(ret.get("interrupted"))) {
                     checkUninstallable(msg.getPluginId());
                 }

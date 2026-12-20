@@ -13,6 +13,7 @@ import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.PeriodicTask;
 import org.zstack.core.thread.SyncTaskChain;
+import org.zstack.core.plugin.FeaturePluginLoader;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.AbstractService;
 import org.zstack.header.Component;
@@ -54,6 +55,9 @@ public class GarbageCollectorManagerImpl extends AbstractService
     private DatabaseFacade dbf;
     @Autowired
     private ErrorFacade errf;
+
+    @Autowired
+    private FeaturePluginLoader featurePluginLoader;
 
     private Future<Void> scanOrphanJobsTask;
 
@@ -176,10 +180,13 @@ public class GarbageCollectorManagerImpl extends AbstractService
         return true;
     }
 
-    private GarbageCollector loadGCJob(GarbageCollectorVO vo) {
+    GarbageCollector loadGCJob(GarbageCollectorVO vo) {
         try {
             GarbageCollector ret = null;
-            Class clz = Class.forName(vo.getRunnerClass());
+            Class<?> clz = featurePluginLoader == null ? null : featurePluginLoader.garbageCollectorClass(vo.getRunnerClass());
+            if (clz == null) {
+                clz = Class.forName(vo.getRunnerClass());
+            }
             if (vo.getType().equals(GarbageCollectorType.EventBased.toString())) {
                 EventBasedGarbageCollector gc = (EventBasedGarbageCollector) clz.newInstance();
                 gc.load(vo);
@@ -207,20 +214,25 @@ public class GarbageCollectorManagerImpl extends AbstractService
                 .eq(GarbageCollectorVO_.status, GCStatus.Idle)
                 .isNull(GarbageCollectorVO_.managementNodeUuid)
                 .list();
+        int count = loadOrphanJobs(vos);
+        logger.debug(String.format("[GC] loaded %s orphan jobs", count));
+    }
 
+    int loadOrphanJobs(List<GarbageCollectorVO> vos) {
         int count = 0;
-
         for (GarbageCollectorVO vo : vos) {
             if (!destinationMaker.isManagedByUs(vo.getUuid())) {
                 continue;
             }
-
-            loadGCJob(vo);
-
-            count ++;
+            try {
+                loadGCJob(vo);
+                count++;
+            } catch (RuntimeException e) {
+                logger.warn(String.format("[GC] cannot recover orphan job[id:%s, runner:%s], other orphan jobs will still be loaded: %s",
+                        vo.getUuid(), vo.getRunnerClass(), e.getMessage()));
+            }
         }
-
-        logger.debug(String.format("[GC] loaded %s orphan jobs", count));
+        return count;
     }
 
     @Override

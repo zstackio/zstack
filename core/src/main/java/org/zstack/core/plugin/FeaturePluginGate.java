@@ -6,7 +6,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Holds the REST requests of a feature plugin while the management node switches the plugin to another version, so
+ * Holds the requests of a feature plugin while the management node switches the plugin to another version, so
  * that callers wait a moment instead of getting a 404. A plugin's REST paths start with /&lt;plugin id&gt;/.
  */
 public class FeaturePluginGate {
@@ -25,6 +25,24 @@ public class FeaturePluginGate {
         }
     }
 
+    public static boolean isSwitching(String pluginId) {
+        return pluginId != null && switching.containsKey(pluginId);
+    }
+
+    public static boolean awaitPlugin(String pluginId) {
+        CountDownLatch latch = pluginId == null ? null : switching.get(pluginId);
+        return latch == null || await(latch);
+    }
+
+    private static boolean await(CountDownLatch latch) {
+        try {
+            return latch.await(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     /**
      * Waits while the plugin owning the REST path is switched to another version.
      *
@@ -37,12 +55,7 @@ public class FeaturePluginGate {
         for (Map.Entry<String, CountDownLatch> e : switching.entrySet()) {
             String prefix = "/" + e.getKey();
             if (path.equals(prefix) || path.startsWith(prefix + "/")) {
-                try {
-                    return e.getValue().await(WAIT_MILLIS, TimeUnit.MILLISECONDS) ? null : e.getKey();
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return e.getKey();
-                }
+                return await(e.getValue()) ? null : e.getKey();
             }
         }
         return null;

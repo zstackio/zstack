@@ -12,6 +12,13 @@ import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.transaction.support.TransactionSynchronizationAdapter;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.identity.AccountResourceRefVO;
+import org.zstack.header.identity.OwnedByAccount;
+import org.zstack.header.identity.SharedResourceVO;
+import org.zstack.header.tag.SystemTagVO;
+import org.zstack.header.tag.TagPatternVO;
+import org.zstack.header.tag.UserTagVO;
+import org.zstack.header.vo.ResourceVO;
 import org.zstack.utils.Utils;
 import org.zstack.utils.data.JpqlEntityNames;
 import org.zstack.utils.logging.CLogger;
@@ -29,6 +36,8 @@ import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The persistence units of feature plugins loaded at runtime. The platform's unit is built once at start and cannot
@@ -48,8 +57,11 @@ public class FeaturePluginPersistenceUnits {
         final DataSource dataSource;
         final EntityManager shared;
         final Set<Class<?>> entities;
+        final Set<String> sharedResources;
 
-        Unit(String pluginId, EntityManagerFactory emf, DataSource dataSource, Collection<Class<?>> entities) {
+        Unit(String pluginId, EntityManagerFactory emf, DataSource dataSource, Collection<Class<?>> entities,
+             Collection<String> shared) {
+            this.sharedResources = new HashSet<>(shared);
             this.pluginId = pluginId;
             this.emf = emf;
             this.dataSource = dataSource;
@@ -69,6 +81,11 @@ public class FeaturePluginPersistenceUnits {
      */
     public static EntityManagerFactory build(String pluginId, ClassLoader cl, List<Class<?>> entities, DataSource ds,
                                              Map<String, Object> platformJpaProperties) {
+        return build(pluginId, cl, entities, ds, platformJpaProperties, Collections.emptySet());
+    }
+
+    public static EntityManagerFactory build(String pluginId, ClassLoader cl, List<Class<?>> entities, DataSource ds,
+                                             Map<String, Object> platformJpaProperties, Collection<String> shared) {
         LocalContainerEntityManagerFactoryBean f = new LocalContainerEntityManagerFactoryBean();
         f.setPersistenceUnitName("featurePlugin." + pluginId);
         f.setDataSource(ds);
@@ -78,6 +95,23 @@ public class FeaturePluginPersistenceUnits {
         f.setMappingResources();
         f.setPersistenceUnitPostProcessors(unit -> {
             entities.forEach(e -> unit.addManagedClassName(e.getName()));
+            boolean resourcePlugin = entities.stream().anyMatch(e -> e != ResourceVO.class
+                    && ResourceVO.class.isAssignableFrom(e));
+            if (resourcePlugin) {
+                // These platform entities are mapped only inside this PU for plugin ResourceVO queries.
+                // They are not added to the plugin entity inventory or ownership map.
+                unit.addManagedClassName(SystemTagVO.class.getName());
+                unit.addManagedClassName(UserTagVO.class.getName());
+                unit.addManagedClassName(TagPatternVO.class.getName());
+            }
+            // An owner restriction in a plugin ZQL query is evaluated in that query's unit.
+            // The reference table itself is owned and maintained by the platform.
+            if (entities.stream().anyMatch(OwnedByAccount.class::isAssignableFrom)) {
+                unit.addManagedClassName(AccountResourceRefVO.class.getName());
+                if (entities.stream().anyMatch(e -> shared.contains(e.getName()))) {
+                    unit.addManagedClassName(SharedResourceVO.class.getName());
+                }
+            }
             unit.setExcludeUnlistedClasses(true);
         });
         f.setResourceLoader(new DefaultResourceLoader(cl));
@@ -107,7 +141,12 @@ public class FeaturePluginPersistenceUnits {
     }
 
     public static synchronized void register(String pluginId, EntityManagerFactory emf, DataSource ds, Collection<Class<?>> entities) {
-        units.put(pluginId, new Unit(pluginId, emf, ds, entities));
+        register(pluginId, emf, ds, entities, Collections.emptySet());
+    }
+
+    public static synchronized void register(String pluginId, EntityManagerFactory emf, DataSource ds,
+                                             Collection<Class<?>> entities, Collection<String> shared) {
+        units.put(pluginId, new Unit(pluginId, emf, ds, entities, shared));
         rebuild();
     }
 
@@ -138,6 +177,10 @@ public class FeaturePluginPersistenceUnits {
         return u == null ? null : u.pluginId;
     }
 
+    public static boolean isAccountResource(Class<?> entity) {
+        return OwnedByAccount.class.isAssignableFrom(entity) && byClass.containsKey(entity);
+    }
+
     static boolean isEmpty() {
         return units.isEmpty();
     }
@@ -153,12 +196,161 @@ public class FeaturePluginPersistenceUnits {
         return null;
     }
 
+    private static final String OWNER_FILTER = ".uuid IN (SELECT ref.resourceUuid FROM AccountResourceRefVO ref"
+            + " WHERE ref.ownerAccountUuid IN (%s) AND ref.concreteResourceType = '%s')";
+    // A transferred resource keeps its native sharing policy only if the signed platform catalog names its class.
+    private static final String SHARED_FILTER = ".uuid IN (SELECT ref.resourceUuid FROM AccountResourceRefVO ref"
+            + " WHERE (ref.ownerAccountUuid IN (%1$s) OR ref.resourceUuid IN (SELECT s.resourceUuid FROM SharedResourceVO s"
+            + " WHERE s.ownerAccountUuid = ref.ownerAccountUuid AND s.resourceType = ref.resourceType"
+            + " AND (s.receiverAccountUuid IN (%3$s) OR s.toPublic = true))) AND ref.concreteResourceType = '%2$s')";
+    private static final String ACCOUNTS = "\\E(?<accounts>'[^']++'(?:,'[^']++')*+)\\Q";
+    private static final String CONCRETE_TYPE = "\\E([^']++)\\Q";
+    private static final Pattern OWNER_QUERY = Pattern.compile(String.format(Pattern.quote(OWNER_FILTER), ACCOUNTS, CONCRETE_TYPE));
+    private static final Pattern SHARED_QUERY = Pattern.compile(String.format(Pattern.quote(SHARED_FILTER),
+            ACCOUNTS, CONCRETE_TYPE, "\\E\\k<accounts>\\Q"));
+
+    public static String ownerRestriction(String inventory, String accountScope, Class<?> entity) {
+        Unit unit = byClass.get(entity);
+        String filter = unit != null && unit.sharedResources.contains(entity.getName()) ? SHARED_FILTER : OWNER_FILTER;
+        return "(" + inventory + String.format(filter, accountScope, entity.getName(), accountScope) + ")";
+    }
+
+    // Permit only the generated owner subquery. Never ignore a second reference such as a cross join.
+    private static boolean ownerRead(String jpql, Unit unit, String root) {
+        if (unit == null || !jpql.trim().regionMatches(true, 0, "select ", 0, 7)) {
+            return false;
+        }
+        boolean shared = jpql.contains(SharedResourceVO.class.getSimpleName());
+        Matcher filter = (shared ? SHARED_QUERY : OWNER_QUERY).matcher(jpql);
+        StringBuffer rest = new StringBuffer();
+        while (filter.find()) {
+            filter.appendReplacement(rest, "");
+            String type = filter.group(2);
+            if (shared && !unit.sharedResources.contains(type)) {
+                return false;
+            }
+            if (unit.entities.stream().noneMatch(e -> e.getSimpleName().equals(root) && e.getName().equals(type)
+                    && OwnedByAccount.class.isAssignableFrom(e))) {
+                return false;
+            }
+        }
+        String remaining = filter.appendTail(rest).toString();
+        return !remaining.contains(AccountResourceRefVO.class.getSimpleName())
+                && !remaining.contains(SharedResourceVO.class.getSimpleName());
+    }
+
+    private static final Pattern FIRST_FROM = Pattern.compile("(?i)\\bfrom\\s+([\\w.$]+)\\s+(\\w+)");
+    private static final Pattern TAG_FROM = Pattern.compile("(?i)\\bfrom\\s+(SystemTagVO|UserTagVO)\\s+(\\w+)");
+
+    private static boolean tagSubquery(String query, String rootName, Unit unit) {
+        if (unit == null || unit.entities.stream().noneMatch(e -> e.getSimpleName().equals(rootName)
+                && ResourceVO.class.isAssignableFrom(e))) {
+            return false;
+        }
+        Matcher from = TAG_FROM.matcher(query);
+        if (!from.find()) {
+            return false;
+        }
+        String tagEntity = from.group(1);
+        String tagAlias = from.group(2);
+        String prefix = String.format("(?is)^\\s*select\\s+%s\\.resourceUuid\\s+from\\s+%s\\s+%s\\s+where\\s+",
+                Pattern.quote(tagAlias), tagEntity, Pattern.quote(tagAlias));
+        Matcher outer = Pattern.compile(prefix).matcher(query);
+        if (!outer.find()) {
+            return false;
+        }
+        String condition = query.substring(outer.end());
+        Matcher nested = TAG_FROM.matcher(condition);
+        if (nested.find()) {
+            String innerTagEntity = nested.group(1);
+            String innerAlias = nested.group(2);
+            if (!innerTagEntity.equals(tagEntity)) {
+                return false;
+            }
+            String nestedPattern = String.format("(?is)^%s\\.uuid\\s+in\\s*\\(\\s*select\\s+%s\\.uuid"
+                            + "\\s+from\\s+%s\\s+%s\\s+where\\s+.+\\)\\s*$",
+                    Pattern.quote(tagAlias), Pattern.quote(innerAlias), innerTagEntity, Pattern.quote(innerAlias));
+            if (!Pattern.compile(nestedPattern).matcher(condition).matches() || nested.find()) {
+                return false;
+            }
+        }
+        return JpqlEntityNames.of(query).stream().allMatch(n -> n.equals(tagEntity))
+                && !query.contains("AccountResourceRefVO");
+    }
+
+    // Only correlated reads emitted by TagZQLExtension may use platform tag tables.
+    private static boolean tagRead(String jpql, Unit unit, String rootName, String rootAlias) {
+        if (unit == null || !jpql.trim().regionMatches(true, 0, "select ", 0, 7)
+                || unit.entities.stream().noneMatch(e -> e.getSimpleName().equals(rootName)
+                && ResourceVO.class.isAssignableFrom(e))) {
+            return false;
+        }
+        String reference = Pattern.quote(rootAlias) + "\\.uuid\\s+(?:not\\s+)?in\\s*\\(";
+        Matcher refs = Pattern.compile("(?i)" + reference).matcher(jpql);
+        StringBuilder rest = new StringBuilder();
+        Set<String> aliases = new HashSet<>();
+        int count = 0;
+        int cursor = 0;
+        while (refs.find()) {
+            int open = jpql.indexOf('(', refs.start());
+            int depth = 1;
+            int close = open + 1;
+            while (close < jpql.length() && depth > 0) {
+                char c = jpql.charAt(close++);
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+            }
+            String subquery = jpql.substring(open + 1, close - 1);
+            if (depth != 0 || !tagSubquery(subquery, rootName, unit)) {
+                return false;
+            }
+            Matcher tagAliases = TAG_FROM.matcher(subquery);
+            while (tagAliases.find()) {
+                aliases.add(tagAliases.group(2));
+            }
+            rest.append(jpql, cursor, refs.start());
+            cursor = close;
+            count++;
+        }
+        rest.append(jpql.substring(cursor));
+        if (count == 0) {
+            return false;
+        }
+        Set<String> tags = new HashSet<>(Arrays.asList(
+                SystemTagVO.class.getSimpleName(), UserTagVO.class.getSimpleName()));
+        String remaining = rest.toString();
+        return JpqlEntityNames.of(remaining).stream().noneMatch(tags::contains)
+                && aliases.stream().noneMatch(alias ->
+                Pattern.compile("(?i)\\b" + Pattern.quote(alias) + "\\s*\\.").matcher(remaining).find());
+    }
+
     static Unit unitOfStatement(String jpql) {
         Object u = unitOfStatement.get(jpql);
         if (u == null) {
             Map<String, Unit> m = byName;
             Set<Object> found = new HashSet<>();
-            for (String name : JpqlEntityNames.of(jpql)) {
+            Set<String> names = JpqlEntityNames.of(jpql);
+            Matcher firstFrom = FIRST_FROM.matcher(jpql);
+            String root = null;
+            String rootAlias = null;
+            if (firstFrom.find()) {
+                String entityName = firstFrom.group(1);
+                root = entityName.substring(entityName.lastIndexOf('.') + 1);
+                rootAlias = firstFrom.group(2);
+            }
+            boolean pluginTagRead = root != null && rootAlias != null
+                    && tagRead(jpql, m.get(root), root, rootAlias);
+            boolean ownerRead = root != null && names.contains(AccountResourceRefVO.class.getSimpleName())
+                    && ownerRead(jpql, m.get(root), root);
+            for (String name : names) {
+                if (ownerRead && (name.equals(AccountResourceRefVO.class.getSimpleName())
+                        || name.equals(SharedResourceVO.class.getSimpleName()))) {
+                    continue;
+                }
+                if (pluginTagRead && (name.equals(SystemTagVO.class.getSimpleName())
+                        || name.equals(UserTagVO.class.getSimpleName()))) {
+                    continue;
+                }
                 Unit unit = m.get(name);
                 found.add(unit == null ? PLATFORM : unit);
             }
@@ -312,7 +504,17 @@ public class FeaturePluginPersistenceUnits {
                         flushPluginUnit(u);
                     }
                     try {
-                        return m.invoke(u == null ? platformEntityManager : entityManager(u), args);
+                        Object result = m.invoke(u == null ? platformEntityManager : entityManager(u), args);
+                        // OwnedByAccountAspect inserts the owner through the platform session as soon as
+                        // persist returns. Its foreign key needs the joined ResourceVO on this connection.
+                        if (u != null && "persist".equals(m.getName())
+                                && args[0] instanceof ResourceVO && args[0] instanceof OwnedByAccount
+                                && TransactionSynchronizationManager.hasResource(u.emf)) {
+                            // As in beforeCommit, a plugin row may itself refer to new platform rows.
+                            platformEntityManager.flush();
+                            flushPluginUnit(u);
+                        }
+                        return result;
                     } catch (InvocationTargetException e) {
                         throw e.getTargetException();
                     }
