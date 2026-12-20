@@ -88,6 +88,9 @@ final class RouterPluginDeployment {
     }
 
     private RouterPluginChannel.Provider synchronize(String routerUuid, boolean poll) throws SQLException, IOException {
+        if (snapshots.idle(routerUuid)) {
+            return null;
+        }
         Binding binding = directory.apply(routerUuid);
         if (binding == null) {
             snapshots.unbound(routerUuid, () -> directory.apply(routerUuid) == null);

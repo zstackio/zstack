@@ -503,6 +503,20 @@ public final class RouterPluginSnapshot {
         }
     }
 
+    /**
+     * True when there is nothing to deliver to the router: no router package is installed and the router has no set
+     * to remove. Routers are then never contacted, which is every router while no plugin has a router part.
+     */
+    public boolean idle(String router) throws SQLException {
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            if (!readTargets(db, false).isEmpty()) {
+                return false;
+            }
+            State current = state(db, router, false);
+            return current.revision == 0 || "{}".equals(current.desired) && current.removals == null;
+        }
+    }
+
     public Snapshot prepare(String router) throws SQLException, IOException {
         String owner = owners.makeDestination(router);
         require(owns(router, owner), "Router owned by another management node");

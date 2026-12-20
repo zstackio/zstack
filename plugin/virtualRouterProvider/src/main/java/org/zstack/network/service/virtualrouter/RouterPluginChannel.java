@@ -149,7 +149,8 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
             }
             JsonObject facts;
             try {
-                facts = succeeded(parse(poster.post("/pluginruntime/echo", "{}", "{}", COMMAND_TIMEOUT)));
+                String echo = "{\"routerUuid\":\"" + routerUuid + "\"}";
+                facts = succeeded(parse(poster.post("/pluginruntime/echo", echo, echo, COMMAND_TIMEOUT)));
             } catch (IOException e) {
                 if (String.valueOf(e.getMessage()).contains("404")) {
                     // a router still on an older zvr: it gets the runtime at its next reconnect

@@ -113,6 +113,29 @@ class VirtualRouterOfferingSpec extends InstanceOfferingSpec {
                 return rsp
             }
 
+            // the feature plugin runtime of zvr: an x86 openEuler router with contract 1.7 that holds every package
+            simulator("/pluginruntime/echo") { HttpEntity<String> e ->
+                Map cmd = JSONObjectUtil.toObject(e.body, LinkedHashMap.class)
+                return [success: true, routerUuid: cmd.routerUuid, guestOsType: "openEuler 22.03", architecture: "x86_64", contract: "1.7"]
+            }
+
+            simulator("/pluginruntime/reconcile") { HttpEntity<String> e ->
+                Map cmd = JSONObjectUtil.toObject(e.body, LinkedHashMap.class)
+                return [success: true, missing: (cmd.desired as Map).keySet().toList(), states: [:]]
+            }
+
+            simulator("/pluginruntime/apply") {
+                return [success: true, state: "Running"]
+            }
+
+            simulator("/pluginruntime/status") {
+                return [success: true, contract: "1.7", states: [:]]
+            }
+
+            simulator("/pluginruntime/fillins") {
+                return [success: true]
+            }
+
             simulator(VirtualRouterConstant.VR_SYNC_SNAT_PATH) {
                 return new VirtualRouterCommands.SyncSNATRsp()
             }
