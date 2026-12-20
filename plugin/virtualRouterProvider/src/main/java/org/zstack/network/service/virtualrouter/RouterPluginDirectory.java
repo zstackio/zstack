@@ -18,7 +18,6 @@ import java.nio.file.StandardCopyOption;
 import java.security.PublicKey;
 import java.sql.SQLException;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import org.zstack.appliancevm.ApplianceVmStatus;
 import org.zstack.core.CoreGlobalProperty;
@@ -104,12 +103,12 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
         return Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "keys");
     }
 
+    // a failed read verifies nothing: the delivery fails and the router keeps what it has
     private List<PublicKey> trustedKeys() {
         try {
             return RouterPluginTrustBundle.trustedKeys(platformKeys(), localKeys());
-        } catch (IOException | RuntimeException e) {
-            logger.warn(String.format("feature plugin keys unavailable: %s", e.getMessage()));
-            return Collections.emptyList();
+        } catch (IOException e) {
+            throw new IllegalStateException("feature plugin publisher keys unavailable: " + e.getMessage(), e);
         }
     }
 

@@ -173,6 +173,31 @@ public class TestRouterPluginSnapshot {
     }
 
     @Test
+    public void noKeysVerifyNothingAndRefuseNoSinglePlugin() throws Exception {
+        Path cuts = folder.newFolder("keys").toPath();
+        Files.write(cuts.resolve("router-probe-x86_64.tar.gz"), cut("router-probe", "1.0.0", "x86_64", PUBLISHER, Collections.emptyMap()));
+        Map<String, RouterPluginSnapshot.Target> map = new TreeMap<>();
+        map.put("router-probe", target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"));
+        RouterPluginSnapshot.Snapshot s = new RouterPluginSnapshot.Snapshot(new RouterPluginSnapshot.Receipt("r", "o", 1, 1,
+                map, Collections.emptySet(), new JsonObject(), "{}"), cuts, Collections::emptyList);
+        try {
+            s.cut("router-probe", "x86_64");
+            fail("a cut was checked without keys");
+        } catch (RouterPluginSnapshot.Refused unexpected) {
+            fail("no keys refused one plugin instead of the delivery");
+        } catch (IllegalStateException expected) {
+        }
+        // a cut that expands beyond what a router takes is not read to the end
+        byte[] bomb;
+        java.io.ByteArrayOutputStream gz = new java.io.ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(gz)) {
+            out.write(new byte[(int) RouterPluginSnapshot.MAX_EXPANDED_CUT + 1]);
+        }
+        bomb = gz.toByteArray();
+        assertNull(RouterPluginSnapshot.tarFiles(bomb));
+    }
+
+    @Test
     public void eachPluginARouterCannotTakeIsNamedAlone() {
         RouterPluginSnapshot.Snapshot s = snapshot(folder.getRoot().toPath(),
                 target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"), target("{\"fillIns\":[\"dnsmasq\"]}", ">=1.7"));

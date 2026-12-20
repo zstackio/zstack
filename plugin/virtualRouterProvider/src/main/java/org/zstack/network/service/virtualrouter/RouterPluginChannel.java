@@ -83,7 +83,11 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
 
     /** The complete plugin set of one router, as the sender needs it. */
     interface RouterSet {
-        long revision();
+        /**
+         * The revision of the set actually sent: the snapshot's, or the next one when this attempt sends a set that
+         * differs from the one already sent at it.
+         */
+        long revisionFor(Map<String, String> desired);
 
         Set<String> ids();
 
@@ -210,7 +214,7 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
 
         @Override
         public Map<String, Map<String, String>> reconcile(String routerUuid, RouterSet set, boolean lifecycle) throws IOException {
-            if (routerUuid == null || !routerUuid.matches("[a-f0-9]{32}") || set.revision() <= 0 || set.ids().size() > 64) {
+            if (routerUuid == null || !routerUuid.matches("[a-f0-9]{32}") || set.ids().size() > 64) {
                 throw new IllegalArgumentException("Invalid router snapshot");
             }
             JsonObject facts;
@@ -223,8 +227,10 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
             }
             Map<String, String> target = verifyTarget(routerUuid, facts);
             String arch = target.get("architecture");
-            // a plugin this router cannot take, or whose cut fails the check, stays out of its set: the others
-            // and the removals still go, and the plugin shows Refused on this router
+            // a plugin this router cannot take, or whose cut fails the check, keeps what the router has of it: its
+            // installed version, or nothing; the others and the removals still go, and it shows Refused here. Only
+            // an uninstall from the catalog removes a plugin. A failure that verifies nothing (no publisher keys)
+            // throws before anything is sent.
             Map<String, String> refused = new TreeMap<>(set.unsupported(target.get("guestOsType"), arch,
                     Integer.parseInt(target.get("contract").substring(2))));
 
@@ -249,9 +255,24 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 cuts.put(id, cut);
                 desired.put(id, DigestUtils.sha256Hex(cut));
             }
+            Map<String, String> kept = new TreeMap<>();
+            if (!refused.isEmpty()) {
+                Map<String, Map<String, String>> installed = status(routerUuid);
+                for (String id : refused.keySet()) {
+                    String sha = installed.containsKey(id) ? installed.get(id).get("sha256") : null;
+                    if (sha != null && sha.matches("[a-f0-9]{64}")) {
+                        kept.put(id, sha);
+                    }
+                }
+            }
+            desired.putAll(kept);
+            long revision = set.revisionFor(desired);
+            if (revision <= 0) {
+                throw new IllegalArgumentException("Invalid router snapshot");
+            }
             Map<String, Object> cmd = new LinkedHashMap<>();
             cmd.put("routerUuid", routerUuid);
-            cmd.put("revision", set.revision());
+            cmd.put("revision", revision);
             cmd.put("complete", true);
             cmd.put("desired", desired);
             cmd.put("lifecycle", lifecycle);
@@ -266,7 +287,7 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 }
                 Map<String, Object> apply = new LinkedHashMap<>();
                 apply.put("routerUuid", routerUuid);
-                apply.put("revision", set.revision());
+                apply.put("revision", revision);
                 apply.put("pluginId", id);
                 apply.put("sha256", desired.get(id));
                 apply.put("cut", Base64.getEncoder().encodeToString(cuts.get(id)));
@@ -284,7 +305,7 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
             refused.forEach((id, reason) -> {
                 Map<String, String> state = new TreeMap<>();
                 state.put("state", "Refused");
-                state.put("reason", reason);
+                state.put("reason", kept.containsKey(id) ? reason + "; the router keeps its installed version" : reason);
                 states.put(id, state);
             });
             return states;

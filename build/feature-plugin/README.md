@@ -103,7 +103,10 @@ superseded by the haproxy server fill-in and has no effect.
 
 Autowire `RouterPluginCommands` and `RouterFillIns` into the plugin's own beans (`@Autowired`): each injection gets
 an instance bound to the plugin that defined the bean's class, so no call names a plugin and a plugin reaches only its
-own program and fill-ins. A lookup by name, or a bean of the platform, gets none. `VirtualRouterAsyncHttpCallMsg`
+own program and fill-ins. A lookup by name, or a bean of the platform, gets none. This binds plugins that use the contract as written; a
+plugin that reaches another plugin's beans through Spring itself (reflection, `resolveDependency` with a descriptor of
+another plugin's field, `autowireBean` on another plugin's class) can get that plugin's instance, which is the same
+boundary as raw HTTP below. `VirtualRouterAsyncHttpCallMsg`
 refuses `/pluginruntime/` and `/plugin/` paths. A plugin that posts to a router's zvr port over raw HTTP
 (`RESTFacade`) is not stopped: that is the trust of the native command channel, which every plugin able to command a
 router already has.

@@ -20,11 +20,15 @@ final class RouterPluginDeployment {
         Map<String, Map<String, String>> status(String routerUuid) throws IOException;
     }
 
-    static RouterPluginChannel.RouterSet routerSet(RouterPluginSnapshot.Snapshot snapshot) {
+    static RouterPluginChannel.RouterSet routerSet(RouterPluginSnapshot snapshots, RouterPluginSnapshot.Snapshot snapshot) {
         return new RouterPluginChannel.RouterSet() {
             @Override
-            public long revision() {
-                return snapshot.receipt.revision;
+            public long revisionFor(Map<String, String> desired) {
+                try {
+                    return snapshots.revisionFor(snapshot.receipt, desired);
+                } catch (SQLException e) {
+                    throw new IllegalStateException("Router plugin revision unavailable", e);
+                }
             }
 
             @Override
@@ -137,7 +141,7 @@ final class RouterPluginDeployment {
                     if (binding != directory.apply(routerUuid) || !snapshots.current(receipt)) {
                         throw new IllegalStateException("Router plugin binding expired before deployment");
                     }
-                    snapshots.recordRuntime(routerUuid, binding.controller.reconcile(routerUuid, routerSet(snapshot), !poll));
+                    snapshots.recordRuntime(routerUuid, binding.controller.reconcile(routerUuid, routerSet(snapshots, snapshot), !poll));
                     // The sender can lose ownership or an active peer while waiting for the guest.
                     if (!snapshots.canReuse(routerUuid, receipt) || binding != directory.apply(routerUuid)) {
                         throw new IllegalStateException("Router plugin binding expired during deployment");

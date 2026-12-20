@@ -55,9 +55,12 @@ public class TestRouterPluginChannel {
         final Set<String> ids = new TreeSet<>(Collections.singleton("router-probe"));
         final Map<String, String> unsupported = new TreeMap<>();
         final Set<String> unverified = new TreeSet<>();
+        final List<Map<String, String>> sent = new ArrayList<>();
+        boolean keysUnavailable;
 
         @Override
-        public long revision() {
+        public long revisionFor(Map<String, String> desired) {
+            sent.add(new TreeMap<>(desired));
             return 3;
         }
 
@@ -68,6 +71,9 @@ public class TestRouterPluginChannel {
 
         @Override
         public byte[] cut(String id, String architecture) {
+            if (keysUnavailable) {
+                throw new IllegalStateException("Feature plugin publisher keys unavailable");
+            }
             if (unverified.contains(id)) {
                 throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.UnverifiedCut);
             }
@@ -142,9 +148,10 @@ public class TestRouterPluginChannel {
         set.unsupported.put("euler-only", RouterPluginSnapshot.Delivery.UnsupportedOS.reason());
         set.unverified.add("tampered");
         Map<String, Map<String, String>> states = new RouterPluginChannel.Sender(poster).reconcile(ROUTER, set, true);
-        JsonObject desired = poster.bodies.get(1).getAsJsonObject("desired");
+        JsonObject desired = poster.bodies.get(poster.paths.indexOf("/pluginruntime/reconcile")).getAsJsonObject("desired");
         assertEquals(new TreeSet<>(java.util.Arrays.asList("revoked", "router-probe")), desired.keySet());
-        assertEquals("both missing packages were offered", 4, poster.paths.size() - 1);
+        assertEquals("both missing packages were offered", 2,
+                poster.paths.stream().filter("/pluginruntime/apply"::equals).count());
         assertEquals("Refused", states.get("euler-only").get("state"));
         assertEquals(RouterPluginSnapshot.Delivery.UnsupportedOS.reason(), states.get("euler-only").get("reason"));
         assertEquals(RouterPluginSnapshot.Delivery.UnverifiedCut.reason(), states.get("tampered").get("reason"));
@@ -157,7 +164,43 @@ public class TestRouterPluginChannel {
         FakeSet only = new FakeSet();
         only.unsupported.put("router-probe", RouterPluginSnapshot.Delivery.MissingExecutable.reason());
         new RouterPluginChannel.Sender(empty).reconcile(ROUTER, only, true);
-        assertEquals(0, empty.bodies.get(1).getAsJsonObject("desired").size());
+        assertEquals(0, empty.bodies.get(empty.paths.indexOf("/pluginruntime/reconcile")).getAsJsonObject("desired").size());
+    }
+
+    @Test
+    public void aPluginTheManagementNodeCannotVerifyKeepsItsInstalledVersion() throws Exception {
+        String installed = DigestUtils.sha256Hex("old cut");
+        FakePoster poster = new FakePoster();
+        poster.replies.put("/pluginruntime/echo", echo(ROUTER));
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\"]}");
+        poster.replies.put("/pluginruntime/apply", "{\"success\":true}");
+        poster.replies.put("/pluginruntime/status", "{\"success\":true,\"states\":{\"tampered\":{\"sha256\":\""
+                + installed + "\",\"state\":\"Running\"}}}");
+        FakeSet set = new FakeSet();
+        set.ids.add("tampered");
+        set.unverified.add("tampered");
+        Map<String, Map<String, String>> states = new RouterPluginChannel.Sender(poster).reconcile(ROUTER, set, true);
+        JsonObject desired = poster.bodies.get(poster.paths.indexOf("/pluginruntime/reconcile")).getAsJsonObject("desired");
+        assertEquals("it stays installed: its installed version is in the set", installed, desired.get("tampered").getAsString());
+        assertTrue("the others still apply", poster.paths.contains("/pluginruntime/apply"));
+        assertEquals(installed, set.sent.get(0).get("tampered"));
+        assertTrue(states.get("tampered").get("reason").contains("keeps its installed version"));
+    }
+
+    @Test
+    public void noSetGoesWhenThePublisherKeysCannotBeRead() throws Exception {
+        FakePoster poster = new FakePoster();
+        poster.replies.put("/pluginruntime/echo", echo(ROUTER));
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[]}");
+        FakeSet set = new FakeSet();
+        set.keysUnavailable = true;
+        try {
+            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, set, true);
+            fail("a set was prepared without publisher keys");
+        } catch (IllegalStateException expected) {
+        }
+        assertTrue("the router was sent a set", !poster.paths.contains("/pluginruntime/reconcile"));
+        assertTrue(set.sent.isEmpty());
     }
 
     @Test

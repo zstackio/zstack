@@ -67,7 +67,8 @@ public final class RouterPluginSnapshot {
 
     public static final class Receipt {
         private final String desired;
-        public final long revision;
+        // a set sent differently at the same revision takes the next one (see revisionFor)
+        public volatile long revision;
         private final long attempt;
         private final String owner;
         private final String router;
@@ -121,7 +122,10 @@ public final class RouterPluginSnapshot {
             }
             require(Files.size(path) <= MAX_CUT, "Router cut too large");
             byte[] cut = Files.readAllBytes(path);
-            if (!verifiedCut(cut, id, target.version, target.binary ? architecture : null, trust.get())) {
+            Collection<PublicKey> keys = trust.get();
+            // no keys verify nothing: the router is not sent a set without the plugins rather than its own
+            require(keys != null && !keys.isEmpty(), "Feature plugin publisher keys unavailable");
+            if (!verifiedCut(cut, id, target.version, target.binary ? architecture : null, keys)) {
                 throw new Refused(Delivery.UnverifiedCut);
             }
             return cut;
@@ -152,7 +156,19 @@ public final class RouterPluginSnapshot {
         Map<String, byte[]> files = new TreeMap<>();
         byte[] tar;
         try (java.util.zip.GZIPInputStream in = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(gzip))) {
-            tar = org.apache.commons.io.IOUtils.toByteArray(in);
+            // a cut of at most 16 MiB expands to no more than the router itself takes
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+                if (out.size() > MAX_EXPANDED_CUT) {
+                    return null;
+                }
+            }
+            tar = out.toByteArray();
+        } catch (IOException e) {
+            // a truncated or corrupt cut verifies nothing
+            return null;
         }
         int at = 0;
         while (at + 512 <= tar.length) {
@@ -236,7 +252,8 @@ public final class RouterPluginSnapshot {
             }
         }
         // signed and listed in the manifest: the descriptor the publisher packed
-        Object desc = org.zstack.utils.YamlUtils.load(new String(files.get(DESCRIPTOR), java.nio.charset.StandardCharsets.UTF_8));
+        Object desc = new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(
+                new org.yaml.snakeyaml.LoaderOptions())).load(new String(files.get(DESCRIPTOR), java.nio.charset.StandardCharsets.UTF_8));
         return desc instanceof Map && id.equals(((Map<?, ?>) desc).get("id"))
                 && version.equals(String.valueOf(((Map<?, ?>) desc).get("version")));
     }
@@ -248,6 +265,7 @@ public final class RouterPluginSnapshot {
     }
 
     static final long MAX_CUT = 16L << 20;
+    static final long MAX_EXPANDED_CUT = MAX_CUT + (3L << 20);
     static final int ROUTER_MINOR = 7;
 
     static final class Target {
@@ -670,7 +688,7 @@ public final class RouterPluginSnapshot {
                     revision = Math.addExact(revision, 1L);
                     try (PreparedStatement stmt = db.prepareStatement("INSERT INTO RouterPluginRevisionVO "
                             + "(routerUuid,revision,ownerUuid,desired) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE "
-                            + "revision=VALUES(revision), ownerUuid=VALUES(ownerUuid), desired=VALUES(desired)")) {
+                            + "revision=VALUES(revision), ownerUuid=VALUES(ownerUuid), desired=VALUES(desired), sent=NULL")) {
                         stmt.setString(1, router);
                         stmt.setLong(2, revision);
                         stmt.setString(3, owner);
@@ -701,6 +719,51 @@ public final class RouterPluginSnapshot {
         return latest.keySet().equals(prior.keySet()) && latest.entrySet().stream().allMatch(e ->
                 e.getValue().sha.equals(prior.get(e.getKey()).sha)
                         && e.getValue().descriptor.equals(prior.get(e.getKey()).descriptor));
+    }
+
+    /**
+     * The revision for the set actually sent this attempt. The first set sent at a revision is recorded with it; a
+     * different set (a plugin kept at its installed version on one attempt and updated on the next) takes the next
+     * revision, so the router never sees one revision with two sets.
+     */
+    public long revisionFor(Receipt receipt, Map<String, String> sent) throws SQLException {
+        String json = new Gson().toJson(new TreeMap<>(sent));
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            db.setAutoCommit(false);
+            try {
+                long revision;
+                String recorded;
+                try (PreparedStatement stmt = db.prepareStatement("SELECT revision, attempt, ownerUuid, sent FROM "
+                        + "RouterPluginRevisionVO WHERE routerUuid=? FOR UPDATE")) {
+                    stmt.setString(1, receipt.router);
+                    try (ResultSet row = stmt.executeQuery()) {
+                        require(row.next() && row.getLong("revision") == receipt.revision
+                                && row.getLong("attempt") == receipt.attempt
+                                && receipt.owner.equals(row.getString("ownerUuid")), "Superseded router plugin delivery");
+                        revision = row.getLong("revision");
+                        recorded = row.getString("sent");
+                    }
+                }
+                if (!json.equals(recorded)) {
+                    if (recorded != null) {
+                        revision = Math.addExact(revision, 1L);
+                    }
+                    try (PreparedStatement stmt = db.prepareStatement(
+                            "UPDATE RouterPluginRevisionVO SET revision=?, sent=? WHERE routerUuid=?")) {
+                        stmt.setLong(1, revision);
+                        stmt.setString(2, json);
+                        stmt.setString(3, receipt.router);
+                        stmt.executeUpdate();
+                    }
+                }
+                db.commit();
+                receipt.revision = revision;
+                return revision;
+            } catch (SQLException | RuntimeException failure) {
+                db.rollback();
+                throw failure;
+            }
+        }
     }
 
     /**
