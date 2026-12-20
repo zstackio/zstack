@@ -8,6 +8,8 @@ import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.zstack.core.plugin.RouterPluginSnapshot;
+import org.zstack.header.core.ReturnValueCompletion;
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.io.IOException;
@@ -36,6 +38,49 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
         String post(String path, String body, String logBody, long timeoutMillis) throws IOException;
     }
 
+    /** Posts like Poster without holding a thread while the router answers. */
+    interface AsyncPoster {
+        void post(String path, String body, String logBody, long timeoutMillis, ReturnValueCompletion<String> completion);
+    }
+
+    /** The router has no such command: a zvr older than the router plugin runtime. */
+    static final class NotFound extends IOException {
+        NotFound(String message) {
+            super(message);
+        }
+    }
+
+    /** The exception of a failed router call; an HTTP 404 answer is a NotFound. */
+    static IOException failure(ErrorCode error) {
+        String details = error == null || error.getDetails() == null ? "router call failed" : error.getDetails();
+        // the REST facade puts the HTTP status first: "404 Not Found"
+        return details.matches("404(\\D[\\s\\S]*)?") ? new NotFound(details) : new IOException(details);
+    }
+
+    /**
+     * Whether a router command path belongs to the router plugin runtime (/pluginruntime/...) or a plugin's program
+     * (/plugin/...): only the platform's router plugin services send those, never a VirtualRouterAsyncHttpCallMsg.
+     */
+    static boolean reservedPath(String path) {
+        if (path == null || path.contains("%") || path.contains("\\") || path.contains("?") || path.contains("#")) {
+            return true;
+        }
+        // the first segment the router's HTTP server resolves the path to
+        java.util.Deque<String> segments = new java.util.ArrayDeque<>();
+        for (String segment : path.split("/")) {
+            if (segment.equals("..")) {
+                if (segments.isEmpty()) {
+                    return true;
+                }
+                segments.removeLast();
+            } else if (!segment.isEmpty() && !segment.equals(".")) {
+                segments.addLast(segment);
+            }
+        }
+        String first = segments.isEmpty() ? "" : segments.getFirst();
+        return first.equals("plugin") || first.equals("pluginruntime");
+    }
+
     /** The complete plugin set of one router, as the sender needs it. */
     interface RouterSet {
         long revision();
@@ -44,7 +89,8 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
 
         byte[] cut(String id, String architecture) throws IOException;
 
-        void requireSupport(String os, String architecture, int minor);
+        /** The plugins of the set this router cannot take, each with its reason. */
+        Map<String, String> unsupported(String os, String architecture, int minor);
     }
 
     static final int MAX_BYTES = 65536;
@@ -56,14 +102,25 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
     private final String routerUuid;
     private final String pluginId;
     private final Poster poster;
+    private final long timeout;
 
     RouterPluginChannel(String routerUuid, String pluginId, Poster poster) {
+        this(routerUuid, pluginId, poster, COMMAND_TIMEOUT);
+    }
+
+    private RouterPluginChannel(String routerUuid, String pluginId, Poster poster, long timeout) {
         if (!validId(pluginId) || poster == null) {
             throw new IllegalArgumentException("Invalid plugin id");
         }
         this.routerUuid = routerUuid;
         this.pluginId = pluginId;
         this.poster = poster;
+        this.timeout = timeout;
+    }
+
+    /** The same channel with a shorter bound, for a caller that must answer within its own. */
+    RouterPluginChannel withTimeout(long timeoutMillis) {
+        return new RouterPluginChannel(routerUuid, pluginId, poster, Math.min(timeout, timeoutMillis));
     }
 
     static boolean validId(String id) {
@@ -86,9 +143,9 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
         return reply;
     }
 
-    @Override
-    public String apply(String operation, String json) {
-        if (operation == null || !operation.matches(OPERATION) || json == null
+    /** The path of a plugin's command after checking the operation and its JSON body. */
+    static String commandPath(String pluginId, String operation, String json) {
+        if (!validId(pluginId) || operation == null || !operation.matches(OPERATION) || json == null
                 || json.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
             throw new IllegalArgumentException("Invalid plugin operation or request size");
         }
@@ -97,14 +154,23 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
         } catch (JsonParseException e) {
             throw new IllegalArgumentException("A plugin command takes a JSON body");
         }
-        JsonObject reply;
+        return "/plugin/" + pluginId + "/" + operation;
+    }
+
+    /** The program's answer in zvr's reply to a command, "" for none. */
+    static String commandAnswer(String reply) {
+        JsonElement answer = succeeded(parse(reply)).get("reply");
+        return answer == null || answer.isJsonNull() ? "" : answer.toString();
+    }
+
+    @Override
+    public String apply(String operation, String json) {
+        String path = commandPath(pluginId, operation, json);
         try {
-            reply = succeeded(parse(poster.post("/plugin/" + pluginId + "/" + operation, json, json, COMMAND_TIMEOUT)));
+            return commandAnswer(poster.post(path, json, json, timeout));
         } catch (IOException e) {
             throw new IllegalStateException("Router plugin channel unavailable", e);
         }
-        JsonElement answer = reply.get("reply");
-        return answer == null || answer.isJsonNull() ? "" : answer.toString();
     }
 
     static Map<String, String> verifyTarget(String routerUuid, JsonObject facts) {
@@ -151,22 +217,31 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
             try {
                 String echo = "{\"routerUuid\":\"" + routerUuid + "\"}";
                 facts = succeeded(parse(poster.post("/pluginruntime/echo", echo, echo, COMMAND_TIMEOUT)));
-            } catch (IOException e) {
-                if (String.valueOf(e.getMessage()).contains("404")) {
-                    // a router still on an older zvr: it gets the runtime at its next reconnect
-                    throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.IncompatibleTarget);
-                }
-                throw e;
+            } catch (NotFound e) {
+                // a router still on an older zvr: it gets the runtime at its next reconnect
+                throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.IncompatibleTarget);
             }
             Map<String, String> target = verifyTarget(routerUuid, facts);
             String arch = target.get("architecture");
-            set.requireSupport(target.get("guestOsType"), arch, Integer.parseInt(target.get("contract").substring(2)));
+            // a plugin this router cannot take, or whose cut fails the check, stays out of its set: the others
+            // and the removals still go, and the plugin shows Refused on this router
+            Map<String, String> refused = new TreeMap<>(set.unsupported(target.get("guestOsType"), arch,
+                    Integer.parseInt(target.get("contract").substring(2))));
 
             Map<String, byte[]> cuts = new TreeMap<>();
             Map<String, String> desired = new TreeMap<>();
             long total = 0;
             for (String id : set.ids()) {
-                byte[] cut = set.cut(id, arch);
+                if (refused.containsKey(id)) {
+                    continue;
+                }
+                byte[] cut;
+                try {
+                    cut = set.cut(id, arch);
+                } catch (RouterPluginSnapshot.Refused r) {
+                    refused.put(id, r.getMessage());
+                    continue;
+                }
                 total += cut.length;
                 if (!validId(id) || total > (64L << 20)) {
                     throw new IllegalArgumentException("Invalid router package set");
@@ -199,11 +274,20 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                         routerUuid, id, desired.get(id), cuts.get(id).length);
                 JsonObject reply = parse(poster.post("/pluginruntime/apply", JSONObjectUtil.toJsonString(apply), log, APPLY_TIMEOUT));
                 if (reply.has("refused") && reply.get("refused").getAsBoolean()) {
-                    throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.PackageRefused);
+                    refused.put(id, reply.has("error") && !reply.get("error").isJsonNull()
+                            ? reply.get("error").getAsString() : RouterPluginSnapshot.Delivery.PackageRefused.reason());
+                    continue;
                 }
                 succeeded(reply);
             }
-            return status(routerUuid);
+            Map<String, Map<String, String>> states = new TreeMap<>(status(routerUuid));
+            refused.forEach((id, reason) -> {
+                Map<String, String> state = new TreeMap<>();
+                state.put("state", "Refused");
+                state.put("reason", reason);
+                states.put(id, state);
+            });
+            return states;
         }
 
         @Override

@@ -1,6 +1,25 @@
 package org.zstack.network.service.virtualrouter;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.zstack.core.Platform;
+import org.zstack.core.ansible.AnsibleFacade;
+import org.zstack.header.core.ReturnValueCompletion;
+import org.zstack.utils.Utils;
+import org.zstack.utils.logging.CLogger;
+import org.zstack.utils.path.PathUtil;
+import org.zstack.utils.ssh.Ssh;
+import org.zstack.utils.ssh.SshException;
+import org.zstack.utils.ssh.SshResult;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.PublicKey;
+import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import org.zstack.appliancevm.ApplianceVmStatus;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
@@ -27,6 +46,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
+import static org.zstack.core.Platform.operr;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
+
 /**
  * The trusted directory of channel A: a router is reached at its management IP over the native router command
  * channel, from the management node that owns it. A binding lasts until the router's owner, management IP,
@@ -45,6 +67,10 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
     private VirtualRouterManager vrMgr;
     @Autowired(required = false)
     private VirtualRouterHaBackend haBackend;
+    @Autowired
+    private AnsibleFacade asf;
+
+    private static final CLogger logger = Utils.getLogger(RouterPluginDirectory.class);
 
     private static final class Cached {
         final String key;
@@ -63,9 +89,94 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
     public synchronized RouterPluginDeployment deployment() {
         if (deployment == null) {
             deployment = new RouterPluginDeployment(new RouterPluginSnapshot(dbf, coordinator, destMaker,
-                    Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "vrouter")), this);
+                    Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "vrouter"), this::trustedKeys), this,
+                    this::deliverTrust);
         }
         return deployment;
+    }
+
+    private static Path platformKeys() {
+        File war = PathUtil.findFolderOnClassPath("featurePluginKeys");
+        return war == null ? null : war.toPath();
+    }
+
+    private static Path localKeys() {
+        return Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "keys");
+    }
+
+    private List<PublicKey> trustedKeys() {
+        try {
+            return RouterPluginTrustBundle.trustedKeys(platformKeys(), localKeys());
+        } catch (IOException | RuntimeException e) {
+            logger.warn(String.format("feature plugin keys unavailable: %s", e.getMessage()));
+            return Collections.emptyList();
+        }
+    }
+
+    /** The next fill-in generation of a router, from the database: larger than any either management node sent. */
+    long nextFillInGeneration(String routerUuid) {
+        try {
+            return deployment().nextFillInGeneration(routerUuid);
+        } catch (SQLException e) {
+            throw new IllegalStateException("router plugin state unavailable", e);
+        }
+    }
+
+    /**
+     * Puts the feature plugin publisher keys and revocations where zvr reads them (zvr-plugin-trust.tar next to
+     * zvr.bin) over the bootstrap SSH path, when they differ from the router's copy. It runs before each delivery of a
+     * router's plugin set: at create, start, reboot and reconnect, whatever agent.deployOnStart says. zvr unpacks them
+     * before installing a plugin. A failure leaves the router's previous keys.
+     */
+    void deliverTrust(String routerUuid) {
+        String ip = managementIp(routerUuid);
+        if (ip == null) {
+            return;
+        }
+        String user = VirtualRouterSystemTags.VIRTUAL_ROUTER_LOGIN_USER.getTokenByResourceUuid(routerUuid,
+                VirtualRouterVmVO.class, VirtualRouterSystemTags.VIRTUAL_ROUTER_LOGIN_USER_TOKEN);
+        // an old VPC router has no tag: its user is vyos
+        user = user == null ? "vyos" : user;
+        int port = VirtualRouterGlobalConfig.SSH_PORT.value(Integer.class);
+        Path local = Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "vrouter-trust.tar");
+        String remote = String.format("/home/%s/zvr-plugin-trust.tar", user);
+        try {
+            byte[] bundle = RouterPluginTrustBundle.build(platformKeys(), localKeys());
+            synchronized (this) {
+                if (!Files.exists(local) || !Arrays.equals(Files.readAllBytes(local), bundle)) {
+                    Files.createDirectories(local.getParent());
+                    Path tmp = Files.createTempFile(local.getParent(), ".vrouter-trust", ".tar");
+                    Files.write(tmp, bundle);
+                    Files.move(tmp, local, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                }
+            }
+            String md5 = DigestUtils.md5Hex(bundle);
+            Ssh ssh = Platform.New(Ssh::new);
+            ssh.setUsername(user).setPrivateKey(asf.getPrivateKey()).setPort(port).setHostname(ip).setTimeout(30);
+            String remoteMd5 = "";
+            try {
+                SshResult ret = ssh.command(String.format("md5sum %s 2>/dev/null", remote)).run();
+                if (ret.getReturnCode() == 0) {
+                    remoteMd5 = ret.getStdout().split(" ")[0];
+                }
+            } finally {
+                ssh.close();
+            }
+            if (md5.equals(remoteMd5)) {
+                return;
+            }
+            try {
+                Platform.<Ssh>New(Ssh::new).setTimeout(60).scpUpload(local.toString(), remote).setPrivateKey(asf.getPrivateKey())
+                        .setUsername(user).setHostname(ip).setPort(port).runErrorByExceptionAndClose();
+            } catch (SshException e) {
+                // ZSTAC-18352: the same password fallback as zvr.bin itself
+                Platform.<Ssh>New(Ssh::new).setTimeout(60).scpUpload(local.toString(), remote)
+                        .setPassword(VirtualRouterGlobalConfig.VYOS_PASSWORD.value()).setUsername(user).setHostname(ip)
+                        .setPort(port).runErrorByExceptionAndClose();
+            }
+        } catch (IOException | RuntimeException e) {
+            logger.warn(String.format("feature plugin keys not sent to virtual router[uuid:%s]: %s", routerUuid, e.getMessage()));
+        }
     }
 
     static String bindingKey(String managementIp, Object incarnation, String owner, String peer) {
@@ -109,26 +220,43 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
     }
 
     /** Posts to a router's zvr over the native command channel; the log line carries logBody, never the body. */
+    RouterPluginChannel.AsyncPoster asyncPoster(String managementIp) {
+        return (path, body, logBody, timeoutMillis, completion) -> restf.asyncJsonPost(vrMgr.buildUrl(managementIp, path),
+                body, () -> logBody, vrMgr.buildAgentCallbackUrlHeaders(managementIp),
+                new JsonAsyncRESTCallback<LinkedHashMap>(completion) {
+                    @Override
+                    public void fail(ErrorCode err) {
+                        completion.fail(err == null ? operr(ORG_ZSTACK_PLUGIN_SDK_10002, "router call failed") : err);
+                    }
+
+                    @Override
+                    public void success(LinkedHashMap ret) {
+                        completion.success(JSONObjectUtil.toJsonString(ret));
+                    }
+
+                    @Override
+                    public Class<LinkedHashMap> getReturnClass() {
+                        return LinkedHashMap.class;
+                    }
+                }, TimeUnit.MILLISECONDS, timeoutMillis);
+    }
+
+    /** The same call, waiting for the answer: for the delivery task, which runs on a thread of its own. */
     RouterPluginChannel.Poster poster(String managementIp) {
+        RouterPluginChannel.AsyncPoster async = asyncPoster(managementIp);
         return (path, body, logBody, timeoutMillis) -> {
             CompletableFuture<String> answer = new CompletableFuture<>();
-            restf.asyncJsonPost(vrMgr.buildUrl(managementIp, path), body, () -> logBody,
-                    vrMgr.buildAgentCallbackUrlHeaders(managementIp), new JsonAsyncRESTCallback<LinkedHashMap>(null) {
-                        @Override
-                        public void fail(ErrorCode err) {
-                            answer.completeExceptionally(new IOException(err == null ? "router call failed" : err.getDetails()));
-                        }
+            async.post(path, body, logBody, timeoutMillis, new ReturnValueCompletion<String>(null) {
+                @Override
+                public void success(String reply) {
+                    answer.complete(reply);
+                }
 
-                        @Override
-                        public void success(LinkedHashMap ret) {
-                            answer.complete(JSONObjectUtil.toJsonString(ret));
-                        }
-
-                        @Override
-                        public Class<LinkedHashMap> getReturnClass() {
-                            return LinkedHashMap.class;
-                        }
-                    }, TimeUnit.MILLISECONDS, timeoutMillis);
+                @Override
+                public void fail(ErrorCode err) {
+                    answer.completeExceptionally(RouterPluginChannel.failure(err));
+                }
+            });
             try {
                 return answer.get(timeoutMillis + 5000, TimeUnit.MILLISECONDS);
             } catch (ExecutionException e) {

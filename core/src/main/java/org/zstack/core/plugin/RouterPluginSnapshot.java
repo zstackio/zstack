@@ -19,11 +19,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.PublicKey;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** One complete set per router. An incomplete view must never be sent as an uninstall. */
 public final class RouterPluginSnapshot {
@@ -41,17 +44,20 @@ public final class RouterPluginSnapshot {
     private final ResourceDestinationMaker owners;
 
     private final Path cuts;
+    private final Supplier<Collection<PublicKey>> trust;
 
     /**
      * @param cuts the folder where zstack-ctl writes each package's router cuts at install: &lt;id&gt;-&lt;arch&gt;.tar.gz for a
      *             package with a program, &lt;id&gt;-noarch.tar.gz for one that only declares fill-ins
+     * @param trust the publisher keys zstack-ctl trusts, without the revoked ones
      */
     public RouterPluginSnapshot(DatabaseFacade dbf, FeaturePluginCoordinator coordinator, ResourceDestinationMaker owners,
-                                Path cuts) {
+                                Path cuts, Supplier<Collection<PublicKey>> trust) {
         this.dbf = dbf;
         this.coordinator = coordinator;
         this.owners = owners;
         this.cuts = cuts;
+        this.trust = trust;
     }
 
     // The desired set the router revision records: id to catalog sha256.
@@ -88,10 +94,12 @@ public final class RouterPluginSnapshot {
     public static final class Snapshot {
         public final Receipt receipt;
         private final Path cuts;
+        private final Supplier<Collection<PublicKey>> trust;
 
-        Snapshot(Receipt receipt, Path cuts) {
+        Snapshot(Receipt receipt, Path cuts, Supplier<Collection<PublicKey>> trust) {
             this.receipt = receipt;
             this.cuts = cuts;
+            this.trust = trust;
         }
 
         /** The ids of the complete set; sending a subset would uninstall the others on the router. */
@@ -100,8 +108,9 @@ public final class RouterPluginSnapshot {
         }
 
         /**
-         * The signed router cut of a package for a CPU type, as zstack-ctl wrote it from the verified package. The
-         * router checks the signature again.
+         * The signed router cut of a package for a CPU type, as zstack-ctl wrote it from the verified package, checked
+         * again here before it leaves: a trusted signature over its manifest, the manifest digest of every file it
+         * holds, and the id and version the catalog installed. The router checks the signature again.
          */
         public byte[] cut(String id, String architecture) throws IOException {
             Target target = receipt.targets.get(id);
@@ -111,23 +120,125 @@ public final class RouterPluginSnapshot {
                 throw new Refused(Delivery.MissingExecutable);
             }
             require(Files.size(path) <= MAX_CUT, "Router cut too large");
-            return Files.readAllBytes(path);
+            byte[] cut = Files.readAllBytes(path);
+            if (!verifiedCut(cut, id, target.version, target.binary ? architecture : null, trust.get())) {
+                throw new Refused(Delivery.UnverifiedCut);
+            }
+            return cut;
         }
 
-        // Sending a subset would implicitly uninstall omitted plugins on the router.
-        public void requireSupport(String os, String architecture, int minor) {
+        /** The plugins of the set this router cannot take, with the reason for each; the others go without them. */
+        public Map<String, String> unsupported(String os, String architecture, int minor) {
+            Map<String, String> refused = new TreeMap<>();
             receipt.targets.forEach((id, target) -> {
                 if (target.binary && !target.architectures.contains(architecture)) {
-                    throw new Refused(Delivery.MissingExecutable);
-                }
-                if (!target.guestOsTypes.contains(os)) {
-                    throw new Refused(Delivery.UnsupportedOS);
-                }
-                if (target.contractMinor > minor) {
-                    throw new Refused(Delivery.ContractMismatch);
+                    refused.put(id, Delivery.MissingExecutable.reason);
+                } else if (!target.guestOsTypes.contains(os)) {
+                    refused.put(id, Delivery.UnsupportedOS.reason);
+                } else if (target.contractMinor > minor) {
+                    refused.put(id, Delivery.ContractMismatch.reason);
                 }
             });
+            return refused;
         }
+    }
+
+    private static final String DESCRIPTOR = "plugin.yaml";
+    private static final String MANIFEST = "META-INF/MANIFEST.sha256";
+    private static final String SIGNATURE = "META-INF/zpkg.sig";
+
+    /** The regular files of a gzip tar, or null for anything else in it: links, folders, extended headers, repeats. */
+    static Map<String, byte[]> tarFiles(byte[] gzip) throws IOException {
+        Map<String, byte[]> files = new TreeMap<>();
+        byte[] tar;
+        try (java.util.zip.GZIPInputStream in = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(gzip))) {
+            tar = org.apache.commons.io.IOUtils.toByteArray(in);
+        }
+        int at = 0;
+        while (at + 512 <= tar.length) {
+            boolean end = true;
+            for (int i = at; i < at + 512; i++) {
+                if (tar[i] != 0) {
+                    end = false;
+                    break;
+                }
+            }
+            if (end) {
+                return files;
+            }
+            String name = field(tar, at, 100);
+            String prefix = field(tar, at + 345, 155);
+            byte type = tar[at + 156];
+            long size;
+            try {
+                size = Long.parseLong(field(tar, at + 124, 12).trim(), 8);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if ((type != '0' && type != 0) || size < 0 || !prefix.isEmpty() || name.isEmpty()
+                    || at + 512 + size > tar.length || files.containsKey(name)) {
+                return null;
+            }
+            files.put(name, java.util.Arrays.copyOfRange(tar, at + 512, at + 512 + (int) size));
+            at += 512 + (int) ((size + 511) / 512 * 512);
+        }
+        return null;
+    }
+
+    private static String field(byte[] tar, int off, int len) {
+        int end = off;
+        while (end < off + len && tar[end] != 0) {
+            end++;
+        }
+        return new String(tar, off, end - off, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    static boolean verifiedCut(byte[] cut, String id, String version, String architecture,
+                               java.util.Collection<java.security.PublicKey> keys) throws IOException {
+        Map<String, byte[]> files = tarFiles(cut);
+        Set<String> expected = new HashSet<>(java.util.Arrays.asList(DESCRIPTOR, MANIFEST, SIGNATURE));
+        if (architecture != null) {
+            expected.add("agent/vrouter/" + architecture + "/plugin");
+        }
+        if (files == null || !files.keySet().equals(expected) || keys == null) {
+            return false;
+        }
+        byte[] manifest = files.get(MANIFEST);
+        boolean signed = false;
+        for (java.security.PublicKey key : keys) {
+            try {
+                java.security.Signature verifier = java.security.Signature.getInstance(
+                        "EC".equals(key.getAlgorithm()) ? "SHA256withECDSA" : "SHA256withRSA");
+                verifier.initVerify(key);
+                verifier.update(manifest);
+                if (verifier.verify(files.get(SIGNATURE))) {
+                    signed = true;
+                    break;
+                }
+            } catch (java.security.GeneralSecurityException ignored) {
+                // a key of another kind
+            }
+        }
+        if (!signed) {
+            return false;
+        }
+        Map<String, String> digests = new HashMap<>();
+        for (String line : new String(manifest, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+            String[] entry = line.split("  ", 2);
+            if (entry.length != 2 || !entry[0].matches("[0-9a-f]{64}") || digests.put(entry[1], entry[0]) != null) {
+                return false;
+            }
+        }
+        for (Map.Entry<String, byte[]> file : files.entrySet()) {
+            if (!file.getKey().equals(MANIFEST) && !file.getKey().equals(SIGNATURE)
+                    && !DigestUtils.sha256Hex(file.getValue()).equals(digests.get(file.getKey()))) {
+                return false;
+            }
+        }
+        // signed and listed in the manifest: the descriptor the publisher packed
+        Object desc = org.zstack.utils.YamlUtils.load(new String(files.get(DESCRIPTOR), java.nio.charset.StandardCharsets.UTF_8));
+        return desc instanceof Map && id.equals(((Map<?, ?>) desc).get("id"))
+                && version.equals(String.valueOf(((Map<?, ?>) desc).get("version")));
     }
 
     private static void require(boolean valid, String message) {
@@ -270,9 +381,10 @@ public final class RouterPluginSnapshot {
     public enum Delivery {
         Unbound("Unbound", "Waiting for a trusted router binding"),
         Waiting("Waiting", "Waiting for router acknowledgement"),
-        MissingExecutable("Refused", "A plugin in the set has no executable for this CPU"),
-        UnsupportedOS("Refused", "A plugin in the set does not support this router OS"),
-        ContractMismatch("Refused", "A plugin in the set requires a newer runtime"),
+        MissingExecutable("Refused", "The plugin has no executable for this CPU"),
+        UnsupportedOS("Refused", "The plugin does not support this router OS"),
+        ContractMismatch("Refused", "The plugin requires a newer router runtime"),
+        UnverifiedCut("Refused", "The plugin's router cut failed the management node's signature check"),
         IncompatibleTarget("Refused", "Incompatible router plugin target"),
         PackageRefused("Refused", "Router refused the plugin set"),
         Unconfirmed("Failed", "Router did not confirm the complete plugin set");
@@ -283,6 +395,10 @@ public final class RouterPluginSnapshot {
         Delivery(String state, String reason) {
             this.state = state;
             this.reason = reason;
+        }
+
+        public String reason() {
+            return reason;
         }
     }
 
@@ -571,7 +687,7 @@ public final class RouterPluginSnapshot {
                     require(stmt.executeUpdate() == 1, "Cannot start router delivery");
                 }
                 db.commit();
-                return new Snapshot(new Receipt(router, owner, revision, attempt, wanted, members, previous, desired), cuts);
+                return new Snapshot(new Receipt(router, owner, revision, attempt, wanted, members, previous, desired), cuts, trust);
             } catch (SQLException | RuntimeException failure) {
                 db.rollback();
                 throw failure;
@@ -585,6 +701,24 @@ public final class RouterPluginSnapshot {
         return latest.keySet().equals(prior.keySet()) && latest.entrySet().stream().allMatch(e ->
                 e.getValue().sha.equals(prior.get(e.getKey()).sha)
                         && e.getValue().descriptor.equals(prior.get(e.getKey()).descriptor));
+    }
+
+    /**
+     * The next fill-in generation of a router. It comes from the router's row, so a set through either management node
+     * is newer than every earlier one, and from the clock, so it is never below a generation a router already holds.
+     */
+    public long nextFillInGeneration(String router) throws SQLException {
+        try (Connection db = dbf.getDataSource().getConnection();
+             PreparedStatement stmt = db.prepareStatement("UPDATE RouterPluginRevisionVO SET fillInGeneration="
+                     + "LAST_INSERT_ID(GREATEST(fillInGeneration+1, ?)) WHERE routerUuid=?")) {
+            stmt.setLong(1, System.currentTimeMillis() * 1000);
+            stmt.setString(2, router);
+            require(stmt.executeUpdate() == 1, "The router has no plugin set yet");
+            try (PreparedStatement last = db.prepareStatement("SELECT LAST_INSERT_ID()"); ResultSet row = last.executeQuery()) {
+                require(row.next(), "No fill-in generation");
+                return row.getLong(1);
+            }
+        }
     }
 
     public boolean canReuse(String router, Receipt receipt) throws SQLException {

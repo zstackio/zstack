@@ -1,14 +1,5 @@
 package org.zstack.network.service.virtualrouter.vyos;
 
-import org.apache.commons.codec.digest.DigestUtils;
-import org.zstack.network.service.virtualrouter.RouterPluginTrustBundle;
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
-import java.util.Arrays;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -205,7 +196,6 @@ public class VyosDeployAgentFlow extends NoRollbackFlow {
                             deployAgent(REMOTE_PORT);
                             forceReboot = true;
                         }
-                        uploadPluginTrust(mgmtNicIp, REMOTE_PORT, data);
                         rebootAgent(REMOTE_PORT, forceReboot);
                         if (ApplianceVmSystemTags.APPLIANCEVM_DEPLOY_AGENT_ON_START.hasTag(vrUuid)) {
                             ApplianceVmSystemTags.APPLIANCEVM_DEPLOY_AGENT_ON_START.deleteInherentTag(vrUuid);
@@ -347,52 +337,6 @@ public class VyosDeployAgentFlow extends NoRollbackFlow {
         }
 
         return false;
-    }
-
-    /**
-     * Puts the feature plugin publisher keys and revocations where zvr reads them (zvr-plugin-trust.tar next to
-     * zvr.bin), over this same bootstrap path, when they differ from the router's copy. zvr unpacks them at its start
-     * and before installing a plugin. A failure here leaves the router's previous keys and does not fail the router.
-     */
-    private void uploadPluginTrust(String ip, int port, Map data) {
-        Path local = Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "vrouter-trust.tar");
-        String remote = String.format("/home/%s/zvr-plugin-trust.tar", getRemoteUser(data));
-        try {
-            File war = PathUtil.findFolderOnClassPath("featurePluginKeys");
-            byte[] bundle = RouterPluginTrustBundle.build(war == null ? null : war.toPath(),
-                    Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "keys"));
-            if (!Files.exists(local) || !Arrays.equals(Files.readAllBytes(local), bundle)) {
-                Files.createDirectories(local.getParent());
-                Path tmp = Files.createTempFile(local.getParent(), ".vrouter-trust", ".tar");
-                Files.write(tmp, bundle);
-                Files.move(tmp, local, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            }
-            String md5 = DigestUtils.md5Hex(bundle);
-            Ssh ssh = Platform.New(Ssh::new);
-            ssh.setUsername(getRemoteUser(data)).setPrivateKey(asf.getPrivateKey()).setPort(port).setHostname(ip).setTimeout(30);
-            String remoteMd5 = "";
-            try {
-                SshResult ret = ssh.command(String.format("md5sum %s 2>/dev/null", remote)).run();
-                if (ret.getReturnCode() == 0) {
-                    remoteMd5 = ret.getStdout().split(" ")[0];
-                }
-            } finally {
-                ssh.close();
-            }
-            if (md5.equals(remoteMd5)) {
-                return;
-            }
-            try {
-                Platform.<Ssh>New(Ssh::new).setTimeout(60).scpUpload(local.toString(), remote).setPrivateKey(asf.getPrivateKey())
-                        .setUsername(getRemoteUser(data)).setHostname(ip).setPort(port).runErrorByExceptionAndClose();
-            } catch (SshException e) {
-                // ZSTAC-18352: the same password fallback as zvr.bin itself
-                Platform.<Ssh>New(Ssh::new).setTimeout(60).scpUpload(local.toString(), remote).setPassword(REMOTE_PASS)
-                        .setUsername(getRemoteUser(data)).setHostname(ip).setPort(port).runErrorByExceptionAndClose();
-            }
-        } catch (IOException | RuntimeException e) {
-            logger.warn(String.format("feature plugin keys not sent to virtual router[ip:%s]: %s", ip, e.getMessage()));
-        }
     }
 
     @Override

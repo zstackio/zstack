@@ -6,7 +6,16 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import org.apache.commons.codec.digest.DigestUtils;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.util.LinkedHashMap;
+import java.util.zip.GZIPOutputStream;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
@@ -59,18 +68,95 @@ public class TestRouterPluginSnapshot {
         }
         RouterPluginSnapshot.Receipt receipt = new RouterPluginSnapshot.Receipt("r", "o", 1, 1, map,
                 Collections.emptySet(), new JsonObject(), "{}");
-        return new RouterPluginSnapshot.Snapshot(receipt, cuts);
+        return new RouterPluginSnapshot.Snapshot(receipt, cuts, () -> Collections.singletonList(PUBLISHER.getPublic()));
+    }
+
+    private static final KeyPair PUBLISHER = keys();
+    private static final KeyPair OTHER = keys();
+
+    private static KeyPair keys() {
+        try {
+            KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+            g.initialize(2048);
+            return g.generateKeyPair();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void entry(ByteArrayOutputStream tar, String name, byte[] data) {
+        byte[] h = new byte[512];
+        byte[] n = name.getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(n, 0, h, 0, n.length);
+        byte[] size = String.format("%011o", data.length).getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(size, 0, h, 124, size.length);
+        h[156] = '0';
+        tar.write(h, 0, 512);
+        tar.write(data, 0, data.length);
+        tar.write(new byte[(512 - data.length % 512) % 512], 0, (512 - data.length % 512) % 512);
+    }
+
+    /** A cut as zstack-ctl writes it: the descriptor, the full signed manifest, the signature, and the program. */
+    private static byte[] cut(String id, String version, String arch, KeyPair signer, Map<String, byte[]> extra) throws Exception {
+        Map<String, byte[]> files = new TreeMap<>();
+        files.put("plugin.yaml", ("id: " + id + "\nversion: " + version + "\n").getBytes(StandardCharsets.UTF_8));
+        if (arch != null) {
+            files.put("agent/vrouter/" + arch + "/plugin", ("program for " + arch).getBytes(StandardCharsets.UTF_8));
+        }
+        StringBuilder manifest = new StringBuilder();
+        // the manifest lists the files the cut leaves out too
+        manifest.append(DigestUtils.sha256Hex("jar")).append("  lib/probe.jar\n");
+        files.forEach((name, data) -> manifest.append(DigestUtils.sha256Hex(data)).append("  ").append(name).append("\n"));
+        byte[] m = manifest.toString().getBytes(StandardCharsets.UTF_8);
+        Signature signature = Signature.getInstance("SHA256withRSA");
+        signature.initSign(signer.getPrivate());
+        signature.update(m);
+        files.put("META-INF/MANIFEST.sha256", m);
+        files.put("META-INF/zpkg.sig", signature.sign());
+        files.putAll(extra);
+        ByteArrayOutputStream tar = new ByteArrayOutputStream();
+        files.forEach((name, data) -> entry(tar, name, data));
+        tar.write(new byte[1024], 0, 1024);
+        ByteArrayOutputStream gz = new ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(gz)) {
+            out.write(tar.toByteArray());
+        }
+        return gz.toByteArray();
     }
 
     @Test
-    public void theRouterGetsTheCutOfItsCpuType() throws Exception {
+    public void theRouterGetsTheVerifiedCutOfItsCpuType() throws Exception {
         Path cuts = folder.newFolder("vrouter").toPath();
-        Files.write(cuts.resolve("router-probe-x86_64.tar.gz"), new byte[]{1});
-        Files.write(cuts.resolve("fill-probe-noarch.tar.gz"), new byte[]{2});
+        byte[] program = cut("router-probe", "1.0.0", "x86_64", PUBLISHER, Collections.emptyMap());
+        byte[] fillIns = cut("fill-probe", "1.0.0", null, PUBLISHER, Collections.emptyMap());
+        Files.write(cuts.resolve("router-probe-x86_64.tar.gz"), program);
+        Files.write(cuts.resolve("fill-probe-noarch.tar.gz"), fillIns);
         RouterPluginSnapshot.Snapshot s = snapshot(cuts, target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"),
                 target("{\"fillIns\":[\"dnsmasq\"]}", ">=1.7"));
-        assertArrayEquals(new byte[]{1}, s.cut("router-probe", "x86_64"));
-        assertArrayEquals(new byte[]{2}, s.cut("fill-probe", "aarch64"));
+        assertArrayEquals(program, s.cut("router-probe", "x86_64"));
+        assertArrayEquals(fillIns, s.cut("fill-probe", "aarch64"));
+
+        Map<String, byte[]> invalid = new LinkedHashMap<>();
+        invalid.put("another publisher", cut("router-probe", "1.0.0", "x86_64", OTHER, Collections.emptyMap()));
+        invalid.put("an older version", cut("router-probe", "0.9.0", "x86_64", PUBLISHER, Collections.emptyMap()));
+        invalid.put("another plugin", cut("fill-probe", "1.0.0", "x86_64", PUBLISHER, Collections.emptyMap()));
+        invalid.put("another CPU type", cut("router-probe", "1.0.0", "aarch64", PUBLISHER, Collections.emptyMap()));
+        invalid.put("an unlisted file", cut("router-probe", "1.0.0", "x86_64", PUBLISHER,
+                Collections.singletonMap("agent/vrouter/x86_64/extra", new byte[]{1})));
+        invalid.put("a changed file", cut("router-probe", "1.0.0", "x86_64", PUBLISHER,
+                Collections.singletonMap("agent/vrouter/x86_64/plugin", new byte[]{1})));
+        invalid.put("not a cut", new byte[]{1});
+        for (Map.Entry<String, byte[]> e : invalid.entrySet()) {
+            Files.write(cuts.resolve("router-probe-x86_64.tar.gz"), e.getValue());
+            try {
+                s.cut("router-probe", "x86_64");
+                fail("a cut of " + e.getKey() + " was sent");
+            } catch (RouterPluginSnapshot.Refused expected) {
+                assertEquals(RouterPluginSnapshot.Delivery.UnverifiedCut, expected.delivery);
+            } catch (java.io.IOException expected) {
+                // not gzip at all
+            }
+        }
         try {
             s.cut("router-probe", "aarch64");
             fail("a missing cut was not refused");
@@ -87,22 +173,16 @@ public class TestRouterPluginSnapshot {
     }
 
     @Test
-    public void aFillInOnlyPackageRunsOnEveryCpuType() {
-        RouterPluginSnapshot.Snapshot s = snapshot(folder.getRoot().toPath(), target("{\"fillIns\":[\"dnsmasq\"]}", ">=1.7"));
-        s.requireSupport("openEuler 22.03", "aarch64", 7);
-        RouterPluginSnapshot.Snapshot program = snapshot(folder.getRoot().toPath(), target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"));
-        try {
-            program.requireSupport("openEuler 22.03", "aarch64", 7);
-            fail("a program without an executable for the CPU type was accepted");
-        } catch (RouterPluginSnapshot.Refused expected) {
-            assertEquals(RouterPluginSnapshot.Delivery.MissingExecutable, expected.delivery);
-        }
-        try {
-            program.requireSupport("openEuler 22.03", "x86_64", 6);
-            fail("a 1.6 router runtime was accepted");
-        } catch (RouterPluginSnapshot.Refused expected) {
-            assertEquals(RouterPluginSnapshot.Delivery.ContractMismatch, expected.delivery);
-        }
+    public void eachPluginARouterCannotTakeIsNamedAlone() {
+        RouterPluginSnapshot.Snapshot s = snapshot(folder.getRoot().toPath(),
+                target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"), target("{\"fillIns\":[\"dnsmasq\"]}", ">=1.7"));
+        assertEquals(Collections.emptyMap(), s.unsupported("openEuler 22.03", "x86_64", 7));
+        assertEquals(Collections.singletonMap("router-probe", RouterPluginSnapshot.Delivery.MissingExecutable.reason()),
+                s.unsupported("openEuler 22.03", "aarch64", 7));
+        Map<String, String> old = s.unsupported("openEuler 22.03", "x86_64", 6);
+        assertEquals(RouterPluginSnapshot.Delivery.ContractMismatch.reason(), old.get("fill-probe"));
+        assertEquals(RouterPluginSnapshot.Delivery.UnsupportedOS.reason(),
+                s.unsupported("VyOS 1.2.0", "x86_64", 7).get("fill-probe"));
     }
 
     @Test

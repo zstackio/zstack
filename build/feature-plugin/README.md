@@ -76,27 +76,37 @@ vrouter:
   fillIns: [haproxy, firewall, dnsmasq]
 ```
 
-The router receives only the signed router part of the package and checks the publisher signature itself, against
-the keys the management node installs with zvr. zvr runs the program as an unprivileged uid under the limits, with a
+The router receives only the signed router part of the package. The management node checks it before sending (the
+publisher signature, the manifest digest of each file, and the id and version installed) and the router checks the
+signature again, against the public keys the management node puts on it before each delivery. A plugin a router
+cannot take (its CPU type, OS or runtime) or whose part fails a check stays out of that router's set and shows
+Refused there; the other plugins and removals still go. zvr runs the program as an unprivileged uid under the limits, with a
 private /tmp and a data folder of `dataMiB` (its working directory), restarts it after a crash (1, 2, 4 s, then
 Failed), and passes it the plugin's commands and the router's events.
 
 The program serves HTTP on the unix socket given by `--socket <path>`:
-- `POST /<op>`: a command the plugin's management node part sent with `RouterPluginCommands.post(this, router,
-  op, json, completion)` (64 KiB, 30 s);
+- `POST /<op>`: a command the plugin's management node part sent with `RouterPluginCommands.post(router, op, json,
+  completion)` (64 KiB, 30 s);
 - `POST /events`: `{"event": "init" | "nic-added" | "nic-removed" | "ha-state-changed", "data": {...}}`, with the
   router facts;
 - `GET /metrics` (optional): Prometheus text, only names starting with `zstack_plugin_<id>_` are exported.
 A read-only facts query (`GET /facts/router|routes|iptables|conntrack`, once a second each) is served on the socket
 named `zvr` next to the program's socket.
 
-A plugin changes what zvr itself writes only through `RouterFillIns.set(this, router, set, completion)`: haproxy
+A plugin changes what zvr itself writes only through `RouterFillIns.set(router, set, completion)`: haproxy
 lines per listener (allow-listed statements, sample fetches and server options; files as `@file:<name>`; backends
 only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sha256(id)>*` with observe or policy
 jumps (IPv4 and IPv6), and dnsmasq records. zvr checks each set and the resulting configuration; what it refuses
 leaves the router on its own configuration and the plugin Failed on that router. Send the set again from
 `RouterConnectHook.onConnected`, and use `postWithPeer`/`setWithPeer` for HA pairs. `ListenerBackendPolicy` (1.6) is
 superseded by the haproxy server fill-in and has no effect.
+
+Autowire `RouterPluginCommands` and `RouterFillIns` into the plugin's own beans (`@Autowired`): each injection gets
+an instance bound to the plugin that defined the bean's class, so no call names a plugin and a plugin reaches only its
+own program and fill-ins. A lookup by name, or a bean of the platform, gets none. `VirtualRouterAsyncHttpCallMsg`
+refuses `/pluginruntime/` and `/plugin/` paths. A plugin that posts to a router's zvr port over raw HTTP
+(`RESTFacade`) is not stopped: that is the trust of the native command channel, which every plugin able to command a
+router already has.
 
 `RouterConnectHook.onConnected` runs after native synchronization. Keep incremental work in `onPoll` and tolerate
 skipped and repeated calls.

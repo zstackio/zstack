@@ -1,9 +1,12 @@
 package org.zstack.test.integration.networkservice.provider.virtualrouter
 
+import org.springframework.beans.factory.BeanCreationException
 import org.springframework.http.HttpEntity
+import org.zstack.core.cloudbus.CloudBus
+import org.zstack.header.message.MessageReply
+import org.zstack.header.vm.VmInstanceConstant
+import org.zstack.network.service.virtualrouter.VirtualRouterAsyncHttpCallMsg
 import org.zstack.core.db.Q
-import org.zstack.header.core.ReturnValueCompletion
-import org.zstack.header.errorcode.ErrorCode
 import org.zstack.header.network.service.NetworkServiceType
 import org.zstack.network.service.virtualrouter.RouterPluginServices
 import org.zstack.network.service.virtualrouter.VirtualRouterVmVO
@@ -14,12 +17,10 @@ import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * The router plugin runtime of the management node: while no plugin has a router part, routers are never contacted
- * for plugins, and the plugin services serve only objects of feature plugins.
+ * for plugins; the plugin services reach only feature plugin beans, and router messages never reach the runtime.
  */
 class RouterPluginRuntimeCase extends SubCase {
     EnvSpec env
@@ -144,7 +145,7 @@ class RouterPluginRuntimeCase extends SubCase {
     void test() {
         env.create {
             testNoRouterPartMeansNoPluginTraffic()
-            testOnlyPluginObjectsAreServed()
+            testPlatformPathsStayClosed()
         }
     }
 
@@ -166,23 +167,31 @@ class RouterPluginRuntimeCase extends SubCase {
         assert calls == 0
     }
 
-    void testOnlyPluginObjectsAreServed() {
-        String vr = Q.New(VirtualRouterVmVO.class).select(VirtualRouterVmVO_.uuid).findValue()
-        CountDownLatch done = new CountDownLatch(1)
-        ErrorCode failure = null
-        bean(RouterPluginServices.class).post(new Object(), vr, "echo", "{}", new ReturnValueCompletion<String>(null) {
-            @Override
-            void success(String answer) {
-                done.countDown()
-            }
+    void testPlatformPathsStayClosed() {
+        // the services come only by injection into a feature plugin's bean
+        try {
+            bean(RouterPluginServices.class)
+            assert false: "a lookup without injection got router plugin services"
+        } catch (BeanCreationException ignored) {
+        }
 
-            @Override
-            void fail(ErrorCode errorCode) {
-                failure = errorCode
-                done.countDown()
-            }
-        })
-        assert done.await(10, TimeUnit.SECONDS)
-        assert failure != null
+        // a plugin may send router messages, but not to the runtime or another plugin's program
+        String vr = Q.New(VirtualRouterVmVO.class).select(VirtualRouterVmVO_.uuid).findValue()
+        CloudBus bus = bean(CloudBus.class)
+        int calls = 0
+        env.afterSimulator("/pluginruntime/fillins") { rsp, HttpEntity<String> e ->
+            calls++
+            return rsp
+        }
+        ["/pluginruntime/fillins", "/plugin/other-plugin/op", "//pluginruntime/reconcile"].each { path ->
+            VirtualRouterAsyncHttpCallMsg msg = new VirtualRouterAsyncHttpCallMsg()
+            msg.setVmInstanceUuid(vr)
+            msg.setPath(path)
+            msg.setCommand(new LinkedHashMap())
+            bus.makeTargetServiceIdByResourceUuid(msg, VmInstanceConstant.SERVICE_ID, vr)
+            MessageReply reply = bus.call(msg)
+            assert !reply.isSuccess()
+        }
+        assert calls == 0
     }
 }

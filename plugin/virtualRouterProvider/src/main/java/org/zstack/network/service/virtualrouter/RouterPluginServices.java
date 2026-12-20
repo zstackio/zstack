@@ -2,78 +2,84 @@ package org.zstack.network.service.virtualrouter;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.springframework.beans.factory.InjectionPoint;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.plugin.FeaturePlugins;
-import org.zstack.core.thread.Task;
-import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ReturnValueCompletion;
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.plugin.contract.RouterFillInSet;
 import org.zstack.header.plugin.contract.RouterFillIns;
 import org.zstack.header.plugin.contract.RouterPluginCommands;
 import org.zstack.utils.gson.JSONObjectUtil;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
 
 /**
- * The platform's RouterPluginCommands and RouterFillIns. A call runs on a platform thread, reaches the router at its
- * management IP over the native command channel, and identifies the plugin by the class of the caller's object.
+ * The platform's RouterPluginCommands and RouterFillIns. Each feature plugin bean that autowires them gets an instance
+ * of its own, bound at injection to the plugin whose class loader defined the bean's class; no argument names the
+ * plugin. A call reaches the router at its management IP over the native command channel without blocking a thread.
  */
 public class RouterPluginServices implements RouterPluginCommands, RouterFillIns {
     @Autowired
     private RouterPluginDirectory directory;
-    @Autowired
-    private ThreadFacade thdf;
 
-    Executor runner = command -> thdf.submit(new Task<Void>() {
-        @Override
-        public String getName() {
-            return "router-plugin-call";
+    private final String pluginId;
+
+    RouterPluginServices(String pluginId) {
+        if (!RouterPluginChannel.validId(pluginId)) {
+            throw new IllegalArgumentException("Invalid plugin id");
         }
+        this.pluginId = pluginId;
+    }
 
-        @Override
-        public Void call() {
-            command.run();
-            return null;
+    /**
+     * The factory of the prototype bean: the instance for the feature plugin whose class declares the injected field,
+     * method or constructor. Anything else, a platform bean or a lookup without injection, gets none.
+     */
+    public static RouterPluginServices boundTo(InjectionPoint point) {
+        Class<?> owner = point.getMember().getDeclaringClass();
+        String id = FeaturePlugins.pluginIdOf(owner);
+        if (id == null) {
+            throw new IllegalStateException(String.format("the router plugin services are injected into a feature"
+                    + " plugin's own beans only, not into %s", owner.getName()));
         }
-    });
+        return new RouterPluginServices(id);
+    }
 
-    // a fill-in generation increases on every set from any management node; zvr refuses an older one
-    private final AtomicLong generation = new AtomicLong(System.currentTimeMillis() * 1000);
+    String pluginId() {
+        return pluginId;
+    }
 
-    org.zstack.header.errorcode.ErrorCode error(String fmt, Object... args) {
+    ErrorCode error(String fmt, Object... args) {
         return operr(ORG_ZSTACK_PLUGIN_SDK_10002, fmt, args);
     }
 
-    String pluginOf(Object caller) {
-        String id = caller == null ? null : FeaturePlugins.pluginIdOf(caller.getClass());
-        if (id == null) {
-            throw new IllegalArgumentException("the caller is not an object of a feature plugin");
-        }
-        return id;
-    }
-
-    RouterPluginChannel.Poster posterFor(String routerUuid) {
+    RouterPluginChannel.AsyncPoster posterFor(String routerUuid) {
         String ip = directory.managementIp(routerUuid);
         if (ip == null) {
             throw new IllegalStateException(String.format("router[uuid:%s] is not a running, connected router with plugins", routerUuid));
         }
-        return directory.poster(ip);
+        return directory.asyncPoster(ip);
     }
 
     String peerOf(String routerUuid) {
         return directory.peerOf(routerUuid);
+    }
+
+    long generation(String routerUuid) {
+        return directory.nextFillInGeneration(routerUuid);
     }
 
     private List<String> routers(String routerUuid, boolean withPeer) {
@@ -86,51 +92,110 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
         return routers;
     }
 
-    private Map<String, String> commands(String pluginId, List<String> routers, String operation, String json) {
-        Map<String, String> answers = new LinkedHashMap<>();
-        for (String router : routers) {
-            try {
-                answers.put(router, new RouterPluginChannel(router, pluginId, posterFor(router)).apply(operation, json));
-            } catch (RuntimeException e) {
-                throw new IllegalStateException(String.format("router[uuid:%s]: %s", router, e.getMessage()), e);
-            }
+    private static String detailsOf(ErrorCode error) {
+        if (error == null) {
+            return "";
         }
-        return answers;
+        return error.getDetails() != null ? error.getDetails() : String.valueOf(error.getDescription());
     }
 
-    @Override
-    public void post(Object caller, String routerUuid, String operation, String json, ReturnValueCompletion<String> completion) {
-        call(caller, completion, id -> commands(id, routers(routerUuid, false), operation, json).get(routerUuid));
-    }
-
-    @Override
-    public void postWithPeer(Object caller, String routerUuid, String operation, String json,
-                             ReturnValueCompletion<Map<String, String>> completion) {
-        call(caller, completion, id -> commands(id, routers(routerUuid, true), operation, json));
-    }
-
-    private interface Work<T> {
-        T run(String pluginId) throws IOException;
-    }
-
-    private <T> void call(Object caller, ReturnValueCompletion<T> completion, Work<T> work) {
-        String id;
-        try {
-            id = pluginOf(caller);
-        } catch (RuntimeException e) {
-            completion.fail(error("%s", e.getMessage()));
-            return;
-        }
-        runner.execute(() -> {
-            T result;
-            try {
-                result = work.run(id);
-            } catch (IOException | RuntimeException e) {
-                completion.fail(error("router plugin call of %s failed: %s", id, e.getMessage()));
+    /**
+     * Sends to every router at once and answers once all have answered: the answers by router, or a failure that names
+     * the outcome on each router, so an HA pair out of step is visible.
+     */
+    private void each(List<String> routers, BiConsumer<String, ReturnValueCompletion<String>> send,
+                      ReturnValueCompletion<Map<String, String>> done) {
+        Map<String, String> answers = Collections.synchronizedMap(new LinkedHashMap<>());
+        Map<String, String> failures = Collections.synchronizedMap(new LinkedHashMap<>());
+        AtomicInteger left = new AtomicInteger(routers.size());
+        Runnable finish = () -> {
+            if (left.decrementAndGet() != 0) {
                 return;
             }
-            completion.success(result);
+            if (failures.isEmpty()) {
+                Map<String, String> ordered = new LinkedHashMap<>();
+                routers.forEach(r -> ordered.put(r, answers.get(r)));
+                done.success(ordered);
+                return;
+            }
+            List<String> outcomes = new ArrayList<>();
+            for (String r : routers) {
+                outcomes.add(failures.containsKey(r) ? String.format("router[uuid:%s] failed: %s", r, failures.get(r))
+                        : String.format("router[uuid:%s] succeeded", r));
+            }
+            done.fail(error("router plugin call of %s failed: %s", pluginId, String.join("; ", outcomes)));
+        };
+        for (String router : routers) {
+            try {
+                send.accept(router, new ReturnValueCompletion<String>(done) {
+                    @Override
+                    public void success(String answer) {
+                        answers.put(router, answer);
+                        finish.run();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        failures.put(router, detailsOf(errorCode));
+                        finish.run();
+                    }
+                });
+            } catch (RuntimeException e) {
+                failures.put(router, String.valueOf(e.getMessage()));
+                finish.run();
+            }
+        }
+    }
+
+    private void command(String router, String operation, String json, ReturnValueCompletion<String> completion) {
+        String path = RouterPluginChannel.commandPath(pluginId, operation, json);
+        posterFor(router).post(path, json, json, RouterPluginChannel.COMMAND_TIMEOUT, new ReturnValueCompletion<String>(completion) {
+            @Override
+            public void success(String reply) {
+                String answer;
+                try {
+                    answer = RouterPluginChannel.commandAnswer(reply);
+                } catch (RuntimeException e) {
+                    completion.fail(error("%s", e.getMessage()));
+                    return;
+                }
+                completion.success(answer);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
         });
+    }
+
+    @Override
+    public void post(String routerUuid, String operation, String json, ReturnValueCompletion<String> completion) {
+        each(Collections.singletonList(routerUuid), (r, c) -> command(r, operation, json, c),
+                new ReturnValueCompletion<Map<String, String>>(completion) {
+                    @Override
+                    public void success(Map<String, String> answers) {
+                        completion.success(answers.get(routerUuid));
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        completion.fail(errorCode);
+                    }
+                });
+    }
+
+    @Override
+    public void postWithPeer(String routerUuid, String operation, String json,
+                             ReturnValueCompletion<Map<String, String>> completion) {
+        List<String> routers;
+        try {
+            routers = routers(routerUuid, true);
+        } catch (RuntimeException e) {
+            completion.fail(error("router plugin call of %s failed: %s", pluginId, e.getMessage()));
+            return;
+        }
+        each(routers, (r, c) -> command(r, operation, json, c), completion);
     }
 
     static Map<String, Object> fillInBody(String routerUuid, String pluginId, long generation, RouterFillInSet set) {
@@ -172,42 +237,66 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
         return body;
     }
 
-    private Void fillIns(String pluginId, List<String> routers, RouterFillInSet set) throws IOException {
-        for (String router : routers) {
-            Map<String, Object> body = fillInBody(router, pluginId, generation.incrementAndGet(), set);
-            String json = JSONObjectUtil.toJsonString(body);
-            body.put("files", "[" + set.getFiles().size() + " files]");
-            JsonObject reply = new JsonParser().parse(posterFor(router).post("/pluginruntime/fillins", json,
-                    JSONObjectUtil.toJsonString(body), RouterPluginChannel.COMMAND_TIMEOUT)).getAsJsonObject();
-            if (!reply.has("success") || !reply.get("success").getAsBoolean()) {
-                throw new IllegalStateException(String.format("router[uuid:%s] refused the fill-ins: %s", router,
-                        reply.has("error") ? reply.get("error").getAsString() : ""));
-            }
-        }
-        return null;
+    private void fillIn(String router, RouterFillInSet set, ReturnValueCompletion<String> completion) {
+        // the generation comes from the database, so a set through either management node is newer than the last
+        Map<String, Object> body = fillInBody(router, pluginId, generation(router), set);
+        String json = JSONObjectUtil.toJsonString(body);
+        body.put("files", "[" + set.getFiles().size() + " files]");
+        posterFor(router).post("/pluginruntime/fillins", json, JSONObjectUtil.toJsonString(body),
+                RouterPluginChannel.COMMAND_TIMEOUT, new ReturnValueCompletion<String>(completion) {
+                    @Override
+                    public void success(String answer) {
+                        JsonObject reply;
+                        try {
+                            reply = new JsonParser().parse(answer).getAsJsonObject();
+                        } catch (RuntimeException e) {
+                            completion.fail(error("invalid router answer"));
+                            return;
+                        }
+                        if (!reply.has("success") || !reply.get("success").getAsBoolean()) {
+                            completion.fail(error("the router refused the fill-ins: %s",
+                                    reply.has("error") && !reply.get("error").isJsonNull() ? reply.get("error").getAsString() : ""));
+                            return;
+                        }
+                        completion.success("");
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        completion.fail(errorCode);
+                    }
+                });
     }
 
-    private void fillIns(Object caller, String routerUuid, RouterFillInSet set, boolean withPeer, Completion completion) {
-        call(caller, new ReturnValueCompletion<Void>(completion) {
+    private void fillIns(String routerUuid, RouterFillInSet set, boolean withPeer, Completion completion) {
+        RouterFillInSet complete = set == null ? new RouterFillInSet() : set;
+        List<String> routers;
+        try {
+            routers = routers(routerUuid, withPeer);
+        } catch (RuntimeException e) {
+            completion.fail(error("router plugin call of %s failed: %s", pluginId, e.getMessage()));
+            return;
+        }
+        each(routers, (r, c) -> fillIn(r, complete, c), new ReturnValueCompletion<Map<String, String>>(completion) {
             @Override
-            public void success(Void returnValue) {
+            public void success(Map<String, String> answers) {
                 completion.success();
             }
 
             @Override
-            public void fail(org.zstack.header.errorcode.ErrorCode errorCode) {
+            public void fail(ErrorCode errorCode) {
                 completion.fail(errorCode);
             }
-        }, id -> fillIns(id, routers(routerUuid, withPeer), set == null ? new RouterFillInSet() : set));
+        });
     }
 
     @Override
-    public void set(Object caller, String routerUuid, RouterFillInSet set, Completion completion) {
-        fillIns(caller, routerUuid, set, false, completion);
+    public void set(String routerUuid, RouterFillInSet set, Completion completion) {
+        fillIns(routerUuid, set, false, completion);
     }
 
     @Override
-    public void setWithPeer(Object caller, String routerUuid, RouterFillInSet set, Completion completion) {
-        fillIns(caller, routerUuid, set, true, completion);
+    public void setWithPeer(String routerUuid, RouterFillInSet set, Completion completion) {
+        fillIns(routerUuid, set, true, completion);
     }
 }

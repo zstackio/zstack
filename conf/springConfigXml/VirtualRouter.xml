@@ -29,7 +29,9 @@
 
     <bean id="RouterPluginDeployment" factory-bean="RouterPluginDirectory" factory-method="deployment" />
 
-    <bean id="RouterPluginServices" class="org.zstack.network.service.virtualrouter.RouterPluginServices" />
+    <!-- one instance per injection into a feature plugin bean, bound to that plugin -->
+    <bean id="RouterPluginServices" class="org.zstack.network.service.virtualrouter.RouterPluginServices"
+          factory-method="boundTo" scope="prototype" autowire="constructor" />
 
     <bean id="RouterConnectHookAdapter" class="org.zstack.network.service.virtualrouter.RouterConnectHookAdapter">
         <zstack:plugin>

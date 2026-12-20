@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -9,7 +10,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PublicKey;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -21,6 +27,26 @@ import static org.junit.Assert.fail;
 public class TestRouterPluginTrustBundle {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
+
+    private static final KeyPair WAR_KEY = keys("RSA", 2048);
+    private static final KeyPair LOCAL_KEY = keys("EC", 256);
+    private static final String WAR = pem("PUBLIC KEY", WAR_KEY.getPublic().getEncoded());
+    private static final String LOCAL = pem("PUBLIC KEY", LOCAL_KEY.getPublic().getEncoded());
+
+    private static KeyPair keys(String algorithm, int size) {
+        try {
+            KeyPairGenerator g = KeyPairGenerator.getInstance(algorithm);
+            g.initialize(size);
+            return g.generateKeyPair();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String pem(String type, byte[] der) {
+        return "-----BEGIN " + type + "-----\n" + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                .encodeToString(der) + "\n-----END " + type + "-----\n";
+    }
 
     private Path dir(String name, String... files) throws Exception {
         Path d = folder.newFolder(name).toPath();
@@ -51,12 +77,13 @@ public class TestRouterPluginTrustBundle {
 
     @Test
     public void theBundleCarriesThePlatformAndLocalKeysAndTheRevocations() throws Exception {
-        Path war = dir("war", "zstack.pem", "WAR", "README", "x");
-        Path local = dir("local", "mine.pem", "LOCAL", "revoked.sha256", "abc\n", "notes.txt", "x");
+        Path war = dir("war", "zstack.pem", "comment\n" + WAR, "README", "x");
+        Path local = dir("local", "mine.pem", LOCAL, "revoked.sha256", "abc\n", "notes.txt", "x");
         byte[] tar = RouterPluginTrustBundle.build(war, local);
         Map<String, String> e = entries(tar);
         assertEquals(Arrays.asList("local-mine.pem", "revoked.sha256", "war-zstack.pem"), Arrays.asList(e.keySet().toArray()));
-        assertEquals("WAR", e.get("war-zstack.pem"));
+        assertEquals("only the key itself goes", WAR, e.get("war-zstack.pem"));
+        assertEquals(LOCAL, e.get("local-mine.pem"));
         assertEquals("abc\n", e.get("revoked.sha256"));
         assertArrayEquals("the same keys give the same bytes", tar, RouterPluginTrustBundle.build(war, local));
         Files.write(local.resolve("revoked.sha256"), "def\n".getBytes(StandardCharsets.UTF_8));
@@ -70,7 +97,7 @@ public class TestRouterPluginTrustBundle {
             return;
         }
         Path out = folder.newFile("bundle.tar").toPath();
-        Files.write(out, RouterPluginTrustBundle.build(dir("war", "zstack.pem", "WAR"), dir("local", "revoked.sha256", "")));
+        Files.write(out, RouterPluginTrustBundle.build(dir("war", "zstack.pem", WAR), dir("local", "revoked.sha256", "")));
         Process p = new ProcessBuilder("tar", "-tvf", out.toString()).redirectErrorStream(true).start();
         String listing = new String(readAll(p.getInputStream()), StandardCharsets.UTF_8);
         assertEquals(listing, 0, p.waitFor());
@@ -91,9 +118,45 @@ public class TestRouterPluginTrustBundle {
     }
 
     @Test
+    public void aPrivateKeyOrAnythingButAPublicKeyStaysOnTheManagementNode() throws Exception {
+        String privateKey = pem("PRIVATE KEY", LOCAL_KEY.getPrivate().getEncoded());
+        Path war = dir("war", "zstack.pem", WAR);
+        Path local = dir("local", "private.pem", privateKey, "both.pem", LOCAL + privateKey, "garbage.pem",
+                "-----BEGIN PUBLIC KEY-----\nnot a key\n-----END PUBLIC KEY-----\n", "mine.pem", LOCAL);
+        Map<String, String> e = entries(RouterPluginTrustBundle.build(war, local));
+        assertEquals(Arrays.asList("local-mine.pem", "war-zstack.pem"), Arrays.asList(e.keySet().toArray()));
+        for (String content : e.values()) {
+            assertFalse(content.contains("PRIVATE"));
+        }
+    }
+
+    @Test
+    public void theTrustedKeysAreTheBundledOnesTheRevocationsDoNotName() throws Exception {
+        Path war = dir("war", "zstack.pem", WAR);
+        Path local = dir("local", "mine.pem", LOCAL, "revoked.sha256",
+                DigestUtils.sha256Hex(WAR_KEY.getPublic().getEncoded()).toUpperCase() + "\n");
+        List<PublicKey> keys = RouterPluginTrustBundle.trustedKeys(war, local);
+        assertEquals(1, keys.size());
+        assertArrayEquals(LOCAL_KEY.getPublic().getEncoded(), keys.get(0).getEncoded());
+    }
+
+    @Test
+    public void aKeyNameTooLongForTarIsRefusedNotCut() throws Exception {
+        StringBuilder name = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            name.append('k');
+        }
+        try {
+            RouterPluginTrustBundle.build(dir("war", name + ".pem", WAR), null);
+            fail("a long key file name was cut");
+        } catch (IllegalStateException expected) {
+        }
+    }
+
+    @Test
     public void unsafeKeyFilesAreRefused() throws Exception {
-        Path war = dir("war", "zstack.pem", "WAR");
-        Path local = dir("local", "mine.pem", "LOCAL");
+        Path war = dir("war", "zstack.pem", WAR);
+        Path local = dir("local", "mine.pem", LOCAL);
         Files.setPosixFilePermissions(local.resolve("mine.pem"), PosixFilePermissions.fromString("rw-rw-r--"));
         try {
             RouterPluginTrustBundle.build(war, local);

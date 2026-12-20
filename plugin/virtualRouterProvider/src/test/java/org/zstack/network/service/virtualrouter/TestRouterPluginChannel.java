@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 import static org.junit.Assert.assertEquals;
@@ -36,14 +37,24 @@ public class TestRouterPluginChannel {
             logged.add(logBody);
             String reply = replies.get(path);
             if (reply == null) {
-                throw new IOException("no plugin registered the path[" + path + "], HTTP 404");
+                // what the REST facade reports for a command zvr does not have
+                throw RouterPluginChannel.failure(notFound());
             }
             return reply;
         }
     }
 
+    private static org.zstack.header.errorcode.ErrorCode notFound() {
+        org.zstack.header.errorcode.ErrorCode e = new org.zstack.header.errorcode.ErrorCode();
+        e.setDetails("404 Not Found");
+        return e;
+    }
+
     static class FakeSet implements RouterPluginChannel.RouterSet {
         int minorSeen;
+        final Set<String> ids = new TreeSet<>(Collections.singleton("router-probe"));
+        final Map<String, String> unsupported = new TreeMap<>();
+        final Set<String> unverified = new TreeSet<>();
 
         @Override
         public long revision() {
@@ -52,17 +63,21 @@ public class TestRouterPluginChannel {
 
         @Override
         public Set<String> ids() {
-            return new TreeSet<>(Collections.singleton("router-probe"));
+            return ids;
         }
 
         @Override
         public byte[] cut(String id, String architecture) {
+            if (unverified.contains(id)) {
+                throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.UnverifiedCut);
+            }
             return ("cut-" + id + "-" + architecture).getBytes();
         }
 
         @Override
-        public void requireSupport(String os, String architecture, int minor) {
+        public Map<String, String> unsupported(String os, String architecture, int minor) {
             minorSeen = minor;
+            return unsupported;
         }
     }
 
@@ -114,17 +129,41 @@ public class TestRouterPluginChannel {
     }
 
     @Test
-    public void aRefusedPackageIsReportedAsRefused() throws Exception {
+    public void aPluginARouterCannotTakeStaysOutWithoutBlockingTheRest() throws Exception {
         FakePoster poster = new FakePoster();
         poster.replies.put("/pluginruntime/echo", echo(ROUTER));
-        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\"]}");
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\",\"revoked\"]}");
         poster.replies.put("/pluginruntime/apply", "{\"success\":false,\"refused\":true,\"error\":\"the package publisher key is revoked\"}");
-        try {
-            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), true);
-            fail("a refused package was not reported");
-        } catch (RouterPluginSnapshot.Refused expected) {
-            assertEquals(RouterPluginSnapshot.Delivery.PackageRefused, expected.delivery);
-        }
+        poster.replies.put("/pluginruntime/status", "{\"success\":true,\"states\":{}}");
+        FakeSet set = new FakeSet();
+        set.ids.add("revoked");
+        set.ids.add("euler-only");
+        set.ids.add("tampered");
+        set.unsupported.put("euler-only", RouterPluginSnapshot.Delivery.UnsupportedOS.reason());
+        set.unverified.add("tampered");
+        Map<String, Map<String, String>> states = new RouterPluginChannel.Sender(poster).reconcile(ROUTER, set, true);
+        JsonObject desired = poster.bodies.get(1).getAsJsonObject("desired");
+        assertEquals(new TreeSet<>(java.util.Arrays.asList("revoked", "router-probe")), desired.keySet());
+        assertEquals("both missing packages were offered", 4, poster.paths.size() - 1);
+        assertEquals("Refused", states.get("euler-only").get("state"));
+        assertEquals(RouterPluginSnapshot.Delivery.UnsupportedOS.reason(), states.get("euler-only").get("reason"));
+        assertEquals(RouterPluginSnapshot.Delivery.UnverifiedCut.reason(), states.get("tampered").get("reason"));
+        assertEquals("the package publisher key is revoked", states.get("revoked").get("reason"));
+
+        // an empty set still goes: removals are never held back by a plugin the router cannot take
+        FakePoster empty = new FakePoster();
+        empty.replies.putAll(poster.replies);
+        empty.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[]}");
+        FakeSet only = new FakeSet();
+        only.unsupported.put("router-probe", RouterPluginSnapshot.Delivery.MissingExecutable.reason());
+        new RouterPluginChannel.Sender(empty).reconcile(ROUTER, only, true);
+        assertEquals(0, empty.bodies.get(1).getAsJsonObject("desired").size());
+    }
+
+    @Test
+    public void aRefusedReconcileFails() throws Exception {
+        FakePoster poster = new FakePoster();
+        poster.replies.put("/pluginruntime/echo", echo(ROUTER));
         poster.replies.put("/pluginruntime/reconcile", "{\"success\":false,\"error\":\"stale router plugin revision\"}");
         try {
             new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), true);
@@ -132,6 +171,22 @@ public class TestRouterPluginChannel {
         } catch (IllegalStateException expected) {
             assertTrue(expected.getMessage().contains("stale"));
         }
+    }
+
+    @Test
+    public void onlyTheRouterPluginServicesReachRuntimeAndProgramPaths() {
+        for (String path : new String[]{"/pluginruntime/fillins", "pluginruntime/reconcile", "//pluginruntime/fillins",
+                "/plugin/other/op", "/x/../pluginruntime/fillins", "/./plugin/other", "/%70luginruntime/fillins",
+                "/plugin", "../plugin/a", null}) {
+            assertTrue(path + " is not reserved", RouterPluginChannel.reservedPath(path));
+        }
+        for (String path : new String[]{"/init", "/configurenic", "/pluginsx", "/haproxy/plugin", "/eip/create"}) {
+            assertTrue(path + " is reserved", !RouterPluginChannel.reservedPath(path));
+        }
+        assertTrue(RouterPluginChannel.failure(notFound()) instanceof RouterPluginChannel.NotFound);
+        org.zstack.header.errorcode.ErrorCode timeout = new org.zstack.header.errorcode.ErrorCode();
+        timeout.setDetails("timeout after 4040 ms");
+        assertTrue(!(RouterPluginChannel.failure(timeout) instanceof RouterPluginChannel.NotFound));
     }
 
     @Test

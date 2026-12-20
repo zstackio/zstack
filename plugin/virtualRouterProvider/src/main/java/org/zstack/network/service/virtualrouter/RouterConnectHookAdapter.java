@@ -82,13 +82,15 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         if (channels == null || id == null) {
             return new RouterConnectContext(routerUuid, scenario);
         }
-        RouterPluginChannel channel = channels.forInstalledPlugin(routerUuid, id);
-        if (channel == null) {
+        RouterPluginChannel installed = channels.forInstalledPlugin(routerUuid, id);
+        if (installed == null) {
             return new RouterConnectContext(routerUuid, scenario);
         }
+        // a command from a hook ends within the hook's own bound, with room for the answer
+        RouterPluginChannel channel = installed.withTimeout(Math.max(1000, TimeUnit.SECONDS.toMillis(boundSeconds) - 10_000));
         return new RouterConnectContext(routerUuid, scenario, (operation, json) -> {
             if (!id.equals(FeaturePlugins.pluginIdOf(hook.getClass()))
-                    || channels.forInstalledPlugin(routerUuid, id) != channel) {
+                    || channels.forInstalledPlugin(routerUuid, id) == null) {
                 throw new IllegalStateException("Router plugin binding expired");
             }
             return channel.apply(operation, json);

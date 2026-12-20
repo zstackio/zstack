@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** The trusted directory returns the same binding until it is revoked or rotated. */
@@ -37,8 +38,8 @@ final class RouterPluginDeployment {
             }
 
             @Override
-            public void requireSupport(String os, String architecture, int minor) {
-                snapshot.requireSupport(os, architecture, minor);
+            public Map<String, String> unsupported(String os, String architecture, int minor) {
+                return snapshot.unsupported(os, architecture, minor);
             }
         };
     }
@@ -57,10 +58,17 @@ final class RouterPluginDeployment {
 
     private final RouterPluginSnapshot snapshots;
     private final Function<String, Binding> directory;
+    private final Consumer<String> trust;
 
-    RouterPluginDeployment(RouterPluginSnapshot snapshots, Function<String, Binding> directory) {
+    /** @param trust puts the publisher keys on a router before its set goes; best effort */
+    RouterPluginDeployment(RouterPluginSnapshot snapshots, Function<String, Binding> directory, Consumer<String> trust) {
         this.snapshots = snapshots;
         this.directory = directory;
+        this.trust = trust;
+    }
+
+    long nextFillInGeneration(String routerUuid) throws SQLException {
+        return snapshots.nextFillInGeneration(routerUuid);
     }
 
     Map<String, List<Map<String, String>>> deployingRouters() {
@@ -121,6 +129,8 @@ final class RouterPluginDeployment {
                     // the next lifecycle event or poll delivers again
                 }
             } else {
+                // keys first: at create, start and reboot the agent may not have been redeployed
+                trust.accept(routerUuid);
                 RouterPluginSnapshot.Snapshot snapshot = snapshots.prepare(routerUuid);
                 receipt = snapshot.receipt;
                 try {
