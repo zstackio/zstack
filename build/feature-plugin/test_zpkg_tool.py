@@ -1750,6 +1750,22 @@ class TestAgentCheck(CheckCase):
         problems = zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
         self.assertTrue(any('x86_64' in p and 'MB' in p for p in problems), problems)
 
+    def test_a_router_package_keeps_its_manifest_within_what_zvr_reads(self):
+        stage = os.path.join(self.tmp, 'router-many')
+        os.makedirs(os.path.join(stage, 'ui'))
+        with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.7'},
+                            'vrouter': {'fillIns': ['dnsmasq']}}, f)
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+        def problems():
+            return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+        self.assertFalse(any('manifest' in p for p in problems()))
+        # a line is 64 hex, two spaces, the path and a newline: about 80 bytes
+        for i in range(14000):
+            open(os.path.join(stage, 'ui', 'f%05d.txt' % i), 'w').close()
+        self.assertTrue(any('manifest' in p for p in problems()))
+
     def test_the_router_services_are_in_the_contract_from_1_7(self):
         for name in ('org.zstack.header.plugin.contract.RouterPluginCommands',
                      'org.zstack.header.plugin.contract.RouterFillIns'):

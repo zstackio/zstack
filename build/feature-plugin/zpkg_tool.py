@@ -1332,6 +1332,8 @@ VROUTER_FILL_INS = ('haproxy', 'firewall', 'dnsmasq')
 # a router receives one cut in one command; zvr refuses more. The manifest and signature the cut adds get 1 MiB.
 ROUTER_CUT_LIMIT = 16 * 1024 * 1024
 ROUTER_CUT_HEADROOM = 1024 * 1024
+# zvr reads plugin.yaml and the signed manifest of a cut up to 1 MiB each
+ROUTER_METADATA_LIMIT = 1024 * 1024
 
 
 def _valid_router_list(values, allowed):
@@ -1594,6 +1596,12 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         programs = [n for n in package_files(stage) if n.startswith('agent/vrouter/')]
         router = desc.get('vrouter')
         binary = isinstance(router, dict) and 'binary' in router
+        files = package_files(stage)
+        # the manifest pack() writes: one line per file
+        manifest = sum(len('%s  %s\n' % ('0' * 64, n)) for n in files)
+        if os.path.getsize(os.path.join(stage, DESCRIPTOR)) > ROUTER_METADATA_LIMIT or manifest > ROUTER_METADATA_LIMIT:
+            problems.append('a router takes plugin.yaml and the manifest of at most 1 MiB each: the package has %d '
+                            'files' % len(files))
         if (not spec or int(spec.group(1)) != 1 or int(spec.group(2)) < ROUTER_CONTRACT_MINOR or activation != 'H'
                 or desc.get('activation', 'H') != 'H' or not valid_vrouter(router) or bool(programs) != binary):
             problems.append('vrouter requires a hot contract >=1.%d plugin with agent/vrouter/{arch}/plugin for a '
