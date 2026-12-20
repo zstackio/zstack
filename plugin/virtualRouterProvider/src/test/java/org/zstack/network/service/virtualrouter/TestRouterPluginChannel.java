@@ -1,0 +1,164 @@
+package org.zstack.network.service.virtualrouter;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.junit.Test;
+import org.zstack.core.plugin.RouterPluginSnapshot;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+public class TestRouterPluginChannel {
+    private static final String ROUTER = "0123456789abcdef0123456789abcdef";
+
+    static class FakePoster implements RouterPluginChannel.Poster {
+        final List<String> paths = new ArrayList<>();
+        final List<JsonObject> bodies = new ArrayList<>();
+        final Map<String, String> replies = new LinkedHashMap<>();
+        final List<String> logged = new ArrayList<>();
+
+        @Override
+        public String post(String path, String body, String logBody, long timeoutMillis) throws IOException {
+            paths.add(path);
+            bodies.add(new JsonParser().parse(body).getAsJsonObject());
+            logged.add(logBody);
+            String reply = replies.get(path);
+            if (reply == null) {
+                throw new IOException("no plugin registered the path[" + path + "], HTTP 404");
+            }
+            return reply;
+        }
+    }
+
+    static class FakeSet implements RouterPluginChannel.RouterSet {
+        int minorSeen;
+
+        @Override
+        public long revision() {
+            return 3;
+        }
+
+        @Override
+        public Set<String> ids() {
+            return new TreeSet<>(Collections.singleton("router-probe"));
+        }
+
+        @Override
+        public byte[] cut(String id, String architecture) {
+            return ("cut-" + id + "-" + architecture).getBytes();
+        }
+
+        @Override
+        public void requireSupport(String os, String architecture, int minor) {
+            minorSeen = minor;
+        }
+    }
+
+    private static String echo(String router) {
+        return "{\"success\":true,\"routerUuid\":\"" + router + "\",\"guestOsType\":\"openEuler 22.03\",\"architecture\":\"x86_64\",\"contract\":\"1.7\"}";
+    }
+
+    @Test
+    public void aReconcileSendsTheSetThenOnlyWhatTheRouterLacks() throws Exception {
+        FakePoster poster = new FakePoster();
+        poster.replies.put("/pluginruntime/echo", echo(ROUTER));
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\"],\"states\":{}}");
+        poster.replies.put("/pluginruntime/apply", "{\"success\":true,\"state\":\"Running\"}");
+        poster.replies.put("/pluginruntime/status", "{\"success\":true,\"states\":{\"router-probe\":{\"sha256\":\"x\",\"state\":\"Running\"}}}");
+        FakeSet set = new FakeSet();
+        Map<String, Map<String, String>> states = new RouterPluginChannel.Sender(poster).reconcile(ROUTER, set, true);
+        assertEquals(Collections.singletonList("/pluginruntime/echo"), poster.paths.subList(0, 1));
+        assertEquals(7, set.minorSeen);
+        JsonObject reconcile = poster.bodies.get(1);
+        byte[] cut = "cut-router-probe-x86_64".getBytes();
+        assertEquals(ROUTER, reconcile.get("routerUuid").getAsString());
+        assertEquals(3, reconcile.get("revision").getAsLong());
+        assertTrue(reconcile.get("complete").getAsBoolean() && reconcile.get("lifecycle").getAsBoolean());
+        assertEquals(DigestUtils.sha256Hex(cut), reconcile.getAsJsonObject("desired").get("router-probe").getAsString());
+        JsonObject apply = poster.bodies.get(2);
+        assertEquals("/pluginruntime/apply", poster.paths.get(2));
+        assertEquals(Base64.getEncoder().encodeToString(cut), apply.get("cut").getAsString());
+        assertEquals(DigestUtils.sha256Hex(cut), apply.get("sha256").getAsString());
+        assertTrue("the archive must not be logged", !poster.logged.get(2).contains(apply.get("cut").getAsString()));
+        assertEquals("Running", states.get("router-probe").get("state"));
+    }
+
+    @Test
+    public void aRouterWithoutTheRuntimeIsRefused() throws Exception {
+        FakePoster poster = new FakePoster();
+        try {
+            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), false);
+            fail("a router without the runtime was not refused");
+        } catch (RouterPluginSnapshot.Refused expected) {
+            assertEquals(RouterPluginSnapshot.Delivery.IncompatibleTarget, expected.delivery);
+        }
+        poster.replies.put("/pluginruntime/echo", echo("ffffffffffffffffffffffffffffffff"));
+        try {
+            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), false);
+            fail("another router's answer was accepted");
+        } catch (RouterPluginSnapshot.Refused expected) {
+            assertEquals(RouterPluginSnapshot.Delivery.IncompatibleTarget, expected.delivery);
+        }
+    }
+
+    @Test
+    public void aRefusedPackageIsReportedAsRefused() throws Exception {
+        FakePoster poster = new FakePoster();
+        poster.replies.put("/pluginruntime/echo", echo(ROUTER));
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\"]}");
+        poster.replies.put("/pluginruntime/apply", "{\"success\":false,\"refused\":true,\"error\":\"the package publisher key is revoked\"}");
+        try {
+            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), true);
+            fail("a refused package was not reported");
+        } catch (RouterPluginSnapshot.Refused expected) {
+            assertEquals(RouterPluginSnapshot.Delivery.PackageRefused, expected.delivery);
+        }
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":false,\"error\":\"stale router plugin revision\"}");
+        try {
+            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), true);
+            fail("a refused reconcile was not reported");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("stale"));
+        }
+    }
+
+    @Test
+    public void aPluginCommandGoesToItsOwnPathOnly() {
+        FakePoster poster = new FakePoster();
+        poster.replies.put("/plugin/router-probe/echo", "{\"success\":true,\"error\":\"\",\"reply\":{\"a\":1}}");
+        RouterPluginChannel channel = new RouterPluginChannel(ROUTER, "router-probe", poster);
+        assertEquals("{\"a\":1}", channel.apply("echo", "{\"a\":1}"));
+        assertEquals("{\"a\":1}", poster.bodies.get(0).toString());
+        for (String op : new String[]{"../x", "a/b", "", null}) {
+            try {
+                channel.apply(op, "{}");
+                fail("operation " + op + " accepted");
+            } catch (IllegalArgumentException expected) {
+            }
+        }
+        try {
+            channel.apply("echo", "not json");
+            fail("a body that is not JSON was sent");
+        } catch (IllegalArgumentException expected) {
+        }
+        poster.replies.put("/plugin/router-probe/broken", "{\"success\":false,\"error\":\"router plugin router-probe is not running on this router\"}");
+        try {
+            channel.apply("broken", "{}");
+            fail("a failed command succeeded");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("not running"));
+        }
+    }
+}

@@ -25,6 +25,26 @@
         </zstack:plugin>
     </bean>
 
+    <bean id="RouterPluginDirectory" class="org.zstack.network.service.virtualrouter.RouterPluginDirectory" />
+
+    <bean id="RouterPluginDeployment" factory-bean="RouterPluginDirectory" factory-method="deployment" />
+
+    <bean id="RouterConnectHookAdapter" class="org.zstack.network.service.virtualrouter.RouterConnectHookAdapter">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.VirtualRouterTrackerExtensionPoint" />
+            <zstack:extension interface="org.zstack.header.Component" />
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginAgentExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.VirtualRouterPostCreateFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.VirtualRouterPostStartFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.VirtualRouterPostRebootFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.VirtualRouterPostReconnectFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.vyos.VyosPostCreateFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.vyos.VyosPostStartFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.vyos.VyosPostRebootFlowExtensionPoint" />
+            <zstack:extension interface="org.zstack.network.service.virtualrouter.vyos.VyosPostReconnectFlowExtensionPoint" />
+        </zstack:plugin>
+    </bean>
+
     <bean id="VirtualRouterManager" class="org.zstack.network.service.virtualrouter.VirtualRouterManagerImpl">
         <property name="virtualRouterPostCreateFlows">
             <list>

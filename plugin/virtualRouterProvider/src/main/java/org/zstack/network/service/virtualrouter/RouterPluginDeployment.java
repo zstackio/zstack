@@ -1,0 +1,168 @@
+package org.zstack.network.service.virtualrouter;
+
+import org.zstack.core.plugin.RouterPluginSnapshot;
+
+import java.io.IOException;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+
+/** The trusted directory returns the same binding until it is revoked or rotated. */
+final class RouterPluginDeployment {
+    interface Sender {
+        /** Delivers the set and returns what the router reports of each plugin. */
+        Map<String, Map<String, String>> reconcile(String routerUuid, RouterPluginChannel.RouterSet set, boolean lifecycle) throws IOException;
+
+        Map<String, Map<String, String>> status(String routerUuid) throws IOException;
+    }
+
+    static RouterPluginChannel.RouterSet routerSet(RouterPluginSnapshot.Snapshot snapshot) {
+        return new RouterPluginChannel.RouterSet() {
+            @Override
+            public long revision() {
+                return snapshot.receipt.revision;
+            }
+
+            @Override
+            public java.util.Set<String> ids() {
+                return snapshot.ids();
+            }
+
+            @Override
+            public byte[] cut(String id, String architecture) throws IOException {
+                return snapshot.cut(id, architecture);
+            }
+
+            @Override
+            public void requireSupport(String os, String architecture, int minor) {
+                snapshot.requireSupport(os, architecture, minor);
+            }
+        };
+    }
+
+    static final class Binding {
+        private final Sender controller;
+        private final RouterPluginChannel.Provider readers;
+        private final AtomicReference<RouterPluginSnapshot.Receipt> acknowledged = new AtomicReference<>();
+        private long deliveredAt;
+
+        Binding(Sender controller, RouterPluginChannel.Provider readers) {
+            this.controller = controller;
+            this.readers = readers;
+        }
+    }
+
+    private final RouterPluginSnapshot snapshots;
+    private final Function<String, Binding> directory;
+
+    RouterPluginDeployment(RouterPluginSnapshot snapshots, Function<String, Binding> directory) {
+        this.snapshots = snapshots;
+        this.directory = directory;
+    }
+
+    Map<String, List<Map<String, String>>> deployingRouters() {
+        try {
+            return snapshots.deployingRouters();
+        } catch (SQLException unavailable) {
+            throw new IllegalStateException("Router plugin inventory unavailable", unavailable);
+        }
+    }
+
+    void awaitOperation() {
+        snapshots.awaitOperation();
+    }
+
+    boolean managedLocally(String router) {
+        return snapshots.managedLocally(router);
+    }
+
+    RouterPluginChannel.Provider synchronize(String routerUuid) throws SQLException, IOException {
+        return synchronize(routerUuid, false);
+    }
+
+    RouterPluginChannel.Provider poll(String routerUuid) throws SQLException, IOException {
+        return synchronize(routerUuid, true);
+    }
+
+    private RouterPluginChannel.Provider synchronize(String routerUuid, boolean poll) throws SQLException, IOException {
+        Binding binding = directory.apply(routerUuid);
+        if (binding == null) {
+            snapshots.unbound(routerUuid, () -> directory.apply(routerUuid) == null);
+            return null;
+        }
+        final RouterPluginSnapshot.Receipt receipt;
+        synchronized (binding) {
+            // Never reuse an attempt without a positive acknowledgement. Force a fresh
+            // transfer on lifecycle events and periodically after a lost guest runtime.
+            RouterPluginSnapshot.Receipt cached = binding.acknowledged.get();
+            boolean reuse = false;
+            try {
+                reuse = poll && cached != null
+                        && System.nanoTime() - binding.deliveredAt < TimeUnit.MINUTES.toNanos(5)
+                        && snapshots.canReuse(routerUuid, cached)
+                        && binding == directory.apply(routerUuid) && binding.acknowledged.get() == cached;
+            } finally {
+                // A failed peer or license check must retire callbacks even when it throws.
+                if (!reuse) {
+                    binding.acknowledged.compareAndSet(cached, null);
+                }
+            }
+            if (reuse) {
+                receipt = cached;
+                try {
+                    snapshots.recordRuntime(routerUuid, binding.controller.status(routerUuid));
+                } catch (IOException | RuntimeException unavailable) {
+                    // the next lifecycle event or poll delivers again
+                }
+            } else {
+                RouterPluginSnapshot.Snapshot snapshot = snapshots.prepare(routerUuid);
+                receipt = snapshot.receipt;
+                try {
+                    if (binding != directory.apply(routerUuid) || !snapshots.current(receipt)) {
+                        throw new IllegalStateException("Router plugin binding expired before deployment");
+                    }
+                    snapshots.recordRuntime(routerUuid, binding.controller.reconcile(routerUuid, routerSet(snapshot), !poll));
+                    // The sender can lose ownership or an active peer while waiting for the guest.
+                    if (!snapshots.canReuse(routerUuid, receipt) || binding != directory.apply(routerUuid)) {
+                        throw new IllegalStateException("Router plugin binding expired during deployment");
+                    }
+                    if (!snapshots.finish(receipt, null)) {
+                        throw new IllegalStateException("Superseded router plugin delivery");
+                    }
+                } catch (RuntimeException | IOException | SQLException failure) {
+                    try {
+                        snapshots.finish(receipt, failure instanceof RouterPluginSnapshot.Refused
+                                ? ((RouterPluginSnapshot.Refused) failure).delivery
+                                : RouterPluginSnapshot.Delivery.Unconfirmed);
+                    } catch (SQLException unavailable) {
+                        failure.addSuppressed(unavailable);
+                    }
+                    throw failure;
+                }
+                binding.acknowledged.set(receipt);
+                binding.deliveredAt = System.nanoTime();
+            }
+        }
+        // A callback may outlive an installation. Retain only the receipt, never package bytes.
+        return (router, id) -> {
+            if (!routerUuid.equals(router) || !receipt.contains(id) || binding.acknowledged.get() != receipt) {
+                return null;
+            }
+            try {
+                if (binding == directory.apply(router) && snapshots.current(receipt)) {
+                    RouterPluginChannel channel = binding.readers.forInstalledPlugin(router, id);
+                    if (binding == directory.apply(router) && binding.acknowledged.get() == receipt) {
+                        return channel;
+                    }
+                }
+            } catch (SQLException | RuntimeException unavailable) {
+                // A stale callback must never retire a newer receipt for the same revision.
+            }
+            binding.acknowledged.compareAndSet(receipt, null);
+            return null;
+        };
+    }
+}
