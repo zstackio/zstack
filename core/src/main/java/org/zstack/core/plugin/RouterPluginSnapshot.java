@@ -1,0 +1,602 @@
+package org.zstack.core.plugin;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.zstack.core.cloudbus.ResourceDestinationMaker;
+import org.zstack.core.db.DatabaseFacade;
+import org.zstack.core.db.GLock;
+import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.core.external.plugin.FeaturePluginPackageInventory;
+import org.zstack.header.core.external.plugin.GetFeaturePluginsOnNodeReply;
+import org.zstack.header.plugin.contract.ContractVersion;
+import org.zstack.header.plugin.sdk.LicenseCheckPoint;
+import org.zstack.header.plugin.sdk.PluginDescriptor;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
+
+/** One complete set per router. An incomplete view must never be sent as an uninstall. */
+public final class RouterPluginSnapshot {
+    private final DatabaseFacade dbf;
+    private final FeaturePluginCoordinator coordinator;
+    private final ResourceDestinationMaker owners;
+
+    private final Path cuts;
+
+    /**
+     * @param cuts the folder where zstack-ctl writes each package's router cuts at install: &lt;id&gt;-&lt;arch&gt;.tar.gz for a
+     *             package with a program, &lt;id&gt;-noarch.tar.gz for one that only declares fill-ins
+     */
+    public RouterPluginSnapshot(DatabaseFacade dbf, FeaturePluginCoordinator coordinator, ResourceDestinationMaker owners,
+                                Path cuts) {
+        this.dbf = dbf;
+        this.coordinator = coordinator;
+        this.owners = owners;
+        this.cuts = cuts;
+    }
+
+    // The desired set the router revision records: id to catalog sha256.
+    private static String desired(Map<String, Target> targets) {
+        return new Gson().toJson(hashes(targets));
+    }
+
+    public static final class Receipt {
+        private final String desired;
+        public final long revision;
+        private final long attempt;
+        private final String owner;
+        private final String router;
+        private final Map<String, Target> targets;
+        private final Set<String> members;
+        private final JsonObject removals;
+
+        Receipt(String router, String owner, long revision, long attempt, Map<String, Target> targets, Set<String> members, JsonObject removals, String desired) {
+            this.desired = desired;
+            this.router = router;
+            this.owner = owner;
+            this.revision = revision;
+            this.attempt = attempt;
+            this.targets = targets;
+            this.members = members;
+            this.removals = removals;
+        }
+
+        public boolean contains(String id) {
+            return targets.containsKey(id);
+        }
+    }
+
+    public static final class Snapshot {
+        public final Receipt receipt;
+        private final Path cuts;
+
+        Snapshot(Receipt receipt, Path cuts) {
+            this.receipt = receipt;
+            this.cuts = cuts;
+        }
+
+        /** The ids of the complete set; sending a subset would uninstall the others on the router. */
+        public Set<String> ids() {
+            return Collections.unmodifiableSet(receipt.targets.keySet());
+        }
+
+        /**
+         * The signed router cut of a package for a CPU type, as zstack-ctl wrote it from the verified package. The
+         * router checks the signature again.
+         */
+        public byte[] cut(String id, String architecture) throws IOException {
+            Target target = receipt.targets.get(id);
+            require(target != null && architecture.matches("x86_64|aarch64|loongarch64"), "Unknown router package");
+            Path path = cuts.resolve(id + "-" + (target.binary ? architecture : "noarch") + ".tar.gz");
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                throw new Refused(Delivery.MissingExecutable);
+            }
+            require(Files.size(path) <= MAX_CUT, "Router cut too large");
+            return Files.readAllBytes(path);
+        }
+
+        // Sending a subset would implicitly uninstall omitted plugins on the router.
+        public void requireSupport(String os, String architecture, int minor) {
+            receipt.targets.forEach((id, target) -> {
+                if (target.binary && !target.architectures.contains(architecture)) {
+                    throw new Refused(Delivery.MissingExecutable);
+                }
+                if (!target.guestOsTypes.contains(os)) {
+                    throw new Refused(Delivery.UnsupportedOS);
+                }
+                if (target.contractMinor > minor) {
+                    throw new Refused(Delivery.ContractMismatch);
+                }
+            });
+        }
+    }
+
+    private static void require(boolean valid, String message) {
+        if (!valid) {
+            throw new IllegalStateException(message);
+        }
+    }
+
+    static final long MAX_CUT = 16L << 20;
+    static final int ROUTER_MINOR = 7;
+
+    static final class Target {
+        final boolean binary;
+        final String version;
+        final String sha;
+        final String addon;
+        final String descriptor;
+        final boolean management;
+        final String contract;
+        final int contractMinor;
+        Set<String> architectures;
+        Set<String> guestOsTypes;
+
+        Target(String descriptor, String version, String sha, JsonObject desc) {
+            this.descriptor = descriptor;
+            this.version = version;
+            this.sha = sha;
+            require(sha.matches("[a-f0-9]{64}") && version.equals(desc.get("version").getAsString())
+                    && desc.get("vrouter").isJsonObject(), "Invalid router plugin descriptor");
+            JsonObject router = desc.getAsJsonObject("vrouter");
+            binary = router.has("binary");
+            require((!binary || "agent/vrouter/{arch}/plugin".equals(router.get("binary").getAsString()))
+                    && (binary || router.has("fillIns")), "Invalid router plugin descriptor");
+            JsonObject license = desc.getAsJsonObject("license");
+            addon = license == null || !license.has("addon") ? null : license.get("addon").getAsString();
+            require(addon == null || !addon.trim().isEmpty(), "Invalid license");
+            management = desc.has("mn");
+            contract = desc.getAsJsonObject("requires").get("contract").getAsString();
+            contractMinor = ContractVersion.requiredMinor(Collections.singletonMap("contract", contract));
+            require(contractMinor >= ROUTER_MINOR, "Router plugin requires contract >=1." + ROUTER_MINOR);
+        }
+    }
+
+    private Map<String, Target> readTargets(Connection db, boolean lock) throws SQLException {
+        Map<String, Target> targets = new TreeMap<>();
+        String sql = "SELECT id, version, sha256, descriptor FROM FeaturePluginVO ORDER BY id"
+                + (lock ? " LOCK IN SHARE MODE" : "");
+        try (PreparedStatement stmt = db.prepareStatement(sql); ResultSet rows = stmt.executeQuery()) {
+            while (rows.next()) {
+                String id = rows.getString("id");
+                JsonObject desc = new JsonParser().parse(rows.getString("descriptor")).getAsJsonObject();
+                require(id.equals(desc.get("id").getAsString()), "Plugin catalog mismatch");
+                if (desc.has("vrouter")) {
+                    require(id.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"), "Invalid router plugin id");
+                    targets.put(id, new Target(rows.getString("descriptor"), rows.getString("version"), rows.getString("sha256"), desc));
+                }
+            }
+        }
+        require(targets.size() <= 64, "Too many router packages");
+        return targets;
+    }
+
+    private static Map<String, String> hashes(Map<String, Target> targets) {
+        Map<String, String> result = new TreeMap<>();
+        targets.forEach((id, target) -> result.put(id, target.sha));
+        return result;
+    }
+
+    private Set<String> membership() {
+        return new HashSet<>(owners.getManagementNodesInHashRing());
+    }
+
+    private void verifyNodes(Map<String, Target> wanted, JsonObject previous, Set<String> members) {
+        if (wanted.isEmpty() && previous.size() == 0) {
+            return;
+        }
+        Map<String, String> silent = new HashMap<>();
+        Map<String, GetFeaturePluginsOnNodeReply> nodes = coordinator.pluginsOnNodes(silent);
+        Set<String> answered = new HashSet<>();
+        nodes.values().forEach(node -> answered.add(node.getNodeUuid()));
+        require(silent.isEmpty() && nodes.size() == members.size() && members.equals(answered),
+                "Incomplete management node inventory");
+        for (GetFeaturePluginsOnNodeReply node : nodes.values()) {
+            require(node.getInventories() != null && node.getLoadedIds() != null, "Missing node state");
+            Map<String, FeaturePluginInventory> records = new HashMap<>();
+            for (FeaturePluginInventory inv : node.getInventories()) {
+                require(records.put(inv.getId(), inv) == null, "Duplicate node record");
+            }
+            wanted.forEach((id, target) -> {
+                FeaturePluginInventory inv = records.get(id);
+                require(inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
+                        && FeaturePluginInventory.ACTIVATION_HOT.equals(inv.getActivation())
+                        && target.version.equals(inv.getVersion()) && target.sha.equals(inv.getSha256())
+                        && Objects.equals(target.addon, inv.getLicenseAddon())
+                        && (!target.management || (node.getLoadedIds().contains(id)
+                        && node.getLoadedSha256() != null && target.sha.equals(node.getLoadedSha256().get(id)))), "Package not active on every node");
+            });
+            previous.entrySet().forEach(entry -> {
+                String id = entry.getKey();
+                if (!wanted.containsKey(id)) {
+                    require(!records.containsKey(id) && !node.getLoadedIds().contains(id)
+                            && (node.getLoadedSha256() == null || !node.getLoadedSha256().containsKey(id)), "Removal not yet confirmed");
+                }
+            });
+        }
+    }
+
+    private void verifyLicense(String id, Target target) {
+        require(coordinator.licenseError(new PluginDescriptor(id, target.version, target.addon),
+                LicenseCheckPoint.LOAD) == null, "Router plugin license unavailable");
+    }
+
+    // Check every package against the catalog of this node; the cuts are read when a router asks for its CPU type.
+    private void materialize(Map<String, Target> targets) {
+        if (targets.isEmpty()) {
+            return;
+        }
+        List<FeaturePluginPackageInventory> catalog = coordinator.packages();
+        for (Map.Entry<String, Target> e : targets.entrySet()) {
+            String id = e.getKey();
+            Target t = e.getValue();
+            verifyLicense(id, t);
+            FeaturePluginPackageInventory p = catalog.stream().filter(pkg -> id.equals(pkg.getId())
+                    && t.sha.equals(pkg.getSha256()) && t.version.equals(pkg.getVersion())
+                    && Objects.equals(t.addon, pkg.getLicenseAddon()) && Boolean.TRUE.equals(pkg.getDesired())
+                    && FeaturePluginInventory.ACTIVATION_HOT.equals(pkg.getActivation())
+                    && pkg.getError() == null && pkg.getIncompatible() == null).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("Missing or incompatible router package"));
+            require(t.contract.equals(p.getRouterContract())
+                    && (!t.binary || p.getRouterArchitectures() != null && !p.getRouterArchitectures().isEmpty())
+                    && p.getRouterGuestOsTypes() != null && !p.getRouterGuestOsTypes().isEmpty(),
+                    "Missing or inconsistent router package capability data for " + id);
+            t.architectures = p.getRouterArchitectures() == null ? new HashSet<>() : new HashSet<>(p.getRouterArchitectures());
+            t.guestOsTypes = new HashSet<>(p.getRouterGuestOsTypes());
+        }
+    }
+
+    // A router applies a complete set. A failed acknowledgement says nothing about
+    // the running version of an individual member. Never expose a peer's error body.
+    public enum Delivery {
+        Unbound("Unbound", "Waiting for a trusted router binding"),
+        Waiting("Waiting", "Waiting for router acknowledgement"),
+        MissingExecutable("Refused", "A plugin in the set has no executable for this CPU"),
+        UnsupportedOS("Refused", "A plugin in the set does not support this router OS"),
+        ContractMismatch("Refused", "A plugin in the set requires a newer runtime"),
+        IncompatibleTarget("Refused", "Incompatible router plugin target"),
+        PackageRefused("Refused", "Router refused the plugin set"),
+        Unconfirmed("Failed", "Router did not confirm the complete plugin set");
+
+        final String state;
+        final String reason;
+
+        Delivery(String state, String reason) {
+            this.state = state;
+            this.reason = reason;
+        }
+    }
+
+    public static final class Refused extends IllegalStateException {
+        public final Delivery delivery;
+
+        public Refused(Delivery delivery) {
+            super(delivery.reason);
+            this.delivery = delivery;
+        }
+    }
+
+    public Map<String, List<Map<String, String>>> deployingRouters() throws SQLException {
+        Map<String, List<Map<String, String>>> result = new HashMap<>();
+        // Compare the catalog even before a new attempt. A disconnected router
+        // with an older successful receipt must not appear up to date.
+        String sql = "SELECT r.routerUuid, v.name, r.desired, r.delivery, r.removals FROM RouterPluginRevisionVO r "
+                + "JOIN VmInstanceVO v ON v.uuid = r.routerUuid";
+        Map<String, Target> targets;
+        List<Map<String, String>> routers = new ArrayList<>();
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            db.setAutoCommit(false);
+            try (PreparedStatement stmt = db.prepareStatement(sql)) {
+                targets = readTargets(db, false);
+                try (ResultSet rows = stmt.executeQuery()) {
+                    while (rows.next()) {
+                        Map<String, String> router = new HashMap<>();
+                        for (String field : new String[]{"routerUuid", "name", "desired", "delivery", "removals"}) {
+                            router.put(field, rows.getString(field));
+                        }
+                        routers.add(router);
+                    }
+                }
+            } finally {
+                db.rollback();
+            }
+        }
+        // A plugin callback may read resource settings. Never keep a connection while it runs.
+        Map<String, String> desired = hashes(targets);
+        for (Map<String, String> router : routers) {
+            String sent = router.get("desired");
+            String expected = desired(targets);
+            String status = router.get("delivery");
+            if (!expected.equals(sent) && !Delivery.Unbound.name().equals(status)) {
+                status = Delivery.Waiting.name();
+            } else if (status == null) {
+                // delivered: show what the router reports of each plugin that does not run as it should
+                Map<String, Map<String, String>> states = runtime.getOrDefault(router.get("routerUuid"), Collections.emptyMap());
+                desired.forEach((id, sha) -> {
+                    Map<String, String> problem = runtimeProblem(states, id);
+                    if (problem != null) {
+                        problem.put("routerUuid", router.get("routerUuid"));
+                        problem.put("routerName", router.get("name"));
+                        problem.put("pluginSha", sha);
+                        result.computeIfAbsent(id, k -> new ArrayList<>()).add(problem);
+                    }
+                });
+                continue;
+            }
+            Delivery delivery = Delivery.valueOf(status);
+            Map<String, String> row = new HashMap<>();
+            row.put("routerUuid", router.get("routerUuid"));
+            row.put("routerName", router.get("name"));
+            row.put("state", delivery.state);
+            row.put("reason", delivery.reason);
+            desired.forEach((id, sha) -> {
+                Map<String, String> item = new HashMap<>(row);
+                item.put("pluginSha", sha);
+                result.computeIfAbsent(id, k -> new ArrayList<>()).add(item);
+            });
+            removals(sent, router.get("removals"), desired.keySet()).entrySet().forEach(entry -> {
+                String id = entry.getKey();
+                Map<String, String> item = new HashMap<>(row);
+                item.put("pluginId", id);
+                result.computeIfAbsent(id, k -> new ArrayList<>()).add(item);
+            });
+        }
+        return result;
+    }
+
+    // What each router last reported of its plugins: router uuid to plugin id to its state (sha256, state, reason).
+    private final Map<String, Map<String, Map<String, String>>> runtime = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Records what a router reported of its plugins in a reconcile or status answer. */
+    public void recordRuntime(String router, Map<String, Map<String, String>> states) {
+        if (states == null) {
+            runtime.remove(router);
+        } else {
+            runtime.put(router, Collections.unmodifiableMap(new TreeMap<>(states)));
+        }
+    }
+
+    /**
+     * The state row of a delivered plugin the router reports Failed or Refused, or null. A program stopped on an HA
+     * backup is not a problem.
+     */
+    static Map<String, String> runtimeProblem(Map<String, Map<String, String>> states, String id) {
+        Map<String, String> state = states.get(id);
+        if (state == null || !("Failed".equals(state.get("state")) || "Refused".equals(state.get("state")))) {
+            return null;
+        }
+        Map<String, String> row = new HashMap<>();
+        row.put("state", state.get("state"));
+        String reason = state.get("reason");
+        row.put("reason", reason == null ? "" : reason.length() > 512 ? reason.substring(0, 512) : reason);
+        return row;
+    }
+
+    // Retain removals across retries until an acknowledgement of the complete set.
+    // An id installed again belongs to the current deployment, never to both lists.
+    private static JsonObject removals(String sent, String pending, Set<String> wanted) {
+        JsonParser parser = new JsonParser();
+        JsonObject result = pending == null ? new JsonObject() : parser.parse(pending).getAsJsonObject();
+        parser.parse(sent).getAsJsonObject().entrySet().forEach(e -> result.addProperty(e.getKey(), true));
+        wanted.forEach(result::remove);
+        return result;
+    }
+
+    // The router revision stays stable on retry. The attempt must not, or a late
+    // failure of the same revision could overwrite a later success.
+    public boolean finish(Receipt receipt, Delivery failure) throws SQLException {
+        String sql = "UPDATE RouterPluginRevisionVO SET delivery=?"
+                + (failure == null ? ", removals=NULL" : "") + " WHERE routerUuid=? AND ownerUuid=? "
+                + "AND revision=? AND attempt=? AND delivery='Waiting'";
+        try (Connection db = dbf.getDataSource().getConnection();
+             PreparedStatement stmt = db.prepareStatement(sql)) {
+            stmt.setString(1, failure == null ? null : failure.name());
+            stmt.setString(2, receipt.router);
+            stmt.setString(3, receipt.owner);
+            stmt.setLong(4, receipt.revision);
+            stmt.setLong(5, receipt.attempt);
+            return stmt.executeUpdate() == 1;
+        }
+    }
+
+    private static class State {
+        long attempt;
+        long revision;
+        String owner;
+        String desired = "{}";
+        String removals;
+        boolean unbound;
+    }
+
+    private State state(Connection db, String router, boolean lock) throws SQLException {
+        State current = new State();
+        try (PreparedStatement stmt = db.prepareStatement(
+                "SELECT revision, ownerUuid, desired, attempt, removals, delivery FROM RouterPluginRevisionVO WHERE routerUuid=?" + (lock ? " FOR UPDATE" : ""))) {
+            stmt.setString(1, router);
+            try (ResultSet row = stmt.executeQuery()) {
+                if (row.next()) {
+                    current.revision = row.getLong(1);
+                    current.attempt = row.getLong("attempt");
+                    current.owner = row.getString(2);
+                    current.desired = row.getString(3);
+                    current.removals = row.getString("removals");
+                    current.unbound = Delivery.Unbound.name().equals(row.getString("delivery"));
+                    boolean pending = current.unbound && current.revision == 0 && current.attempt == 0
+                            && "{}".equals(current.desired) && current.removals == null;
+                    require((current.revision > 0 || pending) && current.owner != null && current.desired != null,
+                            "Invalid router revision");
+                }
+            }
+        }
+        return current;
+    }
+
+    private boolean owns(String router, String owner) {
+        return owner != null && owners.isManagedByUs(router) && owner.equals(owners.makeDestination(router));
+    }
+
+    // The API event is published before the feature operation unlocks. Only the
+    // asynchronous inventory worker waits here. A busy cluster falls back to pings.
+    public void awaitOperation() {
+        GLock lock = new GLock(PluginManagerImpl.FEATURE_PLUGIN_OPERATION_SIGNATURE, 1, dbf);
+        lock.setAlsoUseMemoryLock(false);
+        lock.lock();
+        lock.unlock();
+    }
+
+    public boolean managedLocally(String router) {
+        return owners.isManagedByUs(router);
+    }
+
+    // Only the owner observes its local directory. A missing first binding is not
+    // an attempted delivery, so it must not create an uninstall or consume revision 1.
+    public void unbound(String router, BooleanSupplier stillMissing) throws SQLException {
+        String owner = owners.makeDestination(router);
+        if (!owns(router, owner)) {
+            return;
+        }
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            db.setAutoCommit(false);
+            try {
+                State last = state(db, router, true);
+                if (last.unbound || ("{}".equals(last.desired) && last.removals == null && readTargets(db, false).isEmpty())
+                        || !owns(router, owner) || !stillMissing.getAsBoolean()) {
+                    db.rollback();
+                    return;
+                }
+                // Keep prior hashes, removals and owner. A new owner still has to advance the revision.
+                String sql = last.revision == 0
+                        ? "INSERT INTO RouterPluginRevisionVO (routerUuid,ownerUuid,revision,desired,delivery)"
+                            + " VALUES (?,?,0,'{}','Unbound')"
+                        : "UPDATE RouterPluginRevisionVO SET delivery='Unbound' WHERE routerUuid=?";
+                try (PreparedStatement stmt = db.prepareStatement(sql)) {
+                    stmt.setString(1, router);
+                    if (last.revision == 0) {
+                        stmt.setString(2, owner);
+                    }
+                    stmt.executeUpdate();
+                }
+                db.commit();
+            } catch (SQLException | RuntimeException failure) {
+                db.rollback();
+                throw failure;
+            }
+        }
+    }
+
+    public Snapshot prepare(String router) throws SQLException, IOException {
+        String owner = owners.makeDestination(router);
+        require(owns(router, owner), "Router owned by another management node");
+        State before;
+        Map<String, Target> wanted;
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            before = state(db, router, false);
+            wanted = readTargets(db, false);
+        }
+        JsonObject previous = removals(before.desired, before.removals, wanted.keySet());
+        Set<String> members = membership();
+        require(members.contains(owner), "Router owner absent from ring");
+        verifyNodes(wanted, previous, members);
+        materialize(wanted);
+        String desired = desired(wanted);
+        // Never hold a GLock over a peer call, package read or router request.
+        GLock lock = new GLock(PluginManagerImpl.FEATURE_PLUGIN_OPERATION_SIGNATURE, 0, dbf);
+        // GLock's optional JVM lock waits indefinitely even with a zero DB timeout.
+        // A busy operation should defer this poll until the next online signal.
+        lock.setAlsoUseMemoryLock(false);
+        lock.lock();
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            db.setAutoCommit(false);
+            try {
+                State current = state(db, router, true);
+                require(current.revision == before.revision && current.attempt == before.attempt
+                        && Objects.equals(current.removals, before.removals) && current.desired.equals(before.desired)
+                        && Objects.equals(current.owner, before.owner), "Router revision changed while preparing");
+                Map<String, Target> latest = readTargets(db, true);
+                require(matches(latest, wanted), "Router catalog changed while preparing");
+                require(owns(router, owner), "Router ownership changed while preparing");
+                require(members.equals(membership()), "Management node membership changed while preparing");
+                long revision = before.revision;
+                if (revision == 0 || !owner.equals(before.owner) || !desired.equals(before.desired)) {
+                    revision = Math.addExact(revision, 1L);
+                    try (PreparedStatement stmt = db.prepareStatement("INSERT INTO RouterPluginRevisionVO "
+                            + "(routerUuid,revision,ownerUuid,desired) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE "
+                            + "revision=VALUES(revision), ownerUuid=VALUES(ownerUuid), desired=VALUES(desired)")) {
+                        stmt.setString(1, router);
+                        stmt.setLong(2, revision);
+                        stmt.setString(3, owner);
+                        stmt.setString(4, desired);
+                        stmt.executeUpdate();
+                    }
+                }
+                long attempt = Math.addExact(current.attempt, 1L);
+                try (PreparedStatement stmt = db.prepareStatement("UPDATE RouterPluginRevisionVO "
+                        + "SET delivery='Waiting', attempt=?, removals=? WHERE routerUuid=?")) {
+                    stmt.setLong(1, attempt);
+                    stmt.setString(2, previous.size() == 0 ? null : previous.toString());
+                    stmt.setString(3, router);
+                    require(stmt.executeUpdate() == 1, "Cannot start router delivery");
+                }
+                db.commit();
+                return new Snapshot(new Receipt(router, owner, revision, attempt, wanted, members, previous, desired), cuts);
+            } catch (SQLException | RuntimeException failure) {
+                db.rollback();
+                throw failure;
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static boolean matches(Map<String, Target> latest, Map<String, Target> prior) {
+        return latest.keySet().equals(prior.keySet()) && latest.entrySet().stream().allMatch(e ->
+                e.getValue().sha.equals(prior.get(e.getKey()).sha)
+                        && e.getValue().descriptor.equals(prior.get(e.getKey()).descriptor));
+    }
+
+    public boolean canReuse(String router, Receipt receipt) throws SQLException {
+        if (!router.equals(receipt.router) || !current(receipt)) {
+            return false;
+        }
+        verifyNodes(receipt.targets, receipt.removals, receipt.members);
+        return current(receipt);
+    }
+
+    public boolean current(Receipt receipt) throws SQLException {
+        if (!owns(receipt.router, receipt.owner)) {
+            return false;
+        }
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            State latest = state(db, receipt.router, false);
+            if (latest.unbound || latest.revision != receipt.revision || latest.attempt != receipt.attempt
+                    || !receipt.desired.equals(latest.desired) || !receipt.owner.equals(latest.owner)
+                    || !matches(readTargets(db, false), receipt.targets)) {
+                return false;
+            }
+        }
+        if (!receipt.desired.equals(desired(receipt.targets))) {
+            return false;
+        }
+        receipt.targets.forEach(this::verifyLicense);
+        return owns(receipt.router, receipt.owner) && receipt.members.equals(membership());
+    }
+}
