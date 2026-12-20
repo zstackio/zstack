@@ -32,6 +32,7 @@
             <zstack:extension interface="org.zstack.header.host.HostResizeVolumeExtensionPoint" />
             <zstack:extension interface="org.zstack.header.storage.snapshot.VolumeSnapshotAfterDeleteExtensionPoint"/>
             <zstack:extension interface="org.zstack.storage.volume.ChangeVolumeProcessingMethodExtensionPoint" />
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
         </zstack:plugin>
     </bean>
     <bean id="ExternalPrimaryStorageManagerImpl" class="org.zstack.storage.addon.primary.ExternalPrimaryStorageManagerImpl">

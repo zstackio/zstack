@@ -72,6 +72,7 @@ public class KVMSystemTags {
     public static PatternedSystemTag CHECK_CLUSTER_CPU_MODEL = new PatternedSystemTag(String.format("check::cluster::cpu::model::{%s}", CHECK_CLUSTER_CPU_MODEL_TOKEN), ClusterVO.class);
 
     public static SystemTag VIRTIO_SCSI = new SystemTag("capability:virtio-scsi", HostVO.class);
+    public static SystemTag RBD_DISK_IDENTITY = new SystemTag("capability::rbd-disk-identity", HostVO.class);
     public static SystemTag IOTHREAD_VQ_MAPPING = new SystemTag("capability::iothread-vq-mapping", HostVO.class);
 
     public static final String L2_BRIDGE_NAME_TOKEN = "name";

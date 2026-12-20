@@ -7,6 +7,7 @@ import org.zstack.header.host.HostInventory;
 import org.zstack.header.image.ImagePlatform;
 import org.zstack.header.storage.primary.PrimaryStorageVO;
 import org.zstack.header.storage.primary.PrimaryStorageVO_;
+import org.zstack.header.storage.primary.PrimaryStorageConstant;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.volume.VolumeInventory;
@@ -23,6 +24,7 @@ public class VolumeTO extends BaseVirtualDeviceTO {
     public static final String FILE = "file";
     public static final String ISCSI = "iscsi";
     public static final String CEPH = "ceph";
+    static final String RBD = "rbd";
     public static final String SHAREDBLOCK = "sharedblock";
     public static final String SCSILUN = "scsilun";
     public static final String BLOCK = "block";
@@ -165,6 +167,15 @@ public class VolumeTO extends BaseVirtualDeviceTO {
 
         if (!withExtension) {
             return to;
+        }
+
+        String hostUuid = host == null ? null : host.getUuid();
+        if (PrimaryStorageConstant.EXTERNAL_PRIMARY_STORAGE_TYPE.equals(psType)) {
+            VolumeTO converted = Platform.getComponentLoader().getComponent(ExternalPrimaryStorageVolumeTOExtensionAdapter.class)
+                    .convertIfNeed(hostUuid, psType, vol, to);
+            if (converted != null) {
+                return converted;
+            }
         }
 
         if (exts == null) {

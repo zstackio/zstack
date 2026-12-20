@@ -2,6 +2,11 @@ package org.zstack.compute.allocator;
 
 import org.junit.After;
 import org.junit.Test;
+import org.springframework.context.support.GenericApplicationContext;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.header.allocator.HostAllocationPurpose;
+import org.zstack.header.host.HostInventory;
+import org.zstack.header.plugin.contract.HostCandidatePreference;
 import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.allocator.HostAllocatorFilterExtensionPoint;
@@ -24,6 +29,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -50,6 +56,7 @@ public class TestHostCandidateFilterAdapter {
                 return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
             }
         };
+        adapter.preferenceCalls = adapter.calls;
         Field f = HostCandidateFilterAdapter.class.getDeclaredField("thdf");
         f.setAccessible(true);
         f.set(adapter, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
@@ -98,6 +105,161 @@ public class TestHostCandidateFilterAdapter {
             calls.add(new Object[]{vm, op, new ArrayList<>(candidates)});
             return refused;
         };
+    }
+
+    private static List<String> sorted(HostCandidateFilterAdapter adapter, HostAllocatorSpec spec) throws Exception {
+        return sorted(adapter, spec, 4 - spec.getSoftAvoidHostUuids().size());
+    }
+
+    private static List<String> sorted(HostCandidateFilterAdapter adapter, HostAllocatorSpec spec, int tierSize)
+            throws Exception {
+        SoftAvoidHostSortFlow flow = new SoftAvoidHostSortFlow();
+        Field field = SoftAvoidHostSortFlow.class.getDeclaredField("pluginHosts");
+        field.setAccessible(true);
+        field.set(flow, adapter);
+        flow.setSpec(spec);
+        List<HostInventory> hosts = new ArrayList<>();
+        for (String uuid : Arrays.asList("a", "b", "c", "d")) {
+            HostInventory host = new HostInventory();
+            host.setUuid(uuid);
+            host.setClusterUuid("cluster-" + uuid);
+            hosts.add(host);
+        }
+        flow.setCandidates(hosts);
+        flow.sort();
+        assertEquals(tierSize, flow.getSubCandidates().size());
+        assertEquals(hosts.subList(0, tierSize), flow.getSubCandidates());
+        return hosts.stream().map(HostInventory::getUuid).collect(Collectors.toList());
+    }
+
+    @Test
+    public void preferencePreservesPlatformTiersAndFallsBackAfterUnload() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        HostAllocatorSpec spec = spec();
+        spec.setSoftAvoidHostUuids(Collections.singletonList("a"));
+        spec.setMemoryCapacity(8192L);
+        List<String> normal = Arrays.asList("b", "c", "d", "a");
+        assertEquals(normal, sorted(adapter, spec));
+        List<String> observations = new ArrayList<>();
+        try (GenericApplicationContext ctx = new GenericApplicationContext()) {
+            ctx.getBeanFactory().registerSingleton("prefer", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) -> {
+                observations.add(vm + " " + op + " " + purpose + " " + memory + " " + hosts);
+                return "HA_START".equals(purpose) ? Collections.singleton("d") : null;
+            });
+            ctx.refresh();
+            LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("p", getClass().getClassLoader(),
+                    Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), ctx);
+            adapter.featurePluginLoaded(plugin);
+            assertEquals(normal, sorted(adapter, spec));
+            spec.setPurpose(HostAllocationPurpose.HA_PRECHECK);
+            assertEquals(normal, sorted(adapter, spec));
+            spec.setPurpose(HostAllocationPurpose.LIST_CANDIDATES);
+            assertEquals(normal, sorted(adapter, spec));
+            spec.setPurpose(HostAllocationPurpose.HA_START);
+            assertEquals(Arrays.asList("d", "b", "c", "a"), sorted(adapter, spec));
+            assertEquals(2, observations.size());
+            assertEquals("vm1 Start HA_START 8192 {b=cluster-b, c=cluster-c, d=cluster-d}", observations.get(1));
+            adapter.featurePluginUnloading(plugin);
+            assertEquals(normal, sorted(adapter, spec));
+        }
+    }
+
+    @Test
+    public void firstTierPreservesFallbackAndRestoresFullGroupOnUnload() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        HostAllocatorSpec spec = spec();
+        spec.setSoftAvoidHostUuids(Collections.singletonList("a"));
+        try (GenericApplicationContext ctx = new GenericApplicationContext()) {
+            ctx.getBeanFactory().registerSingleton("preference", new HostCandidatePreference() {
+                @Override
+                public Set<String> prefer(String vm, String cluster, String op, String purpose,
+                                          long memory, Map<String, String> hosts) {
+                    return "HA_START".equals(purpose) ? Collections.singleton("d") : Collections.emptySet();
+                }
+
+                @Override
+                public boolean preferAsTier() {
+                    return true;
+                }
+            });
+            ctx.refresh();
+            LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("p", getClass().getClassLoader(),
+                    Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), ctx);
+            adapter.featurePluginLoaded(plugin);
+            assertEquals(Arrays.asList("b", "c", "d", "a"), sorted(adapter, spec));
+            spec.setPurpose(HostAllocationPurpose.HA_START);
+            assertEquals(Arrays.asList("d", "b", "c", "a"), sorted(adapter, spec, 1));
+            adapter.featurePluginUnloading(plugin);
+            assertEquals(Arrays.asList("b", "c", "d", "a"), sorted(adapter, spec));
+        }
+    }
+
+    @Test
+    public void preferenceUsesRequestedVcpuCountAndFallsBackWhenUnknown() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        HostAllocatorSpec spec = spec();
+        spec.setSoftAvoidHostUuids(Collections.emptyList());
+        spec.getVmInstance().setCpuNum(2);
+        try (GenericApplicationContext ctx = new GenericApplicationContext()) {
+            ctx.getBeanFactory().registerSingleton("prefer", new HostCandidatePreference() {
+                @Override
+                public Set<String> prefer(String vm, String cluster, String op, String purpose,
+                                          long memory, Map<String, String> hosts) {
+                    return Collections.emptySet();
+                }
+
+                @Override
+                public Set<String> prefer(String vm, String cluster, String op, String purpose,
+                                          long memory, int cpuNum, Map<String, String> hosts) {
+                    return cpuNum == 8 ? Collections.singleton("c") : Collections.emptySet();
+                }
+            });
+            ctx.refresh();
+            LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("p", getClass().getClassLoader(),
+                    Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), ctx);
+            adapter.featurePluginLoaded(plugin);
+            List<String> normal = Arrays.asList("a", "b", "c", "d");
+            assertEquals(normal, sorted(adapter, spec));
+            spec.setCpuCapacity(8);
+            assertEquals(Arrays.asList("c", "a", "b", "d"), sorted(adapter, spec));
+            spec.setCpuCapacity((1L << 32) + 8);
+            assertEquals(normal, sorted(adapter, spec));
+            spec.setCpuCapacity(8);
+            adapter.featurePluginUnloading(plugin);
+            assertEquals(normal, sorted(adapter, spec));
+        }
+    }
+
+    @Test
+    public void invalidOrSlowPreferencesNeverRemoveAHostOrChangeTheNativeOrder() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(200);
+        HostAllocatorSpec spec = spec();
+        spec.setSoftAvoidHostUuids(Collections.emptyList());
+        CountDownLatch release = new CountDownLatch(1);
+        try (GenericApplicationContext ctx = new GenericApplicationContext()) {
+            ctx.getBeanFactory().registerSingleton("unknown", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) ->
+                    new java.util.HashSet<>(Arrays.asList("c", "unknown")));
+            ctx.getBeanFactory().registerSingleton("broken", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) -> {
+                hosts.clear();
+                return Collections.singleton("d");
+            });
+            ctx.getBeanFactory().registerSingleton("slow", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return Collections.singleton("b");
+            });
+            ctx.refresh();
+            LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("p", getClass().getClassLoader(),
+                    Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), ctx);
+            adapter.featurePluginLoaded(plugin);
+            assertEquals(Arrays.asList("a", "b", "c", "d"), sorted(adapter, spec));
+            adapter.featurePluginUnloading(plugin);
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test

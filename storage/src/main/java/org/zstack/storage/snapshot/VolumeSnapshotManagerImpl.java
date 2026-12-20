@@ -2,6 +2,8 @@ package org.zstack.storage.snapshot;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.OperationChecks;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.Platform;
@@ -96,6 +98,8 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
     private ThreadFacade thdf;
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private OperationChecks operationChecks;
     @Autowired
     private DatabaseFacade dbf;
     @Autowired
@@ -822,7 +826,18 @@ public class VolumeSnapshotManagerImpl extends AbstractService implements
         final CreateVolumeSnapshotReply ret = new CreateVolumeSnapshotReply();
         final VolumeVO vol = dbf.findByUuid(msg.getVolumeUuid(), VolumeVO.class);
         final String primaryStorageUuid = vol.getPrimaryStorageUuid();
-
+        ErrorCode denied = operationChecks.check(OperationCheck.SNAPSHOT_CREATE, () -> {
+            Map<String, String> facts = new HashMap<>();
+            facts.put("volumeUuid", vol.getUuid());
+            facts.put("primaryStorageUuid", primaryStorageUuid);
+            facts.put("size", Long.toString(vol.getSize()));
+            return facts;
+        });
+        if (denied != null) {
+            ret.setError(denied);
+            bus.reply(msg, ret);
+            return;
+        }
 
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         chain.setName(String.format("take-volume-snapshot-for-volume-%s", msg.getVolumeUuid()));

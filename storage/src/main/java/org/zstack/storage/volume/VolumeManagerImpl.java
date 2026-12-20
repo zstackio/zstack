@@ -2,6 +2,8 @@ package org.zstack.storage.volume;
 
 import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.OperationChecks;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.configuration.DiskOfferingSystemTags;
 import org.zstack.configuration.OfferingUserConfigUtils;
@@ -78,6 +80,8 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
 
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private OperationChecks operationChecks;
     @Autowired
     private DatabaseFacade dbf;
     @Autowired
@@ -580,6 +584,22 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
         }
     }
 
+    private void checkCreateVolume(VolumeVO volume) {
+        ErrorCode denied = operationChecks.check(OperationCheck.VOLUME_CREATE, () -> {
+            Map<String, String> facts = new HashMap<>();
+            facts.put("volumeUuid", volume.getUuid());
+            facts.put("volumeType", volume.getType().toString());
+            facts.put("size", Long.toString(volume.getSize()));
+            facts.put("shareable", Boolean.toString(volume.isShareable()));
+            facts.put("vmUuid", volume.getVmInstanceUuid());
+            facts.put("primaryStorageUuid", volume.getPrimaryStorageUuid());
+            return facts;
+        });
+        if (denied != null) {
+            throw new OperationFailureException(denied);
+        }
+    }
+
     private VolumeInventory createVolume(CreateVolumeMsg msg) {
         preCheckPrimaryStorage(msg);
         VolumeVO vo = new VolumeVO();
@@ -627,6 +647,7 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
             }
         }
 
+        checkCreateVolume(vo);
         List<CreateDataVolumeExtensionPoint> exts = pluginRgty.getExtensionList(CreateDataVolumeExtensionPoint.class);
         for (CreateDataVolumeExtensionPoint ext : exts) {
             ext.beforeCreateVolume(VolumeInventory.valueOf(vo));
@@ -1065,6 +1086,7 @@ public class VolumeManagerImpl extends AbstractService implements VolumeManager,
         if (msg.hasSystemTag(VolumeSystemTags.SHAREABLE.getTagFormat())) {
             vo.setShareable(true);
         }
+        checkCreateVolume(vo);
         List<CreateDataVolumeExtensionPoint> exts = pluginRgty.getExtensionList(CreateDataVolumeExtensionPoint.class);
         for (CreateDataVolumeExtensionPoint ext : exts) {
             ext.beforeCreateVolume(VolumeInventory.valueOf(vo));

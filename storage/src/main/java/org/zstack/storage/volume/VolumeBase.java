@@ -2,6 +2,8 @@ package org.zstack.storage.volume;
 
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.OperationChecks;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.springframework.beans.factory.annotation.Configurable;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.Platform;
@@ -94,6 +96,8 @@ public class VolumeBase extends AbstractVolume implements Volume {
     protected VolumeVO self;
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private OperationChecks operationChecks;
     @Autowired
     private DatabaseFacade dbf;
     @Autowired
@@ -1442,6 +1446,14 @@ public class VolumeBase extends AbstractVolume implements Volume {
 
     private void deleteVolume(final VolumeDeletionMsg msg, final NoErrorCompletion completion) {
         final VolumeDeletionReply reply = new VolumeDeletionReply();
+        ErrorCode denied = operationChecks.check(OperationCheck.VOLUME_DELETE,
+                () -> Collections.singletonMap("volumeUuid", self.getUuid()));
+        if (denied != null) {
+            reply.setError(denied);
+            bus.reply(msg, reply);
+            completion.done();
+            return;
+        }
         for (VolumeDeletionExtensionPoint extp : pluginRgty.getExtensionList(VolumeDeletionExtensionPoint.class)) {
             extp.preDeleteVolume(getSelfInventory());
         }

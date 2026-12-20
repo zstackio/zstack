@@ -768,6 +768,8 @@ public class KVMAgentCommands {
         private String osVersion;
         @GrayVersion(value = "5.0.0")
         private String osRelease;
+        @GrayVersion("5.7.0")
+        private String zstackRelease;
         @GrayVersion(value = "5.0.0")
         private String qemuImgVersion;
         @GrayVersion(value = "5.5.28")
@@ -840,6 +842,12 @@ public class KVMAgentCommands {
         private Map<String, Map<String, String>> featurePlugins;
         @GrayVersion("5.5.48")
         private String featurePluginSdkVersion;
+        @GrayVersion("5.7.0")
+        private Boolean rbdDiskIdentity;
+
+        public Boolean getRbdDiskIdentity() {
+            return rbdDiskIdentity;
+        }
 
         public String getOsDistribution() {
             return osDistribution;
@@ -863,6 +871,14 @@ public class KVMAgentCommands {
 
         public void setOsRelease(String osRelease) {
             this.osRelease = osRelease;
+        }
+
+        public String getZstackRelease() {
+            return zstackRelease;
+        }
+
+        public void setZstackRelease(String zstackRelease) {
+            this.zstackRelease = zstackRelease;
         }
 
         public String getHvmCpuFlag() {

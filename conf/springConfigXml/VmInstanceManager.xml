@@ -183,6 +183,7 @@
 
     <bean id="VmInstanceExtensionPointEmitter" class="org.zstack.compute.vm.VmInstanceExtensionPointEmitter">
         <zstack:plugin>
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
             <zstack:extension interface="org.zstack.header.Component" />
         </zstack:plugin>
     </bean>

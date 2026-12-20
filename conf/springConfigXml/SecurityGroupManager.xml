@@ -75,6 +75,9 @@
             <zstack:extension interface="org.zstack.header.Component"/>
         </zstack:plugin>
     </bean>
+    <bean class="org.zstack.core.plugin.DeclaredCheck$Point">
+        <constructor-arg value="vm.ownerChange.securityGroupPermission"/>
+    </bean>
     <bean id="SecurityGroupPermissionChecker" class="org.zstack.network.securitygroup.SecurityGroupPermissionChecker" />
 
     <bean id="SecurityGroupIdentityQueryExtension" class="org.zstack.network.securitygroup.SecurityGroupIdentityQueryExtension">

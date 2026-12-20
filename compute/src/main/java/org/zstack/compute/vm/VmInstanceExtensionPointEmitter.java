@@ -1,6 +1,14 @@
 package org.zstack.compute.vm;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.FeaturePluginHookCalls;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.errorcode.OperationFailureException;
+import org.zstack.header.plugin.sdk.SshKeyPairProvider;
+import org.zstack.core.plugin.OperationChecks;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.zstack.core.asyncbatch.While;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.cloudbus.EventFacade;
@@ -23,19 +31,23 @@ import org.zstack.utils.function.ForEachFunction;
 import org.zstack.utils.logging.CLogger;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.core.Platform.inerr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
-public class VmInstanceExtensionPointEmitter implements Component {
+public class VmInstanceExtensionPointEmitter implements Component, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(VmInstanceExtensionPointEmitter.class);
 
     @Autowired
     private PluginRegistry pluginRgty;
+    @Autowired
+    private OperationChecks operationChecks;
     @Autowired
     private ErrorFacade errf;
     @Autowired
@@ -83,7 +95,7 @@ public class VmInstanceExtensionPointEmitter implements Component {
                 logger.warn(String.format("Unhandled exception while calling %s", ext.getClass().getName()), e);
             }
         }
-        return null;
+        return checkOperation(OperationCheck.VM_CREATE, inv, null);
     }
 
     public void beforeStartNewCreatedVm(final VmInstanceInventory inv) {
@@ -147,6 +159,20 @@ public class VmInstanceExtensionPointEmitter implements Component {
         }).start();
     }
 
+    ErrorCode checkOperation(String operation, VmInstanceInventory vm, VolumeInventory volume) {
+        return operationChecks.check(operation, () -> {
+            Map<String, String> facts = new HashMap<>();
+            facts.put("vmUuid", vm.getUuid());
+            facts.put("vmState", vm.getState());
+            facts.put("hostUuid", vm.getHostUuid());
+            if (volume != null) {
+                facts.put("volumeUuid", volume.getUuid());
+                facts.put("shareable", Boolean.toString(volume.isShareable()));
+            }
+            return facts;
+        });
+    }
+
     public ErrorCode preStopVm(VmInstanceInventory inv) {
         for (VmInstanceStopExtensionPoint ext : stopVmExtensions) {
             try {
@@ -159,7 +185,7 @@ public class VmInstanceExtensionPointEmitter implements Component {
                 logger.warn(String.format("Unhandled exception while calling %s", ext.getClass().getName()), e);
             }
         }
-        return null;
+        return checkOperation(OperationCheck.VM_STOP, inv, null);
     }
 
     public void beforeStopVm(final VmInstanceInventory inv) {
@@ -210,7 +236,7 @@ public class VmInstanceExtensionPointEmitter implements Component {
                 logger.warn(String.format("Unhandled exception while calling %s", ext.getClass().getName()), e);
             }
         }
-        return null;
+        return checkOperation(OperationCheck.VM_REBOOT, inv, null);
     }
 
     public void beforeRebootVm(final VmInstanceInventory inv) {
@@ -251,7 +277,7 @@ public class VmInstanceExtensionPointEmitter implements Component {
                 logger.warn(String.format("Unhandled exception while calling %s", ext.getClass().getName()), e);
             }
         }
-        return null;
+        return checkOperation(OperationCheck.VM_DESTROY, inv, null);
     }
 
     public boolean needStopBeforeDestroy(VmInstanceInventory inv) {
@@ -312,7 +338,7 @@ public class VmInstanceExtensionPointEmitter implements Component {
                 throw e;
             }
         }
-        return null;
+        return checkOperation(OperationCheck.VM_START, inv, null);
     }
 
     public void beforeStartVm(final VmInstanceInventory inv) {
@@ -477,7 +503,12 @@ public class VmInstanceExtensionPointEmitter implements Component {
                 if (errorCodeList.getCauses().size() > 0) {
                     completion.fail(errorCodeList.getCauses().get(0));
                 } else {
-                    completion.success();
+                    ErrorCode denied = checkOperation(OperationCheck.VM_ATTACH_VOLUME, vm, volume);
+                    if (denied == null) {
+                        completion.success();
+                    } else {
+                        completion.fail(denied);
+                    }
                 }
             }
         });
@@ -547,7 +578,12 @@ public class VmInstanceExtensionPointEmitter implements Component {
                 if (errorCodeList.getCauses().size() > 0) {
                     completion.fail(errorCodeList.getCauses().get(0));
                 } else {
-                    completion.success();
+                    ErrorCode denied = checkOperation(OperationCheck.VM_DETACH_VOLUME, vm, volume);
+                    if (denied == null) {
+                        completion.success();
+                    } else {
+                        completion.fail(denied);
+                    }
                 }
             }
         });
@@ -644,18 +680,104 @@ public class VmInstanceExtensionPointEmitter implements Component {
         evtf.fire(VmNicCanonicalEvents.VM_NIC_INFO_CHANGED_PATH, data);
     }
 
+    @Autowired
+    private ThreadFacade thdf;
+    private final FeaturePluginHookCalls sshCalls = new FeaturePluginHookCalls("SshKeyPairProvider");
+    private volatile SshProvider activeSsh;
+    private long sshLoads;
+
+    private final class SshProvider {
+        final LoadedFeaturePlugin owner;
+        final SshKeyPairProvider bean;
+        final String key;
+
+        SshProvider(LoadedFeaturePlugin owner, SshKeyPairProvider bean) {
+            this.owner = owner;
+            this.bean = bean;
+            this.key = owner.getId() + "-ssh-" + ++sshLoads;
+        }
+
+        <T> T call(String action, Callable<T> work) {
+            T result = sshCalls.call(thdf, owner.getId(), key, action, () -> activeSsh == this, 30000, work);
+            // A skipped call returns null, which otherwise means association succeeded.
+            if (activeSsh != this) {
+                throw new OperationFailureException(sshCalls.failure(owner.getId(), "SSH key pair provider unloaded"));
+            }
+            return result;
+        }
+    }
+
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        Map<String, SshKeyPairProvider> providers = plugin.getApplicationContext().getBeansOfType(SshKeyPairProvider.class);
+        if (!"sshKeyPair".equals(plugin.getAdoptedModule())) {
+            if (!providers.isEmpty()) {
+                throw new IllegalArgumentException("SSH key pair provider requires platform module adoption");
+            }
+            return;
+        }
+        if (providers.size() != 1 || !sshKeyPairAssociateExtensionPoints.isEmpty() || activeSsh != null) {
+            throw new IllegalStateException("SSH key pair adoption requires one provider and no existing implementation");
+        }
+    }
+
+    @Override
+    public synchronized void featurePluginActivated(LoadedFeaturePlugin plugin) {
+        if ("sshKeyPair".equals(plugin.getAdoptedModule())) {
+            activeSsh = new SshProvider(plugin, plugin.getApplicationContext().getBean(SshKeyPairProvider.class));
+        }
+    }
+
+    @Override
+    public synchronized void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        if (activeSsh != null && activeSsh.owner == plugin) {
+            activeSsh = null;
+        }
+    }
+
     public List<ErrorCode> associateSshKeyPair(String vmUuid, List<String> sshKeyUuids) {
         List<ErrorCode> errorCodes = new ArrayList<>();
-        CollectionUtils.safeForEach(sshKeyPairAssociateExtensionPoints, extension -> {
-            ErrorCode errorCode = extension.associateSshKeyPair(vmUuid, sshKeyUuids);
-            if (errorCode != null) {
-                errorCodes.add(errorCode);
+        if (sshKeyUuids == null || sshKeyUuids.isEmpty()) {
+            return errorCodes;
+        }
+        SshProvider provider = activeSsh;
+        if (provider != null) {
+            List<String> requested = new ArrayList<>(sshKeyUuids);
+            try {
+                ErrorCode error = provider.call("associate", () -> provider.bean.associateSshKeyPair(vmUuid, requested));
+                if (error != null) {
+                    errorCodes.add(error);
+                }
+            } catch (OperationFailureException failure) {
+                errorCodes.add(failure.getErrorCode());
             }
-        });
+            return errorCodes;
+        }
+        if (sshKeyPairAssociateExtensionPoints.isEmpty()) {
+            errorCodes.add(errf.instantiateErrorCode(SysErrors.OPERATION_ERROR,
+                    "cannot associate the requested SSH key pairs because the SSH key pair module is unavailable"));
+            return errorCodes;
+        }
+        // A requested association is required for creation. Return failures to the existing VM rollback flow.
+        for (SshKeyPairAssociateExtensionPoint extension : sshKeyPairAssociateExtensionPoints) {
+            try {
+                ErrorCode errorCode = extension.associateSshKeyPair(vmUuid, sshKeyUuids);
+                if (errorCode != null) {
+                    errorCodes.add(errorCode);
+                }
+            } catch (RuntimeException e) {
+                logger.warn(String.format("SSH key pair association failed for vm[uuid:%s]: %s", vmUuid, e.getClass().getName()));
+                errorCodes.add(errf.instantiateErrorCode(SysErrors.OPERATION_ERROR, "SSH key pair association failed"));
+            }
+        }
         return errorCodes;
     }
 
     public List<String> fetchAssociatedSshKeyPairs(String vmUuid) {
+        SshProvider provider = activeSsh;
+        if (provider != null) {
+            return provider.call("fetch", () -> new ArrayList<>(provider.bean.fetchAssociatedSshKeyPairs(vmUuid)));
+        }
         List<String> sshKeyPairs = new ArrayList<>();
         CollectionUtils.safeForEach(sshKeyPairAssociateExtensionPoints, extension -> {
             List<String> keyPairs = extension.fetchAssociatedSshKeyPairs(vmUuid);
@@ -667,6 +789,14 @@ public class VmInstanceExtensionPointEmitter implements Component {
     }
 
     public void cloneSshKeyPairsToVm(String originVmUuid, String destVmUuid) {
+        SshProvider provider = activeSsh;
+        if (provider != null) {
+            provider.call("clone", () -> {
+                provider.bean.cloneSshKeyPairsToVm(originVmUuid, destVmUuid);
+                return null;
+            });
+            return;
+        }
         CollectionUtils.safeForEach(sshKeyPairAssociateExtensionPoints, extension -> {
             extension.cloneSshKeyPairsToVm(originVmUuid, destVmUuid);
         });

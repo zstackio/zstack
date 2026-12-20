@@ -30,6 +30,8 @@ public class KVMExtensionEmitter implements Component {
 
     @Autowired
     private PluginRegistry pluginRgty;
+    @Autowired
+    private ExternalPrimaryStorageVolumeTOExtensionAdapter externalVolumes;
 
     private List<KVMStartVmExtensionPoint> startVmExts = new ArrayList<>();
     private List<KVMDestroyVmExtensionPoint> destroyVmExts = new ArrayList<>();
@@ -73,6 +75,13 @@ public class KVMExtensionEmitter implements Component {
     }
 
     public void beforeStartVmOnKvm(final KVMHostInventory host, final VmInstanceSpec spec, final StartVmCmd cmd) {
+        String hostUuid = host == null ? null : host.getUuid();
+        VolumeTO root = externalVolumes.convertRootIfNeed(hostUuid, spec.getDestRootVolume(), cmd.getRootVolume());
+        if (root != null) {
+            cmd.setRootVolume(root);
+        }
+        cmd.setDataVolumes(externalVolumes.convertVolumesIfNeed(hostUuid, spec.getDestDataVolumes(), cmd.getDataVolumes()));
+        cmd.setCacheVolumes(externalVolumes.convertVolumesIfNeed(hostUuid, spec.getDestCacheVolumes(), cmd.getCacheVolumes()));
         for (KVMStartVmExtensionPoint extp : startVmExts) {
             extp.beforeStartVmOnKvm(host, spec, cmd);
         }
@@ -392,7 +401,17 @@ public class KVMExtensionEmitter implements Component {
         }
     }
 
+    private VolumeTO convertExternalVolume(KVMHostInventory host, VolumeInventory vol, VolumeTO to) {
+        if (to == null) {
+            return null;
+        }
+        VolumeTO converted = externalVolumes.convertIfNeed(host == null ? null : host.getUuid(),
+                to.getPrimaryStorageType(), vol, to);
+        return converted == null ? to : converted;
+    }
+
     public void beforeAttachVolume(KVMHostInventory host, VmInstanceInventory vm, VolumeInventory vol, AttachDataVolumeCmd cmd, Map data) {
+        cmd.setVolume(convertExternalVolume(host, vol, cmd.getVolume()));
         for (KVMAttachVolumeExtensionPoint ext : attachVolumeExts) {
             ext.beforeAttachVolume(host, vm, vol, cmd, data);
         }
@@ -411,6 +430,8 @@ public class KVMExtensionEmitter implements Component {
     }
 
     public void beforeDetachVolume(KVMHostInventory host, VmInstanceInventory vm, VolumeInventory vol, DetachDataVolumeCmd cmd) {
+        // Detach must identify the same device path that was sent during attach.
+        cmd.setVolume(convertExternalVolume(host, vol, cmd.getVolume()));
         for (KVMDetachVolumeExtensionPoint ext : detachVolumeExts) {
             ext.beforeDetachVolume(host, vm, vol, cmd);
         }

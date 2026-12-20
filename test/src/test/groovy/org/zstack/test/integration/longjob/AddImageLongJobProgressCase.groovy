@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import org.springframework.http.HttpEntity
 import org.springframework.web.util.UriComponentsBuilder
 import org.zstack.core.Platform
+import org.zstack.core.db.Q
 import org.zstack.core.progress.ProgressCommands
 import org.zstack.header.core.progress.ProgressConstants
 import org.zstack.header.core.progress.TaskType
@@ -18,6 +19,11 @@ import org.zstack.header.longjob.LongJobVO
 import org.zstack.header.message.APIEvent
 import org.zstack.header.rest.RESTConstant
 import org.zstack.header.rest.RESTFacade
+import org.zstack.header.tag.SystemTagVO
+import org.zstack.header.tag.SystemTagVO_
+import org.zstack.header.tag.UserTagVO
+import org.zstack.header.tag.UserTagVO_
+import org.zstack.image.ImageSystemTags
 import org.zstack.sdk.BackupStorageInventory
 import org.zstack.sdk.Completion
 import org.zstack.sdk.ErrorCode
@@ -122,6 +128,10 @@ class AddImageLongJobProgressCase extends SubCase {
         a.description = "this is a long job to add image"
         a.sessionId = adminSession()
         a.apiId = id
+        String uploadTag = ImageSystemTags.UPLOAD_IMAGE_INFO.instantiateTag(
+                Collections.singletonMap(ImageSystemTags.IMAGE_ID, Platform.getUuid()))
+        a.systemTags = [uploadTag]
+        a.userTags = ["long-job-progress"]
 
         ErrorCode err = null
         LongJobInventory jobInv = null
@@ -172,11 +182,24 @@ class AddImageLongJobProgressCase extends SubCase {
 
         assert invs.size() == num + 1
 
+        def hasUploadTag = {
+            Q.New(SystemTagVO.class).eq(SystemTagVO_.resourceUuid, jobInv.uuid)
+                    .eq(SystemTagVO_.tag, uploadTag).isExists()
+        }
+        def hasUserTag = {
+            Q.New(UserTagVO.class).eq(UserTagVO_.resourceUuid, jobInv.uuid)
+                    .eq(UserTagVO_.tag, "long-job-progress").isExists()
+        }
+        assert hasUploadTag()
+        assert hasUserTag()
+
         def deleteMsg = new APIDeleteLongJobMsg(
                 uuid: jobInv.uuid,
                 session: new SessionInventory(uuid: adminSession()))
         APIEvent event = new ApiSender().send(deleteMsg, APIEvent.class)
         assert event instanceof APIDeleteLongJobEvent
         assert dbFindByUuid(jobInv.uuid, LongJobVO.class) == null
+        assert !hasUploadTag()
+        assert !hasUserTag()
     }
 }

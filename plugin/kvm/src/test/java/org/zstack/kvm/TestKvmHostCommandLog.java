@@ -19,6 +19,7 @@ import org.zstack.header.log.NoLogging;
 import org.zstack.header.rest.AsyncRESTCallback;
 import org.zstack.kvm.KVMAgentCommands.SetVmConsolePasswordLiveCmd;
 import org.zstack.kvm.KVMAgentCommands.StartVmCmd;
+import org.zstack.network.securitygroup.RuleTO;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 
@@ -67,6 +68,72 @@ public class TestKvmHostCommandLog {
         addons.put("plugins", Collections.singletonMap("probe", Collections.singletonMap("mark", "probe-data-1")));
         map.put(KVMConstant.KVM_HOST_ADDONS, addons);
         return JSONObjectUtil.toJsonString(map);
+    }
+
+    @Test
+    public void featurePluginCommandFieldsSurviveTheHostSerialization() {
+        StartVmCmd start = new StartVmCmd();
+        start.setVmInstanceUuid("vm");
+        start.setCpuNum(4);
+        start.setMemory(4294967296L);
+        start.setMemorySnapshotPath("/dev/vg/snap");
+        JsonObject boot = JsonParser.parseString(sentText(start)).getAsJsonObject();
+        assertEquals("vm", boot.get("vmInstanceUuid").getAsString());
+        assertEquals(4, boot.get("cpuNum").getAsInt());
+        assertEquals(4294967296L, boot.get("memory").getAsLong());
+        assertEquals("/dev/vg/snap", boot.get("memorySnapshotPath").getAsString());
+
+        KVMAgentCommands.MigrateVmCmd migrate = new KVMAgentCommands.MigrateVmCmd();
+        migrate.setVmUuid("vm");
+        migrate.setDestHostIp("192.0.2.1");
+        KVMAgentCommands.IncreaseCpuCmd cpu = new KVMAgentCommands.IncreaseCpuCmd();
+        cpu.setVmUuid("vm");
+        cpu.setCpuNum(8);
+        KVMAgentCommands.IncreaseMemoryCmd memory = new KVMAgentCommands.IncreaseMemoryCmd();
+        memory.setVmUuid("vm");
+        memory.setMemorySize(8589934592L);
+        for (Object cmd : Arrays.asList(migrate, cpu, memory)) {
+            assertEquals("vm", JsonParser.parseString(sentText(cmd)).getAsJsonObject().get("vmUuid").getAsString());
+        }
+        assertEquals("192.0.2.1", JsonParser.parseString(sentText(migrate)).getAsJsonObject().get("destHostIp").getAsString());
+        assertEquals(8, JsonParser.parseString(sentText(cpu)).getAsJsonObject().get("cpuNum").getAsInt());
+        assertEquals(8589934592L, JsonParser.parseString(sentText(memory)).getAsJsonObject().get("memorySize").getAsLong());
+    }
+
+    @Test
+    public void featurePluginRuleKeysSurviveApplyAndRefresh() {
+        KVMAgentCommands.ApplySecurityGroupRuleCmd apply = new KVMAgentCommands.ApplySecurityGroupRuleCmd();
+        KVMAgentCommands.RefreshAllRulesOnHostCmd refresh = new KVMAgentCommands.RefreshAllRulesOnHostCmd();
+        RuleTO rule = new RuleTO();
+        rule.setRuleType("Ingress");
+        rule.setIpVersion(4);
+        rule.setPriority(7);
+        rule.setProtocol("TCP");
+        rule.setSrcIpRange("192.0.2.1");
+        rule.setDstIpRange("192.0.2.2");
+        rule.setDstPortRange("443");
+        rule.setAction("ACCEPT");
+        rule.setRemoteGroupUuid("remote");
+        rule.setState("Enabled");
+        apply.getRuleTOs().put("group", Collections.singletonList(rule));
+        apply.getIp6RuleTOs().put("group", Collections.emptyList());
+        refresh.setRuleTOs(apply.getRuleTOs());
+        refresh.setIp6RuleTOs(apply.getIp6RuleTOs());
+        for (Object cmd : Arrays.asList(apply, refresh)) {
+            JsonObject sent = JsonParser.parseString(sentText(cmd)).getAsJsonObject();
+            assertEquals(0, sent.getAsJsonObject("ip6RuleTOs").getAsJsonArray("group").size());
+            JsonObject r = sent.getAsJsonObject("ruleTOs").getAsJsonArray("group").get(0).getAsJsonObject();
+            assertEquals("Ingress", r.get("ruleType").getAsString());
+            assertEquals(4, r.get("ipVersion").getAsInt());
+            assertEquals(7, r.get("priority").getAsInt());
+            assertEquals("TCP", r.get("protocol").getAsString());
+            assertEquals("192.0.2.1", r.get("srcIpRange").getAsString());
+            assertEquals("192.0.2.2", r.get("dstIpRange").getAsString());
+            assertEquals("443", r.get("dstPortRange").getAsString());
+            assertEquals("ACCEPT", r.get("action").getAsString());
+            assertEquals("remote", r.get("remoteGroupUuid").getAsString());
+            assertEquals("Enabled", r.get("state").getAsString());
+        }
     }
 
     private static HttpHeaders headers() {

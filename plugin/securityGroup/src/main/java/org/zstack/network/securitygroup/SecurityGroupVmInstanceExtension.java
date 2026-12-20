@@ -9,6 +9,7 @@ import org.zstack.header.cluster.ClusterVO;
 import org.zstack.header.cluster.ClusterVO_;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.host.HostVO_;
+import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.identity.AccountResourceRefInventory;
 import org.zstack.header.identity.ResourceOwnerPreChangeExtensionPoint;
 import org.zstack.header.image.ImageConstant;
@@ -93,8 +94,15 @@ public class SecurityGroupVmInstanceExtension implements VmInstanceCreateExtensi
 
     @Override
     public void resourceOwnerPreChange(AccountResourceRefInventory ref, String newOwnerUuid) {
+        resourceOwnerPreChange(ref, newOwnerUuid, false);
+    }
+
+    @Override
+    public void resourceOwnerPreChange(AccountResourceRefInventory ref, String newOwnerUuid, boolean initiatedByAdmin) {
         if (VmInstanceVO.class.getSimpleName().equals(ref.getResourceType())) {
-            permissionChecker.checkVmOwnerChange(ref.getResourceUuid(), newOwnerUuid);
+            boolean fromAdmin = initiatedByAdmin && AccountConstant.isAdminPermission(ref.getOwnerAccountUuid())
+                    && AccountConstant.isAdminPermission(ref.getAccountUuid());
+            permissionChecker.checkVmOwnerChange(ref.getResourceUuid(), newOwnerUuid, fromAdmin);
         }
     }
 }

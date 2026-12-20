@@ -2,6 +2,9 @@ package org.zstack.storage.snapshot.group;
 
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.OperationChecks;
+import org.zstack.storage.snapshot.VolumeSnapshotTreeBase;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.springframework.beans.factory.annotation.Configurable;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.Platform;
@@ -87,6 +90,8 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
 
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private OperationChecks operationChecks;
     @Autowired
     private EventFacade evtf;
     @Autowired
@@ -395,6 +400,9 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         }
         try {
             validateTpmRestoration();
+            if (operationChecks.hasChecks(OperationCheck.SNAPSHOT_REVERT)) {
+                checkRevert(getEffectiveSnapshots());
+            }
         } catch (OperationFailureException e) {
             APIRevertVmFromSnapshotGroupEvent event = new APIRevertVmFromSnapshotGroupEvent(msg.getId());
             event.setError(e.getErrorCode());
@@ -425,6 +433,15 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
         bus.send(restore);
     }
 
+    private void checkRevert(List<VolumeSnapshotVO> snapshots) {
+        for (VolumeSnapshotVO snapshot : snapshots) {
+            ErrorCode denied = VolumeSnapshotTreeBase.checkRevert(operationChecks, snapshot);
+            if (denied != null) {
+                throw new OperationFailureException(denied);
+            }
+        }
+    }
+
     private void validateTpmRestoration() {
         if (VolumeSnapshotGroupSystemTags.WITH_TPM.hasTag(self.getUuid())) {
             VmTpmCreationValidator.validate(self.getVmInstanceUuid());
@@ -445,6 +462,9 @@ public class VolumeSnapshotGroupBase implements VolumeSnapshotGroup {
 
         try {
             validateTpmRestoration();
+            if (operationChecks.hasChecks(OperationCheck.SNAPSHOT_REVERT)) {
+                checkRevert(snapshots);
+            }
         } catch (OperationFailureException e) {
             reply.setError(e.getErrorCode());
             bus.reply(msg, reply);

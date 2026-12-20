@@ -3,6 +3,10 @@ package org.zstack.network.securitygroup;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
+import org.zstack.core.plugin.DeclaredCheck;
+import org.zstack.header.identity.AccountType;
+import org.zstack.header.identity.AccountVO;
+import org.zstack.header.identity.AccountVO_;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.identity.IdentityErrors;
@@ -11,6 +15,7 @@ import org.zstack.header.identity.SharedResourceVO;
 import org.zstack.header.identity.SharedResourceVO_;
 import org.zstack.identity.AccountManager;
 
+import javax.persistence.LockModeType;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -21,6 +26,8 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 public class SecurityGroupPermissionChecker {
     @Autowired
     private AccountManager acntMgr;
+    @Autowired
+    private DeclaredCheck declaredCheck;
 
     /**
      * Checks use of an existing group through admin access, ownership, or a read sharing grant.
@@ -195,16 +202,55 @@ public class SecurityGroupPermissionChecker {
     }
 
     /**
-     * Requires the new VM owner to have use permission for every group bound to the VM.
+     * Requires use permission unless an explicit policy retains existing hidden admin protection.
      */
-    void checkVmOwnerChange(String vmUuid, String targetAccountUuid) {
+    void checkVmOwnerChange(String vmUuid, String targetAccountUuid, boolean fromAdmin) {
         List<String> sgUuids = Q.New(VmNicSecurityGroupRefVO.class).select(VmNicSecurityGroupRefVO_.securityGroupUuid)
                 .eq(VmNicSecurityGroupRefVO_.vmInstanceUuid, vmUuid).listValues();
+        Set<String> hidden = new LinkedHashSet<>();
         for (String sgUuid : sgUuids) {
-            if (!canUse(targetAccountUuid, sgUuid)) {
-                throw new OperationFailureException(operr(ORG_ZSTACK_NETWORK_SECURITYGROUP_10138, "cannot transfer vm[uuid:%s] to account[uuid:%s] because the account has no permission to use security group[uuid:%s]. Detach the security group first",
-                        vmUuid, targetAccountUuid, sgUuid));
+            if (canUse(targetAccountUuid, sgUuid)) {
+                continue;
             }
+            if (!fromAdmin || targetAccountUuid == null || !declaredCheck.hasProvider(DeclaredCheck.VM_OWNER_SECURITY_GROUP)
+                    || !Q.New(SecurityGroupVO.class).eq(SecurityGroupVO_.uuid, sgUuid).isExists()
+                    || !AccountConstant.isAdminPermission(acntMgr.getOwnerAccountUuidOfResource(sgUuid))) {
+                throw ownerChangeDenied(vmUuid, targetAccountUuid, sgUuid);
+            }
+            hidden.add(sgUuid);
         }
+        if (hidden.isEmpty()) {
+            return;
+        }
+
+        // The existing bindings stay admin-managed. This decision never grants use of a group.
+        AccountType type = Q.New(AccountVO.class).select(AccountVO_.type).eq(AccountVO_.uuid, targetAccountUuid).findValue();
+        if (type == null || !declaredCheck.allows(DeclaredCheck.VM_OWNER_SECURITY_GROUP,
+                Collections.singletonMap("targetAccountType", type.name()))
+                || !protectionUnchanged(vmUuid, hidden, sgUuids)) {
+            throw ownerChangeDenied(vmUuid, targetAccountUuid, hidden.iterator().next());
+        }
+    }
+
+    // Only lock after the callback returns. Keep the original no-provider and ordinary grant paths unchanged.
+    private boolean protectionUnchanged(String vmUuid, Set<String> hidden, List<String> groups) {
+        Set<String> resources = new TreeSet<>(hidden);
+        resources.add(vmUuid);
+        List<String> owned = SQL.New("select r.resourceUuid from AccountResourceRefVO r where r.resourceUuid in (:resources)" +
+                        " and r.accountUuid = :admin and r.ownerAccountUuid = :admin order by r.resourceUuid", String.class)
+                .param("resources", resources).param("admin", AccountConstant.INITIAL_SYSTEM_ADMIN_UUID)
+                .lock(LockModeType.PESSIMISTIC_WRITE).list();
+        if (owned.size() != resources.size() || !resources.equals(new HashSet<>(owned))) {
+            return false;
+        }
+
+        List<String> current = SQL.New("select r.securityGroupUuid from VmNicSecurityGroupRefVO r where r.vmInstanceUuid = :vmUuid", String.class)
+                .param("vmUuid", vmUuid).lock(LockModeType.PESSIMISTIC_READ).list();
+        return groups.stream().sorted().collect(Collectors.toList()).equals(current.stream().sorted().collect(Collectors.toList()));
+    }
+
+    private OperationFailureException ownerChangeDenied(String vmUuid, String targetAccountUuid, String sgUuid) {
+        return new OperationFailureException(operr(ORG_ZSTACK_NETWORK_SECURITYGROUP_10138, "cannot transfer vm[uuid:%s] to account[uuid:%s] because the account has no permission to use security group[uuid:%s]. Detach the security group first",
+                vmUuid, targetAccountUuid, sgUuid));
     }
 }

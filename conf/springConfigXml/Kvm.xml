@@ -12,6 +12,12 @@
     http://zstack.org/schema/zstack/plugin.xsd"
     default-init-method="init" default-destroy-method="destroy">
 
+    <bean class="org.zstack.core.plugin.DeclaredDefaults$Point">
+        <constructor-arg index="0" value="kvmAgentMemory"/>
+        <constructor-arg index="1" value="kvm.kvmagent.physicalmemory.usage.alarm.threshold"/>
+        <constructor-arg index="2" value="kvm.kvmagent.physicalmemory.usage.hardlimit"/>
+    </bean>
+
     <bean id="KVMHostReconnectTaskFactory" class="org.zstack.kvm.KVMHostReconnectTaskFactory">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.compute.host.HostReconnectTaskFactory" />
@@ -22,6 +28,12 @@
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.Component" />
             <zstack:extension interface="org.zstack.header.allocator.HostReservedCapacityExtensionPoint" />
+        </zstack:plugin>
+    </bean>
+
+    <bean id="ExternalPrimaryStorageVolumeTOExtensionAdapter" class="org.zstack.kvm.ExternalPrimaryStorageVolumeTOExtensionAdapter">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
         </zstack:plugin>
     </bean>
 

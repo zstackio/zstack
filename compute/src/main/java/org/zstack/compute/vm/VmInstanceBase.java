@@ -7965,6 +7965,13 @@ public class VmInstanceBase extends AbstractVmInstance {
     }
 
     protected void migrateVm(final MigrateVmMessage msg, final Completion completion) {
+        migrateVm(msg, false, completion);
+    }
+
+    // Internal callers can preserve a completed move when a post-migration extension fails.
+    // Before the destination is recorded, normal allocation rollback always applies.
+    protected void migrateVm(final MigrateVmMessage msg, boolean preserveDestinationOnPostFailure,
+                             final Completion completion) {
         refreshVO();
         ErrorCode allowed = validateOperationByState((Message) msg, self.getState(), VmErrors.MIGRATE_ERROR);
         if (allowed != null) {
@@ -8009,7 +8016,7 @@ public class VmInstanceBase extends AbstractVmInstance {
             String __name__ = String.format("migrate-vm-%s", self.getUuid());
             @Override
             public void run(FlowTrigger trigger, Map data) {
-                doMigrateVm(msg, new Completion(trigger) {
+                doMigrateVm(msg, preserveDestinationOnPostFailure, new Completion(trigger) {
                     @Override
                     public void success() {
                         trigger.next();
@@ -8039,7 +8046,8 @@ public class VmInstanceBase extends AbstractVmInstance {
         }).start();
     }
 
-    private void doMigrateVm(final MigrateVmMessage msg, final Completion completion) {
+    private void doMigrateVm(final MigrateVmMessage msg, boolean preserveDestinationOnPostFailure,
+                             final Completion completion) {
         VmInstanceInventory inv = VmInstanceInventory.valueOf(self);
         final VmInstanceSpec spec = buildSpecFromInventory(inv, VmOperation.Migrate);
 
@@ -8072,7 +8080,7 @@ public class VmInstanceBase extends AbstractVmInstance {
                                 .set(VmInstanceVO_.hostUuid, host.getUuid())
                                 .update();
                         self = dbf.reload(self);
-                        if (userVfBond) {
+                        if (userVfBond || preserveDestinationOnPostFailure) {
                             // The VM is already on the destination. A guest/VF
                             // reconnect error must not release its host/storage.
                             data.put(migrationCommitted, true);

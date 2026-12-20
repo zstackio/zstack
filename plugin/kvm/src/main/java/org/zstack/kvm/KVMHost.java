@@ -164,6 +164,7 @@ public class KVMHost extends HostBase implements Host {
     protected static OperationChecker allowedOperations = new OperationChecker(true);
     protected static OperationChecker skipOperations = new OperationChecker(true);
     private static final Pattern NUMERIC_VERSION_TOKEN = Pattern.compile("\\d+(?:\\.\\d+)*");
+    private static final Pattern SAFE_ZSTACK_RELEASE = Pattern.compile("[a-z0-9][a-z0-9._]*");
 
     private static boolean isIothreadVqMappingSupported(String architecture, String qemuKvmPackageVersion, String libvirtPackageVersion) {
         return versionAtLeast(qemuKvmPackageVersion, minQemuKvmIothreadVqMappingPackageVersion(architecture))
@@ -5713,8 +5714,7 @@ public class KVMHost extends HostBase implements Host {
                     public void run(FlowTrigger trigger, Map data) {
                         PingCmd cmd = new PingCmd();
                         cmd.hostUuid = self.getUuid();
-                        cmd.kvmagentPhysicalMemoryUsageAlarmThreshold = gcf.getConfigValue(KVMGlobalConfig.CATEGORY, KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_ALARM_THRESHOLD.getName(), Long.class);
-                        cmd.kvmagentPhysicalMemoryUsageHardLimit = gcf.getConfigValue(KVMGlobalConfig.CATEGORY, KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_HARD_LIMIT.getName(), Long.class);
+                        factory.fillAgentMemoryLimits(cmd);
                         restf.asyncJsonPost(pingPath, cmd, new JsonAsyncRESTCallback<PingResponse>(trigger) {
                             @Override
                             public void fail(ErrorCode err) {
@@ -6320,6 +6320,32 @@ public class KVMHost extends HostBase implements Host {
         createTagWithoutNonValue(HostSystemTags.OS_DISTRIBUTION, HostSystemTags.OS_DISTRIBUTION_TOKEN, distro, true);
         createTagWithoutNonValue(HostSystemTags.OS_RELEASE, HostSystemTags.OS_RELEASE_TOKEN, release, true);
         createTagWithoutNonValue(HostSystemTags.OS_VERSION, HostSystemTags.OS_VERSION_TOKEN, version, true);
+    }
+
+    private void saveZstackRelease(String release) {
+        try {
+            if (release != null && SAFE_ZSTACK_RELEASE.matcher(release).matches()) {
+                SystemTagCreator creator = HostSystemTags.OS_ZSTACK_RELEASE.newSystemTagCreator(self.getUuid());
+                creator.setTagByTokens(Collections.singletonMap(HostSystemTags.OS_ZSTACK_RELEASE_TOKEN, release));
+                creator.inherent = true;
+                creator.recreate = true;
+                // The system-tag UUID normally excludes inherent; allow an ordinary same-name tag to coexist.
+                creator.unique = false;
+                creator.create();
+            } else {
+                if (release != null && !release.isEmpty()) {
+                    logger.warn("Ignoring invalid zstack-release value in host facts");
+                }
+                HostSystemTags.OS_ZSTACK_RELEASE.deleteInherentTag(self.getUuid());
+            }
+        } catch (Exception e) {
+            logger.warn("Failed to refresh optional host zstack-release fact; clearing its previous value", e);
+            try {
+                HostSystemTags.OS_ZSTACK_RELEASE.deleteInherentTag(self.getUuid());
+            } catch (Exception cleanupError) {
+                logger.warn("Failed to clear the previous host zstack-release fact", cleanupError);
+            }
+        }
     }
 
     private void createTagWithoutNonValue(SystemTag tag, String token, String value, boolean inherent) {
@@ -7412,6 +7438,7 @@ public class KVMHost extends HostBase implements Host {
 
             private void saveKvmHostRelatedFacts(HostFactResponse ret) {
                 updateHostOsInformation(ret.getOsDistribution(), ret.getOsRelease(), ret.getOsVersion());
+                saveZstackRelease(ret.getZstackRelease());
 
                 if (StringUtils.isNotBlank(ret.getLibvirtPackageVersion())) {
                     createTagWithoutNonValue(KVMSystemTags.LIBVIRT_PACKAGE_VERSION, KVMSystemTags.LIBVIRT_PACKAGE_VERSION_TOKEN, ret.getLibvirtPackageVersion().trim(), false);
@@ -7426,6 +7453,12 @@ public class KVMHost extends HostBase implements Host {
                 }
 
                 String architecture = StringUtils.isNotBlank(ret.getCpuArchitecture()) ? ret.getCpuArchitecture() : self.getArchitecture();
+                if (Boolean.TRUE.equals(ret.getRbdDiskIdentity())) {
+                    recreateNonInherentTag(KVMSystemTags.RBD_DISK_IDENTITY);
+                } else {
+                    KVMSystemTags.RBD_DISK_IDENTITY.delete(self.getUuid());
+                }
+
                 if (isIothreadVqMappingSupported(architecture, ret.getQemuKvmPackageVersion(), ret.getLibvirtPackageVersion())) {
                     recreateNonInherentTag(KVMSystemTags.IOTHREAD_VQ_MAPPING);
                 } else {

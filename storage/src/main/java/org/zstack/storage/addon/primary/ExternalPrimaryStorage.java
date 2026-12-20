@@ -2220,6 +2220,11 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
 
     @Override
     protected void connectHook(ConnectParam param, Completion completion) {
+        if (controller == null) {
+            completion.fail(operr(ORG_ZSTACK_STORAGE_ADDON_PRIMARY_10005,
+                    "No primary storage plugin registered with identity: %s", externalVO.getIdentity()));
+            return;
+        }
         String config = controller.validateConfig(externalVO.getConfig());
         controller.connect(config, self.getUrl(), new ReturnValueCompletion<AddonInfo>(completion) {
             @Override
@@ -2260,6 +2265,11 @@ public class ExternalPrimaryStorage extends PrimaryStorageBase {
 
     @Override
     protected void pingHook(Completion completion) {
+        if (controller == null) {
+            completion.fail(operr(ORG_ZSTACK_STORAGE_ADDON_PRIMARY_10005,
+                    "No primary storage plugin registered with identity: %s", externalVO.getIdentity()));
+            return;
+        }
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         chain.setName(String.format("ping-external-primary-storage-%s", self.getUuid()));
         chain.then(new ShareFlow() {

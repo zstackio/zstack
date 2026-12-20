@@ -1,6 +1,7 @@
 package org.zstack.compute.vm;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cascade.AbstractAsyncCascadeExtension;
@@ -397,6 +398,16 @@ public class VmCascadeExtension extends AbstractAsyncCascadeExtension {
                 }
             });
         } else if (op == OP_DELETION) {
+            // A forced cascade skips the normal preDestroy phase and ignores per-VM reply errors.
+            if (action.isActionCode(CascadeConstant.DELETION_FORCE_DELETE_CODE)) {
+                for (VmDeletionStruct vm : vminvs) {
+                    ErrorCode denied = extEmitter.checkOperation(OperationCheck.VM_DESTROY, vm.getInventory(), null);
+                    if (denied != null) {
+                        completion.fail(denied);
+                        return;
+                    }
+                }
+            }
             boolean ignoreResourceReleaseFailure = Arrays.asList(
                     HostVO.class.getSimpleName(), PrimaryStorageVO.class.getSimpleName()
             ).contains(action.getParentIssuer());

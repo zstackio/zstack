@@ -2,6 +2,8 @@ package org.zstack.storage.snapshot;
 
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.OperationChecks;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.springframework.beans.factory.annotation.Configurable;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.Platform;
@@ -126,6 +128,8 @@ public class VolumeSnapshotTreeBase {
     protected String syncSignature;
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private OperationChecks operationChecks;
     @Autowired
     private ThreadFacade thdf;
     @Autowired
@@ -2591,6 +2595,15 @@ public class VolumeSnapshotTreeBase {
         });
     }
 
+    public static ErrorCode checkRevert(OperationChecks checks, VolumeSnapshotVO snapshot) {
+        return checks.check(OperationCheck.SNAPSHOT_REVERT, () -> {
+            Map<String, String> facts = new HashMap<>();
+            facts.put("snapshotUuid", snapshot.getUuid());
+            facts.put("volumeUuid", snapshot.getVolumeUuid());
+            return facts;
+        });
+    }
+
     private void revert(final RevertVolumeSnapshotMessage msg, final Completion completion) {
         refreshVO();
         final ErrorCode err = isOperationAllowed((Message) msg);
@@ -2634,6 +2647,11 @@ public class VolumeSnapshotTreeBase {
                             }
                         }
 
+                        ErrorCode denied = checkRevert(operationChecks, currentRoot);
+                        if (denied != null) {
+                            trigger.fail(denied);
+                            return;
+                        }
                         trigger.next();
                     }
                 });

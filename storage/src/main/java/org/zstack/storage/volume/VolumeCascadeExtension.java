@@ -1,6 +1,8 @@
 package org.zstack.storage.volume;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.core.plugin.OperationChecks;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cascade.AbstractAsyncCascadeExtension;
@@ -15,6 +17,7 @@ import org.zstack.header.configuration.DiskOfferingInventory;
 import org.zstack.header.configuration.DiskOfferingVO;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.WhileDoneCompletion;
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.host.DetachDataVolumeFromHostMsg;
@@ -48,6 +51,8 @@ public class VolumeCascadeExtension extends AbstractAsyncCascadeExtension {
     private DatabaseFacade dbf;
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private OperationChecks operationChecks;
     @Autowired
     private VolumeDeletionPolicyManager deletionPolicyManager;
 
@@ -274,6 +279,14 @@ public class VolumeCascadeExtension extends AbstractAsyncCascadeExtension {
             return;
         }
 
+        // Forced cascades skip the normal check phase and ignore individual reply failures.
+        if (action.isActionCode(CascadeConstant.DELETION_FORCE_DELETE_CODE)) {
+            ErrorCode denied = checkDeletion(volumes);
+            if (denied != null) {
+                completion.fail(denied);
+                return;
+            }
+        }
         List<VolumeDeletionMsg> msgs = new ArrayList<VolumeDeletionMsg>();
         for (VolumeDeletionStruct vol : volumes) {
             VolumeDeletionMsg msg = new VolumeDeletionMsg();
@@ -302,7 +315,27 @@ public class VolumeCascadeExtension extends AbstractAsyncCascadeExtension {
         }); 
     }
 
+    private ErrorCode checkDeletion(List<VolumeDeletionStruct> volumes) {
+        if (volumes != null) {
+            for (VolumeDeletionStruct volume : volumes) {
+                ErrorCode denied = operationChecks.check(OperationCheck.VOLUME_DELETE,
+                        () -> Collections.singletonMap("volumeUuid", volume.getInventory().getUuid()));
+                if (denied != null) {
+                    return denied;
+                }
+            }
+        }
+        return null;
+    }
+
     private void handleDeletionCheck(CascadeAction action, Completion completion) {
+        if (operationChecks.hasChecks(OperationCheck.VOLUME_DELETE) && actionToOpCode(action) == OP_DELETE_VOLUME) {
+            ErrorCode denied = checkDeletion(volumesFromAction(action));
+            if (denied != null) {
+                completion.fail(denied);
+                return;
+            }
+        }
         completion.success();
     }
 

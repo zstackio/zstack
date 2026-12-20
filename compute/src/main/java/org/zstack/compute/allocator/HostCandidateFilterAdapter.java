@@ -5,16 +5,24 @@ import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.allocator.HostAllocationPurpose;
 import org.zstack.header.allocator.HostAllocatorFilterExtensionPoint;
 import org.zstack.header.allocator.HostAllocatorSpec;
 import org.zstack.header.errorcode.OperationFailureException;
+import org.zstack.header.host.HostInventory;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.plugin.contract.HostCandidateFilter;
+import org.zstack.header.plugin.contract.HostCandidatePreference;
+import org.zstack.utils.Utils;
+import org.zstack.utils.logging.CLogger;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
@@ -41,24 +49,50 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
     // package-private: the tests make errors without the platform's error facade
     FeaturePluginHookCalls calls = new FeaturePluginHookCalls("HostCandidateFilter");
 
-    static class Hook {
+    private static final CLogger logger = Utils.getLogger(HostCandidateFilterAdapter.class);
+    FeaturePluginHookCalls preferenceCalls = new FeaturePluginHookCalls("HostCandidatePreference");
+
+    static class Hook<T> {
         final String pluginId;
-        final HostCandidateFilter filter;
+        final T bean;
         // names the hook's queue and marks: one per hook and per load of its plugin
         final String key;
 
-        Hook(String pluginId, HostCandidateFilter filter, long load) {
+        Hook(String pluginId, T bean, long load) {
             this.pluginId = pluginId;
-            this.filter = filter;
-            this.key = String.format("%s-%s-%s", pluginId, filter.getClass().getName(), load);
+            this.bean = bean;
+            this.key = String.format("%s-%s-%s", pluginId, bean.getClass().getName(), load);
         }
     }
 
     private final AtomicLong loads = new AtomicLong();
-    // plugin id -> its filters; changed only by the loader's thread
-    private final Map<String, List<Hook>> byPlugin = new TreeMap<>();
-    // all filters in plugin id order, rebuilt from byPlugin at each change
-    private volatile List<Hook> hooks = Collections.emptyList();
+    private final Registry<HostCandidateFilter> filters = new Registry<>();
+    private final Registry<HostCandidatePreference> preferences = new Registry<>();
+
+    private class Registry<T> {
+        private final Map<String, List<Hook<T>>> byPlugin = new TreeMap<>();
+        private volatile List<Hook<T>> hooks = Collections.emptyList();
+
+        synchronized void add(String pluginId, Collection<T> beans) {
+            if (!beans.isEmpty()) {
+                byPlugin.put(pluginId, beans.stream().map(bean -> new Hook<>(pluginId, bean, loads.incrementAndGet()))
+                        .collect(Collectors.toList()));
+                rebuild();
+            }
+        }
+
+        synchronized void remove(String pluginId) {
+            if (byPlugin.remove(pluginId) != null) {
+                rebuild();
+            }
+        }
+
+        private void rebuild() {
+            List<Hook<T>> all = new ArrayList<>();
+            byPlugin.values().forEach(all::addAll);
+            hooks = Collections.unmodifiableList(all);
+        }
+    }
 
     public HostCandidateFilterAdapter() {
         this(TimeUnit.SECONDS.toMillis(HOOK_BOUND_SECONDS));
@@ -68,30 +102,19 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         this.boundMillis = boundMillis;
     }
 
-    synchronized void add(String pluginId, Collection<HostCandidateFilter> filters) {
-        if (filters.isEmpty()) {
-            return;
-        }
-        byPlugin.put(pluginId, filters.stream().map(f -> new Hook(pluginId, f, loads.incrementAndGet()))
-                .collect(Collectors.toList()));
-        rebuild();
+    void add(String pluginId, Collection<HostCandidateFilter> beans) {
+        filters.add(pluginId, beans);
     }
 
-    synchronized void remove(String pluginId) {
-        if (byPlugin.remove(pluginId) != null) {
-            rebuild();
-        }
-    }
-
-    private void rebuild() {
-        List<Hook> all = new ArrayList<>();
-        byPlugin.values().forEach(all::addAll);
-        hooks = Collections.unmodifiableList(all);
+    void remove(String pluginId) {
+        filters.remove(pluginId);
+        preferences.remove(pluginId);
     }
 
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         add(plugin.getId(), plugin.getApplicationContext().getBeansOfType(HostCandidateFilter.class).values());
+        preferences.add(plugin.getId(), plugin.getApplicationContext().getBeansOfType(HostCandidatePreference.class).values());
     }
 
     @Override
@@ -101,16 +124,16 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
 
     @Override
     public List<HostVO> filterHostCandidates(List<HostVO> candidates, HostAllocatorSpec spec) {
-        List<Hook> current = hooks;
+        List<Hook<HostCandidateFilter>> current = filters.hooks;
         List<HostVO> left = candidates;
-        for (Hook hook : current) {
+        for (Hook<HostCandidateFilter> hook : current) {
             List<String> uuids = Collections.unmodifiableList(left.stream().map(HostVO::getUuid).collect(Collectors.toList()));
             String vmUuid = spec.getVmInstance() == null ? null : spec.getVmInstance().getUuid();
             Map<String, String> refused = calls.call(thdf, hook.pluginId, hook.key,
                     String.format("for vm[uuid:%s] (%s)", vmUuid, spec.getVmOperation()),
                     // unloaded while the call waited for its turn
-                    () -> hooks.contains(hook),
-                    boundMillis, () -> hook.filter.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids));
+                    () -> filters.hooks.contains(hook),
+                    boundMillis, () -> hook.bean.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids));
             if (refused == null || refused.isEmpty()) {
                 continue;
             }
@@ -121,6 +144,71 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
             left = kept;
         }
         return left;
+    }
+
+    private static class Preference {
+        final Set<String> hosts;
+        final boolean asTier;
+
+        Preference(Set<String> hosts, boolean asTier) {
+            this.hosts = hosts;
+            this.asTier = asTier;
+        }
+    }
+
+    // Stable partition within the platform's best remaining tier. A later preference can break
+    // a tie within an earlier one. No plugin can introduce a candidate or prevent fallback.
+    // Return the group size for downstream sorting, or zero if no preference changed the order or tier.
+    int prefer(List<HostInventory> tier, HostAllocatorSpec spec) {
+        List<Hook<HostCandidatePreference>> current = preferences.hooks;
+        if (current.isEmpty() || tier.size() < 2 || spec.getVmInstance() == null
+                || (spec.getPurpose() != HostAllocationPurpose.ALLOCATE && spec.getPurpose() != HostAllocationPurpose.HA_START)) {
+            return 0;
+        }
+        String vm = spec.getVmInstance().getUuid();
+        String cluster = spec.getVmInstance().getClusterUuid();
+        String operation = spec.getVmOperation();
+        String purpose = spec.getPurpose().name();
+        long memory = spec.getMemoryCapacity();
+        long capacity = spec.getCpuCapacity();
+        int cpuNum = capacity > 0 && capacity <= Integer.MAX_VALUE ? (int) capacity : 0;
+        int end = tier.size();
+        int nextTier = tier.size();
+        for (Hook<HostCandidatePreference> hook : current) {
+            if (end < 2) {
+                break;
+            }
+            List<HostInventory> group = tier.subList(0, end);
+            Map<String, String> hosts = new LinkedHashMap<>();
+            group.forEach(host -> hosts.put(host.getUuid(), host.getClusterUuid()));
+            Preference result;
+            try {
+                result = preferenceCalls.call(thdf, hook.pluginId, hook.key, "for vm " + vm,
+                        () -> preferences.hooks.contains(hook), boundMillis, () -> {
+                            Set<String> answer = hook.bean.prefer(vm, cluster, operation, purpose, memory, cpuNum,
+                                    Collections.unmodifiableMap(hosts));
+                            return answer == null || answer.isEmpty() ? null :
+                                    new Preference(new HashSet<>(answer), hook.bean.preferAsTier());
+                        });
+            } catch (RuntimeException failure) {
+                logger.warn("Ignoring failed host preference of feature plugin " + hook.pluginId, failure);
+                continue;
+            }
+            if (result == null || !preferences.hooks.contains(hook)) {
+                continue;
+            }
+            Set<String> preferred = result.hosts;
+            if (preferred.isEmpty() || !hosts.keySet().containsAll(preferred)) {
+                logger.warn("Ignoring host preference outside the candidate list from feature plugin " + hook.pluginId);
+                continue;
+            }
+            group.sort(java.util.Comparator.comparing(host -> !preferred.contains(host.getUuid())));
+            if (result.asTier && preferred.size() < end) {
+                nextTier = preferred.size();
+            }
+            end = preferred.size();
+        }
+        return end < tier.size() ? nextTier : 0;
     }
 
     private static String leftNoHost(List<String> uuids, Map<String, String> refused) {
