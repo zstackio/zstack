@@ -1673,7 +1673,7 @@ class TestAgentCheck(CheckCase):
         stage = os.path.join(self.tmp, 'router-stage')
         program = os.path.join(stage, 'agent', 'vrouter', 'x86_64', 'plugin')
         os.makedirs(os.path.dirname(program))
-        desc = {'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.5'},
+        desc = {'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.7'},
                 'vrouter': {'binary': 'agent/vrouter/{arch}/plugin'}}
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         open(jdeps, 'w').close()
@@ -1705,11 +1705,57 @@ class TestAgentCheck(CheckCase):
             self.assertTrue(any('architecture' in reason for reason in check()))
         with open(program, 'wb') as f:
             f.write(image)
-        desc['requires']['contract'] = '>=1.4'
-        self.assertTrue(check())
-        desc['requires']['contract'] = '>=1.5'
+        desc['requires']['contract'] = '>=1.6'
+        self.assertTrue(check(), 'a router part needs contract 1.7')
+        desc['requires']['contract'] = '>=1.7'
+        desc['vrouter'].update(runOn='master', limits={'memoryMiB': 128, 'cpuPercent': 20, 'pids': 64, 'dataMiB': 256},
+                               permissions=['kernel-log', 'network'], fillIns=['haproxy', 'firewall', 'dnsmasq'])
+        self.assertEqual([], check())
+        for key, value in (('runOn', 'backup'), ('limits', {'memoryMiB': 129}), ('limits', {'disk': 1}),
+                           ('permissions', ['root']), ('fillIns', ['keepalived']), ('sudo', True)):
+            saved = desc['vrouter'].get(key)
+            desc['vrouter'][key] = value
+            self.assertTrue(check(), '%s: %s was accepted' % (key, value))
+            if saved is None:
+                del desc['vrouter'][key]
+            else:
+                desc['vrouter'][key] = saved
+        del desc['vrouter']['binary']
+        self.assertTrue(check(), 'a program the descriptor does not declare')
+        os.remove(program)
+        self.assertEqual([], check(), 'a fill-in-only router part')
+        desc['vrouter'] = {'binary': 'agent/vrouter/{arch}/plugin'}
+        self.assertTrue(check(), 'a declared program that is missing')
+        with open(program, 'wb') as f:
+            f.write(image)
+        os.chmod(program, 0o700)
         del desc['vrouter']
         self.assertTrue(check())
+
+    def test_a_router_cut_must_fit_one_router_command(self):
+        stage = os.path.join(self.tmp, 'router-big')
+        program = os.path.join(stage, 'agent', 'vrouter', 'x86_64', 'plugin')
+        os.makedirs(os.path.dirname(program))
+        with open('/bin/true', 'rb') as f:
+            image = bytearray(f.read())
+        image[18:20] = (62).to_bytes(2, 'little')
+        with open(program, 'wb') as f:
+            f.write(bytes(image) + os.urandom(zpkg_tool.ROUTER_CUT_LIMIT))
+        os.chmod(program, 0o700)
+        with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.7'},
+                            'vrouter': {'binary': 'agent/vrouter/{arch}/plugin'}}, f)
+        jdeps = os.path.join(self.tmp, 'jdeps.txt')
+        open(jdeps, 'w').close()
+        problems = zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST, {BUILD: jdeps})[0]
+        self.assertTrue(any('x86_64' in p and 'MB' in p for p in problems), problems)
+
+    def test_the_router_services_are_in_the_contract_from_1_7(self):
+        for name in ('org.zstack.header.plugin.contract.RouterPluginCommands',
+                     'org.zstack.header.plugin.contract.RouterFillIns'):
+            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))))
+            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 6))))
+
 
     def test_consoleproxy_contract_checks_scope_and_imports(self):
         stage = os.path.join(self.tmp, 'console-stage')

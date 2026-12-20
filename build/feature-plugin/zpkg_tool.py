@@ -1323,16 +1323,53 @@ def adopted_module(desc, platforms, signing_key=None):
 VROUTER_GUEST_OS_TYPES = ('VyOS 1.2.0', 'openEuler 22.03')
 
 
+ROUTER_CONTRACT_MINOR = 7
+VROUTER_FIELDS = {'binary', 'guestOsTypes', 'runOn', 'limits', 'permissions', 'fillIns'}
+# the ceilings of a program's resources, as zvr enforces them
+VROUTER_LIMITS = {'memoryMiB': 128, 'cpuPercent': 20, 'pids': 64, 'dataMiB': 256}
+VROUTER_PERMISSIONS = ('kernel-log', 'network')
+VROUTER_FILL_INS = ('haproxy', 'firewall', 'dnsmasq')
+# a router receives one cut in one command; zvr refuses more. The manifest and signature the cut adds get 1 MiB.
+ROUTER_CUT_LIMIT = 16 * 1024 * 1024
+ROUTER_CUT_HEADROOM = 1024 * 1024
+
+
+def _valid_router_list(values, allowed):
+    return (isinstance(values, list) and bool(values) and len(values) == len(set(map(str, values)))
+            and all(isinstance(v, str) and v in allowed for v in values))
+
+
 def valid_vrouter(router):
-    if (not isinstance(router, dict) or set(router) - {'binary', 'guestOsTypes'}
-            or router.get('binary') != 'agent/vrouter/{arch}/plugin'):
+    """The router part as zvr's runtime takes it: a program or fill-ins, with fields from fixed lists and ceilings;
+    the same rules as zstack-ctl."""
+    if not isinstance(router, dict) or set(router) - VROUTER_FIELDS:
         return False
-    if 'guestOsTypes' not in router:
-        return True
-    systems = router['guestOsTypes']
-    return (isinstance(systems, list) and bool(systems)
-            and all(os in VROUTER_GUEST_OS_TYPES for os in systems)
-            and len(systems) == len(set(systems)))
+    if 'binary' in router and router['binary'] != 'agent/vrouter/{arch}/plugin':
+        return False
+    if 'binary' not in router and 'fillIns' not in router:
+        return False
+    if 'guestOsTypes' in router and not _valid_router_list(router['guestOsTypes'], VROUTER_GUEST_OS_TYPES):
+        return False
+    if 'runOn' in router and router['runOn'] not in ('both', 'master'):
+        return False
+    limits = router.get('limits', {})
+    if not isinstance(limits, dict) or any(k not in VROUTER_LIMITS or type(v) is not int or not 1 <= v <= VROUTER_LIMITS[k]
+                                           for k, v in limits.items()):
+        return False
+    if 'permissions' in router and not _valid_router_list(router['permissions'], VROUTER_PERMISSIONS):
+        return False
+    if 'fillIns' in router and not _valid_router_list(router['fillIns'], VROUTER_FILL_INS):
+        return False
+    return True
+
+
+def router_cut_size(stage, arch):
+    """The compressed size of a router cut without its manifest and signature: plugin.yaml and the program."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode='w:gz') as tar:
+        tar.add(os.path.join(stage, DESCRIPTOR), arcname=DESCRIPTOR)
+        tar.add(os.path.join(stage, 'agent', 'vrouter', arch, 'plugin'), arcname='agent/vrouter/%s/plugin' % arch)
+    return len(out.getvalue())
 
 
 VROUTER_MACHINES = {'x86_64': 62, 'aarch64': 183, 'loongarch64': 258}
@@ -1555,9 +1592,12 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
 
     if 'vrouter' in desc or os.path.isdir(os.path.join(stage, 'agent', 'vrouter')):
         programs = [n for n in package_files(stage) if n.startswith('agent/vrouter/')]
-        if (not contract_15 or activation != 'H' or desc.get('activation', 'H') != 'H'
-                or not valid_vrouter(desc.get('vrouter')) or not programs):
-            problems.append('vrouter requires a hot contract >=1.5 plugin with agent/vrouter/{arch}/plugin')
+        router = desc.get('vrouter')
+        binary = isinstance(router, dict) and 'binary' in router
+        if (not spec or int(spec.group(1)) != 1 or int(spec.group(2)) < ROUTER_CONTRACT_MINOR or activation != 'H'
+                or desc.get('activation', 'H') != 'H' or not valid_vrouter(router) or bool(programs) != binary):
+            problems.append('vrouter requires a hot contract >=1.%d plugin with agent/vrouter/{arch}/plugin for a '
+                            'declared binary, or fill-ins only' % ROUTER_CONTRACT_MINOR)
         for name in programs:
             path = os.path.join(stage, name)
             if (not re.fullmatch(r'agent/vrouter/[^/]+/plugin', name) or os.path.islink(path)
@@ -1568,6 +1608,11 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 arch = name.split('/')[2]
                 if arch not in VROUTER_MACHINES or vrouter_elf_machine(stream) != VROUTER_MACHINES[arch]:
                     problems.append('vrouter executable does not match its architecture: %s' % name)
+                    continue
+            size = router_cut_size(stage, arch)
+            if size > ROUTER_CUT_LIMIT - ROUTER_CUT_HEADROOM:
+                problems.append('the router part for %s is %.1f MB compressed, over the %d MB a router takes with '
+                                'its manifest' % (arch, size / 1024.0 / 1024, (ROUTER_CUT_LIMIT - ROUTER_CUT_HEADROOM) >> 20))
     if 'consoleproxy' in desc or os.path.isdir(os.path.join(stage, 'agent', 'consoleproxy')):
         spec = contract_spec((desc.get('requires') or {}).get('contract'))
         if (not spec or spec.group(1) != '1' or int(spec.group(2)) < 5 or activation != 'H'
