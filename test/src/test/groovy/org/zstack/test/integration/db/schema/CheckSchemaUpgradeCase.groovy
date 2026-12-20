@@ -37,6 +37,50 @@ class CheckSchemaUpgradeCase extends SubCase {
         testZnsSegmentOperationContextUpgradeSchema()
         testHistoricalAffinityGroupZoneUpgrade()
         testSharedLicenseStrategyUpgrade()
+        testRouterPluginRevisionColumnsUpgrade()
+    }
+
+    /**
+     * V5.7.0.2 is the content trial environments ran; the columns added later come with V5.7.0.3, which must apply to
+     * a table V5.7.0.2 created and apply again without a change.
+     */
+    void testRouterPluginRevisionColumnsUpgrade() {
+        File shipped = Paths.get("../conf/db/upgrade/V5.7.0.2__schema.sql").toFile()
+        assert org.apache.commons.codec.digest.DigestUtils.sha256Hex(shipped.bytes) ==
+                "2f04302d0f9625ec09a4b3008442116929d591e0537f1690a5019c26f4c621ab": "V5.7.0.2 changed after it shipped"
+        String upgrade = Paths.get("../conf/db/upgrade/V5.7.0.3__schema.sql").toFile().text
+
+        Properties properties = new Properties()
+        getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
+            properties.load(it)
+        }
+        Sql db = Sql.newInstance(
+                System.getProperty("DB.url", properties.getProperty("DB.url")),
+                System.getProperty("DB.user", properties.getProperty("DB.user")),
+                System.getProperty("DB.password", properties.getProperty("DB.password")),
+                "com.mysql.jdbc.Driver")
+        String table = "RouterPluginRevisionUpgradeTestVO"
+        try {
+            db.execute("DROP TABLE IF EXISTS zstack.${table}".toString())
+            db.execute(shipped.text.replace("`RouterPluginRevisionVO`", "`${table}`".toString()))
+            List<String> calls = upgrade.readLines().findAll { it.startsWith("CALL ADD_COLUMN") }
+            assert calls.size() == 2
+            2.times {
+                calls.each { db.execute(it.replace("'RouterPluginRevisionVO'", "'${table}'".toString()).replace(";", "")) }
+            }
+            def columns = db.rows("SELECT column_name AS name, column_default AS def, is_nullable AS nullable " +
+                    "FROM INFORMATION_SCHEMA.COLUMNS WHERE table_schema = 'zstack' AND table_name = ?", [table])
+                    .collectEntries { [(it.name): it] }
+            assert columns.fillInGeneration.nullable == "NO" && columns.fillInGeneration.def.toString() == "0"
+            assert columns.sent.nullable == "YES"
+            assert columns.size() == 9
+            // the platform's own table has them after the migrations ran
+            assert db.rows("SELECT column_name FROM INFORMATION_SCHEMA.COLUMNS WHERE table_schema = 'zstack' " +
+                    "AND table_name = 'RouterPluginRevisionVO' AND column_name IN ('fillInGeneration', 'sent')").size() == 2
+        } finally {
+            db.execute("DROP TABLE IF EXISTS zstack.${table}".toString())
+            db.close()
+        }
     }
 
     void testSharedLicenseStrategyUpgrade() {

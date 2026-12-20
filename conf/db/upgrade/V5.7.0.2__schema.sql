@@ -6,7 +6,5 @@ CREATE TABLE IF NOT EXISTS `zstack`.`RouterPluginRevisionVO` (
     `attempt` bigint NOT NULL DEFAULT 0,
     `removals` mediumtext DEFAULT NULL,
     `delivery` varchar(32) DEFAULT NULL,
-    `fillInGeneration` bigint NOT NULL DEFAULT 0,
-    `sent` mediumtext DEFAULT NULL,
     PRIMARY KEY (`routerUuid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
