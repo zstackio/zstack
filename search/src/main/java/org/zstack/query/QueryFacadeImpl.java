@@ -21,6 +21,8 @@ import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.identity.OwnedByAccount;
+import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.NeedReplyMessage;
@@ -659,7 +661,19 @@ public class QueryFacadeImpl extends AbstractService implements QueryFacade, Glo
         Map<Class, Class> queries = new HashMap<>();
         for (Class<?> msgClass : plugin.subTypesOf(APIQueryMessage.class)) {
             AutoQuery at = msgClass.getAnnotation(AutoQuery.class);
-            if (msgClass.getClassLoader() != loader || at == null) {
+            if (msgClass.getClassLoader() != loader) {
+                continue;
+            }
+            if (RBAC.isContractTenantAPI(msgClass.getName())) {
+                Inventory inventory = at == null ? null : (Inventory) at.inventoryClass().getAnnotation(Inventory.class);
+                Class<?> entity = inventory == null ? null : inventory.mappingVOClass();
+                if (entity == null || !plugin.getEntities().contains(entity) || !OwnedByAccount.class.isAssignableFrom(entity)
+                        || !"uuid".equals(EntityMetadata.getPrimaryKeyField(entity).getName())) {
+                    throw new CloudRuntimeException("tenant query " + msgClass.getName()
+                            + " requires a plugin inventory with an owned entity keyed by uuid");
+                }
+            }
+            if (at == null) {
                 continue;
             }
             if (at.inventoryClass().getClassLoader() != loader) {

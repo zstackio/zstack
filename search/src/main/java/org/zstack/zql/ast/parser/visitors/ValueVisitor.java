@@ -3,6 +3,7 @@ package org.zstack.zql.ast.parser.visitors;
 import com.google.common.base.Throwables;
 import org.apache.commons.lang.StringUtils;
 import org.zstack.core.Platform;
+import org.zstack.core.plugin.ListColumnFilters;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.zql.ASTNode;
 import org.zstack.utils.DebugUtils;
@@ -75,8 +76,14 @@ public class ValueVisitor extends ZQLBaseVisitor<ASTNode.Value> {
         Map<String, Object> params = formatParams(pctx);
         logger.debug(String.format("input: %s, output: %s, params: %s", apiName, output, JSONObjectUtil.toJsonString(params)));
 
-        Object res = callAction(apiName, output, params);
-        logger.debug(String.format("call action result: %s", JSONObjectUtil.toJsonString(res)));
+        Object res;
+        if ("FeaturePluginColumnMatches".equals(apiName)) {
+            res = Platform.getComponentLoader().getComponent(ListColumnFilters.class)
+                    .match(ZQLContext.getAPISession(), output, params);
+        } else {
+            res = callAction(apiName, output, params);
+            logger.debug(String.format("call action result: %s", JSONObjectUtil.toJsonString(res)));
+        }
 
         if (res instanceof List) {
             List<Object> tmp = (List)res;

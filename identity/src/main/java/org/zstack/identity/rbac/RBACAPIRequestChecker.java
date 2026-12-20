@@ -104,7 +104,9 @@ public class RBACAPIRequestChecker implements APIRequestChecker {
                 }
 
                 for (String as : statement.getActions()) {
-                    apiNeedToCheck.removeIf(api -> evalAllowStatement(as, api));
+                    apiNeedToCheck.removeIf(api -> RoleUtils.canGrant(statement, as, api,
+                            api.equals(rbacEntity.getApiName()) ? rbacEntity.getApiMessage().getClass() : null,
+                            rbacEntity.getApiMessage().getSession()) && evalAllowStatement(as, api));
 
                     if (apiNeedToCheck.isEmpty()) {
                         if (logger.isTraceEnabled()) {
@@ -171,7 +173,8 @@ public class RBACAPIRequestChecker implements APIRequestChecker {
                 return false;
             }
             return statements.stream().anyMatch(s -> s.getEffect() == PolicyStatementEffect.Allow
-                    && s.getActions().stream().anyMatch(a -> evalStatement(a, api))
+                    && s.getActions().stream().anyMatch(a -> RoleUtils.canGrant(s, a, api, null, session)
+                            && evalStatement(a, api))
                     && hasRequiredActions(s, snapshot, session, evaluating));
         } finally {
             evaluating.remove(api);
@@ -279,6 +282,11 @@ public class RBACAPIRequestChecker implements APIRequestChecker {
         return policyMatcher.match(uuidRegex, rbacEntity.getApiMessage().getSession().getAccountUuid());
     }
 
+    protected boolean grantsAPI(PolicyStatement statement, Class<?> api, SessionInventory session) {
+        return statement.getActions().stream().anyMatch(action ->
+                RoleUtils.canGrant(statement, action, api.getName(), api, session) && evalStatement(action, api.getName()));
+    }
+
     public Map<String, Boolean> evalAPIPermission(List<Class> classes, SessionInventory session) {
         List<PolicyInventory> policies = RBACManager.getPoliciesBySession(session);
         Map<PolicyInventory, List<PolicyStatement>> denyStatements = RBACManager.collectDenyStatements(policies);
@@ -305,11 +313,9 @@ public class RBACAPIRequestChecker implements APIRequestChecker {
                     if (!isStatementApplicable(as, session) || !hasRequiredActions(as, policies, session)) {
                         continue;
                     }
-                    for (String a : as.getActions()) {
-                        if (evalStatement(a, clz.getName())) {
-                            ret.put(clz.getName(), true);
-                            return;
-                        }
+                    if (grantsAPI(as, clz, session)) {
+                        ret.put(clz.getName(), true);
+                        return;
                     }
                 }
             }

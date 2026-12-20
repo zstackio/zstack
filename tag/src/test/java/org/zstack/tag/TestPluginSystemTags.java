@@ -90,6 +90,26 @@ public class TestPluginSystemTags {
 
     private final TagManagerImpl mgr = new TagManagerImpl();
 
+    @org.zstack.header.tag.TagResourceType(VmInstanceVO.class)
+    static class CreateTaggedResource extends org.zstack.header.message.APICreateMessage {
+    }
+
+    @Test
+    public void createMessageMappingLastsUntilPluginDrain() throws Exception {
+        LoadedFeaturePlugin p = new LoadedFeaturePlugin("test", getClass().getClassLoader(),
+                Arrays.asList(VmInstanceVO.class, CreateTaggedResource.class), Collections.emptyMap(),
+                Collections.singletonList(VmInstanceVO.class), null);
+        Field field = TagManagerImpl.class.getDeclaredField("resourceTypeCreateMessageMap");
+        field.setAccessible(true);
+        Map<?, ?> types = (Map<?, ?>) field.get(mgr);
+        mgr.featurePluginLoaded(p);
+        assertSame(VmInstanceVO.class, types.get(CreateTaggedResource.class));
+        mgr.featurePluginUnloading(p);
+        assertSame(VmInstanceVO.class, types.get(CreateTaggedResource.class));
+        mgr.featurePluginDrained(p);
+        assertFalse(types.containsKey(CreateTaggedResource.class));
+    }
+
     // the class defined again by a loader of its own, as a plugin's class is
     private static Class<?> loadApart(Class<?> c) throws Exception {
         URL where = c.getProtectionDomain().getCodeSource().getLocation();

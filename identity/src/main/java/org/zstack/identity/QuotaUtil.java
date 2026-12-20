@@ -167,6 +167,15 @@ public class QuotaUtil {
             pairs.put(name, p);
         }
 
+        // Only declared plugin counters have a virtual default for an account predating their installation.
+        acntMgr.getQuotasDefinitions().forEach((name, definition) -> {
+            if (definition instanceof PluginResourceQuotas.Count && !pairs.containsKey(name)) {
+                Quota.QuotaPair pair = new Quota.QuotaPair();
+                pair.setName(name);
+                pair.setValue(definition.getDefaultValue());
+                pairs.put(name, pair);
+            }
+        });
         return pairs;
     }
 

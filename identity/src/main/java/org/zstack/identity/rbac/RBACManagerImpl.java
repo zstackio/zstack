@@ -1,6 +1,8 @@
 package org.zstack.identity.rbac;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
+import org.zstack.core.plugin.FeaturePluginRoleExtensionPoint;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.MessageSafe;
@@ -31,7 +33,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-public class RBACManagerImpl extends AbstractService implements RBACManager, Component, IdentityResourceGenerateExtensionPoint {
+public class RBACManagerImpl extends AbstractService implements RBACManager, Component, IdentityResourceGenerateExtensionPoint,
+        FeaturePluginRoleExtensionPoint {
     private static final CLogger logger = Utils.getLogger(RBACManagerImpl.class);
 
     private static PolicyMatcher matcher = new PolicyMatcher();
@@ -202,40 +205,34 @@ public class RBACManagerImpl extends AbstractService implements RBACManager, Com
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public void checkFeaturePluginRolesUnused(String pluginId) {
+        RoleUtils.checkFeaturePluginRoles(dbf.getEntityManager(), pluginRgty, pluginId, null, null);
+    }
+
+    @Override
+    @Transactional
+    public void removeFeaturePluginRoles(String pluginId, String packageSha256, List<String> backedUpRoleUuids) {
+        if (packageSha256 == null || backedUpRoleUuids == null || backedUpRoleUuids.isEmpty()) {
+            throw new CloudRuntimeException("missing plugin removal or role backup");
+        }
+        RoleUtils.checkFeaturePluginRoles(dbf.getEntityManager(), pluginRgty, pluginId, packageSha256, backedUpRoleUuids);
+    }
+
+    @Override
+    @Transactional
+    public void installFeaturePluginRoles(String pluginId, String packageSha256, List<RBAC.Role> roles) {
+        RoleUtils.installFeaturePluginRoles(dbf.getEntityManager(), pluginId, packageSha256, roles);
+    }
+
+    @Override
     public void prepareResources() {
         new SQLBatch() {
             @Override
             protected void scripts() {
-                List<NewPredefinedRoleExtensionPoint> exts = pluginRgty.getExtensionList(NewPredefinedRoleExtensionPoint.class);
-
                 RBAC.roles.stream().filter(RBAC.Role::isPredefine).forEach(role -> {
                     if (!q(SystemRoleVO.class).eq(SystemRoleVO_.uuid, role.getUuid()).isExists()) {
-                        SystemRoleVO rvo = new SystemRoleVO();
-                        rvo.setUuid(role.getUuid());
-                        rvo.setName(String.format("predefined: %s", role.getName()));
-                        rvo.setSystemRoleType(role.isAdminOnly() ? SystemRoleType.Admin : SystemRoleType.Normal);
-                        rvo.setType(RoleType.Predefined);
-                        rvo.setAccountUuid(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID);
-                        persist(rvo);
-
-                        SharedResourceVO sh = new SharedResourceVO();
-                        sh.setOwnerAccountUuid(rvo.getAccountUuid());
-                        sh.setResourceType(RoleVO.class.getSimpleName());
-                        sh.setResourceUuid(rvo.getUuid());
-                        sh.setToPublic(true);
-                        persist(sh);
-
-                        role.toStatements().forEach(s -> {
-                            RolePolicyStatementVO rp = new RolePolicyStatementVO();
-                            rp.setRoleUuid(rvo.getUuid());
-                            rp.setUuid(Platform.getUuid());
-                            rp.setStatement(JSONObjectUtil.toJsonString(s));
-                            persist(rp);
-                        });
-
-//                        for (NewPredefinedRoleExtensionPoint ext : exts) {
-//                            ext.predefinedNewRole(reload(rvo));
-//                        }
+                        RoleUtils.createPredefinedRole(databaseFacade.getEntityManager(), role);
                     } else {
                         role.toStatements().forEach(s -> {
                             String statementString = JSONObjectUtil.toJsonString(s);

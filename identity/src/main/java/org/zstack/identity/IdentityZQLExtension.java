@@ -3,6 +3,7 @@ package org.zstack.identity;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.db.EntityMetadata;
+import org.zstack.core.db.FeaturePluginPersistenceUnits;
 import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.zql.ASTNode;
@@ -77,7 +78,13 @@ public class IdentityZQLExtension implements MarshalZQLASTTreeExtensionPoint, Re
             throw new SkipThisRestrictExprException();
         }
 
-        String primaryKey = EntityMetadata.getPrimaryKeyField(src.inventoryAnnotation.mappingVOClass()).getName();
+        Class<?> entity = src.inventoryAnnotation.mappingVOClass();
+        String primaryKey = EntityMetadata.getPrimaryKeyField(entity).getName();
+        if (FeaturePluginPersistenceUnits.isAccountResource(entity)) {
+            // Plugin resources currently support ownership only. A matching UUID for a
+            // different resource type or a sharing row does not establish ownership.
+            return FeaturePluginPersistenceUnits.ownerRestriction(src.simpleInventoryName(), accountScope, entity);
+        }
 
         return getAccountResourceSql(src.simpleInventoryName(), primaryKey, accountScope);
     }

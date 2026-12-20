@@ -35,6 +35,7 @@
 
     <bean id="RBACManager" class="org.zstack.identity.rbac.RBACManagerImpl">
         <zstack:plugin>
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRoleExtensionPoint"/>
             <zstack:extension interface="org.zstack.header.Component"/>
             <zstack:extension interface="org.zstack.header.Service"/>
             <zstack:extension interface="org.zstack.identity.IdentityResourceGenerateExtensionPoint"/>

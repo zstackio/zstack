@@ -5,6 +5,10 @@ import com.google.common.collect.Interners;
 import org.apache.logging.log4j.ThreadContext;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Configurable;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.zstack.core.Platform;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQLBatchWithReturn;
@@ -19,6 +23,8 @@ import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.EntityManager;
+import javax.persistence.LockModeType;
 import javax.persistence.Tuple;
 import java.util.Arrays;
 import java.util.List;
@@ -127,33 +133,92 @@ public class LongJobUtils {
     }
 
     static LongJobVO updateByUuid(String uuid, Consumer<LongJobVO> consumer) {
-        final boolean[] jobCompleted = {false};
-        LongJobVO job = new SQLBatchWithReturn<LongJobVO>(){
+        return updateByUuid(uuid, null, consumer, null);
+    }
 
+    private static LongJobVO updateByUuid(String uuid, String expectedOwner,
+                                          Consumer<LongJobVO> consumer, Consumer<LongJobVO> afterCommit) {
+        final boolean[] jobCompleted = {false};
+        LongJobVO job = new SQLBatchWithReturn<LongJobVO>() {
             @Override
             protected LongJobVO scripts() {
-                LongJobVO job = findByUuid(uuid, LongJobVO.class);
+                LongJobVO job;
+                if (expectedOwner == null) {
+                    job = findByUuid(uuid, LongJobVO.class);
+                } else {
+                    EntityManager em = databaseFacade.getEntityManager();
+                    job = em.find(LongJobVO.class, uuid, LockModeType.PESSIMISTIC_WRITE);
+                    if (job == null) {
+                        return null;
+                    }
+                    // A joined transaction may already have cached the row before takeover.
+                    em.refresh(job, LockModeType.PESSIMISTIC_WRITE);
+                    if (!expectedOwner.equals(job.getManagementNodeUuid()) || jobCompleted(job)) {
+                        return null;
+                    }
+                }
                 LongJobState originState = job.getState();
                 consumer.accept(job);
-                LongJobState newState = job.getState();
-
                 if (jobCompleted(job)) {
                     setExecuteTimeIfNeed(job);
                     jobCompleted[0] = true;
                 }
-
-                if (originState != newState) {
-                    logger.debug(String.format("change longjob [uuid:%s] state from %s to %s", uuid, originState, newState));
+                if (originState != job.getState()) {
+                    logger.debug(String.format("change longjob [uuid:%s] state from %s to %s", uuid, originState, job.getState()));
                 }
-
                 merge(job);
                 return job;
             }
         }.execute();
-        if (jobCompleted[0]) {
-            cleanProgress(job);
+        if (job != null) {
+            afterJobUpdate(expectedOwner != null, () -> {
+                try {
+                    if (afterCommit != null) {
+                        afterCommit.accept(job);
+                    }
+                } finally {
+                    if (jobCompleted[0]) {
+                        cleanProgress(job);
+                    }
+                }
+            });
         }
         return job;
+    }
+
+    // A plugin can complete synchronously inside its own transaction.
+    static void afterJobUpdate(boolean pluginJob, Runnable action) {
+        if (!pluginJob || !TransactionSynchronizationManager.isActualTransactionActive() ||
+                !TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            // Detach the committed transaction so progress cleanup can open its own.
+            @Transactional(propagation = Propagation.NOT_SUPPORTED)
+            public void afterCommit() {
+                action.run();
+            }
+        });
+    }
+
+    static LongJobVO updateByUuidIfOwned(String uuid, String expectedOwner, Consumer<LongJobVO> consumer,
+                                         Consumer<LongJobVO> afterCommit) {
+        if (expectedOwner == null || expectedOwner.isEmpty()) {
+            return null;
+        }
+        return updateByUuid(uuid, expectedOwner, consumer, afterCommit);
+    }
+
+    static LongJobVO changeStateIfOwned(String uuid, String expectedOwner, LongJobStateEvent stateEvent, Consumer<LongJobVO> consumer) {
+        synchronized (jobUuids.intern(uuid)) {
+            return updateByUuidIfOwned(uuid, expectedOwner, it -> {
+                it.setState(it.getState().nextState(stateEvent));
+                consumer.accept(it);
+            }, null);
+        }
     }
 
     static LongJobVO changeState(String uuid, LongJobStateEvent stateEvent) {

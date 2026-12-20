@@ -39,6 +39,7 @@ import org.zstack.header.identity.login.LogInReply;
 import org.zstack.header.identity.login.LoginManager;
 import org.zstack.header.managementnode.PrepareDbInitialValueExtensionPoint;
 import org.zstack.header.message.*;
+import org.zstack.header.plugin.contract.ResourceQuota;
 import org.zstack.header.rest.RestAuthenticationBackend;
 import org.zstack.header.rest.RestAuthenticationParams;
 import org.zstack.header.rest.RestAuthenticationType;
@@ -96,6 +97,8 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
     private final List<Quota> definedQuotas = new ArrayList<>();
 
     private static final Map<String, QuotaDefinition> quotaDefinitionMap = new HashMap<>();
+    private final Map<LoadedFeaturePlugin, Map<String, ResourceQuota>> pluginQuotaBeans = new LinkedHashMap<>();
+    private volatile PluginResourceQuotas pluginQuotas;
 
     @Override
     public void prepareDbInitialValue() {
@@ -163,17 +166,24 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
     }
 
     public Map<Class, List<QuotaMessageHandler<? extends Message>>> getQuotaMessageHandlerMap() {
-        return messageHandlerMap;
+        PluginResourceQuotas current = pluginQuotas;
+        return current == null ? messageHandlerMap : current.handlers;
     }
 
     @Override
     public Map<String, QuotaDefinition> getQuotasDefinitions() {
-        return quotaDefinitionMap;
+        PluginResourceQuotas current = pluginQuotas;
+        return current == null ? quotaDefinitionMap : current.definitions;
     }
 
     @Override
     @Transactional
     public AccountResourceRefInventory changeResourceOwner(String resourceUuid, String newOwnerUuid) {
+        return changeResourceOwner(resourceUuid, newOwnerUuid, false);
+    }
+
+    @Transactional
+    private AccountResourceRefInventory changeResourceOwner(String resourceUuid, String newOwnerUuid, boolean initiatedByAdmin) {
         String sql = "select ref from AccountResourceRefVO ref where ref.resourceUuid = :resUuid";
         TypedQuery<AccountResourceRefVO> q = dbf.getEntityManager().createQuery(sql, AccountResourceRefVO.class);
         q.setParameter("resUuid", resourceUuid);
@@ -187,7 +197,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
         final AccountResourceRefInventory origin = AccountResourceRefInventory.valueOf(ref);
 
         for (ResourceOwnerPreChangeExtensionPoint ext : pluginRgty.getExtensionList(ResourceOwnerPreChangeExtensionPoint.class)) {
-            ext.resourceOwnerPreChange(origin, newOwnerUuid);
+            ext.resourceOwnerPreChange(origin, newOwnerUuid, initiatedByAdmin);
         }
 
         ref.setAccountUuid(newOwnerUuid);
@@ -347,7 +357,8 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
         }).then(new NoRollbackFlow() {
             @Override
             public void run(FlowTrigger trigger, Map data) {
-                evt.setInventory(changeResourceOwner(msg.getResourceUuid(), msg.getAccountUuid()));
+                evt.setInventory(changeResourceOwner(msg.getResourceUuid(), msg.getAccountUuid(),
+                        AccountConstant.isAdmin(msg.getSession())));
                 trigger.next();
             }
         }).done(new FlowDoneHandler(msg) {
@@ -985,6 +996,9 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
 
     @Override
     public Class getBaseResourceType(Class clz) {
+        if (FeaturePluginPersistenceUnits.isAccountResource(clz)) {
+            return clz;
+        }
         for (Class c : resourceTypes) {
             if (c.isAssignableFrom(clz)) {
                 return c;
@@ -1051,7 +1065,25 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
 
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
-        // a plugin's APIs are admin only, whatever @Action it declares; only its own classes, as unloading removes
+        if (plugin.getApplicationContext() != null) {
+            Map<String, ResourceQuota> quotas = plugin.getApplicationContext().getBeansOfType(ResourceQuota.class);
+            if (!quotas.isEmpty()) {
+                Map<LoadedFeaturePlugin, Map<String, ResourceQuota>> next = new LinkedHashMap<>(pluginQuotaBeans);
+                next.put(plugin, quotas);
+                pluginQuotas = new PluginResourceQuotas(quotaDefinitionMap, messageHandlerMap, next);
+                pluginQuotaBeans.put(plugin, quotas);
+            }
+        }
+        // FeaturePluginPersistenceUnits already handles per-entity owner lookup and deletion.
+        // The orphan adoption query also needs the base name while this type is loaded.
+        for (Class<?> type : plugin.getEntities()) {
+            if (type.getClassLoader() == plugin.getClassLoader() && ResourceVO.class.isAssignableFrom(type)
+                    && OwnedByAccount.class.isAssignableFrom(type)) {
+                ResourceTypeMetadata.allResourceTypes.add(type);
+                ResourceTypeMetadata.allBaseResourceTypes.add(type);
+            }
+        }
+        // The legacy account checker stays admin-only. IAM2 evaluates tenant roles separately.
         plugin.subTypesOf(APIMessage.class).stream()
                 .filter(clz -> clz.getClassLoader() == plugin.getClassLoader())
                 .filter(clz -> !clz.isInterface() && !java.lang.reflect.Modifier.isAbstract(clz.getModifiers()))
@@ -1064,6 +1096,20 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
     }
 
     @Override
+    public void featurePluginDrained(LoadedFeaturePlugin plugin) {
+        if (pluginQuotaBeans.remove(plugin) != null) {
+            pluginQuotas = pluginQuotaBeans.isEmpty() ? null
+                    : new PluginResourceQuotas(quotaDefinitionMap, messageHandlerMap, pluginQuotaBeans);
+        }
+        for (Class<?> type : plugin.getEntities()) {
+            if (type.getClassLoader() == plugin.getClassLoader()) {
+                ResourceTypeMetadata.allResourceTypes.remove(type);
+                ResourceTypeMetadata.allBaseResourceTypes.remove(type);
+            }
+        }
+    }
+
+    @Override
     public boolean stop() {
         if (expiredSessionCollector != null) {
             expiredSessionCollector.cancel(true);
@@ -1073,13 +1119,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
 
     @Override
     public boolean isResourceHavingAccountReference(Class entityClass) {
-        for (Class clz : resourceTypes) {
-            if (clz.isAssignableFrom(entityClass)) {
-                return true;
-            }
-        }
-
-        return false;
+        return getBaseResourceType(entityClass) != null;
     }
 
 
@@ -1134,27 +1174,36 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
 
     @Override
     public List<Class> getEntityClassForSoftDeleteEntityExtension() {
-        return resourceTypes;
+        List<Class> types = new ArrayList<>(resourceTypes);
+        types.add(OwnedByAccount.class);
+        return types;
     }
 
     @Override
     @Transactional
     public void postSoftDelete(Collection entityIds, Class entityClass) {
         String sql = "delete from AccountResourceRefVO ref where ref.resourceUuid in (:uuids) and ref.resourceType = :resourceType";
+        boolean plugin = FeaturePluginPersistenceUnits.isAccountResource(entityClass);
+        if (plugin) {
+            sql += " and ref.concreteResourceType = :concreteType";
+        }
         Query q = dbf.getEntityManager().createQuery(sql);
         q.setParameter("uuids", entityIds);
         q.setParameter("resourceType", entityClass.getSimpleName());
+        if (plugin) {
+            q.setParameter("concreteType", entityClass.getName());
+        }
         q.executeUpdate();
     }
 
     @Override
     public List<Class> getEntityClassForHardDeleteEntityExtension() {
-        return resourceTypes;
+        return getEntityClassForSoftDeleteEntityExtension();
     }
 
     @Override
     public void postHardDelete(Collection entityIds, Class entityClass) {
-        if (resourceTypes.contains(entityClass)) {
+        if (resourceTypes.contains(entityClass) || FeaturePluginPersistenceUnits.isAccountResource(entityClass)) {
             postSoftDelete(entityIds, entityClass);
         }
     }
@@ -1772,12 +1821,22 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
                 .eq(QuotaVO_.identityUuid, msg.getIdentityUuid())
                 .eq(QuotaVO_.name, msg.getName())
                 .find();
+        QuotaDefinition definition = getQuotasDefinitions().get(msg.getName());
+        if (quota == null && definition instanceof PluginResourceQuotas.Count) {
+            // No row until the first explicit override. Existing accounts keep their saved settings.
+            quota = new QuotaVO();
+            quota.setIdentityUuid(msg.getIdentityUuid());
+            quota.setIdentityType(AccountVO.class.getSimpleName());
+            quota.setName(msg.getName());
+            quota.setValue(definition.getDefaultValue());
+        }
         if (quota == null) {
             throw new OperationFailureException(argerr(ORG_ZSTACK_IDENTITY_10070, "cannot find Quota[name: %s] for the account[uuid: %s]", msg.getName(), msg.getIdentityUuid()));
         }
 
+        String identityType = quota.getIdentityType();
         List<QuotaUpdateChecker> checkers = quotaChangeCheckers.stream()
-                .filter(checker -> checker.type().contains(quota.getIdentityType())).collect(Collectors.toList());
+                .filter(checker -> checker.type().contains(identityType)).collect(Collectors.toList());
         if (checkers.isEmpty()) {
             throw new ApiMessageInterceptionException(
                     argerr(ORG_ZSTACK_IDENTITY_10071, "can not find quota update checker for quota[uuid:%s, type:%s]", quota.getIdentityUuid(), quota.getIdentityType()));

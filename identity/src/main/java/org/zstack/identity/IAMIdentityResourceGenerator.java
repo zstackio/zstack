@@ -39,7 +39,8 @@ public class IAMIdentityResourceGenerator implements IdentityResourceGenerateExt
     private void makeReadAPIsForNormalAccountJSONStatement() {
         List<String> readAPIs = new ArrayList<>();
         APIMessage.apiMessageClasses.forEach(clz -> {
-            if (APISyncCallMessage.class.isAssignableFrom(clz) && !RBAC.isAdminOnlyAPI(clz.getName())) {
+            if (APISyncCallMessage.class.isAssignableFrom(clz) && !RBAC.isAdminOnlyAPI(clz.getName())
+                    && !RBAC.isContractTenantAPI(clz.getName())) {
                 readAPIs.add(clz.getName());
             }
         });

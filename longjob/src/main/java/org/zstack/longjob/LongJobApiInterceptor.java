@@ -46,6 +46,8 @@ public class LongJobApiInterceptor implements ApiMessageInterceptor, Component {
     private CloudBus bus;
     @Autowired
     private ApiMediator apiMediator;
+    @Autowired
+    private PluginLongJobs pluginJobs;
 
     /**
      * Key:LongJobName
@@ -180,7 +182,12 @@ public class LongJobApiInterceptor implements ApiMessageInterceptor, Component {
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_LONGJOB_10010, "rerun longjob only when it's succeeded, canceled, or failed"));
         }
 
-        Class<APIMessage> apiClass = apiMsgOfLongJob.get(vo.getJobName());
+        // Only rerunning an existing job may resolve a plugin API. APISubmitLongJobMsg remains platform-only.
+        PluginLongJobs.Binding binding = pluginJobs.get(vo.getJobName());
+        Class<? extends APIMessage> apiClass = binding == null ? apiMsgOfLongJob.get(vo.getJobName()) : binding.api;
+        if (apiClass == null) {
+            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_LONGJOB_10006, "%s is not an API", vo.getJobName()));
+        }
 
         APIMessage jobMsg = JSONObjectUtil.toObject(vo.getJobData(), apiClass);
         jobMsg.setSession(msg.getSession());

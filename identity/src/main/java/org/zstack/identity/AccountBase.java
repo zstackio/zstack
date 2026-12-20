@@ -412,6 +412,7 @@ public class AccountBase extends AbstractAccount {
 
             Quota.QuotaUsage usage = new Quota.QuotaUsage();
             usage.setUsed(used);
+            usage.setTotal(q instanceof PluginResourceQuotas.Count ? q.getDefaultValue() : 0L);
             usage.setName(q.getName());
             usages.add(usage);
         }
@@ -434,7 +435,9 @@ public class AccountBase extends AbstractAccount {
         for (Map.Entry<String, Quota.QuotaUsage> e : umap.entrySet()) {
             Quota.QuotaUsage u = e.getValue();
             QuotaVO vo = vmap.get(u.getName());
-            u.setTotal(vo == null ? 0 : vo.getValue());
+            if (vo != null) {
+                u.setTotal(vo.getValue());
+            }
         }
 
         List<Quota.QuotaUsage> ret = new ArrayList<Quota.QuotaUsage>();
@@ -450,7 +453,19 @@ public class AccountBase extends AbstractAccount {
 
         QuotaVO quota = msg.getQuotaVO();
         quota.setValue(msg.getValue());
-        quota = dbf.updateAndRefresh(quota);
+        if (quota.getUuid() == null) {
+            if (!(acntMgr.getQuotasDefinitions().get(quota.getName()) instanceof PluginResourceQuotas.Count)) {
+                throw new OperationFailureException(argerr(ORG_ZSTACK_IDENTITY_10070,
+                        "cannot find Quota[name: %s] for the account[uuid: %s]", quota.getName(), quota.getIdentityUuid()));
+            }
+            // The same first override on two nodes must not create two rows.
+            quota.setUuid(Platform.getUuidFromBytes(("plugin-quota/" + quota.getIdentityUuid() + "/" + quota.getName())
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            quota.setAccountUuid(quota.getIdentityUuid());
+            quota = dbf.persistAndRefresh(quota);
+        } else {
+            quota = dbf.updateAndRefresh(quota);
+        }
 
         APIUpdateQuotaEvent evt = new APIUpdateQuotaEvent(msg.getId());
         evt.setInventory(QuotaInventory.valueOf(quota));

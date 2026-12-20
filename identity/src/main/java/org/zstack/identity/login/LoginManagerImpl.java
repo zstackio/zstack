@@ -34,6 +34,8 @@ public class LoginManagerImpl extends AbstractService implements LoginManager {
     private CloudBus bus;
     @Autowired
     private PluginRegistry pluginRgty;
+    @Autowired
+    private LoginResultNotifier loginResults;
 
     private final Map<String, LoginBackend> loginBackends = new HashMap<>();
     private final Map<String, LoginAPIAdapter> loginAPIAdapters = new HashMap<>();
@@ -277,7 +279,9 @@ public class LoginManagerImpl extends AbstractService implements LoginManager {
         }).done(new FlowDoneHandler(completion) {
             @Override
             public void handle(Map data) {
-                completion.success((SessionInventory) data.get(LoginAuthConstant.LOGIN_SESSION_INVENTORY));
+                SessionInventory session = (SessionInventory) data.get(LoginAuthConstant.LOGIN_SESSION_INVENTORY);
+                loginResults.completed(loginContext, true, session);
+                completion.success(session);
             }
         }).error(new FlowErrorHandler(completion) {
             @Override
@@ -287,6 +291,7 @@ public class LoginManagerImpl extends AbstractService implements LoginManager {
                     ext.afterLoginFailure(loginContext, info, errCode);
                 }
 
+                loginResults.completed(loginContext, false, null);
                 completion.fail(errCode);
             }
         }).start();

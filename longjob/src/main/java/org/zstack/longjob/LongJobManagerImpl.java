@@ -3,6 +3,7 @@ package org.zstack.longjob;
 import org.apache.logging.log4j.ThreadContext;
 import org.apache.logging.log4j.util.Strings;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
@@ -13,9 +14,10 @@ import org.zstack.core.config.GlobalConfigValidatorExtensionPoint;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.EntityEvent;
 import org.zstack.core.db.Q;
-import org.zstack.core.db.SQLBatchWithReturn;
 import org.zstack.core.defer.Defer;
 import org.zstack.core.defer.Deferred;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.progress.ProgressReportService;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
@@ -50,6 +52,8 @@ import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.err;
 import static org.zstack.core.db.DBSourceUtils.isDBConnected;
@@ -63,7 +67,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
  * Created by GuoYi on 11/14/17.
  */
 public class LongJobManagerImpl extends AbstractService implements LongJobManager, ManagementNodeReadyExtensionPoint
-        , ManagementNodeChangeListener, ApiTimeoutExtensionPoint {
+        , ManagementNodeChangeListener, ApiTimeoutExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(LongJobManagerImpl.class);
 
     @Autowired
@@ -87,6 +91,43 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
     // we need a longjob factory to produce LongJob based on JobName
     @Autowired
     private LongJobFactory longJobFactory;
+    @Autowired
+    private PluginLongJobs pluginJobs;
+    private volatile boolean ready;
+
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        if (!plugin.classesAnnotatedWith(LongJobFor.class).isEmpty()) {
+            pluginJobs.register(plugin, longJobFactory.getFullJobName().keySet());
+        }
+    }
+
+    @Override
+    public void featurePluginActivated(LoadedFeaturePlugin plugin) {
+        Set<String> names = pluginJobs.names(plugin);
+        if (ready && !names.isEmpty()) {
+            loadLongJob(names);
+        }
+    }
+
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        Set<String> names = pluginJobs.remove(plugin);
+        if (!names.isEmpty()) {
+            releasePluginJobs(names);
+        }
+    }
+
+    @Transactional
+    private void releasePluginJobs(Set<String> names) {
+        // Recheck ownership on the write, even if another node took over during unload.
+        dbf.getEntityManager().createNativeQuery(
+                "UPDATE LongJobVO SET managementNodeUuid = NULL WHERE managementNodeUuid = :node " +
+                        "AND jobName IN (:names) AND state NOT IN (:finished)")
+                .setParameter("node", Platform.getManagementServerId()).setParameter("names", names)
+                .setParameter("finished", LongJobState.finalStates.stream().map(Enum::name).collect(Collectors.toList()))
+                .executeUpdate();
+    }
 
     private List<String> longJobClasses = new ArrayList<String>();
     private Map<String, Class<? extends APIMessage>> useApiTimeout = new HashMap<>();
@@ -566,6 +607,10 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
     }
 
     private void handle(SubmitLongJobMsg msg) {
+        if (msg.getJobName() == null || !longJobFactory.getFullJobName().containsKey(msg.getJobName())) {
+            bus.replyErrorByMessageType(msg, "long job type is not loaded");
+            return;
+        }
         // create new LongJobVO or get old LongJobVO
         LongJobVO vo = null;
         if (msg.getResourceUuid() != null) {
@@ -573,6 +618,10 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
         }
 
         if (vo != null) {
+            if (!Objects.equals(vo.getJobName(), msg.getJobName())) {
+                bus.replyErrorByMessageType(msg, "long job type does not match the existing job");
+                return;
+            }
             // clean old progress data immediately before updating apiId,
             // otherwise rerun will show stale 100% progress from previous execution
             String oldApiId = vo.getApiId();
@@ -632,17 +681,19 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
             @Override
             public void run(SyncTaskChain chain) {
                 SubmitLongJobReply reply = new SubmitLongJobReply();
-                // launch the long job right now
-                LongJobVO vo = doStartJob(msg.getJobUuid(), msg);
-
-                reply.setInventory(LongJobInventory.valueOf(vo));
-                if (longJobFactory.getLongJob(vo.getJobName()).getAuditType() != null) {
-                    reply.setNeedAudit(true);
+                try {
+                    LongJobVO vo = doStartJob(msg.getJobUuid(), msg);
+                    reply.setInventory(LongJobInventory.valueOf(vo));
+                    if (longJobFactory.getLongJob(vo.getJobName()).getAuditType() != null) {
+                        reply.setNeedAudit(true);
+                    }
+                    logger.info(String.format("longjob [uuid:%s, name:%s] has been started", vo.getUuid(), vo.getName()));
+                    bus.reply(msg, reply);
+                } catch (Exception e) {
+                    bus.replyErrorByMessageType(msg, e);
+                } finally {
+                    chain.next();
                 }
-                logger.info(String.format("longjob [uuid:%s, name:%s] has been started", vo.getUuid(), vo.getName()));
-                bus.reply(msg, reply);
-
-                chain.next();
             }
 
             @Override
@@ -652,14 +703,19 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
         });
     }
 
+    private void setJobContext(LongJobVO vo, LongJob job) {
+        LongJob task = job instanceof PluginLongJobs.Binding ? ((PluginLongJobs.Binding) job).bean : job;
+        ThreadContext.put(Constants.THREAD_CONTEXT_API, vo.getApiId());
+        ThreadContext.put(Constants.THREAD_CONTEXT_TASK_NAME, task.getClass().toString());
+    }
+
     @Deferred
     private void doCleanJob(LongJobVO vo, Completion completion) {
         LongJob job = longJobFactory.getLongJob(vo.getJobName());
 
         Runnable cleanup = ThreadContextUtils.saveThreadContext();
         Defer.defer(cleanup);
-        ThreadContext.put(Constants.THREAD_CONTEXT_API, vo.getApiId());
-        ThreadContext.put(Constants.THREAD_CONTEXT_TASK_NAME, job.getClass().toString());
+        setJobContext(vo, job);
 
         logger.info(String.format("start to clean longjob [uuid:%s, name:%s]", vo.getUuid(), vo.getName()));
         job.clean(vo, new NoErrorCompletion(completion) {
@@ -681,8 +737,7 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
 
         Runnable cleanup = ThreadContextUtils.saveThreadContext();
         Defer.defer(cleanup);
-        ThreadContext.put(Constants.THREAD_CONTEXT_API, vo.getApiId());
-        ThreadContext.put(Constants.THREAD_CONTEXT_TASK_NAME, job.getClass().toString());
+        setJobContext(vo, job);
 
         logger.info(String.format("start to resume longjob [uuid:%s, name:%s]", vo.getUuid(), vo.getName()));
         job.resume(vo, buildJobOverCompletion(job, vo, async));
@@ -696,77 +751,115 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
 
         Runnable cleanup = ThreadContextUtils.saveThreadContext();
         Defer.defer(cleanup);
-        ThreadContext.put(Constants.THREAD_CONTEXT_API, vo.getApiId());
-        ThreadContext.put(Constants.THREAD_CONTEXT_TASK_NAME, job.getClass().toString());
+        setJobContext(vo, job);
         job.start(vo, buildJobOverCompletion(job, vo, async));
         return vo;
     }
 
     private ReturnValueCompletion<APIEvent> buildJobOverCompletion(LongJob job, LongJobVO vo, AsyncBackup async) {
         String longJobUuid = vo.getUuid();
+        boolean pluginJob = job instanceof PluginLongJobs.Binding;
+        String callbackOwner = pluginJob ? Platform.getManagementServerId() : null;
+        Runnable jobContext = pluginJob ? ThreadContextUtils.saveThreadContext() : null;
         return new ReturnValueCompletion<APIEvent>(async) {
-            @Override
-            public void success(APIEvent evt) {
-                reportProgress("100");
-
-                // ZSTAC-82086: Re-read current state from DB to check if job was suspended
-                // during download completion. Suspended state doesn't allow 'succeed' event,
-                // which would cause CloudRuntimeException. Save the result but keep Suspended
-                // state so user can resume/cancel.
-                LongJobVO currentVo = dbf.findByUuid(longJobUuid, LongJobVO.class);
-                if (currentVo != null && currentVo.getState() == LongJobState.Suspended) {
-                    logger.info(String.format("longjob [uuid:%s, name:%s] completed but was suspended, saving result without state change",
-                            currentVo.getUuid(), currentVo.getName()));
-                    updateByUuid(longJobUuid, it -> {
-                        if (evt != null) {
-                            it.setJobResult(JSONObjectUtil.toJsonString(evt));
-                        } else {
-                            it.setJobResult(LongJobUtils.succeeded);
-                        }
-                    });
+            // The worker or outer transaction may have restored its caller's API by now.
+            private void inJobContext(Runnable action) {
+                if (jobContext == null) {
+                    action.run();
                     return;
                 }
+                Runnable restore = ThreadContextUtils.saveThreadContext();
+                try {
+                    jobContext.run();
+                    action.run();
+                } finally {
+                    restore.run();
+                }
+            }
 
-                changeState(longJobUuid, LongJobStateEvent.succeed, it -> {
-                    if (!Strings.isEmpty(it.getJobResult())) {
-                        it.setJobResult(it.getJobResult());
-                    } else if (evt != null) {
+            @Override
+            public void success(APIEvent evt) {
+                Consumer<LongJobVO> saveResult = it -> {
+                    if (evt != null) {
                         it.setJobResult(JSONObjectUtil.toJsonString(evt));
                     } else {
                         it.setJobResult(LongJobUtils.succeeded);
                     }
-                });
-
-                if (evt != null) {
-                    exts.forEach(ext -> ext.afterJobFinished(job, vo, evt));
-                    runLongJobCallBack(vo, evt);
+                };
+                Consumer<LongJobVO> saveSuccessResult = it -> {
+                    if (Strings.isEmpty(it.getJobResult())) {
+                        saveResult.accept(it);
+                    }
+                };
+                if (pluginJob) {
+                    LongJobVO updated = updateByUuidIfOwned(longJobUuid, callbackOwner, it -> {
+                        if (it.getState() == LongJobState.Suspended) {
+                            logger.info(String.format("longjob [uuid:%s, name:%s] completed but was suspended, saving result without state change",
+                                    it.getUuid(), it.getName()));
+                            saveResult.accept(it);
+                        } else {
+                            it.setState(it.getState().nextState(LongJobStateEvent.succeed));
+                            saveSuccessResult.accept(it);
+                        }
+                    }, it -> inJobContext(() -> reportProgress("100")));
+                    if (updated == null || updated.getState() == LongJobState.Suspended) {
+                        return;
+                    }
                 } else {
-                    exts.forEach(ext -> ext.afterJobFinished(job, vo));
+                    reportProgress("100");
+                    // ZSTAC-82086: Re-read current state from DB to check if job was suspended
+                    // during download completion. Suspended state doesn't allow 'succeed' event,
+                    // which would cause CloudRuntimeException. Save the result but keep Suspended
+                    // state so user can resume/cancel.
+                    LongJobVO currentVo = dbf.findByUuid(longJobUuid, LongJobVO.class);
+                    if (currentVo != null && currentVo.getState() == LongJobState.Suspended) {
+                        logger.info(String.format("longjob [uuid:%s, name:%s] completed but was suspended, saving result without state change",
+                                currentVo.getUuid(), currentVo.getName()));
+                        updateByUuid(longJobUuid, saveResult);
+                        return;
+                    }
+                    changeState(longJobUuid, LongJobStateEvent.succeed, saveSuccessResult);
                 }
 
-                logger.info(String.format("successfully run longjob [uuid:%s, name:%s]", vo.getUuid(), vo.getName()));
+                afterJobUpdate(pluginJob, () -> inJobContext(() -> {
+                    if (evt != null) {
+                        exts.forEach(ext -> ext.afterJobFinished(job, vo, evt));
+                        runLongJobCallBack(vo, evt);
+                    } else {
+                        exts.forEach(ext -> ext.afterJobFinished(job, vo));
+                    }
+
+                    logger.info(String.format("successfully run longjob [uuid:%s, name:%s]", vo.getUuid(), vo.getName()));
+                }));
             }
 
             @Override
             public void fail(ErrorCode errorCode) {
-                LongJobVO vo = changeState(longJobUuid, getEventOnError(errorCode), it -> {
+                Consumer<LongJobVO> saveFailureResult = it -> {
                     if (Strings.isEmpty(it.getJobResult())) {
                         it.setJobResult(ErrorCode.getJobResult(wrapDefaultError(it, errorCode)));
                     }
-                });
+                };
+                LongJobVO vo = pluginJob ? changeStateIfOwned(longJobUuid, callbackOwner, getEventOnError(errorCode), saveFailureResult)
+                        : changeState(longJobUuid, getEventOnError(errorCode), saveFailureResult);
+                if (vo == null) {
+                    return;
+                }
 
                 if (vo.getState() == LongJobState.Suspended) {
                     logger.info(String.format("longjob [uuid:%s, name:%s] suspended for some reason. wait to resume.", vo.getUuid(), vo.getName()));
                     return;
                 }
 
-                APIEvent evt = new APIEvent(ThreadContext.get(Constants.THREAD_CONTEXT_API));
+                APIEvent evt = new APIEvent(pluginJob ? vo.getApiId() : ThreadContext.get(Constants.THREAD_CONTEXT_API));
                 evt.setError(errorCode);
 
-                exts.forEach(ext -> ext.afterJobFailed(job, vo, evt));
-                runLongJobCallBack(vo, evt);
+                afterJobUpdate(pluginJob, () -> inJobContext(() -> {
+                    exts.forEach(ext -> ext.afterJobFailed(job, vo, evt));
+                    runLongJobCallBack(vo, evt);
 
-                logger.info(String.format("failed to run longjob [uuid:%s, name:%s]", vo.getUuid(), vo.getName()));
+                    logger.info(String.format("failed to run longjob [uuid:%s, name:%s]", vo.getUuid(), vo.getName()));
+                }));
             }
         };
     }
@@ -882,7 +975,11 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
                 .eq(LongJobVO_.managementNodeUuid, Platform.getManagementServerId())
                 .eq(LongJobVO_.state, LongJobState.Suspended)
                 .list();
+        Set<String> loaded = longJobFactory.getFullJobName().keySet();
         for (LongJobVO vo : jobs) {
+            if (!loaded.contains(vo.getJobName())) {
+                continue;
+            }
             LongJobOperation operation = getLoadOperation(vo);
             doLoadLongJob(vo, operation);
         }
@@ -890,68 +987,75 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
 
     private void takeOverLongJob() {
         logger.debug("Starting to take over long jobs");
-        final int group = 1000;
-        long amount = dbf.count(LongJobVO.class);
-        int times = (int) ((amount + group - 1)/group);
-        int start = 0;
-        for (int i = 0; i < times; i++) {
-            List<String> uuids = Q.New(LongJobVO.class)
-                    .select(LongJobVO_.uuid)
-                    .isNull(LongJobVO_.managementNodeUuid)
-                    .notIn(LongJobVO_.state, LongJobState.finalStates)
-                    .limit(group).start(start).listValues();
-            for (String uuid : uuids) {
-                if (destinationMaker.isManagedByUs(uuid)) {
-                    retryTakeOverLongJob(uuid);
-                }
-            }
-            start += group;
-        }
-    }
-
-    private void retryTakeOverLongJob(String uuid) {
-        LongJobOperation operation = null;
-        try {
-            LongJobVO vo = updateByUuid(uuid, it -> it.setManagementNodeUuid(Platform.getManagementServerId()));
-            operation = getLoadOperation(vo);
-            doLoadLongJob(vo, operation);
-        } catch (Throwable t) {
-            if (!(t instanceof SQLNonTransientConnectionException) && isDBConnected()) {
-                throw t;
-            }
-
-            if (!waitDBConnected(5, 5)) {
-                throw t;
-            }
-
-            LongJobVO vo = updateByUuid(uuid, it -> it.setManagementNodeUuid(Platform.getManagementServerId()));
-            doLoadLongJob(vo, operation);
-        }
+        loadLongJob();
     }
 
     @Override
     public void loadLongJob() {
-        List<LongJobVO> managedByUsJobs = new SQLBatchWithReturn< List<LongJobVO>>() {
-            @Override
-            protected List<LongJobVO> scripts() {
-                List<LongJobVO> vos = Q.New(LongJobVO.class).isNull(LongJobVO_.managementNodeUuid)
-                        .notIn(LongJobVO_.state, LongJobState.finalStates)
-                        .list();
-                vos.removeIf(it -> !destinationMaker.isManagedByUs(it.getUuid()));
-                vos.forEach(it -> {
-                    it.setManagementNodeUuid(Platform.getManagementServerId());
-                    merge(it);
-                });
-
-                return vos;
-            }
-        }.execute();
-
-        managedByUsJobs.forEach(this::doLoadLongJob);
+        loadLongJob(longJobFactory.getFullJobName().keySet());
     }
 
-    private void doLoadLongJob(LongJobVO vo) {
-        doLoadLongJob(vo, null);
+    private void loadLongJob(Set<String> names) {
+        if (names.isEmpty()) {
+            return;
+        }
+        // Claiming removes rows from this result. An offset would skip the next page.
+        final int group = 1000;
+        String last = null;
+        while (true) {
+            Q pending = Q.New(LongJobVO.class).isNull(LongJobVO_.managementNodeUuid)
+                    .in(LongJobVO_.jobName, names).notIn(LongJobVO_.state, LongJobState.finalStates);
+            if (last != null) {
+                pending.gt(LongJobVO_.uuid, last);
+            }
+            List<LongJobVO> jobs = pending.orderByAsc(LongJobVO_.uuid).limit(group).list();
+            for (LongJobVO vo : jobs) {
+                if (names.contains(vo.getJobName()) && destinationMaker.isManagedByUs(vo.getUuid())) {
+                    retryTakeOverLongJob(vo);
+                }
+            }
+            if (jobs.size() < group) {
+                return;
+            }
+            last = jobs.get(group - 1).getUuid();
+        }
+    }
+
+    private void retryTakeOverLongJob(LongJobVO vo) {
+        try {
+            claimLongJob(vo);
+        } catch (Throwable t) {
+            if (!(t instanceof SQLNonTransientConnectionException) && isDBConnected()) {
+                throw t;
+            }
+            if (!waitDBConnected(5, 5)) {
+                throw t;
+            }
+            claimLongJob(vo);
+        }
+    }
+
+    private void claimLongJob(LongJobVO vo) {
+        if (!longJobFactory.getFullJobName().containsKey(vo.getJobName())) {
+            return;
+        }
+        String node = Platform.getManagementServerId();
+        if (tryClaimLongJob(vo, node)) {
+            vo.setManagementNodeUuid(node);
+            doLoadLongJob(vo, getLoadOperation(vo));
+        }
+    }
+
+    // HQL for this joined entity selects IDs into a temporary table before updating.
+    // Keep the owner predicate on the write so concurrent nodes cannot both resume it.
+    @Transactional
+    private boolean tryClaimLongJob(LongJobVO vo, String node) {
+        return dbf.getEntityManager().createNativeQuery(
+                "UPDATE LongJobVO SET managementNodeUuid = :node WHERE uuid = :uuid " +
+                        "AND managementNodeUuid IS NULL AND state = :state AND jobName = :name")
+                .setParameter("node", node).setParameter("uuid", vo.getUuid())
+                .setParameter("state", vo.getState().name()).setParameter("name", vo.getJobName())
+                .executeUpdate() == 1;
     }
 
     private void doLoadLongJob(LongJobVO vo, LongJobOperation operation) {
@@ -1009,13 +1113,14 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
     @Override
     public void managementNodeReady() {
         logger.debug(String.format("Management node[uuid:%s] is ready, starts to load longjobs", Platform.getManagementServerId()));
+        ready = true;
         loadLongJob();
     }
 
     @Override
     public Long getApiTimeout() {
         String type = ThreadContext.get(Constants.THREAD_CONTEXT_TASK_NAME);
-        if (type != null && longJobClasses.contains(type)) {
+        if (type != null && (longJobClasses.contains(type) || pluginJobs.isTask(type))) {
             Class<? extends APIMessage> batchJobFor = useApiTimeout.get(type);
             if (batchJobFor != null) {
                 return getMessageTimeout(batchJobFor);

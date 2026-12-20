@@ -13,11 +13,15 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.SQL;
 import org.zstack.core.db.SQLBatch;
 import org.zstack.core.db.SQLBatchWithReturn;
+import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.role.*;
 import org.zstack.header.identity.role.api.*;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
+import org.zstack.header.resource.ResourceSourceConstant;
 import org.zstack.utils.gson.JSONObjectUtil;
+
+import javax.persistence.LockModeType;
 
 @Configurable(preConstruction = true, autowire = Autowire.BY_TYPE)
 public class RoleBase implements Role {
@@ -204,7 +208,22 @@ public class RoleBase implements Role {
         RoleAccountRefVO ref = new RoleAccountRefVO();
         ref.setAccountUuid(msg.getAccountUuid());
         ref.setRoleUuid(msg.getRoleUuid());
-        dbf.persist(ref);
+        // RoleAccountRefVO has no foreign key. Serialize attachment of a plugin role with
+        // its removal, even if the role disappeared between API validation and dispatch.
+        if (self.getSourceRefs().stream().anyMatch(s -> ResourceSourceConstant.SOURCE_TYPE_FEATURE_PLUGIN.equals(s.getSourceType())
+                && ResourceSourceConstant.SYNC_TYPE_PLUGIN_INSTALL.equals(s.getSyncType()))) {
+            new SQLBatch() {
+                @Override
+                protected void scripts() {
+                    if (databaseFacade.getEntityManager().find(RoleVO.class, ref.getRoleUuid(), LockModeType.PESSIMISTIC_WRITE) == null) {
+                        throw new CloudRuntimeException("feature plugin role no longer exists");
+                    }
+                    persist(ref);
+                }
+            }.execute();
+        } else {
+            dbf.persist(ref);
+        }
         bus.publish(new APIAttachRoleToAccountEvent(msg.getId()));
     }
 

@@ -12,6 +12,12 @@
     http://zstack.org/schema/zstack/plugin.xsd"
        default-init-method="init" default-destroy-method="destroy">
 
+    <bean id="LoginResultNotifier" class="org.zstack.identity.login.LoginResultNotifier">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint"/>
+        </zstack:plugin>
+    </bean>
+
     <bean id="LoginManager" class="org.zstack.identity.login.LoginManagerImpl">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.Component" order="9999"/>

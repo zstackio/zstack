@@ -1,5 +1,6 @@
 package org.zstack.longjob;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.header.Component;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
@@ -26,6 +27,9 @@ public class LongJobFactoryImpl implements LongJobFactory, Component {
     /**
      * Key:LongJobName
      */
+    @Autowired
+    private PluginLongJobs pluginJobs;
+
     private TreeMap<String, LongJob> allLongJob = new TreeMap<>();
     private TreeMap<String, String> fullJobName = new TreeMap<>();
 
@@ -37,10 +41,14 @@ public class LongJobFactoryImpl implements LongJobFactory, Component {
     @Override
     public LongJob getLongJob(String jobName) {
         LongJob job = allLongJob.get(jobName);
-        if (null == job) {
+        if (job != null) {
+            return ObjectUtils.newAndCopy(job, job.getClass());
+        }
+        job = pluginJobs.get(jobName);
+        if (job == null) {
             throw new OperationFailureException(operr(ORG_ZSTACK_LONGJOB_10012, "%s has no corresponding longjob", jobName));
         }
-        return ObjectUtils.newAndCopy(job, job.getClass());
+        return job;
     }
 
     @Override
@@ -78,22 +86,30 @@ public class LongJobFactoryImpl implements LongJobFactory, Component {
 
     @Override
     public boolean supportCancel(String jobName) {
-        return !notSupportCancelJobType.contains(jobName);
+        PluginLongJobs.Binding binding = pluginJobs.get(jobName);
+        return binding == null ? allLongJob.containsKey(jobName) && !notSupportCancelJobType.contains(jobName)
+                : binding.supports("cancel");
     }
 
     @Override
     public boolean supportSuspend(String jobName) {
-        return !notSupportSuspendJobType.contains(jobName);
+        PluginLongJobs.Binding binding = pluginJobs.get(jobName);
+        return binding == null ? allLongJob.containsKey(jobName) && !notSupportSuspendJobType.contains(jobName)
+                : binding.supports("suspend");
     }
 
     @Override
     public boolean supportResume(String jobName) {
-        return !notSupportResumeJobType.contains(jobName);
+        PluginLongJobs.Binding binding = pluginJobs.get(jobName);
+        return binding == null ? allLongJob.containsKey(jobName) && !notSupportResumeJobType.contains(jobName)
+                : binding.supports("resume");
     }
 
     @Override
     public boolean supportClean(String jobName) {
-        return !notSupportCleanJobType.contains(jobName);
+        PluginLongJobs.Binding binding = pluginJobs.get(jobName);
+        return binding == null ? allLongJob.containsKey(jobName) && !notSupportCleanJobType.contains(jobName)
+                : binding.supports("clean");
     }
 
     private void checkBehaviorSupported(String jobName, LongJob job) {
@@ -119,7 +135,9 @@ public class LongJobFactoryImpl implements LongJobFactory, Component {
 
     @Override
     public TreeMap<String, String> getFullJobName() {
-        return fullJobName;
+        TreeMap<String, String> names = new TreeMap<>(fullJobName);
+        pluginJobs.addNames(names);
+        return names;
     }
 
     @Override

@@ -27,11 +27,16 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.AccountConstant;
+import org.zstack.header.identity.AccountResourceRefVO;
+import org.zstack.header.identity.AccountResourceRefVO_;
+import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.message.APICreateMessage;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
+import org.zstack.header.plugin.contract.ResourceTagWriter;
 import org.zstack.header.tag.*;
+import org.zstack.header.vo.ResourceVO;
 import org.zstack.query.QueryFacade;
 import org.zstack.utils.*;
 import org.zstack.utils.function.Function;
@@ -52,7 +57,7 @@ import static org.zstack.utils.CollectionDSL.list;
 import static org.zstack.utils.CollectionUtils.removeDuplicateFromList;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
-public class TagManagerImpl extends AbstractService implements TagManager,
+public class TagManagerImpl extends AbstractService implements TagManager, ResourceTagWriter,
         SoftDeleteEntityExtensionPoint, GlobalApiMessageInterceptor, SystemTagLifeCycleExtension,
         HardDeleteEntityExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(TagManagerImpl.class);
@@ -79,8 +84,8 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     // the system tags each feature plugin loaded at runtime registered, by its class loader
     private final Map<ClassLoader, List<SystemTag>> pluginTags = new ConcurrentHashMap<>();
     private ResourceConfigSystemTag resourceConfigSystemTag;
-    private Map<String, Class> resourceTypeClassMap = new HashMap<>();
-    private Map<Class, Class> resourceTypeCreateMessageMap = new HashMap<>();
+    private final Map<String, Class> resourceTypeClassMap = new ConcurrentHashMap<>();
+    private final Map<Class, Class> resourceTypeCreateMessageMap = new ConcurrentHashMap<>();
     private Map<String, List<SystemTagCreateMessageValidator>> createMessageValidators = new HashMap<>();
     private Map<String, List<SystemTagResourceDeletionOperator>> resourceDeletionOperators = new HashMap<>();
     private Map<String, List<SystemTagLifeCycleExtension>> lifeCycleExtensions = new HashMap<>();
@@ -170,6 +175,20 @@ public class TagManagerImpl extends AbstractService implements TagManager,
      */
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        for (Class<?> type : plugin.getEntities()) {
+            if (type.getClassLoader() == plugin.getClassLoader() && ResourceVO.class.isAssignableFrom(type)
+                    && resourceTypeClassMap.putIfAbsent(type.getSimpleName(), type) != null) {
+                throw new CloudRuntimeException("duplicate tag resource type: " + type.getSimpleName());
+            }
+        }
+        for (Class<?> message : plugin.classesAnnotatedWith(TagResourceType.class)) {
+            Class<?> resource = message.getAnnotation(TagResourceType.class).value();
+            // Transferred APIs retain their platform validators. Ordinary plugins register only their own VOs.
+            if (message.getClassLoader() == plugin.getClassLoader() && (plugin.getAdoptedModule() != null
+                    || (resource.getClassLoader() == plugin.getClassLoader() && plugin.getEntities().contains(resource)))) {
+                registerCreateMessage(message);
+            }
+        }
         List<Field> fields = new ArrayList<>();
         for (Class<?> clz : plugin.classesAnnotatedWith(TagDefinition.class)) {
             for (Field f : FieldUtils.getAllFields(clz)) {
@@ -257,6 +276,30 @@ public class TagManagerImpl extends AbstractService implements TagManager,
         }
     }
 
+    @Override
+    public void featurePluginDrained(LoadedFeaturePlugin plugin) {
+        for (Class<?> message : plugin.getClasses()) {
+            if (message.getClassLoader() == plugin.getClassLoader()) {
+                resourceTypeCreateMessageMap.remove(message);
+            }
+        }
+        for (Class<?> type : plugin.getEntities()) {
+            if (type.getClassLoader() == plugin.getClassLoader()) {
+                resourceTypeClassMap.remove(type.getSimpleName(), type);
+            }
+        }
+    }
+
+    private void registerCreateMessage(Class<?> message) {
+        Class<?> resource = message.getAnnotation(TagResourceType.class).value();
+        if (!resourceTypeClassMap.containsValue(resource)) {
+            throw new CloudRuntimeException(String.format(
+                    "tag resource type[%s] defined in @TagResourceType of class[%s] is not a VO entity",
+                    resource.getName(), message.getName()));
+        }
+        resourceTypeCreateMessageMap.put(message, resource);
+    }
+
     void init() {
         for (EntityType<?> entity : dbf.getEntityManager().getMetamodel().getEntities()) {
             Class type = entity.getJavaType();
@@ -279,16 +322,7 @@ public class TagManagerImpl extends AbstractService implements TagManager,
 
         Set<Class<?>> createMessageClass = BeanUtils.reflections.getTypesAnnotatedWith(TagResourceType.class)
                 .stream().filter(i->i.isAnnotationPresent(TagResourceType.class)).collect(Collectors.toSet());
-        for (Class cmsgClz : createMessageClass) {
-            TagResourceType at = (TagResourceType) cmsgClz.getAnnotation(TagResourceType.class);
-            Class resType = at.value();
-            if (!resourceTypeClassMap.values().contains(resType)) {
-                throw new CloudRuntimeException(String.format(
-                        "tag resource type[%s] defined in @TagResourceType of class[%s] is not a VO entity",
-                        resType.getName(), cmsgClz.getName()));
-            }
-            resourceTypeCreateMessageMap.put(cmsgClz, resType);
-        }
+        createMessageClass.forEach(this::registerCreateMessage);
 
         autoDeleteTagClasses = new ArrayList<>(BeanUtils.reflections.getTypesAnnotatedWith(AutoDeleteTag.class));
         List<String> clzNames = CollectionUtils.transformToList(autoDeleteTagClasses, new Function<String, Class>() {
@@ -494,6 +528,30 @@ public class TagManagerImpl extends AbstractService implements TagManager,
                 continue;
             }
             createNonInherentSystemTag(resourceUuid, tag, resourceType);
+        }
+    }
+
+    @Override
+    public void createResourceTags(APIMessage request, ResourceVO resource) {
+        Class<?> type = resource.getClass();
+        Class<?> declared = resourceTypeCreateMessageMap.get(request.getClass());
+        boolean transferred = RBAC.isAdoptedAPI(request.getClass());
+        // The old create API may name a different validation type. Never take a target type from the caller.
+        if (declared == null || request.getClass().getClassLoader() != type.getClassLoader()
+                || !FeaturePluginPersistenceUnits.isAccountResource(type)
+                || (transferred ? !RBAC.contractTenantPermission(request.getClass()).getTargetResources().contains(type)
+                                : declared != type || !(request instanceof APICreateMessage))
+                || request.getSession() == null || request.getSession().getAccountUuid() == null
+                || resource.getUuid() == null || !Q.New(AccountResourceRefVO.class)
+                        .eq(AccountResourceRefVO_.resourceUuid, resource.getUuid())
+                        .eq(AccountResourceRefVO_.ownerAccountUuid, request.getSession().getAccountUuid())
+                        .eq(AccountResourceRefVO_.concreteResourceType, type.getName()).isExists()) {
+            throw new CloudRuntimeException("expected a registered create API and its account-owned plugin resource");
+        }
+        if (request instanceof APICreateMessage) {
+            createTagsFromAPICreateMessage((APICreateMessage) request, resource.getUuid(), declared.getSimpleName());
+        } else {
+            createTags(request.getSystemTags(), request.getUserTags(), resource.getUuid(), type.getSimpleName());
         }
     }
 

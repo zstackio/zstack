@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.springframework.beans.factory.annotation.Configurable;
+import org.zstack.core.db.FeaturePluginPersistenceUnits;
 import org.zstack.core.db.SQLBatch;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
@@ -45,7 +46,13 @@ public class OperationTargetAPIRequestChecker implements APIRequestChecker {
     }
 
     protected RBAC.Permission getRBACInfo() {
-        return rbacInfos.computeIfAbsent(rbacEntity.getApiMessage().getClass(), x-> {
+        Class<?> api = rbacEntity.getApiMessage().getClass();
+        RBAC.Permission tenant = RBAC.contractTenantPermission(api);
+        if (tenant != null) {
+            // The contract registry expires on unload. Never retain its Class in the platform cache.
+            return tenant;
+        }
+        return rbacInfos.computeIfAbsent(api, x-> {
             for (RBAC.Permission permission : RBAC.permissions) {
                 for (String s : permission.getNormalAPIs()) {
                     if (isMatch(s)) {
@@ -119,7 +126,9 @@ public class OperationTargetAPIRequestChecker implements APIRequestChecker {
             return;
         }
 
-        RBAC.Permission info = getRBACInfo();
+        Class<?> api = rbacEntity.getApiMessage().getClass();
+        RBAC.Permission tenant = RBAC.contractTenantPermission(api);
+        RBAC.Permission info = tenant != null ? tenant : getRBACInfo();
 
         new SQLBatch() {
             @Override
@@ -136,16 +145,16 @@ public class OperationTargetAPIRequestChecker implements APIRequestChecker {
                     return;
                 }
 
-                if (info.getTargetResources().isEmpty()) {
-                    return;
-                }
-
-                if (rbacEntity.getApiMessage() instanceof APISyncCallMessage) {
-                    // no check to read api
-                    return;
-                }
-
                 try {
+                    // A tenant API can address its own plugin's resources even on a synchronous read.
+                    // Match the concrete type as well as the UUID, as in the inventory owner filter.
+                    if (tenant != null && resourceType.getClassLoader() == api.getClassLoader()) {
+                        checkPluginOwner(param);
+                        return;
+                    }
+                    if (info.getTargetResources().isEmpty() || rbacEntity.getApiMessage() instanceof APISyncCallMessage) {
+                        return;
+                    }
                     if (resourceType.equals(AccountVO.class)) {
                         checkIfTheAccountOperationItSelf(param);
                     } else if (info.getTargetResources().stream().anyMatch( it -> resourceType.isAssignableFrom(it))) {
@@ -159,6 +168,28 @@ public class OperationTargetAPIRequestChecker implements APIRequestChecker {
                     throw oe;
                 } catch (Exception e) {
                     throw new CloudRuntimeException(e);
+                }
+            }
+
+            private void checkPluginOwner(APIMessage.FieldParam param) throws IllegalAccessException {
+                Class<?> type = param.param.resourceType();
+                if (!FeaturePluginPersistenceUnits.isAccountResource(type) || param.param.noOwnerCheck()) {
+                    throw new OperationFailureException(operr(ORG_ZSTACK_IDENTITY_RBAC_10007,
+                            "permission denied, no account ownership check for resource type[%s]", type.getName()));
+                }
+                List<String> ids = getResourceUuids(param);
+                if (ids.isEmpty()) {
+                    return;
+                }
+                String account = rbacEntity.getApiMessage().getSession().getAccountUuid();
+                List<String> owned = q(AccountResourceRefVO.class).select(AccountResourceRefVO_.resourceUuid)
+                        .eq(AccountResourceRefVO_.ownerAccountUuid, account)
+                        .eq(AccountResourceRefVO_.concreteResourceType, type.getName())
+                        .in(AccountResourceRefVO_.resourceUuid, ids).listValues();
+                if (!new HashSet<>(owned).containsAll(ids)) {
+                    throw new OperationFailureException(operr(ORG_ZSTACK_IDENTITY_RBAC_10007,
+                            "permission denied, the account[uuid:%s] is not the owner of the requested resources[type:%s]",
+                            account, type.getSimpleName()));
                 }
             }
 

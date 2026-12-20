@@ -1,6 +1,7 @@
 package org.zstack.identity.rbac;
 
 import org.zstack.core.db.Q;
+import org.zstack.core.db.SQL;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.apimediator.ApiMessageInterceptor;
 import org.zstack.header.errorcode.OperationFailureException;
@@ -12,10 +13,14 @@ import org.zstack.header.identity.role.RoleType;
 import org.zstack.header.identity.role.RoleVO;
 import org.zstack.header.identity.role.RoleVO_;
 import org.zstack.header.identity.role.api.APIAddPolicyStatementsToRoleMsg;
+import org.zstack.header.identity.role.api.APIAttachRoleToAccountMsg;
 import org.zstack.header.identity.role.api.APICreateRoleMsg;
 import org.zstack.header.identity.role.api.APIDeleteRoleMsg;
+import org.zstack.header.identity.role.api.APIDetachRoleFromAccountMsg;
 import org.zstack.header.identity.role.api.APIUpdateRoleMsg;
+import org.zstack.header.identity.role.api.RoleMessage;
 import org.zstack.header.message.APIMessage;
+import org.zstack.header.resource.ResourceSourceConstant;
 import org.zstack.identity.CheckIfSessionCanOperationAdminPermission;
 import org.zstack.utils.gson.JSONObjectUtil;
 
@@ -27,6 +32,10 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 public class RBACApiInterceptor implements ApiMessageInterceptor {
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
+        if (msg instanceof RoleMessage && !(msg instanceof APIAttachRoleToAccountMsg)
+                && !(msg instanceof APIDetachRoleFromAccountMsg)) {
+            validateFeaturePluginRoleMutation((RoleMessage) msg);
+        }
         if (msg instanceof APIDeleteRoleMsg) {
             validate((APIDeleteRoleMsg) msg);
         } else if (msg instanceof APIUpdateRoleMsg) {
@@ -37,6 +46,18 @@ public class RBACApiInterceptor implements ApiMessageInterceptor {
             validate((APICreateRoleMsg) msg);
         }
         return msg;
+    }
+
+    private void validateFeaturePluginRoleMutation(RoleMessage msg) {
+        String roleUuid = msg.getRoleUuid();
+        if (roleUuid != null && SQL.New("select ref.uuid from ResourceSourceRefVO ref where ref.resourceUuid = :uuid"
+                        + " and ref.resourceType = :type and ref.sourceType = :source and ref.syncType = :sync")
+                .param("uuid", roleUuid).param("type", RoleVO.class.getSimpleName())
+                .param("source", ResourceSourceConstant.SOURCE_TYPE_FEATURE_PLUGIN)
+                .param("sync", ResourceSourceConstant.SYNC_TYPE_PLUGIN_INSTALL).limit(1).find() != null) {
+            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_IDENTITY_RBAC_10004,
+                    "cannot modify a feature plugin role"));
+        }
     }
 
     private void validate(APICreateRoleMsg msg) {
