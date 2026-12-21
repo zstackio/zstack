@@ -2029,8 +2029,31 @@ class TestUiCheck(CheckCase):
             self.assertTrue(check(entries), entries)
         vm = dict(slot, slot='monitor.widget', resource='Tenant', module='vmState')
         self.assertEqual([], check([vm, dict(vm, module='volumeState')]))
+        kinds = ('imageCount', 'l3Count', 'vipCount', 'eipCount', 'securityGroupCount',
+                 'loadBalancerCount', 'vpcRouterState')
+        self.assertEqual([], check([vm] + [dict(vm, module=k) for k in kinds]))
         for entries in ([vm, vm], [dict(vm, module='hostState')], [dict(vm, resource='Host')],
                         [dict(vm, accountUuid='other')], [dict(vm, module='./Remote')]):
+            self.assertTrue(check(entries), entries)
+
+
+    def test_remote_package_may_declare_vm_list_filters(self):
+        toolbar = {'slot': 'list.toolbar', 'resource': 'VmInstance', 'module': './Filter', 'title': 'tpm.tab'}
+        cpu = {'slot': 'list.filter', 'resource': 'VmInstance', 'module': 'cpuNum', 'title': 'tpm.cpu'}
+        manifest = json.dumps({'shared': [
+            {'name': name, 'singleton': True, 'requiredVersion': '^19.3.1' if name in ('react', 'react-dom') else None}
+            for name in ('react', 'react-dom', 'react-intl', '@zstack/design-biz-cloud/feature-plugin-v1')]})
+
+        def check(entries, version='>=1.6', labels='{"tpm.menu": "x", "tpm.tab": "y", "tpm.cpu": "CPU"}'):
+            return self.ui_stage(files={'ui/slots.json': json.dumps(entries), 'ui/remote/mf-manifest.json': manifest,
+                                        'ui/locale/zh-CN.json': labels, 'ui/locale/en-US.json': labels},
+                                 requires={'contract': version})
+
+        self.assertEqual([], check([toolbar, cpu, dict(cpu, module='lastHost')]))
+        self.assertTrue(check([toolbar, cpu], '>=1.5'))
+        self.assertTrue(check([toolbar, cpu], labels='{"tpm.menu": "x", "tpm.tab": "y"}'))
+        for entries in ([toolbar, cpu, cpu], [toolbar, dict(cpu, module='./Cpu')], [toolbar, dict(cpu, title='other.cpu')],
+                        [toolbar, cpu, dict(cpu, slot='monitor.widget', resource='Tenant', module='vmState')]):
             self.assertTrue(check(entries), entries)
 
 

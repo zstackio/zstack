@@ -60,6 +60,9 @@ REPLACE_BLOCKS = ('L2Create.nicPicker', 'PerformanceAnalysis.exportFilters', 'Di
 # The platform explicitly exposes only these native Boolean settings. Plugins can also show their own.
 UI_BOOLEAN_CONFIGS = {'VmInstance': {'vm.uniqueVmName'}}
 UI_HIDEABLE_ACTIONS = {'L3Network': {'set.share.mode', 'cancel.share', 'share', 'revoke'}}
+# monitor.widget/Tenant kinds the host counts for the signed-in tenant (contract 1.6).
+UI_TENANT_WIDGETS = {'vmState', 'volumeState', 'imageCount', 'l3Count', 'vipCount', 'eipCount',
+                     'securityGroupCount', 'loadBalancerCount', 'vpcRouterState'}
 # Minimum Cloud toolkit version for each new extension point, independent of the node contract.
 UI_TOOLKIT_SLOTS = {
     ('detail.field', 'BackupJob'): '1.6.1',
@@ -2101,9 +2104,12 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
     problems += ['ui-menu-resource-configs: %s' % m.get('key', '<unknown>') for m in menus
                  if isinstance(m, dict) and 'resourceConfigs' in m]
     native_kinds = ('console.action', 'globalConfig.field', 'list.filter', 'action.hide', 'monitor.widget', 'list.exportColumn', 'list.columnFilter')
+    # Contract 1.6: a package with remote modules may also make native VM list columns searchable.
+    remote_filters = (not native and version >= (1, 6)
+                      and all(s.get('slot') == 'list.filter' or s.get('slot') not in native_kinds for s in slot_entries))
     if native or any(s.get('slot') in native_kinds for s in slot_entries):
         actions, titles = set(), set()
-        if not native or not slot_entries:
+        if not (native or remote_filters) or not slot_entries:
             return problems + ['invalid native UI declaration']
         owned = set()
         if any(s.get('slot') == 'globalConfig.field' for s in slot_entries):
@@ -2115,6 +2121,8 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
         for entry in slot_entries:
             action, title = entry.get('module'), entry.get('title')
             kind, resource = entry.get('slot'), entry.get('resource')
+            if not native and kind not in native_kinds:
+                continue  # the remote module slots are checked below
             binding = (kind, resource, action) if kind in ('list.exportColumn', 'list.columnFilter') else (kind, action)
             allowed_entry_fields = {'slot', 'resource', 'module', 'title'}
             if kind == 'list.exportColumn' and 'columnLayout' in entry:
@@ -2133,7 +2141,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 if not re.fullmatch(r'[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)+', action):
                     return problems + ['invalid console.action declaration']
             elif kind == 'monitor.widget':
-                if action not in ('vmState', 'volumeState'):
+                if action not in UI_TENANT_WIDGETS:
                     return problems + ['unpublished monitor.widget binding']
             elif kind == 'action.hide':
                 if action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
@@ -2154,6 +2162,10 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             actions.add(binding)
             titles.add(title)
     messages = [load('ui/locale/%s.json' % l, {}) for l in UI_LOCALES]
+    if not native and any(s.get('slot') == 'list.filter' for s in slot_entries) and any(
+            not isinstance(m, dict) or any(not isinstance(m.get(t), str) or not m[t].strip() for t in titles)
+            for m in messages):
+        return problems + ['invalid native UI label']
     replacements = set()
     scoped_modules = set()
     for slot in slot_entries:

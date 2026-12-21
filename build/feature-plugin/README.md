@@ -2023,6 +2023,46 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 | `globalConfig.field` | A supported native Boolean such as `vm.uniqueVmName`, or the package's own non-secret Boolean declared in global config XML | The admin UI requires one matching setting with Boolean value and default. Supply both the title and `<title>.description`. The platform updates the setting through its existing API. |
 | `console.action` | An action registered in `guestActions`, such as `send.file` | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
+The main VM list's `list.filter` allowlist (contract 1.6, UI95 host) names native columns and how each is
+searched. A declared key adds that column to the search field menu; an undeclared column stays as it is.
+
+| Key | Column | Search |
+| --- | --- | --- |
+| `description` | 简介 | text |
+| `defaultL3Network` | 默认网络 | text, matched against the network name |
+| `lastHost` | 上次所在物理机 | text, matched against the host name |
+| `cpuNum` | CPU | number range |
+| `memorySize` | 内存 | number range, entered in GiB |
+| `totalVolumeSize` | 云盘总容量 | number range in GiB, on the sum of the VM's volume sizes |
+| `actuallySize` | 云盘真实容量 | number range in GiB, on the sum of the VM's volume actual sizes |
+| `createDate` | 创建时间 | date and time range |
+| `lastOpDate` | 更新时间 | date and time range |
+
+A range applies its lower bound as at least and its upper bound as at most; either may be left open.
+From contract 1.6 a package that also has remote modules may carry `list.filter` entries, for example
+`vm-primary-storage-filter` 1.1.0 next to its `list.toolbar` select. Its other native kinds still need a
+package without remote code. Each `list.filter` title needs a text in both primary locales.
+
+`monitor.widget` on `Tenant` adds a card to the tenant monitor screen of a normal account or project user.
+The package declares only the kind and its title; the platform counts the resources the signed-in tenant
+owns, with the tenant's session, and shows each card only when that session may view the resource's list.
+The package must have no routes or menus, and declares each kind once.
+
+| Kind | Counts | Card segments | List privilege |
+| --- | --- | --- | --- |
+| `vmState` | VM instances | running, stopped, other | `Vm` |
+| `volumeState` | data volumes | attached, not attached, other | `Volume` |
+| `imageCount` | images (not deleted) | enabled, disabled, other | `Image` |
+| `l3Count` | flat and VPC L3 networks | enabled, disabled, other | `FlatNetwork`, `VpcNetwork` (each covers its own type) |
+| `vipCount` | VIPs | enabled, disabled, other | `Vip` |
+| `eipCount` | EIPs | enabled, disabled, other | `Eip` |
+| `securityGroupCount` | security groups | enabled, disabled, other | `SecurityGroup` |
+| `loadBalancerCount` | load balancers | enabled, disabled, other | `LoadBalancer` |
+| `vpcRouterState` | VPC vRouters | running, stopped, other | `VpcVrouter` |
+
+The packer and installer check the kind against `UI_TENANT_WIDGETS`. The kinds after `volumeState` need the
+UI95 host of contract 1.6; an older host shows none of a package's cards when it declares an unknown kind.
+
 For a resource that publishes hideable actions, use the same file layout with an `action.hide` slot.
 The `l3-sharing-visibility` package selects `set.share.mode` and `cancel.share` on `L3Network` lists
 and `share` and `revoke` on the corresponding sharing detail panel.
