@@ -480,6 +480,7 @@
   "ORG_ZSTACK_COMPUTE_VM_10346": "NIC[uuid:%s, type:%s] does not support driver model[%s]: %s",
   "ORG_ZSTACK_COMPUTE_VM_10347": "Conflicting NIC driver preferences[%s] for VM[uuid:%s]",
   "ORG_ZSTACK_COMPUTE_VM_10345": "the vm[uuid:%s] with memory snapshots does not support setting machine type",
+  "ORG_ZSTACK_COMPUTE_VM_10352": "conflicting driverType[%s] and vmNicParams.driverType[%s] for L3 network[uuid:%s]",
   "ORG_ZSTACK_COMPUTE_VM_10351": "host and primary storage allocation failed: %s",
   "ORG_ZSTACK_COMPUTE_VM_10349": "cannot stop vm[name:%s, uuid:%s]: hostUuid is null, cannot determine its current host",
   "ORG_ZSTACK_COMPUTE_VM_10350": "cannot stop vm[name:%s, uuid:%s]: host[uuid:%s] does not exist",

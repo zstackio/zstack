@@ -13,6 +13,8 @@ public class VmNicSpec implements Serializable {
     /* due to the design changed, single nic will only has 1 l3 network */
     public List<L3NetworkInventory> l3Invs;
     public String nicDriverType;
+    // Clone hint only. The destination backend is selected when the NIC is allocated.
+    private String inheritedDriverType;
 
     //from api msg
     /* due to the design changed, single nic will only has 1 l3 network */
@@ -50,6 +52,14 @@ public class VmNicSpec implements Serializable {
 
     public void setNicDriverType(String nicDriverType) {
         this.nicDriverType = nicDriverType;
+    }
+
+    public String getInheritedDriverType() {
+        return inheritedDriverType;
+    }
+
+    public void setInheritedDriverType(String inheritedDriverType) {
+        this.inheritedDriverType = inheritedDriverType;
     }
 
     public static List<L3NetworkInventory> getL3NetworkInventoryOfSpec(List<VmNicSpec> specs) {
