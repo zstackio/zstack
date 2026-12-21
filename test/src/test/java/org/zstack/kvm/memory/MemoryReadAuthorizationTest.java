@@ -1,5 +1,7 @@
 package org.zstack.kvm.memory;
 
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.identity.SessionInventory;
@@ -15,6 +17,14 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class MemoryReadAuthorizationTest {
+    // A denied read builds a platform memory error; reuse the real metadata/i18n fixture.
+    @BeforeClass public static void initializePlatformErrors() throws Exception {
+        MemoryOperationExceptionI18nTest.initializePlatformErrorServices();
+    }
+    @AfterClass public static void restorePlatformErrors() throws Exception {
+        MemoryOperationExceptionI18nTest.restorePlatformStatics();
+    }
+
     @Test public void infrastructureAndPolicyReadsRemainAdminOnlyAtRuntime() {
         MemoryOptimizationManager tenantManager = managerFor(Collections.singletonList("host-1"));
         for (APIMessage api : adminReadMessages("tenant")) {
@@ -51,7 +61,8 @@ public class MemoryReadAuthorizationTest {
         APIQueryHostMemoryStateMsg state = new APIQueryHostMemoryStateMsg(); state.setSession(session);
         APIGetMemorySummaryMsg summary = new APIGetMemorySummaryMsg(); summary.setSession(session);
         APIGetHostMemoryWritebackBackendsMsg backends = new APIGetHostMemoryWritebackBackendsMsg(); backends.setSession(session);
-        return Arrays.<APIMessage>asList(state, summary, backends);
+        APIGetMemorySwapDisksMsg swapDisks = new APIGetMemorySwapDisksMsg(); swapDisks.setSession(session);
+        return Arrays.<APIMessage>asList(state, summary, backends, swapDisks);
     }
 
     /** accessible == null is an administrator; otherwise the account sees only the listed Hosts. */
