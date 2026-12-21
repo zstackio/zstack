@@ -69,6 +69,8 @@ public class ZQL {
     private QueryResult astResult;
     private SearchResult searchResult;
     private String text;
+    private boolean auditResourceTypeAppended;
+    private List<String> auditSqlFields;
 
     @Autowired
     private PluginRegistry pluginRgty;
@@ -126,6 +128,9 @@ public class ZQL {
     private Object entityVOtoInventory(Object vo) {
         try {
             ZQLMetadata.InventoryMetadata inventoryMetadata = astResult.inventoryMetadata;
+            if (usesAuditResourceProjection(inventoryMetadata)) {
+                return entityToMaskedAuditInventory(vo, inventoryMetadata);
+            }
             Object inv = inventoryMetadata.selfInventoryClass.getConstructor().newInstance();
             if (vo instanceof Object[]) {
                 Object[] fieldValues = (Object[]) vo;
@@ -143,18 +148,49 @@ public class ZQL {
         }
     }
 
+    private boolean usesAuditResourceProjection(ZQLMetadata.InventoryMetadata inventoryMetadata) {
+        return inventoryMetadata != null
+                && AuditSessionResourceFields.applies(inventoryMetadata.selfInventoryClass)
+                && astResult.targetFieldNames != null
+                && !astResult.targetFieldNames.isEmpty();
+    }
+
+    private Object entityToMaskedAuditInventory(Object vo, ZQLMetadata.InventoryMetadata inventoryMetadata) throws Exception {
+        Object inv = inventoryMetadata.selfInventoryClass.getConstructor().newInstance();
+        List<String> selected = auditSqlFields != null ? auditSqlFields : astResult.targetFieldNames;
+        List<String> requested = new ArrayList<String>(astResult.targetFieldNames);
+        if (auditResourceTypeAppended) {
+            requested.remove(AuditSessionResourceFields.RESOURCE_TYPE);
+        }
+        Object[] row = vo instanceof Object[] ? (Object[]) vo : new Object[]{vo};
+        Map<String, Object> pub = AuditSessionResourceFields.toPublicFields(
+                inventoryMetadata.selfInventoryClass, requested, selected, row);
+        for (Map.Entry<String, Object> entry : pub.entrySet()) {
+            BeanUtils.setProperty(inv, entry.getKey(),
+                    inventoryMetadata.toInventoryFieldObject(entry.getKey(), entry.getValue()));
+        }
+        return inv;
+    }
+
     private LinkedHashMap<Object, Object> entityVOtoMap(Object vo) {
         try {
             LinkedHashMap<Object, Object> inv = new LinkedHashMap<>();
+            Object[] row = vo instanceof Object[] ? (Object[]) vo : new Object[]{vo};
+            String resourceType = auditResourceType(row);
+            List<String> selected = auditSqlFields != null ? auditSqlFields : astResult.targetFieldNames;
             if (vo instanceof Object[]) {
-                Object[] fieldValues = (Object[]) vo;
                 for (int i = 0; i < astResult.targetFieldNames.size(); i++) {
                     String fieldName = astResult.targetFieldNames.get(i);
-                    inv.put(fieldName, toPublicFieldValue(fieldName, fieldValues[i]));
+                    if (auditResourceTypeAppended && AuditSessionResourceFields.RESOURCE_TYPE.equals(fieldName)) {
+                        continue;
+                    }
+                    Object raw = selected == astResult.targetFieldNames ? row[i]
+                            : AuditSessionResourceFields.valueAt(selected, row, fieldName);
+                    inv.put(fieldName, toPublicFieldValue(fieldName, raw, resourceType));
                 }
             } else {
                 String fieldName = astResult.targetFieldNames.get(0);
-                inv.put(fieldName, toPublicFieldValue(fieldName, vo));
+                inv.put(fieldName, toPublicFieldValue(fieldName, vo, resourceType));
             }
             return inv;
         } catch (Exception e) {
@@ -162,12 +198,58 @@ public class ZQL {
         }
     }
 
+    private String auditResourceType(Object[] row) {
+        List<String> selected = auditSqlFields != null ? auditSqlFields : astResult.targetFieldNames;
+        Object typeValue = AuditSessionResourceFields.valueAt(selected, row, AuditSessionResourceFields.RESOURCE_TYPE);
+        return typeValue instanceof String ? (String) typeValue : null;
+    }
+
     private Object toPublicFieldValue(String fieldName, Object value) {
+        return toPublicFieldValue(fieldName, value, null);
+    }
+
+    private Object toPublicFieldValue(String fieldName, Object value, String resourceType) {
         if ("jobData".equals(fieldName) && value instanceof String
                 && LongJobInventory.class.isAssignableFrom(astResult.inventoryMetadata.selfInventoryClass)) {
             return LongJobDataSanitizer.sanitize((String) value);
         }
+        if ("resourceUuid".equals(fieldName) && value instanceof String && astResult.inventoryMetadata != null
+                && AuditSessionResourceFields.applies(astResult.inventoryMetadata.selfInventoryClass)) {
+            return AuditSessionResourceFields.maskResourceUuid(resourceType, (String) value);
+        }
         return value;
+    }
+
+    private void appendAuditResourceType(ASTNode.Query node) {
+        auditResourceTypeAppended = false;
+        auditSqlFields = null;
+        String inventory = ZQLContext.getQueryTargetInventoryName();
+        if (node == null || inventory == null || !inventory.endsWith(".AuditsInventory")) {
+            return;
+        }
+        if (node.getTarget() != null && node.getTarget().getFunction() == null) {
+            appendAuditResourceTypeField(node.getTarget().getFields());
+        }
+        if (node.getGroupBy() != null) {
+            appendAuditResourceTypeField(node.getGroupBy().getFields());
+        }
+    }
+
+    private void appendAuditResourceTypeField(List<String> fields) {
+        if (fields == null || fields.contains(AuditSessionResourceFields.RESOURCE_TYPE)
+                || !fields.contains(AuditSessionResourceFields.RESOURCE_UUID)) {
+            return;
+        }
+        fields.add(AuditSessionResourceFields.RESOURCE_TYPE);
+        auditResourceTypeAppended = true;
+    }
+
+    private void rememberAuditSqlFields() {
+        if (astResult != null && astResult.inventoryMetadata != null
+                && AuditSessionResourceFields.applies(astResult.inventoryMetadata.selfInventoryClass)
+                && astResult.targetFieldNames != null) {
+            auditSqlFields = new ArrayList<String>(astResult.targetFieldNames);
+        }
     }
 
     private void addAggregateResult(ZQLQueryReturn queryReturn, Object result) {
@@ -290,6 +372,8 @@ public class ZQL {
         Map currentContext = ZQLContext.get();
         p.zqls().zql().forEach(ctx -> {
             ZQLContext.set(currentContext);
+            auditResourceTypeAppended = false;
+            auditSqlFields = null;
 
             ZQLQueryReturn qr = new ZQLQueryReturn();
 
@@ -306,8 +390,10 @@ public class ZQL {
                 Runnable clean = prepareZQLContext(query);
 
                 callExtensions(query);
+                appendAuditResourceType(query);
 
                 astResult = (QueryResult) query.accept(new QueryVisitor(true));
+                rememberAuditSqlFields();
 
                 if (logger.isTraceEnabled()) {
                     logger.trace(String.format("ZQL query: %s", astResult.sql));
@@ -355,7 +441,9 @@ public class ZQL {
                 Runnable clean = prepareZQLContext(query);
 
                 callExtensions(query);
+                appendAuditResourceType(query);
                 astResult = (QueryResult) query.accept(new QueryVisitor(false));
+                rememberAuditSqlFields();
 
                 if (logger.isTraceEnabled()) {
                     logger.trace(String.format("ZQL query: %s", astResult.sql));
