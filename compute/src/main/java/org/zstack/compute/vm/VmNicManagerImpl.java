@@ -144,7 +144,7 @@ public class VmNicManagerImpl implements VmNicManager, VmNicExtensionPoint, Prep
             }
             VmNicInventory nic = VmNicInventory.valueOf(vo);
             try {
-                nic.setDriverType(getDefaultNicDriver(vm, VmSystemTags.VIRTIO.hasTag(vm.getUuid())));
+                nic.setDriverType(getDefaultNicDriver(vm, nic, null));
                 validateNicDriver(nic, vm, false);
                 SQL.New(VmNicVO.class).eq(VmNicVO_.uuid, nic.getUuid()).isNull(VmNicVO_.driverType)
                         .set(VmNicVO_.driverType, nic.getDriverType()).update();
@@ -155,18 +155,23 @@ public class VmNicManagerImpl implements VmNicManager, VmNicExtensionPoint, Prep
         }
     }
 
-    @Override
-    public void validateNicDriver(VmNicInventory nic, VmInstanceInventory vm, boolean explicitModel) {
+    private VmNicDriverModel getDriverModel(VmNicInventory nic) {
         VmNicDriverModel model;
         try {
             model = VmNicType.valueOf(nic.getType()).getDriverModel();
         } catch (IllegalArgumentException e) {
             rejectNicDriver(nic, "the backend type is not registered");
-            return;
+            return null;
         }
         if (model == null) {
             rejectNicDriver(nic, "the backend has not declared its driver model capability");
         }
+        return model;
+    }
+
+    @Override
+    public void validateNicDriver(VmNicInventory nic, VmInstanceInventory vm, boolean explicitModel) {
+        VmNicDriverModel model = getDriverModel(nic);
         if (model == VmNicDriverModel.Passthrough) {
             if (explicitModel) {
                 rejectNicDriver(nic, "PCI passthrough does not expose an emulated NIC model");
@@ -295,9 +300,21 @@ public class VmNicManagerImpl implements VmNicManager, VmNicExtensionPoint, Prep
     }
 
     @Override
-    public void setNicDriverType(VmNicInventory nic, boolean isImageSupportVirtIo, boolean isParaVirtualization, VmInstanceInventory vm) {
-        nic.setDriverType(getDefaultNicDriver(vm, isImageSupportVirtIo || isParaVirtualization
-                || VmSystemTags.VIRTIO.hasTag(vm.getUuid())));
+    public String getDefaultNicDriver(VmInstanceInventory vm, VmNicInventory nic, String inheritedDriverType) {
+        VmNicDriverModel model = getDriverModel(nic);
+        if (model == VmNicDriverModel.Passthrough) {
+            return null;
+        }
+
+        // Preserve plugin conflict checks. A default or a clone hint cannot override a
+        // mandatory backend model, and must never change the VM-wide virtio tag.
+        String candidate = inheritedDriverType != null && supportNicDriverTypes.contains(inheritedDriverType)
+                ? inheritedDriverType : getDefaultNicDriver(vm, VmSystemTags.VIRTIO.hasTag(vm.getUuid()));
+        if (model == VmNicDriverModel.Virtio || pluginRegistry.getExtensionList(VmNicDriverValidationExtensionPoint.class)
+                .stream().anyMatch(ext -> ext.requiresVirtio(vm, nic))) {
+            return VmNicDriverType.VIRTIO.toString();
+        }
+        return candidate;
     }
 
     @Override

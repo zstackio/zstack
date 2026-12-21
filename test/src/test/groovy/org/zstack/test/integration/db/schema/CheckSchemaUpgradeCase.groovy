@@ -37,18 +37,81 @@ class CheckSchemaUpgradeCase extends SubCase {
         testZnsSegmentOperationContextUpgradeSchema()
         testHistoricalAffinityGroupZoneUpgrade()
         testSharedLicenseStrategyUpgrade()
+        testWindowsDpdkNicDriverUpgrade()
     }
 
-    void testSharedLicenseStrategyUpgrade() {
+    private Sql openDatabase() {
         Properties properties = new Properties()
         getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
             properties.load(it)
         }
-        Sql db = Sql.newInstance(
+        return Sql.newInstance(
                 System.getProperty("DB.url", properties.getProperty("DB.url")),
                 System.getProperty("DB.user", properties.getProperty("DB.user")),
                 System.getProperty("DB.password", properties.getProperty("DB.password")),
                 "com.mysql.jdbc.Driver")
+    }
+
+    void testWindowsDpdkNicDriverUpgrade() {
+        File schema = Paths.get("../conf/db/upgrade/V5.6.0__schema.sql").toFile()
+        String migration = schema.text.split(';').find { it.contains('-- ZSTAC-94827') }
+        assert migration?.contains('VmNicVO') && migration.contains('VmInstanceVO')
+        Sql db = openDatabase()
+        try {
+            // Shadow the live VM view and NIC table on this connection only. Use a case-insensitive
+            // collation so a loose comparison would also pick up malformed historical values.
+            db.execute("""CREATE TEMPORARY TABLE zstack.VmInstanceVO (
+                uuid varchar(32) PRIMARY KEY, type varchar(64), hypervisorType varchar(64),
+                platform varchar(64), state varchar(32)) DEFAULT CHARSET=utf8 COLLATE=utf8_general_ci""")
+            db.execute("""CREATE TEMPORARY TABLE zstack.VmNicVO (
+                uuid varchar(32) PRIMARY KEY, vmInstanceUuid varchar(32), type varchar(64),
+                driverType varchar(64)) DEFAULT CHARSET=utf8 COLLATE=utf8_general_ci""")
+            db.execute("""INSERT INTO zstack.VmInstanceVO VALUES
+                ('win', 'UserVm', 'KVM', 'Windows', 'Running'),
+                ('pv', 'UserVm', 'KVM', 'WindowsVirtio', 'Stopped'),
+                ('other', 'UserVm', 'KVM', 'Other', 'Running'),
+                ('appliance', 'ApplianceVm', 'KVM', 'Windows', 'Running'),
+                ('xdragon', 'UserVm', 'xdragon', 'Windows', 'Stopped'),
+                ('bad-type', 'uservm', 'KVM', 'Windows', 'Running'),
+                ('bad-hv', 'UserVm', 'kvm', 'Windows', 'Running'),
+                ('bad-os', 'UserVm', 'KVM', 'Windows ', 'Running')""")
+            // Soft-deleted VMs are absent from VmInstanceVO.
+            db.execute("""INSERT INTO zstack.VmNicVO VALUES
+                ('win1', 'win', 'dpdkvhostuserclient', 'e1000'),
+                ('win2', 'win', 'dpdkvhostuserclient', 'rtl8139'),
+                ('win3', 'win', 'dpdkvhostuserclient', 'pcnet'),
+                ('pv1', 'pv', 'dpdkvhostuserclient', 'e1000'),
+                ('pv2', 'pv', 'dpdkvhostuserclient', 'rtl8139'),
+                ('pv3', 'pv', 'dpdkvhostuserclient', 'pcnet'),
+                ('ordinary', 'win', 'VNIC', 'e1000'),
+                ('vdpa', 'win', 'vDPA', 'e1000'),
+                ('bad-nic', 'win', 'DPDKVHOSTUSERCLIENT', 'e1000'),
+                ('valid', 'win', 'dpdkvhostuserclient', 'virtio'),
+                ('unset', 'win', 'dpdkvhostuserclient', NULL),
+                ('empty', 'win', 'dpdkvhostuserclient', ''),
+                ('unknown', 'win', 'dpdkvhostuserclient', 'unknown'),
+                ('uppercase', 'win', 'dpdkvhostuserclient', 'E1000'),
+                ('padded', 'win', 'dpdkvhostuserclient', 'e1000 '),
+                ('detached', NULL, 'dpdkvhostuserclient', 'e1000'),
+                ('orphan', 'deleted', 'dpdkvhostuserclient', 'e1000')""")
+            db.execute("""INSERT INTO zstack.VmNicVO SELECT uuid, uuid, 'dpdkvhostuserclient', 'e1000'
+                FROM zstack.VmInstanceVO WHERE uuid NOT IN ('win', 'pv')""")
+
+            String readNics = "SELECT * FROM zstack.VmNicVO ORDER BY uuid"
+            def expected = db.rows(readNics)
+            def targets = ['win1', 'win2', 'win3', 'pv1', 'pv2', 'pv3']
+            expected.findAll { it.uuid in targets }.each { it.driverType = 'virtio' }
+            assert db.executeUpdate(migration) == targets.size()
+            assert db.rows(readNics) == expected
+            assert db.executeUpdate(migration) == 0
+            assert db.rows(readNics) == expected
+        } finally {
+            db.close()
+        }
+    }
+
+    void testSharedLicenseStrategyUpgrade() {
+        Sql db = openDatabase()
         def tables = [
                 LicenseAuthorizedNodeVO: "LicenseStrategyUpgradeTestNodeVO",
                 SystemTagVO: "LicenseStrategyUpgradeTestTagVO",
