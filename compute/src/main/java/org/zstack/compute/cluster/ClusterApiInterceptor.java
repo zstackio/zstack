@@ -85,6 +85,32 @@ public class ClusterApiInterceptor implements ApiMessageInterceptor {
                     ));
                 }
 
+                if (msg.getHostUuid() != null) {
+                    // only the specified host will be updated, so only check that host
+                    HostState state = q(HostVO.class)
+                            .select(HostVO_.state)
+                            .eq(HostVO_.uuid, msg.getHostUuid())
+                            .findValue();
+                    if (state == HostState.PreMaintenance) {
+                        throw new ApiMessageInterceptionException(Platform.argerr(
+                                "the host[uuid:%s] is in the PreMaintenance state, cannot update host os right now",
+                                msg.getHostUuid()
+                        ));
+                    }
+
+                    HostStatus status = q(HostVO.class)
+                            .select(HostVO_.status)
+                            .eq(HostVO_.uuid, msg.getHostUuid())
+                            .findValue();
+                    if (status != HostStatus.Connected) {
+                        throw new ApiMessageInterceptionException(Platform.argerr(
+                                "the host[uuid:%s] is not in the Connected status, cannot update host os right now",
+                                msg.getHostUuid()
+                        ));
+                    }
+                    return;
+                }
+
                 // all hosts in the cluster must not be in the premaintenance state
                 Long premaintain = q(HostVO.class)
                         .eq(HostVO_.clusterUuid, msg.getUuid())
