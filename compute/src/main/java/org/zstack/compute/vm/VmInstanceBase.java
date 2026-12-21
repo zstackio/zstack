@@ -2637,20 +2637,14 @@ public class VmInstanceBase extends AbstractVmInstance {
                                 int deviceId = deviceIdBitmap.nextClearBit(0);
                                 deviceIdBitmap.set(deviceId);
                                 String internalName = VmNicVO.generateNicInternalName(spec.getVmInventory().getInternalId(), deviceId);
-                                String driverType = vmNicVO.getDriverType();
-                                if (StringUtils.isEmpty(driverType)) {
-                                    VmNicInventory nicInv = VmNicInventory.valueOf(vmNicVO);
-                                    nicManager.setNicDriverType(nicInv, VmSystemTags.VIRTIO.hasTag(self.getUuid()),
-                                            ImagePlatform.valueOf(current.getPlatform()).isParaVirtualization(),
-                                            current);
-                                    driverType = nicInv.getDriverType();
-                                }
-
                                 VmNicInventory candidate = VmNicInventory.valueOf(vmNicVO);
                                 candidate.setVmInstanceUuid(self.getUuid());
                                 candidate.setHypervisorType(self.getHypervisorType());
-                                candidate.setDriverType(driverType);
+                                if (StringUtils.isEmpty(candidate.getDriverType())) {
+                                    candidate.setDriverType(nicManager.getDefaultNicDriver(current, candidate, null));
+                                }
                                 nicManager.validateNicDriver(candidate, current, false);
+                                String driverType = candidate.getDriverType();
 
                                 UpdateQuery.New(VmNicVO.class)
                                         .eq(VmNicVO_.uuid, vmNicUuid)
@@ -8202,6 +8196,7 @@ public class VmInstanceBase extends AbstractVmInstance {
                 if (!l3s.isEmpty()) {
                     VmNicSpec nicSpec1 = new VmNicSpec(l3s);
                     nicSpec1.setNicDriverType(nicSpec.getNicDriverType());
+                    nicSpec1.setInheritedDriverType(nicSpec.getInheritedDriverType());
                     nicSpec1.setVmNicParams(nicSpec.getVmNicParams());
                     nicSpecs.add(nicSpec1);
                 }

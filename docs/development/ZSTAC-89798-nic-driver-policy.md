@@ -1,4 +1,6 @@
-# ZSTAC-89798 网卡后端与型号规则（5.6.0）
+# ZSTAC-89798 网卡后端与型号规则（5.6.0，含 ZSTAC-94827）
+
+ZSTAC-94827 调整默认选型和旧版 Windows DPDK 数据的升级策略。文末保留原有验证记录，未覆盖本次调整。
 
 本单接续已合并的 ZSTAC-73593。原提交解除 Other/FreeBSD 单网卡型号修改限制；本单负责后端兼容性与生命周期一致性，不增加 FreeBSD 特殊分支，不涉及 zwatch 检查或 FreeBSD QGA 网络配置。
 
@@ -11,7 +13,8 @@
 | 镜像 virtio | `VmInstanceManagerImpl.instantiateTagsForCreateMessage` | 普通镜像路径读取 ImageVO.virtio，真值创建 VM `driver::virtio` 标签；false 不删除请求已经携带的标签。 |
 | 根盘/磁盘创建 | 同上，diskAOs 非空 | 使用内部 CreateVmInstanceMsg.virtio；不能把此路径描述为读取镜像开关。 |
 | 请求与继承标签 | 同上 | 先创建请求标签，再按上述来源启用 virtio，之后复制规格/镜像标签；网卡分配读取最终 VM 标签。保留既有继承语义。 |
-| 显式型号 | VmNicSpec.nicDriverType | 非空优先于默认值和插件，但不能绕过后端硬约束。 |
+| 显式型号 | VmNicSpec.nicDriverType | 非空优先于默认值和插件，必须通过后端校验。追加网卡时顶层与 vmNicParams 的值相同时合并，不同则拒绝。 |
+| 克隆继承 | VmNicSpec.inheritedDriverType | 同一 L3 的源型号仅作候选。JustCreate 暂存和后续重建保留来源，目标后端不支持时按目标能力选择。VF 不继承虚拟型号。 |
 | 插件默认偏好 | VmNicSetDriverExtensionPoint | 复用 PluginRegistry 的 order（越大越优先）。最高有效优先级有不同非空结果时拒绝，避免相同优先级受注册顺序影响；相同结果允许。动态扩展无 order 时按 0。 |
 | 平台默认 | ImagePlatform.isParaVirtualization | Linux、WindowsVirtio、Paravirtualization 为真；Windows、Other 为假。没有插件偏好时，平台 PV 或 VM virtio 标签任一为真取 defaultPVNicDriver，否则 defaultNicDriver。 |
 | VM virtio 开关修改 | 标签增删 | 保留原有显式全局操作语义：增加重设为 PV 型号，删除重设为普通型号，不再用平台 PV 抵消用户的关闭操作。直通 NIC 不参与虚拟型号重设。 |
@@ -33,7 +36,9 @@
 | 未登记类型/能力 | 未知 | 明确拒绝产生新配置；不默认为普通网卡。 |
 | ESX | 独立体系 | 仍由 VMwareVmNicManager 处理 E1000/E1000E/Vmxnet3/Sriov；共用分配流程不能套用 KVM 小写型号白名单。 |
 
-自动默认值也必须与后端兼容。例：Windows 或 Other、virtio 关闭、没有插件偏好时默认 e1000；在 vhost-user 上明确失败，需启用镜像/VM virtio 或显式选择 virtio。不能据后端偷偷开启 VM virtio，因为它还影响磁盘；也不能只在启动时把 e1000 改成 virtio，导致 API/DB 与设备不一致。
+新建、追加网卡和克隆时，显式型号不兼容仍报 10346。省略型号时先确定实际后端，直通卡保持无型号。对要求 virtio 的后端和启用 vhost 的 XDragon，统一选择 virtio。其他卡沿用合法的克隆候选或原有插件、平台与标签默认规则。分配预检和 Factory 持久化前使用同一选型逻辑，最终命令仍严格校验。
+
+例如 Windows 镜像 virtio=false，普通卡可使用 e1000，OVN-DPDK 卡保存并下发 virtio，根盘保持 useVirtio=false，不自动更改 VM 标签。Windows + vhost-user 恢复旧版本的创建能力。Other、vDPA 和 XDragon vhost 同步采用该默认规则，不代表它们也需要升级迁移。
 
 混合普通/加速 NIC 的全局操作先验证所有候选结果；任一不兼容则整个操作失败，平台/标签/所有 NIC 保持原值。用户可继续按 NIC 修改合法型号，或显式更换网络后端。
 
@@ -51,7 +56,7 @@
 | 运行态热挂载/更新接口 | 在最终命令扩展后校验；卸载不校验型号，允许移除历史错误设备。 |
 | 客户机内重启、热迁移 | 沿用运行中的 XML，不重算型号。数据库中的下次启动预配置不代表运行中 XML，不能据此拒绝本来可用的热迁移。 |
 | 内存快照设备恢复 | 原归档只包含 VNIC；执行拆卸前验证归档型号；需要重新创建的 NIC 按当前 Factory 选择后端再校验。复用原 VmAttachNicMsg 恢复，不在成功回调中再覆盖 driverType。不能据此宣称支持 VF/vDPA 内存快照。 |
-| 升级初始化 | 仅处理旧 VNIC 的 NULL 值；已保存非空型号不自动改写，无法合法推导的记录保留并记录日志，不阻断管理节点启动。 |
+| 升级初始化 | 5.6.0 增量脚本执行下述一次性迁移。管理节点启动时仍只处理旧 VNIC 的 NULL 值。 |
 | 镜像修改/重装 | 镜像属性不是已存在 NIC 的持续数据源；ReimageVmInstanceMsg 仅向根盘发送 ReInitVolumeMsg，不写 NIC。实际进入新 NIC 分配的流程经过统一校验；其他换盘/克隆变体尚需分别回归。 |
 
 事务由项目现有 AspectJ 模式织入（conf/zstack.xml 与 conf/zstackSimulator.xml），不是仅代理 public 方法的 Spring proxy 模式；故同类 private 方法的事务注解亦生效，仍以失败注入回归验证边界。`DatabaseFacade.persistAndRefresh/updateAndRefresh/remove` 使用 REQUIRES_NEW，不能因外层有事务就认为原子；需要原子性的写入复用 SQLBatch 的 merge/reload/persist 及 removeByPrimaryKeysInCurrentTransaction。设备地址删除也加入同一事务。
@@ -60,14 +65,34 @@
 
 Agent 对非 hostdev 接口优先使用非空 driverType，空值才按 useVirtio 回退；hostdev 不输出虚拟 model。多队列与队列大小沿用既有逻辑，仅 virtio 型号生成相关 driver 属性，不新增一个型号切换配置体系。
 
-本次控制面负责拒绝新的不兼容配置。旧的非空非法组合不会被批量修正：重建设备时返回包含 NIC UUID/type/model 的错误，用户确认客户机具备 virtio 驱动后，显式改成 virtio；或更换普通网络后端。删除/卸载仍可用于恢复。已经运行的 VM 不因升级被热换设备，现有 XML 与 DB 可能不同，须在计划停机前检查。
+### 存量迁移及内存快照
+
+旧版在计算队列后将 Windows vhost-user 网卡的实际型号改为 virtio，库存可能仍保存模拟型号。从受影响的 5.4、5.5 升级并首次执行 `conf/db/upgrade/V5.6.0__schema.sql` 时，一次性更新符合全部条件的 VmNicVO.driverType 为 virtio。使用 VmInstanceVO 关联有效 VM。升级前按相同条件记录原值，升级后核对剩余命中数为零。已经执行过旧版 5.6.0 脚本的环境不会自动重跑该版本，升级前需核对 Flyway 记录及存量数据。
+
+- VM 为 UserVm、KVM，平台为 Windows 或 WindowsVirtio。
+- NIC 类型为 dpdkvhostuserclient，原型号精确匹配 e1000、rtl8139 或 pcnet。
+- 不根据运行状态、HA、FT 或 XML Hook 过滤。NULL、未知值、其他平台或后端不参与此迁移。未命中的不兼容配置仍需显式修正。
+
+迁移不触碰运行 XML。停机再启、管理重启、HA、CleanTraffic 全量更新和克隆直接使用已修正的配置。KVMHost 不做运行时覆盖。已配置的多队列在冷启动时可能生效，升级后尚未重启的 VM 仍可能在使用单队列。
+
+迁移匹配的是配置组合，无法区分原型号是否由用户显式设置，也不能证明每台 VM 都曾运行。已逐卡通过 `UpdateVmNicDriver` 修正为 virtio 的记录会自动跳过。若仍保留不兼容型号，管理节点在发送启动、恢复或网卡更新命令前会拒绝该卡并返回 10346。只要全量更新包含这张卡，操作同机其他网卡也可能受影响。Agent 的快照队列兼容只在通过型号校验后生效。
+
+内存快照恢复在回滚卷后由目标 KVM Agent 读取保存 XML。对需要调整队列的 `dpdkvhostuserclient` 网卡，按 MAC 唯一匹配恢复命令、快照和当前 XML，核对两侧均为 vhostuser + virtio。两侧都有完整 PCI 地址时需一致。身份冲突、重复 driver 或非法队列数会在 restoreFlags 前报错。
+
+- **当前单队列**。5.6.0 默认不生成单队列 DPDK 的 `<driver>`，保留原有恢复逻辑。
+- **当前多队列，仅 Windows / WindowsVirtio 用户云主机**。旧版可能在计算队列数后才将型号改为 virtio。若快照为单队列，按快照对齐 `queues`、`rx_queue_size`、`tx_queue_size`。快照未指定 `queues` 时按单队列处理，已有多队列快照保持原恢复流程。
+
+保留目标宿主的 socket、其他属性及子节点。5.6.0 沿用先 defineXML 再 restoreFlags 的顺序，二者使用同一份 XML。后续普通启动仍使用原有队列配置。
 
 宿主机架构与 QEMU/libvirt 的精确支持集、FreeBSD/Windows 驱动安装状态仍是运行前提。本补丁没有引入未经探测的“全型号支持”承诺；现有宿主/网络分配检查继续生效。
 
 ## 验证计划与证据边界
 
 - 主仓 VmNicDriverLifecycleCase：复用原 UpdateVmNicDriverCase，增加五平台 × 镜像 virtio 开关 × 请求 virtio 标签 × 显式/默认型号（45 个组合，Other 使用 FreeBSD guestOsType），检查 API、DB、NicTO 和根盘；注入标签监听失败验证回滚。
-- premium VhostUserNicDriverLifecycleCase / VdpaNicDriverLifecycleCase：使用现有 OVS/PCI API fixture 创建真实后端，非法型号在创建和修改均失败，检查 VM/NIC/IP/磁盘清理、原值、标签/平台回滚和重启命令。
+- premium VhostUserNicDriverLifecycleCase / VdpaNicDriverLifecycleCase 各有 50 个组合。Windows、Other 在 virtio=false 且未传型号时改为成功，显式非法值仍拒绝。核对普通卡、根盘、CleanTraffic、热插拔、克隆和 JustCreate。
+- CheckSchemaUpgradeCase 验证两种平台与三种旧型号、非命中数据和幂等性。ZnsNicDriverLifecycleCase 和 CreateXDragonInstanceCase 覆盖未显式传入型号时的实际后端差异。
+- VhostUserNicDriverLifecycleCase 验证混合网卡的 NeverStop 拉起、保留 DPDK 卡的内存快照恢复命令、管理重启，以及未修正旧卡被拦截后通过 UpdateVmNicDriver 修复的路径。
+- utility 快照测试覆盖 Windows、WindowsVirtio、Linux、Other 单队列升级恢复，有无 driver 的差异，Windows 多队列兼容及 Linux 多队列不变。核对 MAC、PCI、设备类型、异常阻断和 restoreFlags / defineXML 所用 XML，并重新构造普通启动 XML 验证默认 ring 仍为 1024。
 - MacVlanNicDriverLifecycleCase / VfNicDriverLifecycleCase / ZnsNicDriverLifecycleCase：分别通过原 fixture 创建后端，检查虚拟型号传递、直通拒绝和 ZNS kernel/DPDK 分流；不直接改 VmNicVO.type 冒充设备。
 - utility test_nic_driver_xml.py：执行真实 XML 构造函数，检查普通/TF/MACVLAN 的四种型号、vhost-user/vDPA/XDragon 路径与 hostdev 无 model。该测试不连接 libvirt，不是实机验收。
 

@@ -21,7 +21,6 @@ import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
-import org.zstack.header.image.ImagePlatform;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.network.l3.*;
 import org.zstack.header.vm.*;
@@ -130,12 +129,9 @@ public class VmAllocateNicFlow implements Flow {
 
             VmNicInventory nic;
             try {
-                nic = buildNicInventory(spec, nicSpec, nw, mac, customNicUuid, deviceId, disableL3Networks);
+                nic = buildNicInventory(spec, nw, mac, customNicUuid, deviceId, disableL3Networks);
                 nic.setType(type.toString());
-                if (type.getDriverModel() == VmNicDriverModel.Passthrough && StringUtils.isEmpty(nicSpec.getNicDriverType())) {
-                    nic.setDriverType(null);
-                }
-                nicManager.validateNicDriver(nic, spec.getVmInventory(), !StringUtils.isEmpty(nicSpec.getNicDriverType()));
+                selectAndValidateDriver(nic, nicSpec, spec.getVmInventory());
             } catch (OperationFailureException e) {
                 errs.add(e.getErrorCode());
                 wcomp.allDone();
@@ -161,10 +157,7 @@ public class VmAllocateNicFlow implements Flow {
                         VmInstanceVO vmVO = dbf.getEntityManager().find(VmInstanceVO.class,
                                 spec.getVmInventory().getUuid());
                         VmInstanceInventory current = VmInstanceInventory.valueOf(vmVO);
-                        if (StringUtils.isEmpty(nicSpec.getNicDriverType()) && type.getDriverModel() != VmNicDriverModel.Passthrough) {
-                            nic.setDriverType(nicManager.getDefaultNicDriver(current, VmSystemTags.VIRTIO.hasTag(vmVO.getUuid())));
-                        }
-                        nicManager.validateNicDriver(nic, current, !StringUtils.isEmpty(nicSpec.getNicDriverType()));
+                        selectAndValidateDriver(nic, nicSpec, current);
                         return vnicFactory.createVmNic(nic, spec);
                     }
                 }.execute();
@@ -238,7 +231,14 @@ public class VmAllocateNicFlow implements Flow {
         return MacOperator.generateMacWithDeviceId((short) deviceId);
     }
 
-    private VmNicInventory buildNicInventory(VmInstanceSpec spec, VmNicSpec nicSpec,
+    private void selectAndValidateDriver(VmNicInventory nic, VmNicSpec spec, VmInstanceInventory vm) {
+        boolean explicit = !StringUtils.isEmpty(spec.getNicDriverType());
+        nic.setDriverType(explicit ? spec.getNicDriverType()
+                : nicManager.getDefaultNicDriver(vm, nic, spec.getInheritedDriverType()));
+        nicManager.validateNicDriver(nic, vm, explicit);
+    }
+
+    private VmNicInventory buildNicInventory(VmInstanceSpec spec,
                                               L3NetworkInventory nw, String mac, String customNicUuid,
                                               int deviceId, List<String> disableL3Networks) {
         VmNicInventory nic = new VmNicInventory();
@@ -249,15 +249,6 @@ public class VmAllocateNicFlow implements Flow {
         nic.setMac(mac);
         nic.setHypervisorType(spec.getDestHost() == null ?
                 spec.getVmInventory().getHypervisorType() : spec.getDestHost().getHypervisorType());
-
-        if (!StringUtils.isEmpty(nicSpec.getNicDriverType())) {
-            nic.setDriverType(nicSpec.getNicDriverType());
-        } else {
-            boolean vmImageHasVirtio = VmSystemTags.VIRTIO.hasTag(spec.getVmInventory().getUuid());
-            nicManager.setNicDriverType(nic, vmImageHasVirtio,
-                    ImagePlatform.valueOf(spec.getVmInventory().getPlatform()).isParaVirtualization(),
-                    spec.getVmInventory());
-        }
 
         nic.setDeviceId(deviceId);
         nic.setInternalName(VmNicVO.generateNicInternalName(spec.getVmInventory().getInternalId(), nic.getDeviceId()));
