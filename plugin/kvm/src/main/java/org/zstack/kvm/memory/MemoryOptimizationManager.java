@@ -27,6 +27,7 @@ import org.zstack.header.AbstractService;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ExceptionSafe;
 import org.zstack.header.core.WhileDoneCompletion;
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.ErrorableValue;
 import org.zstack.header.host.HostAfterConnectedExtensionPoint;
@@ -81,6 +82,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** The largest serialized request and response the Agent accepts. */
     private static final int AGENT_REQUEST_BYTES = 1 << 20;
     private static final int AGENT_RESPONSE_BYTES = 16 << 20;
+    /** Hosts whose swap disks one GetMemorySwapDisks queries at a time. */
+    private static final int SWAP_DISK_QUERY_PARALLELISM = 10;
+    private static final String SWAP_DISK_QUERY_UNAVAILABLE = "Swap disk observation unavailable or malformed; no storage was modified";
     @Autowired private CloudBus bus;
     @Autowired private ThreadFacade thdf;
     @Autowired private PluginRegistry pluginRgty;
@@ -255,6 +259,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             writebackBackends((APIGetHostMemoryWritebackBackendsMsg) message);
         } else if (message instanceof APIGetHostMemorySwapDisksMsg) {
             swapDisks((APIGetHostMemorySwapDisksMsg) message);
+        } else if (message instanceof APIGetMemorySwapDisksMsg) {
+            swapDisks((APIGetMemorySwapDisksMsg) message);
         } else if (message instanceof APIGetMemorySummaryMsg) {
             summary((APIGetMemorySummaryMsg) message);
         } else if (message instanceof MemoryClusterOperationMsg) {
@@ -1168,17 +1174,93 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private void swapDisks(APIGetHostMemorySwapDisksMsg msg) {
         repository.targets("Host", msg.getHostUuid());
         call(msg.getHostUuid(), "swap-disks", command(msg.getHostUuid(), Platform.getUuid()), response -> {
-            ErrorableValue<MemorySwapDiskInventory> inventory = response == null || !response.isSuccess()
-                    || response.state == null ? null : swapDiskInventory(msg.getHostUuid(), response);
-            if (inventory == null || !inventory.isSuccess()) {
+            MemorySwapDiskInventory inventory = swapDiskObservation(msg.getHostUuid(), response);
+            if (inventory == null) {
                 bus.replyErrorByMessageType(msg, MemoryErrors.error("MEMORY_BACKEND_QUERY_UNAVAILABLE",
-                        "Swap disk observation unavailable or malformed; no storage was modified"));
+                        SWAP_DISK_QUERY_UNAVAILABLE));
                 return;
             }
             APIGetHostMemorySwapDisksReply reply = new APIGetHostMemorySwapDisksReply();
-            reply.setInventory(inventory.result);
+            reply.setInventory(inventory);
             bus.reply(msg, reply);
         });
+    }
+
+    /**
+     * The Hosts are queried as GetHostMemorySwapDisks, several at a time, each Agent call ending at its own timeout.
+     * The reply is sent HOST_STEP_REPLY_MARGIN before the API times out, as a Cluster operation step is: a Host
+     * that has not answered or not been asked by then is reported in hostErrors instead of being waited for.
+     */
+    private void swapDisks(APIGetMemorySwapDisksMsg msg) {
+        if ((msg.getClusterUuid() == null) == (msg.getHostUuids() == null)
+                || msg.getHostUuids() != null && msg.getHostUuids().isEmpty()) {
+            throw new MemoryOperationException(MemoryErrors.error("MEMORY_INVALID_REQUEST",
+                    "Specify either clusterUuid or a non-empty hostUuids"));
+        }
+        List<String> hosts = msg.getClusterUuid() != null ? repository.targets("Cluster", msg.getClusterUuid())
+                : repository.summaryTargets(msg.getHostUuids(), null);
+        long deadline = System.currentTimeMillis() + Math.max(msg.getTimeout() - HOST_STEP_REPLY_MARGIN, HOST_STEP_MIN_WAIT);
+        Map<String, MemorySwapDiskInventory> inventories = new ConcurrentHashMap<>();
+        Map<String, ErrorCode> errors = new ConcurrentHashMap<>();
+        AtomicBoolean replied = new AtomicBoolean();
+        Runnable reply = () -> {
+            if (!replied.compareAndSet(false, true)) {
+                return;
+            }
+            APIGetMemorySwapDisksReply answer = new APIGetMemorySwapDisksReply();
+            for (String host : hosts) {
+                MemorySwapDiskInventory inventory = inventories.get(host);
+                if (inventory != null) {
+                    answer.getInventories().add(inventory);
+                } else {
+                    answer.getHostErrors().put(host, errors.getOrDefault(host, MemoryErrors.error(
+                            "MEMORY_BACKEND_QUERY_UNAVAILABLE", SWAP_DISK_QUERY_UNAVAILABLE + ": the Host did not answer before the API timeout")));
+                }
+            }
+            bus.reply(msg, answer);
+        };
+        later(reply, Math.max(1, TimeUnit.MILLISECONDS.toSeconds(deadline - System.currentTimeMillis())));
+        new While<>(hosts).step((host, next) -> {
+            // Hosts not asked before the reply are reported as not answered.
+            if (replied.get()) {
+                next.done();
+                return;
+            }
+            // The step ends once, also when the Agent callback or the call itself throws.
+            AtomicBoolean stepped = new AtomicBoolean();
+            Runnable done = () -> { if (stepped.compareAndSet(false, true)) { next.done(); } };
+            try {
+                call(host, "swap-disks", command(host, Platform.getUuid()), response -> {
+                    try {
+                        MemorySwapDiskInventory inventory = swapDiskObservation(host, response);
+                        if (inventory != null) {
+                            inventories.put(host, inventory);
+                        } else {
+                            // Why the Agent did not answer, such as AGENT_UNREACHABLE and the transport error.
+                            String detail = SWAP_DISK_QUERY_UNAVAILABLE;
+                            if (response != null && response.reasonCode != null) { detail += ": " + response.reasonCode; }
+                            if (response != null && response.reason != null) { detail += ": " + response.reason; }
+                            errors.put(host, MemoryErrors.error("MEMORY_BACKEND_QUERY_UNAVAILABLE", detail));
+                        }
+                    } finally {
+                        done.run();
+                    }
+                });
+            } catch (RuntimeException e) {
+                logger.warn(String.format("Unable to query the swap disks of Host[%s]", host), e);
+                errors.putIfAbsent(host, MemoryErrors.error("MEMORY_BACKEND_QUERY_UNAVAILABLE", SWAP_DISK_QUERY_UNAVAILABLE + ": " + e));
+                done.run();
+            }
+        }, SWAP_DISK_QUERY_PARALLELISM).run(new WhileDoneCompletion(msg) {
+            @Override public void done(ErrorCodeList ignored) { reply.run(); }
+        });
+    }
+
+    /** The Host's swap disks from its Agent reply; null when the observation is unavailable or malformed. */
+    private MemorySwapDiskInventory swapDiskObservation(String host, MemoryAgentResponse response) {
+        ErrorableValue<MemorySwapDiskInventory> inventory = response == null || !response.isSuccess()
+                || response.state == null ? null : swapDiskInventory(host, response);
+        return inventory == null || !inventory.isSuccess() ? null : inventory.result;
     }
 
     @ExceptionSafe

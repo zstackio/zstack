@@ -1,6 +1,8 @@
 package org.zstack.kvm.memory;
 
 import org.zstack.kvm.memory.MemoryStandardConfigurationCoordinator.ZramChange;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
@@ -23,6 +25,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 public class MemoryClusterOperationTest {
+    // Rejections and Host errors build platform memory errors; reuse the real metadata/i18n fixture.
+    @BeforeClass public static void initializePlatformErrors() throws Exception {
+        MemoryOperationExceptionI18nTest.initializePlatformErrorServices();
+    }
+    @AfterClass public static void restorePlatformErrors() throws Exception {
+        MemoryOperationExceptionI18nTest.restorePlatformStatics();
+    }
+
     static final String BACKEND = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     /** One generation per control change; a task finishes with the Agent result for it. */
@@ -65,6 +75,12 @@ public class MemoryClusterOperationTest {
             }
             assertEquals("Cluster", scope); assertEquals("cluster", resource);
             return Arrays.asList("host1", "host2");
+        }
+        @Override public List<String> summaryTargets(List<String> requested, String zoneUuid) {
+            if (requested.contains("vmware")) {
+                throw new MemoryOperationException(MemoryErrors.error("MEMORY_INVALID_SCOPE", "Expected an existing KVM Host"));
+            }
+            return new ArrayList<>(new TreeSet<>(requested));
         }
         int failingTargets;
         final Set<String> zramOff = new HashSet<>();
@@ -268,7 +284,8 @@ public class MemoryClusterOperationTest {
             }
         }
         final Deque<Runnable> deferred = new ArrayDeque<>();
-        @Override void later(Runnable task, long seconds) { deferred.add(task); }
+        final List<Long> laterSeconds = new ArrayList<>();
+        @Override void later(Runnable task, long seconds) { deferred.add(task); laterSeconds.add(seconds); }
         int cancelAfter = -1;
         boolean canceled;
         @Override boolean jobCanceled(String job) { return canceled; }
@@ -1155,6 +1172,129 @@ public class MemoryClusterOperationTest {
             assertEquals("MEMORY_INVALID_REQUEST", ((MemoryOperationException) e.getCause()).getCode());
         }
         assertTrue(repository.plans.isEmpty());
+    }
+
+    private static MemoryAgentResponse swapDisks(String host) {
+        MemoryAgentResponse response = reply("Succeeded", null, null);
+        response.hostUuid = host;
+        response.state.put("hostUuid", host); response.state.put("status", "NOT_CONFIGURED");
+        response.state.put("preparationReasons", Collections.emptyList());
+        response.state.put("candidates", Collections.emptyList());
+        return response;
+    }
+
+    private APIGetMemorySwapDisksReply querySwapDisks(String cluster, List<String> hosts) throws Exception {
+        APIGetMemorySwapDisksMsg msg = new APIGetMemorySwapDisksMsg();
+        msg.setClusterUuid(cluster); msg.setHostUuids(hosts); msg.setTimeout(TimeUnit.MINUTES.toMillis(5));
+        Method method = MemoryOptimizationManager.class.getDeclaredMethod("swapDisks", APIGetMemorySwapDisksMsg.class);
+        method.setAccessible(true); method.invoke(manager, msg);
+        return replies.isEmpty() ? null : (APIGetMemorySwapDisksReply) replies.get(0);
+    }
+
+    @Test public void aClusterSwapDiskQueryAnswersForEachHostEvenWhenOneFails() throws Exception {
+        setup();
+        manager.script("host1", "swap-disks", swapDisks("host1"));
+        MemoryAgentResponse unreachable = reply(null, "AGENT_UNREACHABLE", null); unreachable.setSuccess(false);
+        manager.script("host2", "swap-disks", unreachable);
+        APIGetMemorySwapDisksReply reply = querySwapDisks("cluster", null);
+
+        assertTrue(reply.isSuccess());
+        assertEquals(1, reply.getInventories().size());
+        assertEquals("host1", reply.getInventories().get(0).getHostUuid());
+        assertEquals("NotConfigured", reply.getInventories().get(0).getStatus());
+        assertEquals(Collections.singleton("host2"), reply.getHostErrors().keySet());
+        ErrorCode error = reply.getHostErrors().get("host2");
+        assertEquals("MEMORY_BACKEND_QUERY_UNAVAILABLE", error.getCode());
+        assertTrue(error.getDetails(), error.getDetails().contains("AGENT_UNREACHABLE"));
+        assertEquals("each Host is asked as GetHostMemorySwapDisks asks it", Arrays.asList("host1", "host2"),
+                manager.commands.stream().map(c -> c.get("hostUuid")).collect(java.util.stream.Collectors.toList()));
+        assertFalse("a query, not a preparation", manager.commands.stream().anyMatch(c -> c.containsKey("action")));
+    }
+
+    @Test public void listedHostsAreQueriedTenAtATimeAndAnsweredInHostOrder() throws Exception {
+        setup();
+        List<String> hosts = new ArrayList<>();
+        for (int i = 11; i >= 0; i--) {
+            hosts.add(String.format("host%02d", i));
+        }
+        hosts.add("host05");
+        assertNull("no reply before every Host answered", querySwapDisks(null, hosts));
+        assertEquals("a Host that does not answer holds up only its own slot", 10, manager.held.size());
+        // A Host whose Agent could not observe its disks is an error of that Host only.
+        manager.held.poll().accept(reply("Failed", "SWAP_DISK_OBSERVATION_FAILED", null));
+        while (!manager.held.isEmpty()) {
+            Map<String, Object> command = manager.commands.get(manager.commands.size() - manager.held.size());
+            manager.held.poll().accept(swapDisks((String) command.get("hostUuid")));
+        }
+        assertEquals("each listed Host once", 12, manager.commands.size());
+        APIGetMemorySwapDisksReply reply = (APIGetMemorySwapDisksReply) replies.get(0);
+        assertEquals(Collections.singleton("host00"), reply.getHostErrors().keySet());
+        assertTrue(reply.getHostErrors().get("host00").getDetails().contains("SWAP_DISK_OBSERVATION_FAILED"));
+        List<String> answered = reply.getInventories().stream().map(MemorySwapDiskInventory::getHostUuid)
+                .collect(java.util.stream.Collectors.toList());
+        assertEquals(new ArrayList<>(new TreeSet<>(hosts)).subList(1, 12), answered);
+    }
+
+    @Test public void aSwapDiskQueryNeedsEitherAClusterOrKvmHosts() throws Exception {
+        setup();
+        for (List<Object> scope : Arrays.asList(Arrays.<Object>asList(null, null),
+                Arrays.<Object>asList("cluster", Collections.singletonList("host1")),
+                Arrays.<Object>asList(null, Collections.emptyList()))) {
+            try {
+                querySwapDisks((String) scope.get(0), (List<String>) scope.get(1));
+                fail("either clusterUuid or a non-empty hostUuids must be given");
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                assertEquals("MEMORY_INVALID_REQUEST", ((MemoryOperationException) e.getCause()).getCode());
+            }
+        }
+        try {
+            querySwapDisks(null, Arrays.asList("host1", "vmware"));
+            fail("a Host that is not KVM must be rejected");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            assertEquals("MEMORY_INVALID_SCOPE", ((MemoryOperationException) e.getCause()).getCode());
+        }
+        assertTrue("nothing is asked of a Host", manager.commands.isEmpty());
+        assertTrue(replies.isEmpty());
+    }
+
+    @Test public void hostsThatHaveNotAnsweredBeforeTheApiTimeoutAreReportedNotWaitedFor() throws Exception {
+        setup();
+        List<String> hosts = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            hosts.add(String.format("host%02d", i));
+        }
+        assertNull(querySwapDisks(null, hosts));
+        assertEquals(1, manager.laterSeconds.size());
+        assertTrue("the reply is due a margin before the 5 minute API timeout: " + manager.laterSeconds,
+                manager.laterSeconds.get(0) >= 268 && manager.laterSeconds.get(0) <= 270);
+        manager.held.poll().accept(swapDisks("host00"));
+        manager.held.poll().accept(swapDisks("host01"));
+        assertEquals(12, manager.commands.size());
+        manager.deferred.poll().run();
+
+        APIGetMemorySwapDisksReply reply = (APIGetMemorySwapDisksReply) replies.get(0);
+        assertEquals(Arrays.asList("host00", "host01"), reply.getInventories().stream()
+                .map(MemorySwapDiskInventory::getHostUuid).collect(java.util.stream.Collectors.toList()));
+        assertEquals(new ArrayList<>(hosts.subList(2, 12)), new ArrayList<>(reply.getHostErrors().keySet()));
+        ErrorCode late = reply.getHostErrors().get("host05");
+        assertEquals("MEMORY_BACKEND_QUERY_UNAVAILABLE", late.getCode());
+        assertTrue(late.getDetails(), late.getDetails().contains("did not answer before the API timeout"));
+        // Late answers neither reply again nor start Hosts that were not asked.
+        while (!manager.held.isEmpty()) {
+            manager.held.poll().accept(reply("Failed", "LATE", null));
+        }
+        assertEquals(1, replies.size());
+        assertEquals(12, manager.commands.size());
+    }
+
+    @Test public void aHostWhoseAnswerCannotBeReadDoesNotHoldTheReply() throws Exception {
+        setup();
+        manager.script("host1", "swap-disks", swapDisks("host1"));
+        // An answer for another Host fails the identity check; the callback still lets the query go on.
+        manager.script("host2", "swap-disks", swapDisks("elsewhere"));
+        APIGetMemorySwapDisksReply reply = querySwapDisks("cluster", null);
+        assertEquals(1, reply.getInventories().size());
+        assertEquals(Collections.singleton("host2"), reply.getHostErrors().keySet());
     }
 
     private static void invokeHostOperation(MemoryOptimizationManager manager, MemoryHostOperationMsg msg) throws Exception {
