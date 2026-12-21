@@ -5708,6 +5708,8 @@ public class KVMAgentCommands {
         public Map<String, String> ifaceIdMap = new HashMap<>();
         @GrayVersion(value = "5.7.0")
         public Map<String, String> txSteeringMap = new HashMap<>();
+        @GrayVersion(value = "5.7.0")
+        public Map<String, Integer> mtuMap = new HashMap<>();
     }
 
     public static class OvsAddPortRsp extends AgentResponse {
@@ -5724,6 +5726,8 @@ public class KVMAgentCommands {
         public Map<String, String> ifaceIdMap = new HashMap<>();
         @GrayVersion(value = "5.7.0")
         public Map<String, String> txSteeringMap = new HashMap<>();
+        @GrayVersion(value = "5.7.0")
+        public Map<String, Integer> mtuMap = new HashMap<>();
     }
 
     public static class OvsSyncPortRsp extends AgentResponse {
