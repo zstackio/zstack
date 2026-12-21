@@ -1913,6 +1913,7 @@ public class CloudOperationsErrorCode {
     public static final String ORG_ZSTACK_QUERY_10020 = "ORG_ZSTACK_QUERY_10020";
 
     public static final String ORG_ZSTACK_QUERY_10021 = "ORG_ZSTACK_QUERY_10021";
+    public static final String ORG_ZSTACK_QUERY_10022 = "ORG_ZSTACK_QUERY_10022";
 
     public static final String ORG_ZSTACK_ALIYUN_IMAGE_10000 = "ORG_ZSTACK_ALIYUN_IMAGE_10000";
 

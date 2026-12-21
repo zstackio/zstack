@@ -1,6 +1,7 @@
 package org.zstack.zql.ast.parser.visitors;
 
 import org.zstack.header.zql.ASTNode;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.zql.antlr4.ZQLBaseVisitor;
 import org.zstack.zql.antlr4.ZQLParser;
 
@@ -33,7 +34,7 @@ public class ExprAtomVisitor extends ZQLBaseVisitor<ASTNode.ExprAtom> {
     @Override
     public ASTNode.ExprAtom visitRelationshipEntityExprAtom(ZQLParser.RelationshipEntityExprAtomContext ctx) {
         ASTNode.ExprAtom o = new ASTNode.ExprAtom();
-        o.setQueryTarget(ctx.queryTarget().accept(new QueryTargetVisitor()));
+        o.setQueryTarget(qualifiedTarget(ctx.queryTarget()));
         return o;
     }
 
@@ -41,7 +42,14 @@ public class ExprAtomVisitor extends ZQLBaseVisitor<ASTNode.ExprAtom> {
     public ASTNode.ExprAtom visitFunctionCallExpressionAtom(ZQLParser.FunctionCallExpressionAtomContext ctx) {
         ASTNode.ExprAtom o = new ASTNode.ExprAtom();
         o.setFunction(ctx.function().accept(new FunctionVisitor()));
-        o.setQueryTarget(ctx.queryTarget().accept(new QueryTargetVisitor()));
+        o.setQueryTarget(qualifiedTarget(ctx.queryTarget()));
         return o;
+    }
+
+    private ASTNode.QueryTarget qualifiedTarget(ZQLParser.QueryTargetContext ctx) {
+        // Nested and arithmetic expressions retain only unqualified fields and raw text.
+        ASTNode.QueryTarget target = ctx.accept(new QueryTargetVisitor());
+        LongJobQueryGuard.checkQualifiedTarget(target);
+        return target;
     }
 }

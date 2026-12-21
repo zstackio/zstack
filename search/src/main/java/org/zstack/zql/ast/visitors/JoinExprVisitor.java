@@ -5,6 +5,7 @@ import org.zstack.core.Platform;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.zql.ASTNode;
 import org.zstack.header.zql.ASTVisitor;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.zql.ast.ZQLMetadata;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
@@ -30,7 +31,9 @@ public class JoinExprVisitor implements ASTVisitor<String, ASTNode.JoinExpr> {
                 }
                 String entity = queryTarget.getEntity();
                 String field = queryTarget.getFields().get(0);
-                String alias = ZQLMetadata.findInventoryMetadata(entity).simpleInventoryName();
+                ZQLMetadata.InventoryMetadata inventory = ZQLMetadata.findInventoryMetadata(entity);
+                LongJobQueryGuard.check(inventory.selfInventoryClass, field);
+                String alias = inventory.simpleInventoryName();
                 return String.format("%s.%s", alias, field);
             }
         };

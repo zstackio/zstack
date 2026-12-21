@@ -4172,6 +4172,7 @@
   "ORG_ZSTACK_POLICYROUTE_10013": "操作失敗、IP形式はIPv4/IP範囲/CIDRのみサポートしていますが、%s が見つかりました",
   "ORG_ZSTACK_POLICYROUTE_10010": "NextHopIpはIPv4形式である必要がありますが、[%s] が見つかりました",
   "ORG_ZSTACK_CORE_REST_10012": "%s を %sms 以内に取得できません",
+  "ORG_ZSTACK_QUERY_10022": "LongJob.jobData は検索条件、並べ替え、計算には使用できません",
   "ORG_ZSTACK_QUERY_10021": "field[%s] はインベントリ %s のプリミティブではありません。パラメータ 'fields' で指定することはできません。有効なフィールドは %s です",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCPサーバーIP [%s] はすでにL3ネットワーク [%s] に存在します",
   "ORG_ZSTACK_QUERY_10020": "エンティティメタデータクラス [%s] にはフィールド [%s] がありません",
