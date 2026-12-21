@@ -6307,6 +6307,26 @@
     "fileName": "src/main/java/org/zstack/compute/cluster/ClusterApiInterceptor.java"
   },
   {
+    "raw": "the host[uuid:%s] is in the PreMaintenance state, cannot update host os right now",
+    "en_US": "the host[uuid:{0}] is in the PreMaintenance state, cannot update host os right now",
+    "zh_CN": "物理机[uuid:{0}] 处于预维护模式，无法执行操作系统升级操作",
+    "arguments": [
+      "msg.getHostUuid()"
+    ],
+    "line": 95,
+    "fileName": "src/main/java/org/zstack/compute/cluster/ClusterApiInterceptor.java"
+  },
+  {
+    "raw": "the host[uuid:%s] is not in the Connected status, cannot update host os right now",
+    "en_US": "the host[uuid:{0}] is not in the Connected status, cannot update host os right now",
+    "zh_CN": "物理机[uuid:{0}] 未处于已连接状态，无法执行操作系统升级操作",
+    "arguments": [
+      "msg.getHostUuid()"
+    ],
+    "line": 106,
+    "fileName": "src/main/java/org/zstack/compute/cluster/ClusterApiInterceptor.java"
+  },
+  {
     "raw": "invalid cpu pinning ref[%s]. correct example is [1,3:3-6,^5]",
     "en_US": "invalid cpu pinning ref[{0}]. correct example is [1,3:3-6,^5]",
     "zh_CN": "CPU固定引用[{0}]无效。正确的例子是[1，3:3-6，^5]",

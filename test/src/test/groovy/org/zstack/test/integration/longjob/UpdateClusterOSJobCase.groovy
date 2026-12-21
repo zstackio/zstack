@@ -306,10 +306,52 @@ class UpdateClusterOSJobCase extends SubCase {
         UpdateClusterOSAction.Result result = action.call()
         assert result.error != null
 
+        // update os of kvm1 only, still fails because kvm1 is not connected
+        action = new UpdateClusterOSAction()
+        action.sessionId = adminSession()
+        action.uuid = cls.uuid
+        action.hostUuid = kvm1.uuid
+        result = action.call()
+        assert result.error != null
+
+        // update os of kvm2 only, succeeds although kvm1 is not connected
+        HostInventory kvm2 = env.inventoryByName("kvm2") as HostInventory
+        assertUpdateSingleHostOSSucceeds(cls.uuid, kvm2.uuid)
+
         // recovery
         hvo = dbFindByUuid(kvm1.uuid, HostVO.class)
         hvo.status = HostStatus.Connected
         dbf.update(hvo)
+    }
+
+    void assertUpdateSingleHostOSSucceeds(String clusterUuid, String hostUuid) {
+        def updatedHosts = Collections.synchronizedList(new ArrayList())
+        env.afterSimulator(KVMConstant.KVM_UPDATE_HOST_OS_PATH) { rsp, HttpEntity<String> e ->
+            def cmd = JSONObjectUtil.toObject(e.body, KVMAgentCommands.UpdateHostOSCmd.class)
+            updatedHosts.add(cmd.hostUuid)
+            return rsp
+        }
+
+        UpdateClusterOSAction action = new UpdateClusterOSAction()
+        action.sessionId = adminSession()
+        action.uuid = clusterUuid
+        action.hostUuid = hostUuid
+        UpdateClusterOSAction.Result result = action.call()
+        assert result.error == null
+
+        retryInSecs {
+            LongJobVO job = dbFindByUuid(result.value.inventory.uuid, LongJobVO.class)
+            assert job.state == LongJobState.Succeeded
+        }
+        assert updatedHosts == [hostUuid]
+
+        retryInSecs {
+            HostVO hvo = dbFindByUuid(hostUuid, HostVO.class)
+            assert hvo.state == HostState.Enabled
+            assert hvo.status == HostStatus.Connected
+        }
+
+        env.cleanAfterSimulatorHandlers()
     }
 
     void testUpdateClusterWithHostPreMaintenance() {
@@ -327,6 +369,18 @@ class UpdateClusterOSJobCase extends SubCase {
         action.uuid = cls.uuid
         UpdateClusterOSAction.Result result = action.call()
         assert result.error != null: "API UpdateClusterOSAction fails with an error ${result.error}"
+
+        // update os of kvm1 only, still fails because kvm1 is in PreMaintenance
+        action = new UpdateClusterOSAction()
+        action.sessionId = adminSession()
+        action.uuid = cls.uuid
+        action.hostUuid = kvm1.uuid
+        result = action.call()
+        assert result.error != null
+
+        // update os of kvm2 only, succeeds although kvm1 is in PreMaintenance
+        HostInventory kvm2 = env.inventoryByName("kvm2") as HostInventory
+        assertUpdateSingleHostOSSucceeds(cls.uuid, kvm2.uuid)
 
         // recovery
         hvo = dbf.reload(hvo)
