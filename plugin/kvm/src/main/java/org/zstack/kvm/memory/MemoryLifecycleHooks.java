@@ -445,6 +445,11 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         }
     }
 
+    /** The reclaim backend is enabled and working: a swap disk in use, or an active or paused ZRAM. */
+    static boolean reclaiming(Map<?, ?> observed, String zramState) {
+        return swapGeneration(observed) != null || "Active".equals(zramState) || "Paused".equals(zramState);
+    }
+
     /** Read only the latest Host observation; an absent or mismatched cache cannot grant support. */
     private DirectCapability directCapability(String host) {
         final MemoryStateVO observed;
@@ -478,7 +483,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
             String zramState = swap != null ? null : MemoryRepository.zramState((Map<String, Object>) raw,
                     observed.getDesired() == null ? null : new Gson().fromJson(observed.getDesired(), Map.class),
                     observed.getStatus());
-            boolean reclaiming = swap != null || "Active".equals(zramState) || "Paused".equals(zramState);
+            boolean reclaiming = reclaiming(raw, zramState);
             String reason = direct.get("reasonCode") instanceof String ? (String) direct.get("reasonCode") : "HOST_CAPABILITY_UNCONFIRMED";
             if (!direct.containsKey("sourceRead")) {
                 boolean supported = pooled && Boolean.TRUE.equals(direct.get("supported"));

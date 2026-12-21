@@ -358,7 +358,8 @@ public class MemoryRepositoryRulesTest {
     @Test public void theHostStateShowsWhatColdPageDirectMigrationTheHostCanDo() {
         stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":true}}");
         stored.setLastSampleTime(System.currentTimeMillis());
-        stored.setState("{\"control\":\"active\",\"capabilities\":{\"swapDirect\":{\"supported\":false,"
+        stored.setState("{\"control\":\"active\",\"zram\":{\"serviceState\":\"active\",\"poolGeneration\":\"pool-1\","
+                + "\"efficiencyEnabled\":true,\"mode\":\"reclaim\"},\"capabilities\":{\"swapDirect\":{\"supported\":false,"
                 + "\"sourceRead\":true,\"targetInstall\":false,\"targetReasonCode\":\"SWAP_DIRECT_KERNEL_ABI_UNSUPPORTED\","
                 + "\"backend\":\"zram\",\"protocol\":2,\"bootId\":\"boot\",\"poolGeneration\":\"pool-1\"}}}");
 
@@ -376,6 +377,24 @@ public class MemoryRepositoryRulesTest {
         assertTrue(repository.refreshHostState(em, stored, null));
         assertNull("an Agent that reports no capability shows it as unknown",
                 HostMemoryStateInventory.valueOf(publicState).getSwapDirectCapability());
+    }
+
+    @Test public void aHostWithItsReclaimBackendOffShowsNoColdPageDirectMigration() {
+        stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":false}}");
+        stored.setLastSampleTime(System.currentTimeMillis());
+        stored.setState("{\"control\":\"active\",\"zram\":{\"serviceState\":\"active\",\"poolGeneration\":\"pool-1\","
+                + "\"efficiencyEnabled\":true,\"mode\":\"reclaim\"},"
+                + "\"capabilities\":{\"swapDirect\":{\"sourceRead\":true,\"targetInstall\":true,"
+                + "\"backend\":\"zram\",\"protocol\":2,\"bootId\":\"boot\",\"poolGeneration\":\"pool-1\"}}}");
+
+        assertTrue(repository.refreshHostState(em, stored, null));
+
+        Map<?, ?> capability = HostMemoryStateInventory.valueOf(publicState).getSwapDirectCapability();
+        assertEquals("the pool kept after ZRAM was turned off is not a backend in use",
+                Boolean.FALSE, capability.get("sourceRead"));
+        assertEquals(MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE, capability.get("sourceReasonCode"));
+        assertEquals(Boolean.FALSE, capability.get("targetInstall"));
+        assertEquals(MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE, capability.get("targetReasonCode"));
     }
 
     private static Tuple hostRow(String host, String cluster) {

@@ -588,7 +588,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         // An operation that starts waiting after the read is answered by the next scan, not as missing.
         List<String> read = new ArrayList<>(waiters.keySet());
         Map<String, MemoryTaskVO> tasks = repository.tasks(read);
-        Set<String> connected = new HashSet<>(repository.connectedHosts());
+        Set<String> connected = new HashSet<>(repository.connectedOrReconnectingHosts());
         // A converging task has no reason until it finishes; the Host state records why it is still converging.
         Map<String, MemoryStateVO> states = new HashMap<>();
         List<String> hosts = waiters.values().stream().map(w -> w.host).distinct().collect(Collectors.toList());
@@ -608,7 +608,9 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             Long recorded = appliesRecorded.get(waiting.host);
             boolean needsAdministrator = ADMINISTRATOR_REASONS.contains(reason) && recorded != null
                     && recorded - waiting.since > 0;
-            // A disconnected Host is sent its generation when it reconnects; do not hold the operation for it.
+            // A disconnected Host is sent its generation when it reconnects; do not hold the operation for it. A Host
+            // already reconnecting, e.g. after its Agent restarted, gets it within the operation's time: a drain then
+            // ends only once the Host has drained.
             String outcome = task == null ? "Failed: operation record not found"
                     : MemoryRepository.SUCCEEDED.equals(task.getStatus()) ? "success"
                     : !MemoryRepository.CONVERGING.equals(task.getStatus())

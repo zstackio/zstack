@@ -161,6 +161,12 @@ public class MemoryRepository {
                 .eq(HostVO_.status, HostStatus.Connected).orderBy(HostVO_.uuid, SimpleQuery.Od.ASC).listValues());
     }
 
+    /** Connected KVM Hosts and those reconnecting, which are sent their generation once connected. */
+    public List<String> connectedOrReconnectingHosts() {
+        return transaction(em -> Q.New(HostVO.class).select(HostVO_.uuid).eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
+                .in(HostVO_.status, Arrays.asList(HostStatus.Connected, HostStatus.Connecting)).listValues());
+    }
+
     public boolean isConnected(String host) {
         return transaction(em -> Q.New(HostVO.class).eq(HostVO_.uuid, host).eq(HostVO_.status, HostStatus.Connected).isExists());
     }
@@ -1212,7 +1218,7 @@ public class MemoryRepository {
         row.setZramState(zramState(observed, desired, row.getStatus()));
         row.setAllowedActions(JSONObjectUtil.toJsonString(allowedActions(state.getControl(), state.getStatus(), observed, swapBackend)));
         row.setLastObservedAt(state.getLastSampleTime());
-        row.setSwapDirectCapability(swapDirectCapability(observed));
+        row.setSwapDirectCapability(swapDirectCapability(observed, MemoryLifecycleHooks.reclaiming(observed, row.getZramState())));
         if (created) {
             em.persist(row);
         }
@@ -1412,8 +1418,11 @@ public class MemoryRepository {
         return "Unknown";
     }
 
-    /** What the Host reports it can do in a cold-page direct migration; null while unknown. */
-    static String swapDirectCapability(Map<String, Object> observed) {
+    /**
+     * What the Host can do in a cold-page direct migration; null while unknown. A Host whose reclaim backend is off
+     * or faulty migrates the ordinary way, as the migration selection decides, whatever its Agent reports.
+     */
+    static String swapDirectCapability(Map<String, Object> observed, boolean reclaiming) {
         Object proof = field(observed.get("capabilities"), "swapDirect");
         if (!(proof instanceof Map)) {
             return null;
@@ -1425,6 +1434,14 @@ public class MemoryRepository {
             if (value != null) {
                 // The protocol version is an integer; JSON numbers come back as doubles.
                 summary.put(key, value instanceof Number ? (Object) ((Number) value).intValue() : value);
+            }
+        }
+        if (!reclaiming) {
+            for (String[] side : new String[][]{{"sourceRead", "sourceReasonCode"}, {"targetInstall", "targetReasonCode"}}) {
+                if (Boolean.TRUE.equals(summary.get(side[0]))) {
+                    summary.put(side[0], false);
+                    summary.put(side[1], MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE);
+                }
             }
         }
         return JSONObjectUtil.toJsonString(summary);

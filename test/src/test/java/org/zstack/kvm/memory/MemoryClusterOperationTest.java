@@ -47,6 +47,12 @@ public class MemoryClusterOperationTest {
             return hosts;
         }
         @Override public boolean isConnected(String host) { return !disconnected.contains(host); }
+        final Set<String> reconnecting = new HashSet<>();
+        @Override public List<String> connectedOrReconnectingHosts() {
+            List<String> hosts = connectedHosts();
+            hosts.addAll(reconnecting);
+            return hosts;
+        }
         String preparedBackend;
         long preparedCapacity;
 
@@ -568,6 +574,29 @@ public class MemoryClusterOperationTest {
         assertEquals("MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED", results.get("host2"));
         assertEquals("the Host still has its generation to receive", "paused", repository.controls.get("host2"));
         assertEquals("a disconnected Host is not sent an apply it cannot receive", Collections.singletonList("host1"), appliedHosts());
+    }
+
+    @Test public void aDrainOfAReconnectingHostEndsOnlyOnceTheHostHasDrained() throws Exception {
+        setup();
+        repository.disconnected.add("host1");
+        repository.reconnecting.add("host1");
+        MemoryHostOperationMsg msg = new MemoryHostOperationMsg();
+        msg.setHostUuid("host1"); msg.setAction("drain"); msg.setAccountUuid("account"); msg.setUserUuid("user");
+        msg.setTimeout(7200000L);
+        manager.hostBus = bus(replies, manager);
+        invokeHostOperation(manager, msg);
+        manager.completeWaiters();
+        assertTrue("the Agent restarted and the Host reconnects: its drain is still waited for", manager.outcomes.isEmpty());
+
+        repository.disconnected.remove("host1");
+        repository.reconnecting.remove("host1");
+        manager.script("host1", "apply", reply("Converging", "DRAINING", 5L), reply("Succeeded", null, null));
+        Method deliver = MemoryOptimizationManager.class.getDeclaredMethod("deliver", String.class);
+        deliver.setAccessible(true);
+        deliver.invoke(manager, "host1");
+        assertTrue(manager.outcomes.isEmpty());
+        deliver.invoke(manager, "host1");
+        assertEquals(Collections.singletonList("success"), manager.outcomes);
     }
 
     @Test public void aConfigurationChangeIsSentOnlyToConnectedHosts() throws Exception {

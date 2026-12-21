@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
 import org.springframework.transaction.annotation.Transactional;
+import org.zstack.compute.vm.VmMigrateOnHypervisorFlow;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.cloudbus.CloudBusListCallBack;
@@ -124,8 +125,8 @@ public class LocalStorageKvmMigrateVmFlow extends NoRollbackFlow {
     }
 
     @Override
-    public void run(final FlowTrigger next, Map data) {
-        final VmInstanceSpec spec = (VmInstanceSpec) data.get(VmInstanceConstant.Params.VmInstanceSpec.toString());
+    public void run(final FlowTrigger next, Map migrationData) {
+        final VmInstanceSpec spec = (VmInstanceSpec) migrationData.get(VmInstanceConstant.Params.VmInstanceSpec.toString());
         final String srcHostUuid = spec.getVmInventory().getHostUuid();
         final String dstHostUuid = spec.getDestHost().getUuid();
 
@@ -669,6 +670,7 @@ public class LocalStorageKvmMigrateVmFlow extends NoRollbackFlow {
                             @Override
                             public void run(MessageReply reply) {
                                 if (reply.isSuccess()) {
+                                    migrationData.put(VmMigrateOnHypervisorFlow.MIGRATE_ON_HYPERVISOR_REPLY, reply);
                                     trigger.next();
                                 } else {
                                     trigger.fail(reply.getError());

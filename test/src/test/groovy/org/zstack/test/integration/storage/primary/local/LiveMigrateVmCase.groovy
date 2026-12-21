@@ -204,10 +204,14 @@ class LiveMigrateVmCase extends SubCase {
         }
 
         // migrate vm
-        migrateVm {
-            vmInstanceUuid = vm1.getUuid()
-            hostUuid = targetHostUuid
-        }
+        MigrateVmAction migrate = new MigrateVmAction()
+        migrate.vmInstanceUuid = vm1.getUuid()
+        migrate.hostUuid = targetHostUuid
+        migrate.sessionId = adminSession()
+        MigrateVmAction.Result migrated = migrate.call()
+        assert migrated.error == null
+        assert migrated.value.memoryMigrationMethod == "ordinary"
+        assert migrated.value.memoryMigrationFallbackReason == "SOURCE_DRIVEN_SHARED_STORAGE_PRECOPY_REQUIRED"
 
         logger.info("XXX: querying vm state")  // to log the timestamp
         List<VmInstanceInventory> qVmInv = queryVmInstance {
