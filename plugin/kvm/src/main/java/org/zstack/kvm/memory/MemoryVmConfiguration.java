@@ -15,6 +15,7 @@ import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import static org.zstack.kvm.memory.MemoryVmConfigurationMsg.Action.*;
 
@@ -29,6 +30,11 @@ final class MemoryVmConfiguration {
     private final ThreadFacade threads;
     private final MemoryRepository repository;
     private final MemoryOptimizationManager manager;
+    /** A Host splits the merged pages of one VM at a time and refuses the next VM for about two minutes after. */
+    private static final String HOST_BUSY = "KSM_RECOVERY_HOST_BUSY";
+    static final int HOST_BUSY_ATTEMPTS = 6;
+    private static final long HOST_BUSY_RETRY_SECONDS = 30;
+    private final AtomicLong globalKsmChange = new AtomicLong();
     MemoryVmConfiguration(CloudBus bus, ThreadFacade threads, MemoryRepository repository, MemoryOptimizationManager manager) {
         this.bus = bus; this.threads = threads; this.repository = repository; this.manager = manager;
     }
@@ -36,10 +42,7 @@ final class MemoryVmConfiguration {
     void install(ResourceConfigFacade configs) {
         GlobalConfig reclaim = MemoryStandardGlobalConfig.VM_ZRAM_RECLAIM_ENABLED;
         reclaim.installValidateExtension((category, name, oldValue, newValue) -> {
-            // The same rule as a VM-level save; a value that does not change, as at start-up, is not a change.
-            if (!Objects.equals(oldValue, newValue)) {
-                manager.checkConfigurationLicense();
-            }
+            requireLicenseForChange(oldValue, newValue);
             if (!"true".equals(newValue) && !"false".equals(newValue)) {
                 throw new GlobalConfigException("VM ZRAM reclaim must be true or false");
             }
@@ -51,6 +54,17 @@ final class MemoryVmConfiguration {
             return; // Optional commercial module; never invent a second KSM config.
         }
         installSaveThenApply(ksm, APPLY_KSM, "ksm");
+        // A VM without a value of its own takes the global one, so a global change is a change of that VM.
+        GlobalConfig global = repository.vmPageSharingGlobalConfig();
+        global.installValidateExtension((category, name, oldValue, newValue) -> requireLicenseForChange(oldValue, newValue));
+        global.installLocalUpdateExtension((oldConfig, newConfig) -> applyGlobalKsmAfterSave());
+    }
+
+    /** The same rule as a VM-level save; a value that does not change, as at start-up, is not a change. */
+    private void requireLicenseForChange(String oldValue, String newValue) {
+        if (!Objects.equals(oldValue, newValue)) {
+            manager.checkConfigurationLicense();
+        }
     }
 
     /** Like other VM-level configurations: refused before saving only by its validators, applied after saving. */
@@ -73,12 +87,52 @@ final class MemoryVmConfiguration {
         try {
             send(vm, action, result -> {
                 if (result == null || !result.isSuccess()) {
-                    logger.warn(String.format("VM[%s] %s configuration was saved, but it is not applied yet: %s", vm, feature,
-                            result == null ? "NO_REPLY" : MemoryOptimizationManager.failure(result)));
+                    warnNotApplied(vm, feature, result);
                 }
             });
         } catch (RuntimeException e) {
             logger.warn(String.format("VM[%s] %s configuration was saved, but applying it could not be scheduled", vm, feature), e);
+        }
+    }
+
+    private static void warnNotApplied(String vm, String feature, MemoryAgentResponse result) {
+        logger.warn(String.format("VM[%s] %s configuration was saved, but it is not applied yet: %s", vm, feature,
+                result == null ? "NO_REPLY" : MemoryOptimizationManager.failure(result)));
+    }
+
+    /** The global value is saved; the running VMs that inherit it are changed as by their own save, each Host on its own. */
+    void applyGlobalKsmAfterSave() {
+        long change = globalKsmChange.incrementAndGet();
+        try {
+            repository.runningVmsInheritingPageSharing().values()
+                    .forEach(vms -> applyGlobalKsm(change, new ArrayDeque<>(vms), 1));
+        } catch (RuntimeException e) {
+            logger.warn("The global ksm configuration was saved, but applying it to the running VMs could not be scheduled", e);
+        }
+    }
+
+    /** One VM of the Host at a time: the next VM is sent when this one has replied, and again while the Host is busy. */
+    private void applyGlobalKsm(long change, Deque<String> vms, int attempt) {
+        String vm = vms.peek();
+        // A later global change goes through the inheriting VMs again.
+        if (vm == null || change != globalKsmChange.get()) {
+            return;
+        }
+        try {
+            send(vm, APPLY_KSM, result -> {
+                boolean applied = result != null && result.isSuccess();
+                if (!applied && result != null && HOST_BUSY.equals(result.reasonCode) && attempt < HOST_BUSY_ATTEMPTS) {
+                    manager.later(() -> applyGlobalKsm(change, vms, attempt + 1), HOST_BUSY_RETRY_SECONDS);
+                    return;
+                }
+                if (!applied) {
+                    warnNotApplied(vm, "ksm", result);
+                }
+                vms.remove();
+                applyGlobalKsm(change, vms, 1);
+            });
+        } catch (RuntimeException e) {
+            logger.warn(String.format("VM[%s] ksm configuration was saved, but applying it could not be scheduled", vm), e);
         }
     }
 
