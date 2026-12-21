@@ -140,9 +140,17 @@ public class MemoryClusterOperationTest {
                     ? "active" : null;
             return plan(host, control, action, actor, license, Origin.SYSTEM);
         }
+        /** Hosts set to reclaim to a swap disk. */
+        final Set<String> swapHosts = new HashSet<>();
+        @Override boolean wantsSwap(String host) { return swapHosts.contains(host); }
+        @Override public boolean swapMigrationHeld(String host) { return false; }
+        @Override Planned planAfterSwapDiskPreparation(String host, String actor, License license) { return null; }
+        /** Hosts whose generation is due again only later, as after a Converging reply that asks to wait. */
+        final Set<String> awaitingRetry = new HashSet<>();
+        @Override public void resend(String host) { awaitingRetry.remove(host); }
         @Override public Delivery pending(String host) {
             boolean waiting = tasks.values().stream().anyMatch(t -> host.equals(t.getHostUuid()) && CONVERGING.equals(t.getStatus()));
-            if (!waiting) {
+            if (!waiting || awaitingRetry.contains(host)) {
                 return null;
             }
             Map<String, Object> desired = new LinkedHashMap<>();
@@ -150,6 +158,8 @@ public class MemoryClusterOperationTest {
             return new Delivery(host, generations.get(host), desired);
         }
         final Map<String, String> reasons = new HashMap<>();
+        /** Hosts whose failed apply is tried again, as MemoryRepository.record does before the fifth failure. */
+        final Set<String> retried = new HashSet<>();
         @Override public List<MemoryStateVO> allStates(List<String> hosts) {
             List<MemoryStateVO> states = new ArrayList<>();
             for (String host : hosts) {
@@ -160,7 +170,8 @@ public class MemoryClusterOperationTest {
             return states;
         }
         @Override public Outcome record(String host, long generation, MemoryAgentResponse response) {
-            String status = response == null || response.status == null ? CONVERGING : response.status;
+            String status = response == null || response.status == null
+                    || FAILED.equals(response.status) && retried.contains(host) ? CONVERGING : response.status;
             reasons.put(host, response == null ? null : response.reasonCode);
             if (!CONVERGING.equals(status)) {
                 for (MemoryTaskVO task : tasks.values()) {
@@ -707,6 +718,44 @@ public class MemoryClusterOperationTest {
         invokeHostOperation(manager, msg);
         assertEquals(Collections.singletonList("MEMORY_RESULT_NEEDS_ADMINISTRATOR: SWAP_DISK_NOT_CONFIGURED"), manager.outcomes);
         assertEquals("the Host is still sent its generation", MemoryRepository.CONVERGING, repository.tasks.values().iterator().next().getStatus());
+    }
+
+    @Test public void aHostWhoseCapacityTheServiceRefusesDoesNotHoldTheClusterOperation() throws Exception {
+        setup();
+        // The memory service refuses the capacity at every attempt; the failed apply is tried again for minutes.
+        repository.retried.add("host1");
+        manager.script("host1", "apply", reply("Failed", "PHYSICAL_CAPACITY_EXCEEDS_HOST_SAFETY_MARGIN", null));
+        manager.script("host2", "apply", reply("Succeeded", null, null));
+        invoke(manager, cluster("drain"));
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("host1", "MEMORY_RESULT_NEEDS_ADMINISTRATOR: PHYSICAL_CAPACITY_EXCEEDS_HOST_SAFETY_MARGIN");
+        expected.put("host2", "success");
+        assertEquals(expected, ((MemoryClusterOperationReply) replies.get(0)).getResults());
+    }
+
+    @Test public void aPreparedSwapDiskSendsTheWaitingHostItsGenerationAtOnce() throws Exception {
+        setup();
+        repository.swapHosts.add("host1");
+        manager.hostBus = bus(replies, manager);
+        manager.script("host1", "apply", reply("Converging", "SWAP_DISK_NOT_CONFIGURED", 60L), reply("Succeeded", null, null));
+        MemoryHostOperationMsg resume = new MemoryHostOperationMsg();
+        resume.setHostUuid("host1"); resume.setAction("resume"); resume.setAccountUuid("account"); resume.setUserUuid("user");
+        resume.setTimeout(7200000L);
+        invokeHostOperation(manager, resume);
+        // The Agent asked for the generation again in a minute.
+        repository.awaitingRetry.add("host1");
+
+        manager.script("host1", "swap-disks", reply("Succeeded", null, null));
+        MemoryHostOperationMsg prepare = new MemoryHostOperationMsg();
+        prepare.setHostUuid("host1"); prepare.setAction(MemorySwapDiskRules.PREPARE); prepare.setCandidateId(CANDIDATE);
+        prepare.setAccountUuid("account"); prepare.setUserUuid("user"); prepare.setTimeout(7200000L);
+        invokeHostOperation(manager, prepare);
+        // The sample taken after the disk operation.
+        manager.held.poll().accept(null);
+
+        assertEquals(Arrays.asList("MEMORY_RESULT_NEEDS_ADMINISTRATOR: SWAP_DISK_NOT_CONFIGURED", "success"), manager.outcomes);
+        assertEquals("the generation is sent again without waiting for the retry", Arrays.asList("host1", "host1"), appliedHosts());
+        assertEquals(MemoryRepository.SUCCEEDED, repository.tasks.values().iterator().next().getStatus());
     }
 
     @Test public void aReasonRecordedBeforeTheOperationDoesNotAnswerIt() throws Exception {

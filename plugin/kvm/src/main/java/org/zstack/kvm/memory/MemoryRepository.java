@@ -1218,7 +1218,8 @@ public class MemoryRepository {
         row.setZramState(zramState(observed, desired, row.getStatus()));
         row.setAllowedActions(JSONObjectUtil.toJsonString(allowedActions(state.getControl(), state.getStatus(), observed, swapBackend)));
         row.setLastObservedAt(state.getLastSampleTime());
-        row.setSwapDirectCapability(swapDirectCapability(observed, MemoryLifecycleHooks.reclaiming(observed, row.getZramState())));
+        row.setSwapDirectCapability(swapDirectCapability(observed, MemoryLifecycleHooks.reclaiming(observed, row.getZramState()),
+                desired != null && "swap".equals(field(desired.get("reclaim"), "backend"))));
         if (created) {
             em.persist(row);
         }
@@ -1420,9 +1421,10 @@ public class MemoryRepository {
 
     /**
      * What the Host can do in a cold-page direct migration; null while unknown. A Host whose reclaim backend is off
-     * or faulty migrates the ordinary way, as the migration selection decides, whatever its Agent reports.
+     * or faulty migrates the ordinary way, as the migration selection decides, whatever its Agent reports. The Agent
+     * of a Host set to a swap disk it does not use reports the ZRAM pool instead; the swap backend is the one shown.
      */
-    static String swapDirectCapability(Map<String, Object> observed, boolean reclaiming) {
+    static String swapDirectCapability(Map<String, Object> observed, boolean reclaiming, boolean swapConfigured) {
         Object proof = field(observed.get("capabilities"), "swapDirect");
         if (!(proof instanceof Map)) {
             return null;
@@ -1437,8 +1439,12 @@ public class MemoryRepository {
             }
         }
         if (!reclaiming) {
+            if (swapConfigured) {
+                summary.put("backend", "swap");
+                summary.put("reasonCode", MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE);
+            }
             for (String[] side : new String[][]{{"sourceRead", "sourceReasonCode"}, {"targetInstall", "targetReasonCode"}}) {
-                if (Boolean.TRUE.equals(summary.get(side[0]))) {
+                if (swapConfigured || Boolean.TRUE.equals(summary.get(side[0]))) {
                     summary.put(side[0], false);
                     summary.put(side[1], MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE);
                 }
