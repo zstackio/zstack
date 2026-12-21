@@ -2346,7 +2346,7 @@
   "ORG_ZSTACK_NETWORK_SERVICE_VIP_10009": "必需的 IP 地址 [%s] 已经被使用",
   "ORG_ZSTACK_COMPUTE_10001": "VM NIC 的 l3NetworkUuid 不能为 null",
   "ORG_ZSTACK_COMPUTE_VM_10262": "rootDiskOfferingUuid 在创建不使用镜像的虚拟机时不能为 null",
-  "ORG_ZSTACK_NETWORK_SERVICE_VIP_10008": "已经在 l3Network[uuid:%s] 上存在一个 vip[%s]",
+  "ORG_ZSTACK_NETWORK_SERVICE_VIP_10008": "已经在 l3Network[uuid:%2$s] 上存在一个 vip[%1$s]",
   "ORG_ZSTACK_NETWORK_SECURITYGROUP_10019": "无法设置VM NIC安全组，因为优先级重复，两个安全组%s和%s的优先级均为%d",
   "ORG_ZSTACK_COMPUTE_10002": "vm 的 nic 的 l3NetworkUuid 不在 l3[%s] 中",
   "ORG_ZSTACK_NETWORK_SERVICE_VIP_10003": "无法删除IP，因为IP[uuid:%s]是一个VIP",

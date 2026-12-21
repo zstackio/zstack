@@ -2212,7 +2212,7 @@
   "ORG_ZSTACK_NETWORK_SERVICE_VIP_10009": "필요한 IP 주소 [%s]이(가) 이미 할당되어 있습니다",
   "ORG_ZSTACK_COMPUTE_10001": "VM NIC l3NetworkUuid는 null일 수 없습니다",
   "ORG_ZSTACK_COMPUTE_VM_10262": "이미지가 없는 VM 생성 시 rootDiskOfferingUuid는 null일 수 없습니다.",
-  "ORG_ZSTACK_NETWORK_SERVICE_VIP_10008": "L3 네트워크[UUID:%s]에 이미 연결된 VIP[%s]가 있습니다.",
+  "ORG_ZSTACK_NETWORK_SERVICE_VIP_10008": "L3 네트워크[UUID:%2$s]에 이미 연결된 VIP[%1$s]가 있습니다.",
   "ORG_ZSTACK_NETWORK_SECURITYGROUP_10019": "중복된 우선순위 때문에 VM NIC 보안 그룹을 설정할 수 없습니다; 보안 그룹 %s와 %s 모두 우선순위 %d를 가지고 있습니다",
   "ORG_ZSTACK_COMPUTE_10002": "VM NIC의 l3NetworkUuid가 l3[%s]에 없습니다",
   "ORG_ZSTACK_NETWORK_SERVICE_VIP_10003": "ip를 삭제할 수 없습니다, ip[uuid:%s]가 가상 IP입니다",
