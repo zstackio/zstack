@@ -31,7 +31,6 @@ import org.zstack.header.host.HostVO;
 import org.zstack.header.host.HostVO_;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
-import org.zstack.header.rest.RESTFacade;
 import org.zstack.header.vm.VmCanonicalEvents;
 import org.zstack.header.vm.VmInstanceConstant;
 import org.zstack.header.vm.VmInstanceState;
@@ -109,8 +108,6 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
     @Autowired
     private EventFacadeImpl eventFacade;
     @Autowired
-    private RESTFacade restf;
-    @Autowired
     private ResourceConfigFacade resourceConfigFacade;
     @Autowired
     private KvmVmHostFileFactory vmHostFileFactory;
@@ -121,8 +118,6 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
 
     @Override
     public boolean start() {
-        restf.registerSyncHttpCallHandler(KVM_REPORT_VM_HOST_FILE_CHANGED, ReportVmHostFileChangedCmd.class,
-                this::reportVmHostFileChanged);
         setupCanonicalEvents();
         return true;
     }
@@ -147,7 +142,7 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
         });
     }
 
-    private String reportVmHostFileChanged(ReportVmHostFileChangedCmd cmd) {
+    public String reportVmHostFileChanged(ReportVmHostFileChangedCmd cmd) {
         if (cmd.hostUuid == null || cmd.vmUuid == null) {
             return "false";
         }
