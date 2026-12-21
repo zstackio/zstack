@@ -586,11 +586,52 @@ public class MemoryClusterOperationTest {
         repository.disconnected.add("host2");
         manager.script("host1", "apply", reply("Succeeded", null, null));
         invoke(manager, cluster("pause"));
+        assertTrue("a Host just found disconnected may be about to reconnect", replies.isEmpty());
+        reconnectGraceElapsed();
+        completeWaiters();
         Map<String, String> results = ((MemoryClusterOperationReply) replies.get(0)).getResults();
         assertEquals("success", results.get("host1"));
         assertEquals("MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED", results.get("host2"));
         assertEquals("the Host still has its generation to receive", "paused", repository.controls.get("host2"));
         assertEquals("a disconnected Host is not sent an apply it cannot receive", Collections.singletonList("host1"), appliedHosts());
+    }
+
+    /** The Hosts the scans found disconnected have been so for longer than a reconnect takes to start. */
+    private void reconnectGraceElapsed() throws Exception {
+        Field waiters = MemoryOptimizationManager.class.getDeclaredField("waiters"); waiters.setAccessible(true);
+        for (Object waiter : ((Map<?, ?>) waiters.get(manager)).values()) {
+            Field since = waiter.getClass().getDeclaredField("disconnectedSince"); since.setAccessible(true);
+            if (since.getLong(waiter) != 0) {
+                since.setLong(waiter, 1);
+            }
+        }
+    }
+
+    @Test public void aHostDisconnectedUntilItsReconnectStartsIsStillWaitedFor() throws Exception {
+        setup();
+        manager.script("host1", "apply", reply("Converging", "DRAINING", 5L));
+        MemoryHostOperationMsg msg = new MemoryHostOperationMsg();
+        msg.setHostUuid("host1"); msg.setAction("drain"); msg.setAccountUuid("account"); msg.setUserUuid("user");
+        msg.setTimeout(7200000L);
+        manager.hostBus = bus(replies, manager);
+        invokeHostOperation(manager, msg);
+
+        // The ping found the restarted Agent: the Host is Disconnected until its reconnect starts.
+        repository.disconnected.add("host1");
+        manager.completeWaiters();
+        assertTrue("the Host is not answered as disconnected at once", manager.outcomes.isEmpty());
+        repository.reconnecting.add("host1");
+        reconnectGraceElapsed();
+        manager.completeWaiters();
+        assertTrue("the Host reconnects: its drain is still waited for", manager.outcomes.isEmpty());
+
+        // The reconnect failed: the Host is given the same time again before it is answered as disconnected.
+        repository.reconnecting.remove("host1");
+        manager.completeWaiters();
+        assertTrue(manager.outcomes.isEmpty());
+        reconnectGraceElapsed();
+        manager.completeWaiters();
+        assertEquals(Collections.singletonList("MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED"), manager.outcomes);
     }
 
     @Test public void aDrainOfAReconnectingHostEndsOnlyOnceTheHostHasDrained() throws Exception {

@@ -142,6 +142,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** A Host step replies this long before its timeout, and waits at least HOST_STEP_MIN_WAIT. */
     private static final long HOST_STEP_REPLY_MARGIN = TimeUnit.SECONDS.toMillis(30);
     private static final long HOST_STEP_MIN_WAIT = TimeUnit.MINUTES.toMillis(1);
+    /** The reconnect of a Host whose Agent restarted starts within this long after the Host is marked disconnected. */
+    private static final long HOST_RECONNECT_GRACE = TimeUnit.SECONDS.toMillis(10);
     /** Converging reasons that only an administrator can resolve; resending alone never ends them. */
     private static final Set<String> ADMINISTRATOR_REASONS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "SWAP_DISK_NOT_CONFIGURED", "SWAP_DISK_ALREADY_CONFIGURED", "MEMORY_COMPONENT_UPGRADE_REQUIRED")));
@@ -562,11 +564,24 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         final String unsent;
         /** When the operation started waiting, by System.nanoTime. */
         final long since = System.nanoTime();
+        /** When a scan first found the Host disconnected, by System.currentTimeMillis; 0 while it is not. */
+        volatile long disconnectedSince;
         Waiter(String host, long deadline, Consumer<String> done) { this(host, deadline, done, null); }
         private Waiter(String host, long deadline, Consumer<String> done, String unsent) {
             this.host = host; this.deadline = deadline; this.done = done; this.unsent = unsent;
         }
         Waiter unsent(String answer) { return new Waiter(host, deadline, done, answer); }
+        /** Whether the Host has stayed disconnected for HOST_RECONNECT_GRACE, or up to the operation's deadline. */
+        boolean disconnected(boolean seen, long now) {
+            if (!seen) {
+                disconnectedSince = 0;
+                return false;
+            }
+            if (disconnectedSince == 0) {
+                disconnectedSince = now;
+            }
+            return now - disconnectedSince >= HOST_RECONNECT_GRACE || deadline <= now;
+        }
     }
 
     /** Operations whose reply failed in this scan, with the answer that failed. */
@@ -616,12 +631,14 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
                     && recorded - waiting.since > 0;
             // A disconnected Host is sent its generation when it reconnects; do not hold the operation for it. A Host
             // already reconnecting, e.g. after its Agent restarted, gets it within the operation's time: a drain then
-            // ends only once the Host has drained.
+            // ends only once the Host has drained. Such a Host is disconnected for a moment before its reconnect
+            // starts, so only a Host that stays disconnected is answered as disconnected.
+            boolean disconnected = waiting.disconnected(!connected.contains(waiting.host), now);
             String outcome = task == null ? "Failed: operation record not found"
                     : MemoryRepository.SUCCEEDED.equals(task.getStatus()) ? "success"
                     : !MemoryRepository.CONVERGING.equals(task.getStatus())
                     ? task.getStatus() + (task.getReason() == null ? "" : ": " + task.getReason())
-                    : !connected.contains(waiting.host) ? "MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED"
+                    : disconnected ? "MEMORY_RESULT_CONVERGING: HOST_DISCONNECTED"
                     : needsAdministrator ? "MEMORY_RESULT_NEEDS_ADMINISTRATOR: " + reason
                     : waiting.deadline <= now ? "MEMORY_RESULT_CONVERGING: " + (reason == null ? "APPLYING" : reason) : null;
             if (outcome != null) {
