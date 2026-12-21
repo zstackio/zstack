@@ -2039,14 +2039,16 @@ searched. A declared key adds that column to the search field menu; an undeclare
 | `lastOpDate` | 更新时间 | date and time range |
 
 A range applies its lower bound as at least and its upper bound as at most; either may be left open.
-From contract 1.6 a package that also has remote modules may carry `list.filter` entries, for example
-`vm-primary-storage-filter` 1.1.0 next to its `list.toolbar` select. Its other native kinds still need a
-package without remote code. Each `list.filter` title needs a text in both primary locales.
+From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
+`ui/slots.json`, for example `vm-primary-storage-filter` 1.1.0 with `list.filter` entries next to its
+`list.toolbar` select. Each native entry passes the same checks as in a package without remote code, and each
+title, with `<title>.description` for `globalConfig.field`, needs a text in both primary locales. A package that
+declares a contract below 1.6 still needs a separate package without remote code for native entries.
 
 `monitor.widget` on `Tenant` adds a card to the tenant monitor screen of a normal account or project user.
 The package declares only the kind and its title; the platform counts the resources the signed-in tenant
 owns, with the tenant's session, and shows each card only when that session may view the resource's list.
-The package must have no routes or menus, and declares each kind once.
+The package declares each kind once; from contract 1.6 it may also have remote modules, routes and menus.
 
 | Kind | Counts | Card segments | List privilege |
 | --- | --- | --- | --- |

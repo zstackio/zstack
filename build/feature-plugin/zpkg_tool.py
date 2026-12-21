@@ -2104,12 +2104,11 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
     problems += ['ui-menu-resource-configs: %s' % m.get('key', '<unknown>') for m in menus
                  if isinstance(m, dict) and 'resourceConfigs' in m]
     native_kinds = ('console.action', 'globalConfig.field', 'list.filter', 'action.hide', 'monitor.widget', 'list.exportColumn', 'list.columnFilter')
-    # Contract 1.6: a package with remote modules may also make native VM list columns searchable.
-    remote_filters = (not native and version >= (1, 6)
-                      and all(s.get('slot') == 'list.filter' or s.get('slot') not in native_kinds for s in slot_entries))
+    # Contract 1.6: a package with remote modules may also declare native controls, each checked as below.
+    beside_remote = not native and version >= (1, 6)
     if native or any(s.get('slot') in native_kinds for s in slot_entries):
         actions, titles = set(), set()
-        if not (native or remote_filters) or not slot_entries:
+        if not (native or beside_remote) or not slot_entries:
             return problems + ['invalid native UI declaration']
         owned = set()
         if any(s.get('slot') == 'globalConfig.field' for s in slot_entries):
@@ -2162,7 +2161,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             actions.add(binding)
             titles.add(title)
     messages = [load('ui/locale/%s.json' % l, {}) for l in UI_LOCALES]
-    if not native and any(s.get('slot') == 'list.filter' for s in slot_entries) and any(
+    if not native and any(s.get('slot') in native_kinds for s in slot_entries) and any(
             not isinstance(m, dict) or any(not isinstance(m.get(t), str) or not m[t].strip() for t in titles)
             for m in messages):
         return problems + ['invalid native UI label']

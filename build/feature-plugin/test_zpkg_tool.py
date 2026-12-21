@@ -2037,23 +2037,35 @@ class TestUiCheck(CheckCase):
             self.assertTrue(check(entries), entries)
 
 
-    def test_remote_package_may_declare_vm_list_filters(self):
+    def test_remote_package_may_declare_native_kinds(self):
         toolbar = {'slot': 'list.toolbar', 'resource': 'VmInstance', 'module': './Filter', 'title': 'tpm.tab'}
         cpu = {'slot': 'list.filter', 'resource': 'VmInstance', 'module': 'cpuNum', 'title': 'tpm.cpu'}
+        column = {'slot': 'list.exportColumn', 'resource': 'VmInstance', 'module': 'metrics', 'title': 'tpm.metrics'}
+        native = [cpu, dict(cpu, module='lastHost'), column, dict(column, slot='list.columnFilter'),
+                  {'slot': 'console.action', 'resource': 'VmInstance', 'module': 'send.file', 'title': 'tpm.sendFile'},
+                  {'slot': 'globalConfig.field', 'resource': 'VmInstance', 'module': 'vm.uniqueVmName', 'title': 'tpm.flag'},
+                  {'slot': 'action.hide', 'resource': 'L3Network', 'module': 'set.share.mode', 'title': 'tpm.hide'},
+                  {'slot': 'monitor.widget', 'resource': 'Tenant', 'module': 'vmState', 'title': 'tpm.vms'}]
+        texts = dict.fromkeys(['tpm.menu', 'tpm.tab'] + [e['title'] for e in native] + ['tpm.flag.description'], 'x')
         manifest = json.dumps({'shared': [
             {'name': name, 'singleton': True, 'requiredVersion': '^19.3.1' if name in ('react', 'react-dom') else None}
             for name in ('react', 'react-dom', 'react-intl', '@zstack/design-biz-cloud/feature-plugin-v1')]})
 
-        def check(entries, version='>=1.6', labels='{"tpm.menu": "x", "tpm.tab": "y", "tpm.cpu": "CPU"}'):
+        def check(entries, version='>=1.6', labels=texts):
+            labels = json.dumps(labels)
             return self.ui_stage(files={'ui/slots.json': json.dumps(entries), 'ui/remote/mf-manifest.json': manifest,
                                         'ui/locale/zh-CN.json': labels, 'ui/locale/en-US.json': labels},
                                  requires={'contract': version})
 
-        self.assertEqual([], check([toolbar, cpu, dict(cpu, module='lastHost')]))
-        self.assertTrue(check([toolbar, cpu], '>=1.5'))
-        self.assertTrue(check([toolbar, cpu], labels='{"tpm.menu": "x", "tpm.tab": "y"}'))
+        self.assertEqual([], check([toolbar] + native))
+        for entry in native:
+            self.assertTrue(check([toolbar, entry], '>=1.5'), entry)
+        for title in ('tpm.cpu', 'tpm.vms', 'tpm.flag.description'):
+            self.assertTrue(check([toolbar] + native, labels=dict((k, v) for k, v in texts.items() if k != title)), title)
         for entries in ([toolbar, cpu, cpu], [toolbar, dict(cpu, module='./Cpu')], [toolbar, dict(cpu, title='other.cpu')],
-                        [toolbar, cpu, dict(cpu, slot='monitor.widget', resource='Tenant', module='vmState')]):
+                        [toolbar, dict(native[-1], module='hostState')], [toolbar, dict(native[-2], module='share.other')],
+                        [toolbar, dict(native[-3], module='vm.unapproved')], [toolbar, dict(native[-4], module='./Send')],
+                        [toolbar, dict(column, slot='list.columnFilter')], [toolbar, dict(column, resource='Host')]):
             self.assertTrue(check(entries), entries)
 
 
