@@ -59,9 +59,9 @@ public class TestRouterPluginChannel {
         boolean keysUnavailable;
 
         @Override
-        public long revisionFor(Map<String, String> desired) {
+        public long revisionFor(Map<String, String> desired, long above) {
             sent.add(new TreeMap<>(desired));
-            return 3;
+            return Math.max(3, above + 1);
         }
 
         @Override
@@ -214,6 +214,63 @@ public class TestRouterPluginChannel {
         } catch (IllegalStateException expected) {
             assertTrue(expected.getMessage().contains("stale"));
         }
+    }
+
+    /** A router that holds this revision, with the set zvr's answers name, and refuses what zvr refuses. */
+    private static FakePoster routerAt(long held, String others) {
+        FakePoster poster = new FakePoster() {
+            @Override
+            public String post(String path, String body, String logBody, long timeoutMillis) throws IOException {
+                String reply = super.post(path, body, logBody, timeoutMillis);
+                if (!path.equals("/pluginruntime/reconcile")) {
+                    return reply;
+                }
+                long revision = new JsonParser().parse(body).getAsJsonObject().get("revision").getAsLong();
+                return revision > held ? reply : "{\"success\":false,\"error\":\"" + (revision < held
+                        ? "stale router plugin revision " + revision + ", the router has " + held
+                        : others) + "\"}";
+            }
+        };
+        poster.replies.put("/pluginruntime/echo", echo(ROUTER));
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\"]}");
+        poster.replies.put("/pluginruntime/apply", "{\"success\":true,\"state\":\"Running\"}");
+        poster.replies.put("/pluginruntime/status", "{\"success\":true,\"revision\":" + held + ",\"states\":{}}");
+        return poster;
+    }
+
+    private static List<Long> revisions(FakePoster poster, String path) {
+        List<Long> found = new ArrayList<>();
+        for (int i = 0; i < poster.paths.size(); i++) {
+            if (poster.paths.get(i).equals(path)) {
+                found.add(poster.bodies.get(i).get("revision").getAsLong());
+            }
+        }
+        return found;
+    }
+
+    @Test
+    public void aRouterAheadOfThePlatformGetsTheSetAboveItsRevision() throws Exception {
+        // the platform's database was restored to an earlier state, or a changed message reached the router
+        String conflict = "router plugin revision 3 conflicts with the set the router has";
+        for (long held : new long[]{9, 3}) {
+            FakePoster poster = routerAt(held, conflict);
+            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), true);
+            assertEquals(java.util.Arrays.asList(3L, held + 1), revisions(poster, "/pluginruntime/reconcile"));
+            assertEquals("the package goes with the set the router took", Collections.singletonList(held + 1),
+                    revisions(poster, "/pluginruntime/apply"));
+        }
+    }
+
+    @Test
+    public void aSetRefusedForAnotherReasonIsNotSentAgain() throws Exception {
+        FakePoster poster = routerAt(3, "cannot remove router plugin router-probe: device busy");
+        try {
+            new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), true);
+            fail("a refused reconcile was not reported");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("device busy"));
+        }
+        assertEquals(Collections.singletonList(3L), revisions(poster, "/pluginruntime/reconcile"));
     }
 
     @Test

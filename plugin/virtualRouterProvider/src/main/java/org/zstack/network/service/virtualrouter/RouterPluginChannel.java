@@ -85,9 +85,9 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
     interface RouterSet {
         /**
          * The revision of the set actually sent: the snapshot's, or the next one when this attempt sends a set that
-         * differs from the one already sent at it.
+         * differs from the one already sent at it; always greater than above, the revision a router already holds.
          */
-        long revisionFor(Map<String, String> desired);
+        long revisionFor(Map<String, String> desired, long above);
 
         Set<String> ids();
 
@@ -266,18 +266,17 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 }
             }
             desired.putAll(kept);
-            long revision = set.revisionFor(desired);
+            long revision = set.revisionFor(desired, 0);
             if (revision <= 0) {
                 throw new IllegalArgumentException("Invalid router snapshot");
             }
-            Map<String, Object> cmd = new LinkedHashMap<>();
-            cmd.put("routerUuid", routerUuid);
-            cmd.put("revision", revision);
-            cmd.put("complete", true);
-            cmd.put("desired", desired);
-            cmd.put("lifecycle", lifecycle);
-            String body = JSONObjectUtil.toJsonString(cmd);
-            JsonObject reconcile = succeeded(parse(poster.post("/pluginruntime/reconcile", body, body, COMMAND_TIMEOUT)));
+            JsonObject reconcile = offer(routerUuid, revision, desired, lifecycle);
+            long held = ahead(reconcile, revision);
+            if (held > 0) {
+                revision = set.revisionFor(desired, held);
+                reconcile = offer(routerUuid, revision, desired, lifecycle);
+            }
+            succeeded(reconcile);
             List<String> missing = reconcile.has("missing") && reconcile.get("missing").isJsonArray()
                     ? new Gson().<List<String>>fromJson(reconcile.get("missing"), new TypeToken<List<String>>() {}.getType())
                     : Collections.emptyList();
@@ -309,6 +308,40 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 states.put(id, state);
             });
             return states;
+        }
+
+        private JsonObject offer(String routerUuid, long revision, Map<String, String> desired, boolean lifecycle) throws IOException {
+            Map<String, Object> cmd = new LinkedHashMap<>();
+            cmd.put("routerUuid", routerUuid);
+            cmd.put("revision", revision);
+            cmd.put("complete", true);
+            cmd.put("desired", desired);
+            cmd.put("lifecycle", lifecycle);
+            String body = JSONObjectUtil.toJsonString(cmd);
+            return parse(poster.post("/pluginruntime/reconcile", body, body, COMMAND_TIMEOUT));
+        }
+
+        /**
+         * The router's own revision when it refused the set for its number, else 0: it holds this revision with another
+         * set, or a later one. So it is after the platform's database was restored to an earlier state, or when a set
+         * changed on the way reached the router. Without a higher number the router would refuse every later set too.
+         */
+        private long ahead(JsonObject answer, long revision) {
+            try {
+                succeeded(answer);
+                return 0;
+            } catch (IllegalStateException refused) {
+                if (!refused.getMessage().contains("stale router plugin revision")
+                        && !refused.getMessage().contains("conflicts with the set the router has")) {
+                    return 0;
+                }
+            }
+            try {
+                JsonElement held = succeeded(parse(poster.post("/pluginruntime/status", "{}", "{}", COMMAND_TIMEOUT))).get("revision");
+                return held == null || held.isJsonNull() || held.getAsLong() < revision ? 0 : held.getAsLong();
+            } catch (IOException | IllegalStateException unavailable) {
+                return 0;
+            }
         }
 
         @Override

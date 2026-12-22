@@ -724,9 +724,12 @@ public final class RouterPluginSnapshot {
     /**
      * The revision for the set actually sent this attempt. The first set sent at a revision is recorded with it; a
      * different set (a plugin kept at its installed version on one attempt and updated on the next) takes the next
-     * revision, so the router never sees one revision with two sets.
+     * revision, so the router never sees one revision with two sets. A router that already holds a higher revision than
+     * the platform gets the next one after its own.
+     *
+     * @param above the revision the router reported when it refused the set for its number, else 0
      */
-    public long revisionFor(Receipt receipt, Map<String, String> sent) throws SQLException {
+    public long revisionFor(Receipt receipt, Map<String, String> sent, long above) throws SQLException {
         String json = new Gson().toJson(new TreeMap<>(sent));
         try (Connection db = dbf.getDataSource().getConnection()) {
             db.setAutoCommit(false);
@@ -744,9 +747,9 @@ public final class RouterPluginSnapshot {
                         recorded = row.getString("sent");
                     }
                 }
-                if (!json.equals(recorded)) {
+                if (!json.equals(recorded) || revision <= above) {
                     if (recorded != null) {
-                        revision = Math.addExact(revision, 1L);
+                        revision = Math.addExact(Math.max(revision, above), 1L);
                     }
                     try (PreparedStatement stmt = db.prepareStatement(
                             "UPDATE RouterPluginRevisionVO SET revision=?, sent=? WHERE routerUuid=?")) {

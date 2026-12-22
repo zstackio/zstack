@@ -23,9 +23,9 @@ final class RouterPluginDeployment {
     static RouterPluginChannel.RouterSet routerSet(RouterPluginSnapshot snapshots, RouterPluginSnapshot.Snapshot snapshot) {
         return new RouterPluginChannel.RouterSet() {
             @Override
-            public long revisionFor(Map<String, String> desired) {
+            public long revisionFor(Map<String, String> desired, long above) {
                 try {
-                    return snapshots.revisionFor(snapshot.receipt, desired);
+                    return snapshots.revisionFor(snapshot.receipt, desired, above);
                 } catch (SQLException e) {
                     throw new IllegalStateException("Router plugin revision unavailable", e);
                 }
