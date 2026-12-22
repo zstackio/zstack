@@ -14,7 +14,6 @@ import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.context.annotation.AnnotationConfigUtils;
 import org.springframework.context.support.GenericApplicationContext;
-import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistryImpl;
 import org.zstack.core.plugin.FeaturePluginLoader;
 import org.zstack.core.plugin.FeaturePlugins;
@@ -33,7 +32,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collections;
@@ -307,8 +305,6 @@ public class TestRouterPluginServices {
         FeaturePluginLoader loader = new FeaturePluginLoader();
         loader.setApplicationContext(platform());
         field(FeaturePluginLoader.class, "pluginRgty").set(loader, new PluginRegistryImpl());
-        field(FeaturePluginLoader.class, "bus").set(loader, Proxy.newProxyInstance(CloudBus.class.getClassLoader(),
-                new Class[]{CloudBus.class}, (proxy, method, args) -> null));
         field(FeaturePluginLoader.class, "thdf").set(loader, new ThreadFacadeImpl() {
             @Override
             public Map<String, SyncTaskStatistic> getSyncTaskStatistics() {
