@@ -2955,7 +2955,9 @@ It always takes effect with a restart (`R`).
 - In addition to the WAR's `WEB-INF/classes/featurePluginKeys/`, the control tool reads local publisher public
   keys from `<dataDir>/feature-plugins/keys/*.pem` at package verification. Provision the same files on each
   management node. Use a real directory and regular files owned by root or the control tool's effective user,
-  without group or other write access. Keep private signing keys off the management nodes.
+  without group or other write access (directory 0755, files 0644). The management node runs as user `zstack` and
+  must be able to read them: it sends the same keys to the VPC routers, and without them no router takes a plugin.
+  Keep private signing keys off the management nodes.
 - To revoke either kind of publisher key, list its SHA-256 fingerprint as 64 hexadecimal digits on a line of
   `<dataDir>/feature-plugins/keys/revoked.sha256`. Fingerprint the DER public key emitted by
   `openssl pkey -pubin -in publisher.pem -outform DER`. Renaming a key does not change its fingerprint.

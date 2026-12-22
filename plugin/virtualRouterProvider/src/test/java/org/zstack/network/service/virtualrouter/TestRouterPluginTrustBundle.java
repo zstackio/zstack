@@ -4,17 +4,23 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.zstack.core.CoreGlobalProperty;
+import org.zstack.utils.ssh.Ssh;
+import org.zstack.utils.ssh.SshResult;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PublicKey;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -89,6 +95,87 @@ public class TestRouterPluginTrustBundle {
         Files.write(local.resolve("revoked.sha256"), "def\n".getBytes(StandardCharsets.UTF_8));
         assertFalse(Arrays.equals(tar, RouterPluginTrustBundle.build(war, local)));
         assertEquals(1, entries(RouterPluginTrustBundle.build(war, new File(folder.getRoot(), "missing").toPath())).size());
+    }
+
+    /** Stands for a router behind Ssh: the files it was sent, and where each came from on the management node. */
+    private static final class Router {
+        final Map<String, byte[]> files = new LinkedHashMap<>();
+        final List<Path> sources = new ArrayList<>();
+
+        Ssh ssh() {
+            return new Ssh() {
+                private String asked;
+                private String local;
+                private String remote;
+
+                @Override
+                public Ssh command(String... cmds) {
+                    asked = cmds[0];
+                    return this;
+                }
+
+                @Override
+                public SshResult run() {
+                    SshResult ret = new SshResult();
+                    byte[] file = files.get(asked.split(" ")[1]);
+                    ret.setReturnCode(file == null ? 1 : 0);
+                    ret.setStdout(file == null ? "" : DigestUtils.md5Hex(file) + "  " + asked.split(" ")[1] + "\n");
+                    return ret;
+                }
+
+                @Override
+                public Ssh scpUpload(String local, String remote) {
+                    this.local = local;
+                    this.remote = remote;
+                    return this;
+                }
+
+                @Override
+                public void runErrorByExceptionAndClose() {
+                    try {
+                        files.put(remote, Files.readAllBytes(Paths.get(local)));
+                    } catch (java.io.IOException e) {
+                        throw new IllegalStateException(e);
+                    }
+                    sources.add(Paths.get(local));
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+        }
+    }
+
+    // zstack-ctl makes <dataDir>/feature-plugins as root; the management node runs as user zstack and may only read there
+    @Test
+    public void theBundleReachesARouterFromANodeThatMayNotWriteThePluginFolder() throws Exception {
+        Path plugins = folder.newFolder("data", "feature-plugins").toPath();
+        Files.setPosixFilePermissions(plugins, PosixFilePermissions.fromString("r-xr-xr-x"));
+        byte[] bundle = RouterPluginTrustBundle.build(dir("war", "zstack.pem", WAR), null);
+        Router router = new Router();
+        String dataDir = CoreGlobalProperty.DATA_DIR;
+        CoreGlobalProperty.DATA_DIR = plugins.getParent().toString();
+        RouterPluginDirectory directory = new RouterPluginDirectory() {
+            @Override
+            Ssh ssh() {
+                return router.ssh();
+            }
+        };
+        try {
+            directory.uploadTrust(bundle, "192.0.2.1", 22, "zstack", "key");
+            assertEquals(Collections.singleton("/home/zstack/zvr-plugin-trust.tar"), router.files.keySet());
+            assertArrayEquals(bundle, router.files.get("/home/zstack/zvr-plugin-trust.tar"));
+            assertFalse("the uploaded copy stayed on the management node", Files.exists(router.sources.get(0)));
+            directory.uploadTrust(bundle, "192.0.2.1", 22, "zstack", "key");
+            assertEquals("a router that has the bundle is not sent it again", 1, router.sources.size());
+            byte[] changed = RouterPluginTrustBundle.build(dir("war2", "zstack.pem", LOCAL), null);
+            directory.uploadTrust(changed, "192.0.2.1", 22, "zstack", "key");
+            assertArrayEquals(changed, router.files.get("/home/zstack/zvr-plugin-trust.tar"));
+        } finally {
+            CoreGlobalProperty.DATA_DIR = dataDir;
+            Files.setPosixFilePermissions(plugins, PosixFilePermissions.fromString("rwx------"));
+        }
     }
 
     @Test

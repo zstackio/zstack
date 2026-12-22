@@ -14,10 +14,8 @@ import org.zstack.utils.ssh.SshResult;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.PublicKey;
 import java.sql.SQLException;
-import java.util.Arrays;
 import java.util.List;
 import org.zstack.appliancevm.ApplianceVmStatus;
 import org.zstack.core.CoreGlobalProperty;
@@ -137,44 +135,45 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
         // an old VPC router has no tag: its user is vyos
         user = user == null ? "vyos" : user;
         int port = VirtualRouterGlobalConfig.SSH_PORT.value(Integer.class);
-        Path local = Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "vrouter-trust.tar");
-        String remote = String.format("/home/%s/zvr-plugin-trust.tar", user);
         try {
-            byte[] bundle = RouterPluginTrustBundle.build(platformKeys(), localKeys());
-            synchronized (this) {
-                if (!Files.exists(local) || !Arrays.equals(Files.readAllBytes(local), bundle)) {
-                    Files.createDirectories(local.getParent());
-                    Path tmp = Files.createTempFile(local.getParent(), ".vrouter-trust", ".tar");
-                    Files.write(tmp, bundle);
-                    Files.move(tmp, local, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                }
-            }
-            String md5 = DigestUtils.md5Hex(bundle);
-            Ssh ssh = Platform.New(Ssh::new);
-            ssh.setUsername(user).setPrivateKey(asf.getPrivateKey()).setPort(port).setHostname(ip).setTimeout(30);
-            String remoteMd5 = "";
-            try {
-                SshResult ret = ssh.command(String.format("md5sum %s 2>/dev/null", remote)).run();
-                if (ret.getReturnCode() == 0) {
-                    remoteMd5 = ret.getStdout().split(" ")[0];
-                }
-            } finally {
-                ssh.close();
-            }
-            if (md5.equals(remoteMd5)) {
+            uploadTrust(RouterPluginTrustBundle.build(platformKeys(), localKeys()), ip, port, user, asf.getPrivateKey());
+        } catch (IOException | RuntimeException e) {
+            // e itself: the message of a file error is only the path
+            logger.warn(String.format("feature plugin keys not sent to virtual router[uuid:%s]: %s", routerUuid, e));
+        }
+    }
+
+    Ssh ssh() {
+        return Platform.New(Ssh::new);
+    }
+
+    void uploadTrust(byte[] bundle, String ip, int port, String user, String privateKey) throws IOException {
+        String remote = String.format("/home/%s/zvr-plugin-trust.tar", user);
+        Ssh ssh = ssh();
+        ssh.setUsername(user).setPrivateKey(privateKey).setPort(port).setHostname(ip).setTimeout(30);
+        try {
+            SshResult ret = ssh.command(String.format("md5sum %s 2>/dev/null", remote)).run();
+            if (ret.getReturnCode() == 0 && DigestUtils.md5Hex(bundle).equals(ret.getStdout().split(" ")[0])) {
                 return;
             }
+        } finally {
+            ssh.close();
+        }
+        // not in <dataDir>/feature-plugins: zstack-ctl makes that folder as root, the management node may only read there
+        Path local = Files.createTempFile("vrouter-trust", ".tar");
+        try {
+            Files.write(local, bundle);
             try {
-                Platform.<Ssh>New(Ssh::new).setTimeout(60).scpUpload(local.toString(), remote).setPrivateKey(asf.getPrivateKey())
+                ssh().setTimeout(60).scpUpload(local.toString(), remote).setPrivateKey(privateKey)
                         .setUsername(user).setHostname(ip).setPort(port).runErrorByExceptionAndClose();
             } catch (SshException e) {
                 // ZSTAC-18352: the same password fallback as zvr.bin itself
-                Platform.<Ssh>New(Ssh::new).setTimeout(60).scpUpload(local.toString(), remote)
+                ssh().setTimeout(60).scpUpload(local.toString(), remote)
                         .setPassword(VirtualRouterGlobalConfig.VYOS_PASSWORD.value()).setUsername(user).setHostname(ip)
                         .setPort(port).runErrorByExceptionAndClose();
             }
-        } catch (IOException | RuntimeException e) {
-            logger.warn(String.format("feature plugin keys not sent to virtual router[uuid:%s]: %s", routerUuid, e.getMessage()));
+        } finally {
+            Files.deleteIfExists(local);
         }
     }
 
