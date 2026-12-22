@@ -2302,7 +2302,7 @@
   "ORG_ZSTACK_NETWORK_SERVICE_VIP_10009": "必要なIPアドレス[%s]はすでに割り当てられています。",
   "ORG_ZSTACK_COMPUTE_10001": "VM NIC l3NetworkUuidはnullにできません。",
   "ORG_ZSTACK_COMPUTE_VM_10262": "イメージなしでVMを作成する場合、rootDiskOfferingUuidはnullにできません。",
-  "ORG_ZSTACK_NETWORK_SERVICE_VIP_10008": "L3 Network[UUID:%s]にはすでにVIP[%s]が関連付けられています。",
+  "ORG_ZSTACK_NETWORK_SERVICE_VIP_10008": "L3 Network[UUID:%2$s]にはすでにVIP[%1$s]が関連付けられています。",
   "ORG_ZSTACK_NETWORK_SECURITYGROUP_10019": "重複する優先順位のため、VM NICセキュリティグループを設定できませんでした。両方のセキュリティグループ%sと%sは優先順位%dを持っています",
   "ORG_ZSTACK_COMPUTE_10002": "VM NICのl3NetworkUuidはl3[%s]にありません",
   "ORG_ZSTACK_NETWORK_SERVICE_VIP_10003": "ip[uuid:%s]は仮想IPであるため、IPを削除できませんでした",
