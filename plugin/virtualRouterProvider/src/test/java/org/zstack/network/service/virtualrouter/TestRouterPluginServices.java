@@ -153,15 +153,18 @@ public class TestRouterPluginServices {
         RouterPluginCommands commands;
     }
 
-    /** Defines PluginBean anew, as the class loader of one plugin package does. */
-    private static final class PluginLoader extends ClassLoader {
-        PluginLoader() {
+    /** Defines one class anew, as the class loader of one plugin package does. */
+    static final class PluginLoader extends ClassLoader {
+        private final Class<?> own;
+
+        PluginLoader(Class<?> own) {
             super(TestRouterPluginServices.class.getClassLoader());
+            this.own = own;
         }
 
         @Override
         protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            if (!name.equals(PluginBean.class.getName())) {
+            if (!name.equals(own.getName())) {
                 return super.loadClass(name, resolve);
             }
             synchronized (getClassLoadingLock(name)) {
@@ -179,7 +182,7 @@ public class TestRouterPluginServices {
         }
     }
 
-    private static void loaded(Map<String, ClassLoader> plugins) throws Exception {
+    static void loaded(Map<String, ClassLoader> plugins) throws Exception {
         Method set = FeaturePlugins.class.getDeclaredMethod("setClassLoaders", Map.class);
         set.setAccessible(true);
         set.invoke(null, plugins);
@@ -215,8 +218,8 @@ public class TestRouterPluginServices {
 
     @Test
     public void eachPluginGetsServicesBoundToItselfAndNoOneElseGetsAny() throws Exception {
-        PluginLoader a = new PluginLoader();
-        PluginLoader b = new PluginLoader();
+        PluginLoader a = new PluginLoader(PluginBean.class);
+        PluginLoader b = new PluginLoader(PluginBean.class);
         Class<?> beanA = a.loadClass(PluginBean.class.getName());
         Class<?> beanB = b.loadClass(PluginBean.class.getName());
         Map<String, ClassLoader> plugins = new HashMap<>();
@@ -376,7 +379,7 @@ public class TestRouterPluginServices {
 
     @Test
     public void aPlatformBeanThatCollectsEveryBeanByTypeIsCreatedWithoutTheServices() throws Exception {
-        PluginLoader a = new PluginLoader();
+        PluginLoader a = new PluginLoader(PluginBean.class);
         Class<?> beanA = a.loadClass(PluginBean.class.getName());
         loaded(Collections.singletonMap("plugin-a", a));
         try {

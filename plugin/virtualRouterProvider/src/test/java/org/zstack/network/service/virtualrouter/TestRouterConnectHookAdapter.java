@@ -11,9 +11,11 @@ import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.plugin.RouterPluginSnapshot;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.thread.ThreadFacadeImpl;
+import org.zstack.header.core.Completion;
 import org.zstack.header.core.workflow.Flow;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.plugin.sdk.RouterConnectContext;
 import org.zstack.header.plugin.sdk.RouterConnectHook;
 import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmNicVO;
@@ -35,7 +37,15 @@ import static org.junit.Assert.assertSame;
 
 public class TestRouterConnectHookAdapter {
     private final List<RouterConnectHook> hooks = new ArrayList<>();
-    private final RouterConnectHookAdapter adapter = new RouterConnectHookAdapter();
+    private final RouterConnectHookAdapter adapter = new RouterConnectHookAdapter() {
+        @Override
+        boolean online(String uuid) {
+            return true; // no database
+        }
+    };
+
+    // what ends the wait for the last call
+    private Runnable bound;
 
     @Before
     public void setUp() throws Exception {
@@ -54,6 +64,7 @@ public class TestRouterConnectHookAdapter {
                         return ((Callable<?>) args[0]).call();
                     }
                     if (method.getName().equals("submitTimeoutTask")) {
+                        bound = (Runnable) args[0];
                         return (ThreadFacadeImpl.TimeoutTaskReceipt) () -> true;
                     }
                     return null;
@@ -61,11 +72,15 @@ public class TestRouterConnectHookAdapter {
     }
 
     private void set(String field, Object value) throws Exception {
-        set(adapter, field, value);
+        set(RouterConnectHookAdapter.class, adapter, field, value);
     }
 
     private static void set(Object target, String field, Object value) throws Exception {
-        Field f = target.getClass().getDeclaredField(field);
+        set(target.getClass(), target, field, value);
+    }
+
+    private static void set(Class<?> type, Object target, String field, Object value) throws Exception {
+        Field f = type.getDeclaredField(field);
         f.setAccessible(true);
         f.set(target, value);
     }
@@ -225,6 +240,81 @@ public class TestRouterConnectHookAdapter {
         run(adapter.vyosPostReconnectFlow(), outcomes);
         assertEquals(Collections.singletonList("next"), outcomes);
         assertEquals(Collections.singletonList("RECONNECT false"), scenarios);
+    }
+
+    /** The hook of a plugin on the routers. */
+    public static class PluginHook implements RouterConnectHook {
+        private final List<String> calls;
+
+        public PluginHook(List<String> calls) {
+            this.calls = calls;
+        }
+
+        @Override
+        public void onConnected(RouterConnectContext context, Completion completion) {
+            calls.add(context.scenario() + " " + context.hasPluginChannel());
+            completion.success();
+        }
+
+        @Override
+        public void onPoll(RouterConnectContext context, Completion completion) {
+            calls.add("poll");
+            completion.success();
+        }
+    }
+
+    private void ping() {
+        PingVirtualRouterVmReply reply = new PingVirtualRouterVmReply("router-1");
+        reply.setConnected(true);
+        adapter.handleTracerReply("router-1", reply);
+    }
+
+    // While another plugin is being installed nothing can be delivered, and the plugins get the event without a channel.
+    // A plugin that sends its data at the event, and at a poll only what changed since, must get the event again.
+    @Test
+    public void anEventWithoutADeliveryIsRepeatedWithTheNextOne() throws Exception {
+        ClassLoader loader = new TestRouterPluginServices.PluginLoader(PluginHook.class);
+        TestRouterPluginServices.loaded(Collections.singletonMap("router-probe", loader));
+        try {
+            for (String failure : new String[]{"another operation is running", "late"}) {
+                List<String> calls = new ArrayList<>();
+                hooks.clear();
+                hooks.add((RouterConnectHook) loader.loadClass(PluginHook.class.getName()).getConstructor(List.class).newInstance(calls));
+                String[] state = {failure};
+                set("deployment", new RouterPluginDeployment(null, null, null) {
+                    @Override
+                    RouterPluginChannel.Provider synchronize(String router) {
+                        if ("late".equals(state[0])) {
+                            bound.run();
+                        } else if (state[0] != null) {
+                            throw new IllegalStateException(state[0]);
+                        }
+                        return (r, id) -> new RouterPluginChannel(r, id, (path, body, logBody, timeout) -> "{}");
+                    }
+
+                    @Override
+                    RouterPluginChannel.Provider poll(String router) {
+                        return synchronize(router);
+                    }
+                });
+                run(adapter.vyosPostReconnectFlow(), new ArrayList<>());
+                assertEquals(Collections.singletonList("RECONNECT false"), calls);
+                state[0] = null;
+                ping();
+                ping();
+                assertEquals(java.util.Arrays.asList("RECONNECT false", "RECONNECT true", "poll"), calls);
+
+                state[0] = failure;
+                run(adapter.vyosPostRebootFlow(), new ArrayList<>());
+                state[0] = null;
+                run(adapter.vyosPostReconnectFlow(), new ArrayList<>());
+                ping();
+                assertEquals("a later event with a channel is enough",
+                        java.util.Arrays.asList("REBOOT false", "RECONNECT true", "poll"), calls.subList(3, calls.size()));
+            }
+        } finally {
+            TestRouterPluginServices.loaded(Collections.emptyMap());
+        }
     }
 
     @Test

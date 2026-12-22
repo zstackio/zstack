@@ -5,6 +5,8 @@ import org.zstack.header.core.Completion;
 /**
  * Called after the platform has completed its native router synchronization for a lifecycle event.
  * A hook failure is reported to the plugin log and does not fail the router operation.
+ * If the plugins could not be delivered at the event, for example because another one was being installed, the context
+ * has no channel; onConnected is called again with one, for the same scenario, after the next delivery that succeeds.
  */
 @PluginSdk(since = "1.5")
 public interface RouterConnectHook {

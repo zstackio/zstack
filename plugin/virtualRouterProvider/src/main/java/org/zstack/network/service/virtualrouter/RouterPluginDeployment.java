@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** The trusted directory returns the same binding until it is revoked or rotated. */
-final class RouterPluginDeployment {
+class RouterPluginDeployment {
     interface Sender {
         /** Delivers the set and returns what the router reports of each plugin. */
         Map<String, Map<String, String>> reconcile(String routerUuid, RouterPluginChannel.RouterSet set, boolean lifecycle) throws IOException;
