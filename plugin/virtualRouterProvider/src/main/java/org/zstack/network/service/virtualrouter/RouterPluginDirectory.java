@@ -36,6 +36,7 @@ import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -48,8 +49,8 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTAC
 
 /**
  * The trusted directory of channel A: a router is reached at its management IP over the native router command
- * channel, from the management node that owns it. A binding lasts until the router's owner, management IP,
- * incarnation (start or reboot) or HA peer changes.
+ * channel, from the management node that owns it. A binding lasts until the router's owner, management IP or HA peer
+ * changes; the set itself is sent again at each create, start, reboot and reconnect.
  */
 public class RouterPluginDirectory implements Function<String, RouterPluginDeployment.Binding> {
     @Autowired
@@ -80,6 +81,9 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
     }
 
     private final Map<String, Cached> bindings = new ConcurrentHashMap<>();
+    // Routers at the plugin step of a create, start, reboot or reconnect. Their agent has just answered, but the
+    // database says Running and Connected only when the whole operation is done.
+    private final Set<String> connecting = ConcurrentHashMap.newKeySet();
     private RouterPluginDeployment deployment;
 
     /** The production deployment of router plugin sets; the cuts are where zstack-ctl writes them. */
@@ -177,16 +181,28 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
         }
     }
 
-    static String bindingKey(String managementIp, Object incarnation, String owner, String peer) {
-        return String.join("|", managementIp, String.valueOf(incarnation), String.valueOf(owner), String.valueOf(peer));
+    static String bindingKey(String managementIp, String owner, String peer) {
+        return String.join("|", managementIp, String.valueOf(owner), String.valueOf(peer));
     }
 
-    /** The management IP of a running, connected router, or null. */
+    /** The router's agent answers from now on, although its operation is not done. */
+    void pluginStepBegins(String routerUuid) {
+        connecting.add(routerUuid);
+    }
+
+    void pluginStepEnds(String routerUuid) {
+        connecting.remove(routerUuid);
+    }
+
+    /** The management IP of a router that is running and connected or at its plugin step, or null. */
     String managementIp(String routerUuid) {
         VirtualRouterVmVO vr = dbf.findByUuid(routerUuid, VirtualRouterVmVO.class);
         // SLB instances run their own flows, not the VyOS router hooks: router plugins are for VPC routers only
-        if (vr == null || vr.getState() != VmInstanceState.Running || vr.getStatus() != ApplianceVmStatus.Connected
-                || "SLB".equals(vr.getApplianceVmType())) {
+        if (vr == null || "SLB".equals(vr.getApplianceVmType())) {
+            return null;
+        }
+        if (!connecting.contains(routerUuid)
+                && (vr.getState() != VmInstanceState.Running || vr.getStatus() != ApplianceVmStatus.Connected)) {
             return null;
         }
         VmNicInventory nic = VirtualRouterVmInventory.valueOf(vr).getManagementNic();
@@ -204,8 +220,7 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
             bindings.remove(routerUuid);
             return null;
         }
-        VirtualRouterVmVO vr = dbf.findByUuid(routerUuid, VirtualRouterVmVO.class);
-        String key = bindingKey(ip, vr == null ? null : vr.getLastOpDate(), destMaker.makeDestination(routerUuid), peerOf(routerUuid));
+        String key = bindingKey(ip, destMaker.makeDestination(routerUuid), peerOf(routerUuid));
         Cached cached = bindings.get(routerUuid);
         if (cached != null && cached.key.equals(key)) {
             return cached.binding;

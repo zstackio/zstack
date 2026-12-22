@@ -58,6 +58,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
 
     @Autowired(required = false)
     private RouterPluginDeployment deployment;
+    @Autowired(required = false)
+    private RouterPluginDirectory directory;
 
     FeaturePluginHookCalls calls = new FeaturePluginHookCalls("RouterConnectHook");
 
@@ -367,6 +369,9 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                 if (trigger == null) {
                     finished(uuid);
                 } else {
+                    if (directory != null) {
+                        directory.pluginStepEnds(uuid);
+                    }
                     trigger.next();
                 }
             }
@@ -386,6 +391,9 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                     return;
                 }
 
+                if (directory != null) {
+                    directory.pluginStepBegins(router.getUuid());
+                }
                 if (deployment == null) {
                     invokeHooks(router.getUuid(), scenario, trigger, null);
                     return;

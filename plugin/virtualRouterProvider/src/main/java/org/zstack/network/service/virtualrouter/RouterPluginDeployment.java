@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -63,6 +65,9 @@ final class RouterPluginDeployment {
     private final RouterPluginSnapshot snapshots;
     private final Function<String, Binding> directory;
     private final Consumer<String> trust;
+    // Routers whose create, start, reboot or reconnect has not delivered yet, because the operation lock was busy or a
+    // node did not answer. The next delivery stands in for it: only a lifecycle delivery starts a failed program again.
+    private final Set<String> lifecycleDue = ConcurrentHashMap.newKeySet();
 
     /** @param trust puts the publisher keys on a router before its set goes; best effort */
     RouterPluginDeployment(RouterPluginSnapshot snapshots, Function<String, Binding> directory, Consumer<String> trust) {
@@ -109,13 +114,17 @@ final class RouterPluginDeployment {
             return null;
         }
         final RouterPluginSnapshot.Receipt receipt;
+        if (!poll) {
+            lifecycleDue.add(routerUuid);
+        }
         synchronized (binding) {
+            boolean lifecycle = !poll || lifecycleDue.contains(routerUuid);
             // Never reuse an attempt without a positive acknowledgement. Force a fresh
             // transfer on lifecycle events and periodically after a lost guest runtime.
             RouterPluginSnapshot.Receipt cached = binding.acknowledged.get();
             boolean reuse = false;
             try {
-                reuse = poll && cached != null
+                reuse = !lifecycle && cached != null
                         && System.nanoTime() - binding.deliveredAt < TimeUnit.MINUTES.toNanos(5)
                         && snapshots.canReuse(routerUuid, cached)
                         && binding == directory.apply(routerUuid) && binding.acknowledged.get() == cached;
@@ -141,7 +150,7 @@ final class RouterPluginDeployment {
                     if (binding != directory.apply(routerUuid) || !snapshots.current(receipt)) {
                         throw new IllegalStateException("Router plugin binding expired before deployment");
                     }
-                    snapshots.recordRuntime(routerUuid, binding.controller.reconcile(routerUuid, routerSet(snapshots, snapshot), !poll));
+                    snapshots.recordRuntime(routerUuid, binding.controller.reconcile(routerUuid, routerSet(snapshots, snapshot), lifecycle));
                     // The sender can lose ownership or an active peer while waiting for the guest.
                     if (!snapshots.canReuse(routerUuid, receipt) || binding != directory.apply(routerUuid)) {
                         throw new IllegalStateException("Router plugin binding expired during deployment");
@@ -161,6 +170,7 @@ final class RouterPluginDeployment {
                 }
                 binding.acknowledged.set(receipt);
                 binding.deliveredAt = System.nanoTime();
+                lifecycleDue.remove(routerUuid);
             }
         }
         // A callback may outlive an installation. Retain only the receipt, never package bytes.
