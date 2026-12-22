@@ -5371,6 +5371,7 @@ public class KVMAgentCommands {
     }
 
     public static class ReportVmHostFileChangedCmd {
+        public boolean stopped;
         public String hostUuid;
         public String vmUuid;
         public List<String> types;

@@ -109,6 +109,7 @@ import static org.zstack.header.vm.additions.VmHostFileSyncReason.SnapshotGroupO
 import static org.zstack.header.vm.additions.VmHostFileType.NvRam;
 import static org.zstack.kvm.KVMConstant.*;
 import static org.zstack.utils.CollectionDSL.list;
+import static org.zstack.utils.CollectionUtils.transformToSet;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
@@ -771,6 +772,11 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         syncMsg.setHostUuid(hostUuid);
         syncMsg.setVmUuid(vmUuid);
         syncMsg.setSyncReason(ResourceRelease.reason());
+        if (spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.Stop
+                || spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.Reboot) {
+            KvmSecureBootManager.markVmHostFilesChanged(vmUuid, hostUuid, transformToSet(vmHostFiles, VmHostFileVO::getType));
+            syncMsg.setRequireAllFiles(true);
+        }
 
         for (VmHostFileVO file : vmHostFiles) {
             if (file.getType() == NvRam) {

@@ -17,6 +17,7 @@ import org.zstack.core.aspect.EncryptColumnAspect
 import org.zstack.core.cloudbus.CloudBus
 import org.zstack.core.cloudbus.CloudBusCallBack
 import org.zstack.core.cloudbus.CloudBusListCallBack
+import org.zstack.core.cloudbus.EventFacadeImpl
 import org.zstack.core.config.GlobalConfig
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
@@ -31,6 +32,7 @@ import org.zstack.core.thread.ThreadFacade
 import org.zstack.header.core.Completion
 import org.zstack.header.core.ReturnValueCompletion
 import org.zstack.header.errorcode.ErrorCode
+import org.zstack.header.errorcode.ErrorCodeList
 import org.zstack.header.errorcode.OperationFailureException
 import org.zstack.header.host.CheckFileOnHostReply
 import org.zstack.header.host.HostInventory
@@ -70,6 +72,7 @@ import org.zstack.kvm.KvmCommandSender
 import org.zstack.kvm.KvmResponseWrapper
 import org.zstack.kvm.efi.KvmSecureBootExtensions
 import org.zstack.kvm.efi.KvmSecureBootManager
+import org.zstack.kvm.efi.KvmVmHostFileFactory
 import org.zstack.kvm.tpm.KvmTpmExtensions
 import org.zstack.kvm.tpm.KvmTpmManager
 import org.zstack.kvm.vmfiles.message.SyncVmHostFilesFromHostMsg
@@ -136,7 +139,7 @@ class KvmPlainUefiColdMigrationCase {
             if (invocation.method.name != 'operr') {
                 return invocation.callRealMethod()
             }
-            new ErrorCode(details: String.format(invocation.arguments[1] as String, invocation.arguments.drop(2) as Object[]))
+            new ErrorCodeList(details: String.format(invocation.arguments[1] as String, invocation.arguments.drop(2) as Object[]))
         } as Answer)
         senders = mockConstruction(KvmCommandSender, { sender, ctx ->
             doAnswer { call ->
@@ -295,9 +298,138 @@ class KvmPlainUefiColdMigrationCase {
             assert manager.syncToHostFiles(msg, cmd, rsp, 1791583200123L) == null
             verify(update).lt(VmHostFileVO_.changeDate, 1791583200123L)
 
+            def locked = mock(SQL, RETURNS_SELF)
+            sql.when({ SQL.New(anyString(), eq(VmHostFileVO)) } as MockedStatic.Verification).thenReturn(locked)
+            when(locked.find()).thenReturn(file)
+            file.lastSyncDate = new Timestamp(1791583200000L)
+            clearInvocations(update)
+            [VmHostFileSyncReason.PeriodicDirtyCheck, VmHostFileSyncReason.PeriodicForceSync].each { reason ->
+                msg.syncReason = reason.reason()
+                assert manager.syncToHostFiles(msg, cmd, rsp, 1791583200124L) == null
+                verifyNoInteractions(update)
+            }
+
+            file.changeDate = 1791583215124L
+            assert manager.syncToHostFiles(msg, cmd, rsp, 1791583215124L) == null
+            verifyNoInteractions(update)
+            assert manager.syncToHostFiles(msg, cmd, rsp, 1791583215125L) == null
+            verify(update).lt(VmHostFileVO_.changeDate, 1791583215125L)
+        } finally {
+            sql.close()
+        }
+    }
+
+    @Test
+    void failedOrEmptyFinalReadsCannotClearChanges() {
+        def file = new VmHostFileVO(uuid: 'nvram', path: 'vm.fd')
+        when(files.list()).thenReturn([file])
+        db.when({ Q.New(VmHostFileContentVO) } as MockedStatic.Verification).thenReturn(files)
+        when(files.listValues()).thenReturn([file.uuid])
+        def to = new KVMAgentCommands.VmHostFileTO(type: 'NvRam', path: file.path, fileFormat: 'Raw')
+        def cmd = new KVMAgentCommands.ReadVmHostFileContentCmd(hostFiles: [to])
+        def rsp = new KVMAgentCommands.ReadVmHostFileContentResponse(hostFiles: [])
+        def msg = new SyncVmHostFilesFromHostMsg(vmUuid: vmUuid, hostUuid: 'source', nvRamPath: file.path,
+                syncReason: VmHostFileSyncReason.VmShutdown.reason(), requireAllFiles: true)
+        def manager = new KvmSecureBootManager()
+        def sql = mockStatic(SQL)
+        try {
+            assert manager.syncToHostFiles(msg, cmd, rsp, 123L) != null
+            rsp.hostFiles = [to]
+            to.error = 'source unavailable'
+            assert manager.syncToHostFiles(msg, cmd, rsp, 123L) != null
+            to.error = null
+            to.contentBase64 = ''
+            assert manager.syncToHostFiles(msg, cmd, rsp, 123L) != null
+            msg.requireAllFiles = false
             msg.syncReason = VmHostFileSyncReason.PeriodicDirtyCheck.reason()
-            assert manager.syncToHostFiles(msg, cmd, rsp, 1791583200124L) == null
-            verify(update).lt(VmHostFileVO_.changeDate, 1791583200124L)
+            assert manager.syncToHostFiles(msg, cmd, rsp, 124L) != null
+            sql.verifyNoInteractions()
+        } finally {
+            sql.close()
+        }
+    }
+
+    @Test
+    void hostFileReportAcknowledgesCommittedTypesAndChecksStopSource() {
+        def manager = new KvmSecureBootManager()
+        manager.eventFacade = mock(EventFacadeImpl)
+        manager.bus = mock(CloudBus)
+        manager.vmHostFileFactory = mock(KvmVmHostFileFactory)
+        def vmQuery = mock(Q, RETURNS_SELF)
+        db.when({ Q.New(VmInstanceVO) } as MockedStatic.Verification).thenReturn(vmQuery)
+        vm.hostUuid = 'source'
+        when(vmQuery.find()).thenReturn(vm)
+        when(files.list()).thenReturn([new VmHostFileVO(type: VmHostFileType.NvRam, path: 'vm.fd')])
+        when(manager.vmHostFileFactory.vmHostFileTypeNeedRegisterForVm(vmUuid)).thenReturn([VmHostFileType.NvRam] as Set)
+        def cmd = new KVMAgentCommands.ReportVmHostFileChangedCmd(vmUuid: vmUuid, hostUuid: 'source', types: ['invalid'])
+        def sql = mockStatic(SQL)
+        try {
+            def update = mock(UpdateQuery, RETURNS_SELF)
+            sql.when({ SQL.New(VmHostFileVO) } as MockedStatic.Verification).thenReturn(update)
+            assert manager.reportVmHostFileChanged(cmd) == 'false'
+            verifyNoInteractions(update)
+            cmd.types = ['NvRam']
+            when(update.update()).thenReturn(0, 1)
+            assert manager.reportVmHostFileChanged(cmd) == 'false'
+            verifyNoInteractions(manager.eventFacade)
+            assert manager.reportVmHostFileChanged(cmd) == 'true'
+            verify(manager.eventFacade).fire(eq('/vm/hostfile/changed'), any())
+
+            cmd.stopped = true
+            cmd.types = null
+            clearInvocations(update)
+            [VmInstanceState.Stopping, VmInstanceState.Rebooting, VmInstanceState.Migrating].each {
+                vm.state = it
+                manager.reportVmHostFileChanged(cmd)
+            }
+            vm.state = VmInstanceState.Running
+            vm.hostUuid = 'destination'
+            manager.reportVmHostFileChanged(cmd)
+            verifyNoInteractions(update, manager.bus)
+            vm.state = VmInstanceState.Stopped
+            vm.hostUuid = null
+            vm.lastHostUuid = 'source'
+            manager.reportVmHostFileChanged(cmd)
+            def sync = ArgumentCaptor.forClass(SyncVmHostFilesFromHostMsg)
+            def order = inOrder(update, manager.bus)
+            order.verify(update).update()
+            order.verify(manager.bus).send((NeedReplyMessage) sync.capture(), (CloudBusCallBack) any(CloudBusCallBack))
+            assert sync.value.nvRamPath == 'vm.fd'
+            assert sync.value.requireAllFiles
+            assert sync.value.syncReason == VmHostFileSyncReason.VmShutdown.reason()
+        } finally {
+            sql.close()
+        }
+    }
+
+    @Test
+    void platformStopAndRebootMarkBeforeReadAndKeepProtectionOnFailure() {
+        def file = new VmHostFileVO(uuid: 'nvram', type: VmHostFileType.NvRam, path: 'vm.fd')
+        when(files.list()).thenReturn([file])
+        extension.bus = mock(CloudBus)
+        def sql = mockStatic(SQL)
+        try {
+            def update = mock(UpdateQuery, RETURNS_SELF)
+            sql.when({ SQL.New(VmHostFileVO) } as MockedStatic.Verification).thenReturn(update)
+            def completion = mock(Completion)
+            def spec = new VmInstanceSpec(vmInventory: new VmInstanceInventory(uuid: vmUuid),
+                    destHost: new HostInventory(uuid: 'source'))
+            def messages = []
+            doAnswer { call ->
+                verify(update).update()
+                messages << call.arguments[0]
+                call.arguments[1].run(new MessageReply(error: new ErrorCode(details: 'read failed')))
+                return null
+            }.when(extension.bus).send((NeedReplyMessage) any(NeedReplyMessage), (CloudBusCallBack) any(CloudBusCallBack))
+            [VmOperation.Stop, VmOperation.Reboot].each { op ->
+                spec.currentVmOperation = op
+                clearInvocations(update)
+                extension.releaseVmResource(spec, completion)
+                assert messages.last().requireAllFiles
+                assert messages.last().syncReason == VmHostFileSyncReason.ResourceRelease.reason()
+                verify(update).update()
+            }
+            verify(completion, times(2)).success()
         } finally {
             sql.close()
         }
