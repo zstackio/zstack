@@ -255,6 +255,8 @@ class CloudBus3Case extends SubCase {
         }
 
         APIEvent errorEvent
+        def apiListeners = { bus.eventListeners[new APIEvent().type.toString()] ?: [:] }
+        Set listeners = apiListeners().keySet().toSet()
         APIStartVmInstanceMsg amsg = new APIStartVmInstanceMsg()
         bus.makeLocalServiceId(amsg, SERVICE_ID)
         bus.send(amsg, new Consumer<APIEvent>() {
@@ -270,6 +272,8 @@ class CloudBus3Case extends SubCase {
             assert errorEvent
             assert !errorEvent.isSuccess()
             assert errorEvent.getError().getCode() == SysErrors.MANAGEMENT_NODE_UNAVAILABLE_ERROR.toString()
+            // the answer takes its listener off the bus
+            assert (apiListeners().keySet() - listeners).isEmpty()
         }
 
         errorReply = null

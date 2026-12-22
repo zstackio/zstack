@@ -86,6 +86,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.zstack.core.Platform.*;
@@ -346,15 +347,17 @@ public class CloudBusImpl3 implements CloudBus, CloudBusIN {
 
     @Override
     public void send(APIMessage msg, Consumer<APIEvent> consumer) {
-        subscribeEvent((e) -> {
+        AtomicReference<EventSubscriberReceipt> receipt = new AtomicReference<>();
+        receipt.set(subscribeEvent((e) -> {
             APIEvent ae = (APIEvent) e;
             if (ae.getApiId().equals(msg.getId())) {
+                receipt.get().unsubscribeAll();
                 consumer.accept(ae);
                 return true;
             }
 
             return false;
-        }, new APIEvent());
+        }, new APIEvent()));
 
         send(msg);
     }
