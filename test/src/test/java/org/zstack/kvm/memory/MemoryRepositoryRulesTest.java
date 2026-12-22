@@ -397,6 +397,36 @@ public class MemoryRepositoryRulesTest {
         assertEquals(MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE, capability.get("targetReasonCode"));
     }
 
+    @Test public void aHostSetToASwapDiskItDoesNotUseShowsTheSwapBackendAsUnavailable() {
+        stored.setDesired("{\"reclaim\":{\"backend\":\"swap\"},\"control\":\"active\",\"ksm\":{\"enabled\":true},\"zram\":{}}");
+        stored.setLastSampleTime(System.currentTimeMillis());
+        // Its swap disk was released: the Agent reports the ZRAM pool, which the Host does not have either.
+        stored.setState("{\"control\":\"drained\",\"zram\":{\"serviceState\":\"inactive\",\"poolGeneration\":\"none\"},"
+                + "\"capabilities\":{\"swapDirect\":{\"supported\":false,\"sourceRead\":false,\"targetInstall\":false,"
+                + "\"reasonCode\":\"SWAP_DIRECT_POOL_IDENTITY_CHANGED\",\"sourceReasonCode\":\"SWAP_DIRECT_POOL_IDENTITY_CHANGED\","
+                + "\"targetReasonCode\":\"SWAP_DIRECT_POOL_IDENTITY_CHANGED\",\"backend\":\"zram\",\"bootId\":\"boot\","
+                + "\"poolGeneration\":\"none\"}}}");
+
+        assertTrue(repository.refreshHostState(em, stored, null));
+
+        Map<?, ?> capability = HostMemoryStateInventory.valueOf(publicState).getSwapDirectCapability();
+        assertEquals("swap", capability.get("backend"));
+        assertEquals(Boolean.FALSE, capability.get("sourceRead"));
+        assertEquals(Boolean.FALSE, capability.get("targetInstall"));
+        for (String reason : Arrays.asList("reasonCode", "sourceReasonCode", "targetReasonCode")) {
+            assertEquals(MemoryLifecycleHooks.RECLAIM_BACKEND_UNAVAILABLE, capability.get(reason));
+        }
+
+        stored.setState("{\"control\":\"drained\",\"reclaim\":{\"backend\":\"swap\",\"generation\":\"disk-1\"},"
+                + "\"capabilities\":{\"swapDirect\":{\"sourceRead\":true,\"targetInstall\":true,\"backend\":\"swap\","
+                + "\"protocol\":2,\"bootId\":\"boot\",\"backendGeneration\":\"disk-1\"}}}");
+        assertTrue(repository.refreshHostState(em, stored, publicState));
+        capability = HostMemoryStateInventory.valueOf(publicState).getSwapDirectCapability();
+        assertEquals("the swap disk in use is shown as the Agent reports it", Boolean.TRUE, capability.get("sourceRead"));
+        assertEquals(Boolean.TRUE, capability.get("targetInstall"));
+        assertFalse(capability.containsKey("reasonCode"));
+    }
+
     private static Tuple hostRow(String host, String cluster) {
         Tuple row = mock(Tuple.class);
         when(row.get(0, String.class)).thenReturn(host);

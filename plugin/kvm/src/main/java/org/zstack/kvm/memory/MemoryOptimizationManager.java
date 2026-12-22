@@ -144,9 +144,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private static final long HOST_STEP_MIN_WAIT = TimeUnit.MINUTES.toMillis(1);
     /** The reconnect of a Host whose Agent restarted starts within this long after the Host is marked disconnected. */
     private static final long HOST_RECONNECT_GRACE = TimeUnit.SECONDS.toMillis(10);
-    /** Converging reasons that only an administrator can resolve; resending alone never ends them. */
+    /**
+     * Converging reasons that only an administrator can resolve; resending alone never ends them. The last one is the
+     * memory service refusing the ZRAM capacity set for a Host of this memory size, at every attempt of the apply.
+     */
     private static final Set<String> ADMINISTRATOR_REASONS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-            "SWAP_DISK_NOT_CONFIGURED", "SWAP_DISK_ALREADY_CONFIGURED", "MEMORY_COMPONENT_UPGRADE_REQUIRED")));
+            "SWAP_DISK_NOT_CONFIGURED", "SWAP_DISK_ALREADY_CONFIGURED", "MEMORY_COMPONENT_UPGRADE_REQUIRED",
+            "PHYSICAL_CAPACITY_EXCEEDS_HOST_SAFETY_MARGIN")));
 
     @Override public String getId() { return bus.makeLocalServiceId(SERVICE_ID); }
     @Override public boolean start() { return true; }
@@ -1334,11 +1338,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /**
      * The enabled swap disk ends the drain the administrator ran to switch the backend. When the platform cannot
-     * record it, the Host stays drained and the administrator resumes it.
+     * record it, the Host stays drained and the administrator resumes it. A Host that waited for its swap disk is
+     * sent its generation again now, not at its next retry.
      */
     @ExceptionSafe
     private void resumeAfterSwapDiskPreparation(String host, String actor) {
         repository.planAfterSwapDiskPreparation(host, actor, license());
+        repository.resend(host);
     }
 
     /**
