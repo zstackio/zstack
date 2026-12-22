@@ -44,7 +44,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 import static org.zstack.core.Platform.operr;
-import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10003;
 
 /**
  * The trusted directory of channel A: a router is reached at its management IP over the native router command
@@ -224,7 +224,7 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
                 new JsonAsyncRESTCallback<LinkedHashMap>(completion) {
                     @Override
                     public void fail(ErrorCode err) {
-                        completion.fail(err == null ? operr(ORG_ZSTACK_PLUGIN_SDK_10002, "router call failed") : err);
+                        completion.fail(err == null ? operr(ORG_ZSTACK_PLUGIN_SDK_10003, "%s", "router call failed") : err);
                     }
 
                     @Override

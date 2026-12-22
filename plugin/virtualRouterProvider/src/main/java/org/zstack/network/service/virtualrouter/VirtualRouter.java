@@ -56,7 +56,7 @@ import org.zstack.utils.network.IPv6Constants;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
-import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10003;
 import static org.zstack.core.Platform.*;
 import static org.zstack.network.service.virtualrouter.VirtualRouterConstant.VR_CHANGE_DEFAULT_ROUTE_JOB;
 import static org.zstack.network.service.virtualrouter.VirtualRouterNicMetaData.ADDITIONAL_PUBLIC_NIC_MASK;
@@ -718,8 +718,8 @@ public class VirtualRouter extends ApplianceVmBase {
             // the router plugin runtime and plugin programs are reached only through the router plugin services,
             // which identify the plugin themselves
             VirtualRouterAsyncHttpCallReply reply = new VirtualRouterAsyncHttpCallReply();
-            reply.setError(operr(ORG_ZSTACK_PLUGIN_SDK_10002, "the router command path %s is reserved for the router"
-                    + " plugin services", msg.getPath()));
+            reply.setError(operr(ORG_ZSTACK_PLUGIN_SDK_10003, "%s", String.format(
+                    "the router command path %s is reserved for the router plugin services", msg.getPath())));
             bus.reply(msg, reply);
             return;
         }

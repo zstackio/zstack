@@ -26,6 +26,7 @@ import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.plugin.contract.RouterFillInSet;
 import org.zstack.header.plugin.contract.RouterFillIns;
 import org.zstack.header.plugin.contract.RouterPluginCommands;
+import org.zstack.utils.gson.JSONObjectUtil;
 
 import javax.tools.ToolProvider;
 import java.io.File;
@@ -34,9 +35,11 @@ import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
@@ -73,10 +76,12 @@ public class TestRouterPluginServices {
         }
 
         @Override
-        ErrorCode error(String fmt, Object... args) {
+        ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
             ErrorCode e = new ErrorCode();
             e.setCode("TEST");
             e.setDetails(String.format(fmt, args));
+            e.setGlobalErrorCode(globalErrorCode);
+            e.setFormatArgs(Arrays.stream(args).map(String::valueOf).toArray(String[]::new));
             return e;
         }
 
@@ -90,7 +95,7 @@ public class TestRouterPluginServices {
                 try {
                     completion.success(p.post(path, body, logBody, timeout));
                 } catch (IOException e) {
-                    completion.fail(error("%s", e.getMessage()));
+                    completion.fail(codedError("TEST", "%s", e.getMessage()));
                 }
             };
         }
@@ -411,7 +416,7 @@ public class TestRouterPluginServices {
     }
 
     @Test
-    public void bothRoutersOfAPairAreTriedAndEachOutcomeIsNamed() {
+    public void bothRoutersOfAPairAreTriedAndEachOutcomeIsNamed() throws Exception {
         Fixture f = new Fixture();
         f.posters.get(ROUTER).replies.put("/plugin/router-probe/echo", "{\"success\":false,\"error\":\"router plugin router-probe is not running on this router\"}");
         AtomicReference<Map<String, String>> ok = new AtomicReference<>();
@@ -421,6 +426,14 @@ public class TestRouterPluginServices {
         assertEquals("the peer is tried after the first router failed", 1, f.posters.get(PEER).paths.size());
         assertTrue(failed.get().getDetails().contains("router[uuid:" + ROUTER + "] failed"));
         assertTrue(failed.get().getDetails().contains("router[uuid:" + PEER + "] succeeded"));
+
+        // a user reads the translation of the error code, filled with the arguments of the error
+        for (String locale : new String[]{"zh_CN", "en_US"}) {
+            File translations = new File("../../conf/i18n/globalErrorCodeMapping/global-error-" + locale + ".json");
+            String template = JSONObjectUtil.toObject(FileUtils.readFileToString(translations, StandardCharsets.UTF_8), Properties.class)
+                    .getProperty(failed.get().getGlobalErrorCode());
+            assertEquals(failed.get().getDetails(), String.format(template, (Object[]) failed.get().getFormatArgs()));
+        }
     }
 
     @Test

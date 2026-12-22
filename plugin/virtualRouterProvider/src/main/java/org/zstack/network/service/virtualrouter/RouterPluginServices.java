@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 
 import static org.zstack.core.Platform.operr;
-import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10003;
 
 /**
  * The platform's RouterPluginCommands and RouterFillIns. Each feature plugin bean that autowires them gets an instance
@@ -58,8 +58,13 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
         return pluginId;
     }
 
-    ErrorCode error(String fmt, Object... args) {
-        return operr(ORG_ZSTACK_PLUGIN_SDK_10002, fmt, args);
+    // overridden by tests, which make errors without the platform's error facade
+    ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+        return operr(globalErrorCode, fmt, args);
+    }
+
+    private ErrorCode error(String fmt, Object... args) {
+        return codedError(ORG_ZSTACK_PLUGIN_SDK_10003, "%s", String.format(fmt, args));
     }
 
     RouterPluginChannel.AsyncPoster posterFor(String routerUuid) {
