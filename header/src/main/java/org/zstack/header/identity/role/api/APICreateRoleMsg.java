@@ -5,8 +5,12 @@ import org.zstack.header.Constants;
 import org.zstack.header.identity.PolicyStatement;
 import org.zstack.header.identity.PolicyStatementEffect;
 import org.zstack.header.identity.PolicyVO;
+import org.zstack.header.identity.role.RoleVO;
 import org.zstack.header.message.APICreateMessage;
+import org.zstack.header.message.APIEvent;
+import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.APIParam;
+import org.zstack.header.other.APIAuditor;
 import org.zstack.header.rest.RestRequest;
 
 import java.util.List;
@@ -14,7 +18,7 @@ import java.util.List;
 import static java.util.Arrays.asList;
 
 @RestRequest(path = "/identities/roles", method = HttpMethod.POST, responseClass = APICreateRoleEvent.class, parameterName = "params", morphTransform = Constants.MORPH_TRANSFORM_IAM2)
-public class APICreateRoleMsg extends APICreateMessage {
+public class APICreateRoleMsg extends APICreateMessage implements APIAuditor {
     @APIParam(maxLength = 255)
     private String name;
     @APIParam(maxLength = 2048, required = false)
@@ -78,5 +82,15 @@ public class APICreateRoleMsg extends APICreateMessage {
         msg.setDescription("role for test");
 
         return msg;
+    }
+
+    @Override
+    public Result audit(APIMessage msg, APIEvent rsp) {
+        String uuid = "";
+        if (rsp.isSuccess()) {
+            uuid = ((APICreateRoleEvent) rsp).getInventory().getUuid();
+        }
+
+        return new Result(uuid, RoleVO.class);
     }
 }
