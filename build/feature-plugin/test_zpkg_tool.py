@@ -1772,6 +1772,16 @@ class TestAgentCheck(CheckCase):
             self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))))
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 6))))
 
+    def test_the_checks_a_plugin_puts_on_its_own_settings_are_in_the_contract_from_1_7(self):
+        for name in ('org.zstack.core.config.GlobalConfigValidatorExtensionPoint',
+                     'org.zstack.core.config.GlobalConfigException',
+                     'org.zstack.resourceconfig.ResourceConfig',
+                     'org.zstack.resourceconfig.ResourceConfigValidatorExtensionPoint',
+                     'org.zstack.resourceconfig.ResourceConfigUpdateExtensionPoint',
+                     'org.zstack.resourceconfig.ResourceConfigDeleteExtensionPoint'):
+            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
+            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 6))), name)
+
 
     def test_consoleproxy_contract_checks_scope_and_imports(self):
         stage = os.path.join(self.tmp, 'console-stage')

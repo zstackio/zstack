@@ -1035,6 +1035,14 @@ tag field that is not checked, an inner message): the operation goes on and the 
 keeps the platform's rule (an account reads them on the resources it may access); writing the platform's own settings,
 by the APIs or by the tag, is as before: the resource's owner may set them.
 
+From contract 1.7 a plugin may check a new value and follow a change of its own settings with the callbacks the
+platform's modules use. `GlobalConfig.installValidateExtension` refuses a global value by throwing a
+`GlobalConfigException`, whose text the API answers. `ResourceConfigFacade.getResourceConfig(gc.getIdentity())` gives the
+per-resource setting: `installValidatorExtension` checks a value of a resource, `installLocalUpdateExtension` and
+`installLocalDeleteExtension` run on the management node that took the API, `installUpdateExtension` and
+`installDeleteExtension` on every node. Install them in `Component.start()`, only on settings the plugin declares itself:
+they go with the setting when the plugin is unloaded.
+
 ### System tags on existing operations
 
 A plugin class annotated `@TagDefinition` declares system tags as the platform's do: static `SystemTag` or
