@@ -2193,7 +2193,10 @@ queries five minutes of data at 30-second intervals using the current administra
 
 **KVM host gauge snapshots (contract 1.5).** See `premium/feature-plugins/numa-advisor`. Use
 `sdk.register_metric_collector` for gauges named `zstack_feature_plugin_<id>__<suffix>` (replace
-hyphens in the plugin id with underscores). Declare one `org.zstack.zwatch.prometheus.HostMetricSubscription`
+hyphens in the plugin id with underscores). The agent drops a collector's whole answer, with a log line that
+names the plugin and the metric, if a name is not of this form or occurs twice, if it holds a summary or
+histogram, or if the exporter or Prometheus cannot read it. The next good answer is exported again.
+Declare one `org.zstack.zwatch.prometheus.HostMetricSubscription`
 Spring singleton with a list of 1–32 suffixes. Use lowercase letters, digits and single underscores,
 beginning with a letter. All gauges must have the same labels. Put a sample timestamp gauge first.
 The management node queries the existing KVM exporter scrapes every 30 seconds while loaded, matching
