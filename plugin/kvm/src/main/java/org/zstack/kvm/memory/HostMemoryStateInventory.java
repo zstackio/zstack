@@ -2,7 +2,6 @@ package org.zstack.kvm.memory;
 
 import org.zstack.header.query.Unqueryable;
 import org.zstack.header.search.Inventory;
-import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.sql.Timestamp;
 import java.util.*;
@@ -30,12 +29,10 @@ public class HostMemoryStateInventory {
         inventory.featureState = vo.getFeatureState();
         inventory.zramState = vo.getZramState();
         inventory.reason = vo.getReason();
-        inventory.allowedActions = vo.getAllowedActions() == null ? Collections.emptyList()
-                : JSONObjectUtil.toObject(vo.getAllowedActions(), ArrayList.class);
+        inventory.allowedActions = vo.getAllowedActions() == null ? Collections.emptyList() : vo.getAllowedActions();
         inventory.activeJobUuid = vo.getActiveJobUuid();
         inventory.lastObservedAt = vo.getLastObservedAt();
-        inventory.swapDirectCapability = vo.getSwapDirectCapability() == null ? null
-                : JSONObjectUtil.toObject(vo.getSwapDirectCapability(), LinkedHashMap.class);
+        inventory.swapDirectCapability = vo.getSwapDirectCapability();
         inventory.createDate = vo.getCreateDate();
         inventory.lastOpDate = vo.getLastOpDate();
         return inventory;
