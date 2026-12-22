@@ -82,8 +82,9 @@ publisher signature, the manifest digest of each file, and the id and version in
 signature again, against the public keys the management node puts on it before each delivery. A plugin a router
 cannot take (its CPU type, OS or runtime) or whose part fails a check stays out of that router's set and shows
 Refused there; the other plugins and removals still go. zvr runs the program as an unprivileged uid under the limits, with a
-private /tmp and a data folder of `dataMiB` (its working directory), restarts it after a crash (1, 2, 4 s, then
-Failed), and passes it the plugin's commands and the router's events.
+private /tmp and a data folder of `dataMiB` (its working directory, which it can also use by the path the system gives
+for it; no other plugin can read it), restarts it after a crash (1, 2, 4 s, then Failed), and passes it the plugin's
+commands and the router's events.
 
 The program serves HTTP on the unix socket given by `--socket <path>`:
 - `POST /<op>`: a command the plugin's management node part sent with `RouterPluginCommands.post(router, op, json,
