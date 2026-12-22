@@ -252,6 +252,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     boolean online(String uuid) {
         return Q.New(VirtualRouterVmVO.class)
                 .eq(VirtualRouterVmVO_.uuid, uuid)
+                // pinged like a router, but it takes no router plugins and must not be listed as waiting for them
+                .notEq(VirtualRouterVmVO_.applianceVmType, "SLB")
                 .eq(VirtualRouterVmVO_.state, VmInstanceState.Running)
                 .eq(VirtualRouterVmVO_.status, ApplianceVmStatus.Connected).isExists();
     }
