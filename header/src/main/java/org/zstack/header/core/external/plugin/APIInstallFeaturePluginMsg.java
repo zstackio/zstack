@@ -1,8 +1,10 @@
 package org.zstack.header.core.external.plugin;
 
 import org.springframework.http.HttpMethod;
+import org.zstack.header.message.APIEvent;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.APIParam;
+import org.zstack.header.other.APIAuditor;
 import org.zstack.header.rest.RestRequest;
 
 /**
@@ -14,7 +16,7 @@ import org.zstack.header.rest.RestRequest;
         responseClass = APIInstallFeaturePluginEvent.class,
         parameterName = "params"
 )
-public class APIInstallFeaturePluginMsg extends APIMessage {
+public class APIInstallFeaturePluginMsg extends APIMessage implements APIAuditor {
     @APIParam(maxLength = 1024)
     private String packagePath;
 
@@ -24,6 +26,14 @@ public class APIInstallFeaturePluginMsg extends APIMessage {
 
     public void setPackagePath(String packagePath) {
         this.packagePath = packagePath;
+    }
+
+    @Override
+    public Result audit(APIMessage msg, APIEvent rsp) {
+        // a call the API portal refuses is answered with a plain APIEvent
+        FeaturePluginPackageInventory pkg = rsp instanceof APIInstallFeaturePluginEvent
+                ? ((APIInstallFeaturePluginEvent) rsp).getInventory() : null;
+        return FeaturePluginVO.audited(pkg == null ? null : pkg.getId());
     }
 
     public static APIInstallFeaturePluginMsg __example__() {

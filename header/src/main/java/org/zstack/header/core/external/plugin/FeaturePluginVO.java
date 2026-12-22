@@ -1,5 +1,7 @@
 package org.zstack.header.core.external.plugin;
 
+import org.zstack.header.other.APIAuditor;
+
 import javax.persistence.Column;
 import javax.persistence.Entity;
 import javax.persistence.Id;
@@ -28,6 +30,14 @@ public class FeaturePluginVO {
     private Timestamp createDate;
     @Column
     private Timestamp lastOpDate;
+
+    /**
+     * What the audit of an operation on a plugin names. AuditsVO.resourceUuid holds 32 characters, a plugin id up to
+     * 48: a longer id is left out, as one that is not known (null); the record itself stays.
+     */
+    static APIAuditor.Result audited(String id) {
+        return new APIAuditor.Result(id != null && id.length() <= 32 ? id : "", FeaturePluginVO.class);
+    }
 
     public String getId() {
         return id;

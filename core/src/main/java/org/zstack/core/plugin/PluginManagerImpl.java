@@ -990,6 +990,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                     .findFirst()
                     .orElseThrow(() -> new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10003,
                             "feature plugin package[%s] is not found in the plugin repositories", msg.getPackagePath())));
+            // the audit takes the plugin from it, also when the install fails
+            event.setInventory(pkg);
             // installing with zstack-ctl on the command line skips this check, the check when loading covers it
             ErrorCode licenseError = coordinator.licenseError(new PluginDescriptor(pkg.getId(), pkg.getVersion(), pkg.getLicenseAddon()), LicenseCheckPoint.INSTALL);
             if (licenseError != null) {
@@ -1011,7 +1013,6 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             }
 
             pkg.setInstalled(true);
-            event.setInventory(pkg);
             return null;
         });
     }
