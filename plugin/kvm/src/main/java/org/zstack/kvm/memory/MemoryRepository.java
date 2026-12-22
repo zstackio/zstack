@@ -4,9 +4,14 @@ import com.google.gson.Gson;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.EventFacade;
+import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacade;
+import org.zstack.core.config.GlobalConfigVO;
+import org.zstack.core.config.GlobalConfigVO_;
 import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.resourceconfig.ResourceConfig;
+import org.zstack.resourceconfig.ResourceConfigVO;
+import org.zstack.resourceconfig.ResourceConfigVO_;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
@@ -1638,8 +1643,43 @@ public class MemoryRepository {
     }
 
     public Boolean vmSharePages(String vmUuid) {
-        ResourceConfig config = vmPageSharingConfig();
-        return config == null ? null : config.getResourceConfigValue(vmUuid, Boolean.class);
+        if (vmPageSharingConfig() == null) {
+            return null;
+        }
+        // The saved values: another management node may not have taken a global change into its memory yet.
+        GlobalConfig global = vmPageSharingGlobalConfig();
+        return transaction(em -> {
+            String value = Q.New(ResourceConfigVO.class).select(ResourceConfigVO_.value)
+                    .eq(ResourceConfigVO_.resourceUuid, vmUuid).eq(ResourceConfigVO_.category, global.getCategory())
+                    .eq(ResourceConfigVO_.name, global.getName()).findValue();
+            if (value == null) {
+                value = Q.New(GlobalConfigVO.class).select(GlobalConfigVO_.value).eq(GlobalConfigVO_.category, global.getCategory())
+                        .eq(GlobalConfigVO_.name, global.getName()).findValue();
+            }
+            return Boolean.valueOf(value);
+        });
+    }
+
+    GlobalConfig vmPageSharingGlobalConfig() {
+        return gcf.getAllConfig().get(VM_PAGE_SHARING_IDENTITY);
+    }
+
+    /** The running KVM VMs without a page sharing value of their own, which take the global one, by Host. */
+    public Map<String, List<String>> runningVmsInheritingPageSharing() {
+        GlobalConfig global = vmPageSharingGlobalConfig();
+        return transaction(em -> {
+            Set<String> own = new HashSet<>(Q.New(ResourceConfigVO.class).select(ResourceConfigVO_.resourceUuid)
+                    .eq(ResourceConfigVO_.category, global.getCategory()).eq(ResourceConfigVO_.name, global.getName())
+                    .<String>listValues());
+            Map<String, List<String>> vms = new LinkedHashMap<>();
+            Q.New(VmInstanceVO.class).select(VmInstanceVO_.hostUuid, VmInstanceVO_.uuid)
+                    .eq(VmInstanceVO_.state, VmInstanceState.Running)
+                    .eq(VmInstanceVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE).notNull(VmInstanceVO_.hostUuid)
+                    .orderByAsc(VmInstanceVO_.uuid).listTuple().stream().filter(row -> !own.contains(row.get(1, String.class)))
+                    .forEach(row -> vms.computeIfAbsent(row.get(0, String.class), host -> new ArrayList<>())
+                            .add(row.get(1, String.class)));
+            return vms;
+        });
     }
 
     public VmPlacement vmPlacement(String vmUuid) {

@@ -3418,6 +3418,12 @@ public class MemoryLifecycleHooksCallbackTest {
             return modes;
         }
         @Override public Boolean vmSharePages(String vm) { return sharePages; }
+        final org.zstack.core.config.GlobalConfig pageSharingGlobal =
+                new org.zstack.core.config.GlobalConfig("vmMemory", "memory.backing.share.pages");
+        final Map<String, List<String>> inheritingPageSharing = new LinkedHashMap<>();
+        @Override org.zstack.resourceconfig.ResourceConfig vmPageSharingConfig() { return new org.zstack.resourceconfig.ResourceConfig(); }
+        @Override org.zstack.core.config.GlobalConfig vmPageSharingGlobalConfig() { return pageSharingGlobal; }
+        @Override public Map<String, List<String>> runningVmsInheritingPageSharing() { return inheritingPageSharing; }
         int failedMerges;
         int findsBeforeFailure = -1;
         int failedTransactions;
@@ -3653,6 +3659,76 @@ public class MemoryLifecycleHooksCallbackTest {
         assertEquals(Boolean.TRUE, f.reply.getState().get("applied"));
     }
 
+    @Test public void aGlobalPageSharingChangeReachesTheRunningVmsThatInheritIt() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        List<?> reclaimValidators = MemoryStandardGlobalConfig.VM_ZRAM_RECLAIM_ENABLED.getValidators();
+        int installedBefore = reclaimValidators.size();
+        try {
+            f.coordinator.install((org.zstack.resourceconfig.ResourceConfigFacade) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class[]{org.zstack.resourceconfig.ResourceConfigFacade.class},
+                    (proxy, method, args) -> new org.zstack.resourceconfig.ResourceConfig()));
+        } finally {
+            reclaimValidators.subList(installedBefore, reclaimValidators.size()).clear();
+        }
+        f.licenseExpired = true;
+        org.zstack.core.config.GlobalConfigValidatorExtensionPoint license = f.repository.pageSharingGlobal.getValidators().get(0);
+        license.validateGlobalConfig("vmMemory", "memory.backing.share.pages", "true", "true");
+        try {
+            license.validateGlobalConfig("vmMemory", "memory.backing.share.pages", "true", "false");
+            fail("a global change is refused without a License, as a VM-level one is");
+        } catch (org.zstack.core.config.GlobalConfigException expected) {
+            assertEquals("expired", expected.getMessage());
+        }
+        // The global value is already saved as off: the VMs without a value of their own read it.
+        f.repository.sharePages = false;
+        f.repository.inheritingPageSharing.put("host-a", Arrays.asList("vm-1", "vm-2"));
+        f.repository.inheritingPageSharing.put("host-b", Collections.singletonList("vm-3"));
+        f.holdReplies = true;
+        f.repository.pageSharingGlobal.getLocalUpdateExtensions().get(0).updateGlobalConfig(null, null);
+        assertEquals("a Host splits the pages of one VM at a time; the Hosts do not wait for each other",
+                Arrays.asList("vm-1", "vm-3"), f.ksmVms);
+        f.heldReplies.remove().run();
+        assertEquals("the next VM of the Host follows the reply of the first", Arrays.asList("vm-1", "vm-3", "vm-2"), f.ksmVms);
+        assertEquals(Arrays.asList(false, false, false), f.writes);
+        f.heldReplies.remove().run();
+        f.heldReplies.remove().run();
+        assertEquals("every inheriting VM is changed once", 3, f.ksmVms.size());
+    }
+
+    @Test public void aBusyHostIsAskedAgainAndAVmThatCannotChangeDoesNotHoldBackTheOthers() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.sharePages = false;
+        f.repository.inheritingPageSharing.put("host-a", Arrays.asList("vm-1", "vm-2"));
+        // The Host is still rebuilding the huge pages of another VM.
+        f.busyReplies = 2;
+        f.coordinator.applyGlobalKsmAfterSave();
+        assertEquals(Arrays.asList("vm-1", "vm-1", "vm-1", "vm-2"), f.ksmVms);
+        assertEquals("both VMs were changed", Arrays.asList(false, false), f.writes);
+        // A Host that stays busy keeps the VM as it is, saved for its next start, and the other VMs go on.
+        f.ksmVms.clear(); f.writes.clear();
+        f.busyReplies = MemoryVmConfiguration.HOST_BUSY_ATTEMPTS;
+        f.coordinator.applyGlobalKsmAfterSave();
+        assertEquals(MemoryVmConfiguration.HOST_BUSY_ATTEMPTS + 1, f.ksmVms.size());
+        assertEquals("vm-2", f.ksmVms.get(f.ksmVms.size() - 1));
+        assertEquals("only the second VM was changed", Collections.singletonList(false), f.writes);
+    }
+
+    @Test public void aLaterGlobalPageSharingChangeReplacesTheOneStillBeingApplied() {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.repository.sharePages = false;
+        f.repository.inheritingPageSharing.put("host-a", Arrays.asList("vm-1", "vm-2"));
+        f.holdReplies = true;
+        f.coordinator.applyGlobalKsmAfterSave();
+        f.repository.sharePages = true;
+        f.coordinator.applyGlobalKsmAfterSave();
+        assertEquals(Arrays.asList("vm-1", "vm-1"), f.ksmVms);
+        f.heldReplies.remove().run();
+        assertEquals("the earlier change does not go on to the next VM", Arrays.asList("vm-1", "vm-1"), f.ksmVms);
+        f.heldReplies.remove().run();
+        assertEquals(Arrays.asList("vm-1", "vm-1", "vm-2"), f.ksmVms);
+        assertEquals("each VM ends at the value saved last", Boolean.TRUE, f.ksmCommand.get("ksmEnabled"));
+    }
+
     @Test public void vmConfigurationDoesNotModifyAnUnknownOrReplacedVm() {
         VmConfigurationFixture f = new VmConfigurationFixture();
         f.repository.vmState = "Unknown";
@@ -3672,14 +3748,30 @@ public class MemoryLifecycleHooksCallbackTest {
         MemoryVmConfigurationMsg.Reply reply;
         int completed;
         boolean failObservationWithoutMessage;
-        boolean omitVmMemoryState, loseAgentReply;
+        boolean omitVmMemoryState, loseAgentReply, holdReplies, licenseExpired;
+        int busyReplies;
+        final Deque<Runnable> heldReplies = new ArrayDeque<>();
+        final List<String> ksmVms = new ArrayList<>();
         List<Boolean> writes = new ArrayList<>();
         Map<String, Object> stateCommand, ksmCommand;
         final FakeManager manager = new FakeManager() {
+            @Override void checkConfigurationLicense() {
+                if (licenseExpired) { throw new org.zstack.core.config.GlobalConfigException("expired"); }
+            }
             @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
                 if (!"state".equals(action)) {
                     if ("set-ksm".equals(command.get("action"))) {
                         ksmCommand = new HashMap<>(command);
+                        ksmVms.add((String) command.get("resourceUuid"));
+                        if (busyReplies > 0) {
+                            busyReplies--;
+                            MemoryAgentResponse busy = new MemoryAgentResponse();
+                            busy.setSuccess(false);
+                            busy.operationUuid = (String) command.get("operationUuid");
+                            busy.status = "Failed"; busy.reasonCode = "KSM_RECOVERY_HOST_BUSY";
+                            callback.accept(busy);
+                            return;
+                        }
                         boolean enabled = (Boolean) command.get("ksmEnabled");
                         writes.add(enabled);
                         if (loseAgentReply) {
@@ -3704,7 +3796,7 @@ public class MemoryLifecycleHooksCallbackTest {
                     throw new IllegalStateException();
                 }
                 MemoryAgentResponse observed = response(host, "current-instance");
-                observed.state.put("vms", Collections.singletonMap("vm-1", vm));
+                observed.state.put("vms", Collections.singletonMap(command.get("resourceUuid"), vm));
                 if (!omitVmMemoryState) {
                     observed.state.put("vmMemoryState", proof);
                 }
@@ -3730,7 +3822,13 @@ public class MemoryLifecycleHooksCallbackTest {
                             && args[1] instanceof org.zstack.core.cloudbus.CloudBusCallBack) {
                         MemoryVmConfigurationMsg msg = (MemoryVmConfigurationMsg) args[0];
                         handle(msg);
-                        ((org.zstack.core.cloudbus.CloudBusCallBack) args[1]).run(reply);
+                        MemoryVmConfigurationMsg.Reply answer = reply;
+                        Runnable deliver = () -> ((org.zstack.core.cloudbus.CloudBusCallBack) args[1]).run(answer);
+                        if (holdReplies) {
+                            heldReplies.add(deliver);
+                        } else {
+                            deliver.run();
+                        }
                     }
                     return null;
                 });
