@@ -32,8 +32,22 @@ public interface FeaturePluginAgentExtensionPoint {
         return Collections.emptyMap();
     }
 
-    /** Outstanding router deliveries keyed by plugin id, with pluginSha for deployments or pluginId for removals. */
-    default Map<String, List<Map<String, String>>> deployingRouters() {
+    /**
+     * Outstanding router deliveries keyed by plugin id, with pluginSha for deployments or pluginId for removals.
+     *
+     * @param problemsByNode uuid of each management node that answered -&gt; its routerProblems()
+     */
+    default Map<String, List<Map<String, String>>> deployingRouters(
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+        return Collections.emptyMap();
+    }
+
+    /**
+     * From memory: router uuid -&gt; plugin id -&gt; {state, reason}, what the routers this management node manages last
+     * reported of plugins that do not run as they should. A router without a problem has an empty entry, one this node
+     * has not heard from has none.
+     */
+    default Map<String, Map<String, Map<String, String>>> routerProblems() {
         return Collections.emptyMap();
     }
 

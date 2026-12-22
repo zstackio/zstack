@@ -109,8 +109,14 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     }
 
     @Override
-    public Map<String, List<Map<String, String>>> deployingRouters() {
-        return deployment == null ? java.util.Collections.emptyMap() : deployment.deployingRouters();
+    public Map<String, List<Map<String, String>>> deployingRouters(
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+        return deployment == null ? java.util.Collections.emptyMap() : deployment.deployingRouters(problemsByNode);
+    }
+
+    @Override
+    public Map<String, Map<String, Map<String, String>>> routerProblems() {
+        return deployment == null ? java.util.Collections.emptyMap() : deployment.routerProblems();
     }
 
     private static final int MAX_PENDING = 128;

@@ -7,8 +7,10 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.commons.codec.digest.DigestUtils;
+import org.zstack.core.cloudbus.ResourceDestinationMaker;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyPair;
@@ -17,10 +19,12 @@ import java.security.Signature;
 import java.util.LinkedHashMap;
 import java.util.zip.GZIPOutputStream;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -222,6 +226,71 @@ public class TestRouterPluginSnapshot {
         assertNull(RouterPluginSnapshot.runtimeProblem(states, "missing"));
         assertEquals("exited 4 times", RouterPluginSnapshot.runtimeProblem(states, "c").get("reason"));
         assertEquals("Refused", RouterPluginSnapshot.runtimeProblem(states, "d").get("state"));
+    }
+
+    // the owner of a router is the node that the first part of its uuid names
+    private RouterPluginSnapshot onNode(String node) {
+        return new RouterPluginSnapshot(null, null, (ResourceDestinationMaker) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class[]{ResourceDestinationMaker.class}, (proxy, method, args) -> {
+                    String owner = ((String) args[0]).split("-")[0];
+                    return "isManagedByUs".equals(method.getName()) ? (Object) node.equals(owner) : owner;
+                }), folder.getRoot().toPath(), Collections::emptyList);
+    }
+
+    private static Map<String, String> delivered(String router, String desired) {
+        Map<String, String> row = new HashMap<>();
+        row.put("routerUuid", router);
+        row.put("name", "name of " + router);
+        row.put("desired", desired);
+        return row;
+    }
+
+    @Test
+    public void aNodeAnswersForEachRouterItManagesAndHasHeardFrom() {
+        Map<String, Map<String, String>> states = new HashMap<>();
+        states.put("a", state("Running", ""));
+        states.put("c", state("Failed", "exited 4 times"));
+        RouterPluginSnapshot two = onNode("n2");
+        two.recordRuntime("n2-sick", states);
+        two.recordRuntime("n2-well", Collections.singletonMap("a", state("Running", "")));
+        two.recordRuntime("n1-given-away", states);
+        Map<String, Object> expected = new HashMap<>();
+        expected.put("n2-sick", Collections.singletonMap("c", state("Failed", "exited 4 times")));
+        expected.put("n2-well", Collections.emptyMap());
+        assertEquals(expected, two.routerProblems());
+    }
+
+    @Test
+    public void theListShowsWhatTheOwnerOfARouterReportsWhicheverNodeIsAsked() {
+        Map<String, RouterPluginSnapshot.Target> targets = Collections.singletonMap("router-probe",
+                target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"));
+        String set = "{\"router-probe\":\"" + SHA + "\"}";
+        Map<String, Map<String, Map<String, Map<String, String>>>> reports = new HashMap<>();
+        reports.put("n1", new HashMap<>());
+        reports.put("n2", new HashMap<>());
+        Map<String, Map<String, String>> failed = Collections.singletonMap("router-probe", state("Failed", "exited 4 times"));
+        // its owner says it is well; the node that had it before still holds an old failure, and the other way round
+        reports.get("n1").put("n1-well", Collections.emptyMap());
+        reports.get("n2").put("n1-well", failed);
+        reports.get("n1").put("n2-sick", Collections.emptyMap());
+        reports.get("n2").put("n2-sick", failed);
+        // its owner n3 is down
+        reports.get("n1").put("n3-unknown", Collections.emptyMap());
+        List<Map<String, String>> routers = Arrays.asList(delivered("n1-well", set), delivered("n2-sick", set), delivered("n3-unknown", set));
+        for (String asked : Arrays.asList("n1", "n2")) {
+            Map<String, List<Map<String, String>>> listed = onNode(asked).deployingRouters(targets, routers, reports);
+            assertEquals(Collections.singleton("router-probe"), listed.keySet());
+            List<String> rows = new ArrayList<>();
+            for (Map<String, String> row : listed.get("router-probe")) {
+                assertEquals(SHA, row.get("pluginSha"));
+                rows.add(row.get("routerName") + ": " + row.get("state") + ", " + row.get("reason"));
+            }
+            assertEquals(Arrays.asList("name of n2-sick: Failed, exited 4 times",
+                    "name of n3-unknown: Waiting, " + RouterPluginSnapshot.Delivery.Unreported.reason()), rows);
+        }
+        // without router plugins there is nothing to know
+        assertEquals(Collections.emptyMap(), onNode("n1").deployingRouters(Collections.emptyMap(),
+                Collections.singletonList(delivered("n3-unknown", "{}")), reports));
     }
 
     private static Map<String, String> state(String state, String reason) {

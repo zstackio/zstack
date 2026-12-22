@@ -404,6 +404,7 @@ public final class RouterPluginSnapshot {
         ContractMismatch("Refused", "The plugin requires a newer router runtime"),
         UnverifiedCut("Refused", "The plugin's router cut failed the management node's signature check"),
         IncompatibleTarget("Refused", "Incompatible router plugin target"),
+        Unreported("Waiting", "The management node of this router has not reported the state of the plugin"),
         PackageRefused("Refused", "Router refused the plugin set"),
         Unconfirmed("Failed", "Router did not confirm the complete plugin set");
 
@@ -429,8 +430,8 @@ public final class RouterPluginSnapshot {
         }
     }
 
-    public Map<String, List<Map<String, String>>> deployingRouters() throws SQLException {
-        Map<String, List<Map<String, String>>> result = new HashMap<>();
+    public Map<String, List<Map<String, String>>> deployingRouters(
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) throws SQLException {
         // Compare the catalog even before a new attempt. A disconnected router
         // with an older successful receipt must not appear up to date.
         String sql = "SELECT r.routerUuid, v.name, r.desired, r.delivery, r.removals FROM RouterPluginRevisionVO r "
@@ -455,6 +456,12 @@ public final class RouterPluginSnapshot {
             }
         }
         // A plugin callback may read resource settings. Never keep a connection while it runs.
+        return deployingRouters(targets, routers, problemsByNode);
+    }
+
+    Map<String, List<Map<String, String>>> deployingRouters(Map<String, Target> targets, List<Map<String, String>> routers,
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+        Map<String, List<Map<String, String>>> result = new HashMap<>();
         Map<String, String> desired = hashes(targets);
         for (Map<String, String> router : routers) {
             String sent = router.get("desired");
@@ -463,12 +470,16 @@ public final class RouterPluginSnapshot {
             if (!expected.equals(sent) && !Delivery.Unbound.name().equals(status)) {
                 status = Delivery.Waiting.name();
             } else if (status == null) {
-                // delivered: show what the router reports of each plugin that does not run as it should
-                Map<String, Map<String, String>> states = runtime.getOrDefault(router.get("routerUuid"), Collections.emptyMap());
+                // delivered: show what the router reports of each plugin that does not run as it should. Only the node
+                // that manages the router now counts; without its answer the state is unknown, not good.
+                String uuid = router.get("routerUuid");
+                Map<String, Map<String, String>> problems = problemsByNode.getOrDefault(owners.makeDestination(uuid),
+                        Collections.emptyMap()).get(uuid);
                 desired.forEach((id, sha) -> {
-                    Map<String, String> problem = runtimeProblem(states, id);
-                    if (problem != null) {
-                        problem.put("routerUuid", router.get("routerUuid"));
+                    Map<String, String> known = problems == null ? row(Delivery.Unreported) : problems.get(id);
+                    if (known != null) {
+                        Map<String, String> problem = new HashMap<>(known);
+                        problem.put("routerUuid", uuid);
                         problem.put("routerName", router.get("name"));
                         problem.put("pluginSha", sha);
                         result.computeIfAbsent(id, k -> new ArrayList<>()).add(problem);
@@ -477,11 +488,9 @@ public final class RouterPluginSnapshot {
                 continue;
             }
             Delivery delivery = Delivery.valueOf(status);
-            Map<String, String> row = new HashMap<>();
+            Map<String, String> row = row(delivery);
             row.put("routerUuid", router.get("routerUuid"));
             row.put("routerName", router.get("name"));
-            row.put("state", delivery.state);
-            row.put("reason", delivery.reason);
             desired.forEach((id, sha) -> {
                 Map<String, String> item = new HashMap<>(row);
                 item.put("pluginSha", sha);
@@ -495,6 +504,13 @@ public final class RouterPluginSnapshot {
             });
         }
         return result;
+    }
+
+    private static Map<String, String> row(Delivery delivery) {
+        Map<String, String> row = new HashMap<>();
+        row.put("state", delivery.state);
+        row.put("reason", delivery.reason);
+        return row;
     }
 
     // What each router last reported of its plugins: router uuid to plugin id to its state (sha256, state, reason).
@@ -523,6 +539,24 @@ public final class RouterPluginSnapshot {
         String reason = state.get("reason");
         row.put("reason", reason == null ? "" : reason.length() > 512 ? reason.substring(0, 512) : reason);
         return row;
+    }
+
+    /** What the routers this node manages last reported, for the plugin list of any node: see the extension point. */
+    public Map<String, Map<String, Map<String, String>>> routerProblems() {
+        // a router another node has taken over: an old report must not come back with it
+        runtime.keySet().removeIf(router -> !owners.isManagedByUs(router));
+        Map<String, Map<String, Map<String, String>>> result = new HashMap<>();
+        runtime.forEach((router, states) -> {
+            Map<String, Map<String, String>> problems = new HashMap<>();
+            states.keySet().forEach(id -> {
+                Map<String, String> problem = runtimeProblem(states, id);
+                if (problem != null) {
+                    problems.put(id, problem);
+                }
+            });
+            result.put(router, problems);
+        });
+        return result;
     }
 
     // Retain removals across retries until an acknowledgement of the complete set.

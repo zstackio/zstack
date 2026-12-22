@@ -609,6 +609,8 @@ public class TestFeaturePluginCoordinator {
         List<FeaturePluginInventory> peerPlugins = new ArrayList<>();
         // what the other node's loader holds
         List<String> peerLoaded = new ArrayList<>();
+        // what the other node answers of its routers, null: a node of an earlier version
+        Map<String, Map<String, Map<String, String>>> peerRouters;
         // what this node's loader holds
         final StubLoader stubLoader = new StubLoader();
 
@@ -633,6 +635,8 @@ public class TestFeaturePluginCoordinator {
                         } else {
                             reply.setInventories(peerPlugins);
                             reply.setLoadedIds(peerLoaded);
+                            reply.setNodeUuid("peer");
+                            reply.setRouterProblems(peerRouters);
                         }
                         return reply;
                     }));
@@ -728,6 +732,48 @@ public class TestFeaturePluginCoordinator {
         c.installedOnAllNodes(reply);
         assertEquals(Collections.singletonList("10.0.0.2"), reply.getUnknownNodes());
         assertFalse(reply.getLoadedIdsByNode().containsKey("10.0.0.2"));
+    }
+
+    @Test
+    public void theListAsksEachNodeForTheRoutersItManages() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        coordinator = c;
+        Map<String, Map<String, Map<String, String>>> here = Collections.singletonMap("router-1", Collections.emptyMap());
+        List<Object> asked = new ArrayList<>();
+        FeaturePluginAgentExtensionPoint routers = new FeaturePluginAgentExtensionPoint() {
+            @Override
+            public void agentPartsChanged() {
+            }
+
+            @Override
+            public Map<String, Map<String, Map<String, String>>> routerProblems() {
+                return here;
+            }
+
+            @Override
+            public Map<String, List<Map<String, String>>> deployingRouters(
+                    Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+                asked.add(problemsByNode);
+                return Collections.emptyMap();
+            }
+        };
+        set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> args[0] == FeaturePluginAgentExtensionPoint.class
+                        ? Collections.singletonList(routers) : Collections.emptyList()));
+        c.installedOnAllNodes(new APIGetFeaturePluginsReply());
+        assertEquals("a node of an earlier version reported something", Collections.singletonMap("node-one", here), asked.get(0));
+
+        c.peerRouters = Collections.singletonMap("router-2",
+                Collections.singletonMap("net", Collections.singletonMap("state", "Failed")));
+        c.installedOnAllNodes(new APIGetFeaturePluginsReply());
+        Map<String, Object> both = new HashMap<>();
+        both.put("node-one", here);
+        both.put("peer", c.peerRouters);
+        assertEquals(both, asked.get(1));
+
+        c.peerPlugins = null;
+        c.installedOnAllNodes(new APIGetFeaturePluginsReply());
+        assertEquals("a silent node reported something", Collections.singletonMap("node-one", here), asked.get(2));
     }
 
     @Test

@@ -80,9 +80,14 @@ final class RouterPluginDeployment {
         return snapshots.nextFillInGeneration(routerUuid);
     }
 
-    Map<String, List<Map<String, String>>> deployingRouters() {
+    Map<String, Map<String, Map<String, String>>> routerProblems() {
+        return snapshots.routerProblems();
+    }
+
+    Map<String, List<Map<String, String>>> deployingRouters(
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
         try {
-            return snapshots.deployingRouters();
+            return snapshots.deployingRouters(problemsByNode);
         } catch (SQLException unavailable) {
             throw new IllegalStateException("Router plugin inventory unavailable", unavailable);
         }

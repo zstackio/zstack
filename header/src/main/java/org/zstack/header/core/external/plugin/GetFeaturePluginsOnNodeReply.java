@@ -12,6 +12,18 @@ public class GetFeaturePluginsOnNodeReply extends MessageReply {
     // A local descriptor may have changed before the loader switches. Absent on earlier nodes.
     private Map<String, String> loadedSha256;
     private String nodeUuid;
+    // Router uuid to plugin id to {state, reason}: what the routers this node manages last reported of plugins that do
+    // not run as they should. A router without a problem has an empty entry, one the node has not heard from has none.
+    // Absent on earlier nodes.
+    private Map<String, Map<String, Map<String, String>>> routerProblems;
+
+    public Map<String, Map<String, Map<String, String>>> getRouterProblems() {
+        return routerProblems;
+    }
+
+    public void setRouterProblems(Map<String, Map<String, Map<String, String>>> routerProblems) {
+        this.routerProblems = routerProblems;
+    }
 
     public String getNodeUuid() {
         return nodeUuid;

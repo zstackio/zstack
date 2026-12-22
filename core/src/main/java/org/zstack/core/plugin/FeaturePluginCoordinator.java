@@ -454,8 +454,12 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         Map<String, String> silent = new LinkedHashMap<>();
         Map<String, List<String>> loaded = new LinkedHashMap<>();
         Map<String, List<FeaturePluginInventory>> nodes = new LinkedHashMap<>();
+        Map<String, Map<String, Map<String, Map<String, String>>>> routerProblems = new HashMap<>();
         pluginsOnNodes(silent).forEach((node, reply) -> {
             nodes.put(node, reply.getInventories());
+            if (reply.getRouterProblems() != null) {
+                routerProblems.put(reply.getNodeUuid(), reply.getRouterProblems());
+            }
             if (reply.getLoadedIds() != null) {
                 loaded.put(node, reply.getLoadedIds());
             } else {
@@ -471,7 +475,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             Map<String, List<Map<String, String>>> routers = new HashMap<>();
             for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
                 try {
-                    ext.deployingRouters().forEach((id, rows) ->
+                    ext.deployingRouters(routerProblems).forEach((id, rows) ->
                             routers.computeIfAbsent(id, k -> new ArrayList<>()).addAll(rows));
                 } catch (RuntimeException unavailable) {
                     result.setRouterStatusUnavailable(true);
@@ -511,7 +515,22 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         reply.setLoadedIds(new ArrayList<>(new TreeSet<>(loader.loadedIds())));
         reply.setNodeUuid(managementNodeUuid());
         reply.setLoadedSha256(new TreeMap<>(loadedSha));
+        reply.setRouterProblems(routerProblems());
         return reply;
+    }
+
+    // null, not reported, when they cannot be read
+    private Map<String, Map<String, Map<String, String>>> routerProblems() {
+        Map<String, Map<String, Map<String, String>>> ret = new HashMap<>();
+        for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
+            try {
+                ret.putAll(ext.routerProblems());
+            } catch (Throwable t) {
+                logger.warn(String.format("%s could not read what routers report of feature plugins", ext.getClass().getSimpleName()), t);
+                return null;
+            }
+        }
+        return ret;
     }
 
     private Map<String, List<Map<String, String>>> hostHealth() {
