@@ -11,4 +11,12 @@ public class GetIAM2ProjectsOfVirtualIDResult {
         return this.inventories;
     }
 
+    public java.util.List projectUuidsWithEnabledRole;
+    public void setProjectUuidsWithEnabledRole(java.util.List projectUuidsWithEnabledRole) {
+        this.projectUuidsWithEnabledRole = projectUuidsWithEnabledRole;
+    }
+    public java.util.List getProjectUuidsWithEnabledRole() {
+        return this.projectUuidsWithEnabledRole;
+    }
+
 }
