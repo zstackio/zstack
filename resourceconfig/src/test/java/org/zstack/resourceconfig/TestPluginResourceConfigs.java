@@ -352,6 +352,27 @@ public class TestPluginResourceConfigs {
     private static final String ADMIN = AccountConstant.INITIAL_SYSTEM_ADMIN_UUID;
     private static final String TENANT = "1f2e3d4c5b6a49788796a5b4c3d2e1f0";
 
+    // its lookup takes off the list what it has found, as the real one does
+    private static class Found extends ResourceConfig {
+        @Override
+        protected Map<String, String> getResourceConfigValues(List<String> resourceUuids) {
+            Map<String, String> values = new HashMap<>();
+            resourceUuids.forEach(uuid -> values.put(uuid, "on"));
+            resourceUuids.clear();
+            return values;
+        }
+    }
+
+    @Test
+    public void aReadForManyResourcesLeavesTheCallersListAsItWas() {
+        ResourceConfig config = new Found();
+        List<String> listeners = new ArrayList<>(Arrays.asList("l1", "l2"));
+        assertEquals(2, config.getResourceConfigValues(listeners, String.class).size());
+        // a plugin reads its next setting for the same resources
+        assertEquals(2, config.getResourceConfigValues(listeners, String.class).size());
+        assertEquals(Arrays.asList("l1", "l2"), listeners);
+    }
+
     @Test
     public void onlyTheAdminWritesAPluginSetting() throws Exception {
         ResourceConfigApiInterceptor check = interceptor();

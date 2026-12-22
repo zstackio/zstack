@@ -126,7 +126,8 @@ public class ResourceConfig {
 
     public <T> Map<String, T> getResourceConfigValues(List<String> resourceUuids, Class<T> clz) {
         Map<String, T> values = new HashMap<>();
-        getResourceConfigValues(resourceUuids).forEach((key, value) -> values.put(key, TypeUtils.stringToValue(value, clz)));
+        // the lookup takes off its list what it has found: the caller's list stays as it was
+        getResourceConfigValues(new ArrayList<>(resourceUuids)).forEach((key, value) -> values.put(key, TypeUtils.stringToValue(value, clz)));
         return values;
     }
 
