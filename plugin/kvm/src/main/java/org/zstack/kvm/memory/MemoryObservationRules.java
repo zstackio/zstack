@@ -2,6 +2,7 @@ package org.zstack.kvm.memory;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -24,12 +25,13 @@ public final class MemoryObservationRules {
      * services on purpose; a Host meant to be active whose service stopped
      * without a drain reports it stopped, and its failure is reported. A Host
      * reclaiming to its swap disk keeps the ZRAM service drained, so its
-     * drained samples report the swap disk and the VMs the kernel killed.
+     * drained samples report the swap disk.
      */
     static List<HostMemoryOptimizationServiceStateChangedData> serviceEvents(String host,
             MemoryAgentResponse response, MemoryStateVO current, String previousSample, long now) {
         List<HostMemoryOptimizationServiceStateChangedData> result = new ArrayList<>();
-        if (current == null || current.getDesired() == null || response == null || !response.isSuccess()
+        // The reply to a refused apply is a sample too: it is how a service that does not start is seen.
+        if (current == null || current.getDesired() == null || response == null
                 || response.state == null || response.hostUuid != null && !host.equals(response.hostUuid)) {
             return result;
         }
@@ -51,14 +53,16 @@ public final class MemoryObservationRules {
         if (!"active".equals(desired.get("control"))) {
             return result;
         }
+        // This sample replaces an unreadable one, so the next comparison is exact again.
+        Map<?, ?> previous = previousSample == null ? null : readJson(previousSample, java.util.LinkedHashMap.class,
+                String.format("Host[%s] previous memory sample is unreadable; this sample is compared with none", host));
+        // A Host out of memory may not be able to tell its control, but it names the VMs the kernel killed.
+        oomKillEvents(result, host, state, previous);
         Object control = state.get("control");
         boolean swapBackend = "swap".equals(field(desired.get("reclaim"), "backend"));
         if (!("active".equals(control) || "stopped".equals(control) || swapBackend && "drained".equals(control))) {
             return result;
         }
-        // This sample replaces an unreadable one, so the next comparison is exact again.
-        Map<?, ?> previous = previousSample == null ? null : readJson(previousSample, java.util.LinkedHashMap.class,
-                String.format("Host[%s] previous memory sample is unreadable; this sample is compared with none", host));
         Map<?, ?> ksm = map(state.get("ksm"));
         Map<?, ?> previousKsm = previous == null ? null : map(previous.get("ksm"));
         if (Boolean.TRUE.equals(field(desired.get("ksm"), "enabled")) && ksm != null) {
@@ -78,7 +82,6 @@ public final class MemoryObservationRules {
         if (swapBackend) {
             swapDiskEvent(result, host, map(state.get("reclaim")), map(previous == null ? null : previous.get("reclaim")));
         }
-        oomKillEvents(result, host, state, previous);
         Map<?, ?> status = map(field(state.get("zram"), "status"));
         if (Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
                 && Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"))
@@ -108,6 +111,23 @@ public final class MemoryObservationRules {
         return result;
     }
 
+    /**
+     * A Host given up on without the ZRAM service it wants. The service may be waiting for something no retry
+     * brings back, for example a writeback disk that is not there after a reboot, and is then not a failed one.
+     */
+    static List<HostMemoryOptimizationServiceStateChangedData> zramNotRunning(MemoryAgentResponse response, MemoryStateVO current) {
+        Map<?, ?> desired = readJson(current.getDesired(), java.util.LinkedHashMap.class, String.format(
+                "Host[%s] stored memory configuration is unreadable; its service events are not reported", current.getHostUuid()));
+        Object service = response == null || response.state == null ? null : field(response.state.get("zram"), "serviceState");
+        if (desired == null || !"active".equals(desired.get("control"))
+                || !Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
+                || "swap".equals(field(desired.get("reclaim"), "backend"))
+                || !("failed".equals(service) || "inactive".equals(service))) {
+            return Collections.emptyList();
+        }
+        return Collections.singletonList(serviceEvent(current.getHostUuid(), "zram", "Failed", current.getReason()));
+    }
+
     private static Object field(Object value, String key) {
         return value instanceof Map ? ((Map<?, ?>) value).get(key) : null;
     }
@@ -116,7 +136,8 @@ public final class MemoryObservationRules {
                                            String host, String service, Object state, Object before) {
         if ("failed".equals(state) && !"failed".equals(before)) {
             events.add(serviceEvent(host, service, "Failed", "SYSTEMD_FAILED"));
-        } else if ("active".equals(state) && "failed".equals(before)) {
+        } else if ("active".equals(state) && before != null && !"active".equals(before)) {
+            // A failed service can be seen starting or stopped before it runs again. Without an open alarm it clears nothing.
             events.add(serviceEvent(host, service, "Recovered", "SYSTEMD_ACTIVE"));
         }
     }
@@ -170,11 +191,11 @@ public final class MemoryObservationRules {
     /**
      * Why the writeback disk the ZRAM service owns can no longer be confirmed, for example because it was
      * detached with pages still written back to it; null when it is confirmed or none is configured.
+     * Turning writeback off does not take the pages back, so the fault does not depend on the switch.
      */
     static String writebackBackendFault(Map<?, ?> desired, Map<?, ?> state) {
         if (desired == null || state == null || !"active".equals(state.get("control"))
                 || !Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
-                || !Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"))
                 || !"active".equals(field(state.get("zram"), "serviceState"))) {
             return null;
         }
