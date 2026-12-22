@@ -91,6 +91,10 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             *UI_TOOLKIT_SLOTS,
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
+UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
+# The toolkit's names that only show something: all a remote takes when one of its slots calls no interface.
+UI_DISPLAY_EXPORTS = frozenset(('Alert', 'DetailLink', 'FeaturePluginStack', 'FeaturePluginText', 'HelperDoc', 'InlineStatus',
+                                'Label', 'Link', 'Loader', 'Progress', 'Spin', 'Text'))
 PLATFORM_ACTIONS = frozenset(('org.zstack.header.network.l2.APIAttachL2NetworkToClusterMsg',))
 # where a module package carries the jars it puts in place of the platform's
 MODULE_LIB = 'mn/WEB-INF/lib/'
@@ -1857,7 +1861,7 @@ def plugin_api_message_classes(supers, platform_libs=()):
     return {name for name in supers if is_api_message(name)}
 
 
-def _required_api_problems(entry, where, contract, api_classes):
+def _required_api_problems(entry, where, contract, api_classes, slot=False):
     if 'iam2Identities' in entry:
         identities = entry['iam2Identities']
         if ('requiredApis' not in entry or 'resourceConfigs' in entry or 'platformActions' in entry
@@ -1871,6 +1875,10 @@ def _required_api_problems(entry, where, contract, api_classes):
     if version[0] != 1 or version[1] < 5:
         return ['ui-required-apis: %s requires contract >=1.5' % where]
     names = entry['requiredApis']
+    # Contract 1.7: the part calls no interface, every signed-in user who can open the page sees it.
+    if (names == [] and slot and version[1] >= 7 and entry.get('slot') in SLOT_KINDS
+            and 'resourceConfigs' not in entry and 'platformActions' not in entry):
+        return []
     if not isinstance(names, list) or not names or any(not isinstance(n, str) or not re.fullmatch(
             r'(?:[A-Za-z_$][A-Za-z0-9_$]*\.)+[A-Za-z_$][A-Za-z0-9_$]*', n) for n in names):
         return ['ui-required-apis: %s must be a non-empty list of fully qualified API class names' % where]
@@ -2207,9 +2215,10 @@ def shell_exports(releases):
     return result
 
 
-def ui_export_problems(version, manifest, files):
+def ui_export_problems(version, manifest, files, display_only=False):
     """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
-    A contract without a list of its own is held to the newest list before it, or to the oldest one."""
+    A contract without a list of its own is held to the newest list before it, or to the oldest one.
+    display_only: a slot calls no interface, so the remote may take only UI_DISPLAY_EXPORTS from the toolkit."""
     lists = load_ui_exports(UI_EXPORTS)
     contract = max((c for c in lists if c <= version), default=min(lists))
     scripts = [(name, data.decode('utf-8', 'replace')) for name, data in files if name.endswith('.js')]
@@ -2220,7 +2229,7 @@ def ui_export_problems(version, manifest, files):
     # A bundler that writes the shared modules another way must not turn this check off.
     problems = ['ui-export: cannot read how the remote uses %s' % m['name'] for m in shared or ()
                 if scripts and isinstance(m, dict) and m.get('name') in lists[contract] and m['name'] not in ids.values()]
-    missing = {}
+    missing, calling = {}, {}
     for name, text in scripts:
         if not any(re.search(r'\(["\']?%s["\']?\)' % re.escape(i), text) for i in ids):
             continue
@@ -2233,16 +2242,19 @@ def ui_export_problems(version, manifest, files):
             module = ids[module_id]
             if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
                 missing.setdefault((module, member), name)
+            if display_only and module == UI_TOOLKIT and member not in UI_DISPLAY_EXPORTS | {'__esModule'}:
+                calling.setdefault(member, name)
+    problems += ['ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)' % taken
+                 for taken in sorted(calling.items())]
     return problems + ['ui-export: %s of %s is not in the UI of contract %d.%d (%s)' % ((member, module) + contract + (name,))
                        for (module, member), name in sorted(missing.items())]
 
 
 def _ui_shared_problems(version, manifest):
     # The shell provides the toolkit. Older remotes still use their original singletons.
-    toolkit = '@zstack/design-biz-cloud/feature-plugin-v1'
     shared = manifest.get('shared') if isinstance(manifest, dict) else None
     if version < (1, 6):
-        if isinstance(shared, list) and any(isinstance(m, dict) and m.get('name') == toolkit for m in shared):
+        if isinstance(shared, list) and any(isinstance(m, dict) and m.get('name') == UI_TOOLKIT for m in shared):
             return ['ui-shared: toolkit requires contract >=1.6']
         return []
 
@@ -2256,16 +2268,16 @@ def _ui_shared_problems(version, manifest):
         name = module.get('name')
         if not isinstance(name, str) or not name or name in seen:
             return invalid
-        if name not in UI_REACT_MODULES + ('react-intl', toolkit):
+        if name not in UI_REACT_MODULES + ('react-intl', UI_TOOLKIT):
             return ['ui-shared: unsupported module %s' % name]
         required = module.get('requiredVersion')
         spec = react_range(required) if name in UI_REACT_MODULES else None
         if name in UI_REACT_MODULES and not (spec and version_satisfies(UI_REACT, spec)):
             return ['ui-shared: %s must request a version range containing React %s' % (name, UI_REACT)]
-        if name == toolkit and required is not None and required is not False and required not in ('', '*'):
+        if name == UI_TOOLKIT and required is not None and required is not False and required not in ('', '*'):
             if not isinstance(required, str) or not required.strip() or not all(
                     _CONSTRAINT.fullmatch(part) for part in required.split()):
-                return ['ui-shared: invalid version range for %s' % toolkit]
+                return ['ui-shared: invalid version range for %s' % UI_TOOLKIT]
         seen.add(name)
     return []
 
@@ -2340,10 +2352,11 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
     bundled = react18_file(remote_files())
     if bundled:
         problems.append('ui-shared: remote built for React 18 (%s)' % bundled)
-    problems += ui_export_problems(version, shared, remote_files())
 
     routes = load('ui/routes.json', [])
     slot_entries = load('ui/slots.json', [])
+    problems += ui_export_problems(version, shared, remote_files(), isinstance(slot_entries, list) and any(
+        isinstance(s, dict) and s.get('requiredApis') == [] for s in slot_entries))
     if not isinstance(routes, list) or not isinstance(slot_entries, list):
         return problems + ['ui routes and slots must be lists']
     if any(not isinstance(s, dict) or not isinstance(s.get('slot'), str)
@@ -2466,7 +2479,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 scoped_modules.add((kind, resource, module))
         elif (slot.get('slot'), slot.get('resource')) not in slots:
             problems.append('ui-slot: %s' % where)
-        problems += _required_api_problems(slot, where, spec, api_classes)
+        problems += _required_api_problems(slot, where, spec, api_classes, slot=True)
         problems += _resource_config_problems(slot, where, spec)
         problems += _platform_action_problems(slot, where, spec, slot=True)
 

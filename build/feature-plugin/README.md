@@ -447,9 +447,20 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    Menus inherit their route. Missing declarations keep that entry admin-only. Hiding a page cannot
    authorize requests. Recheck API access on each request even if a previously opened page is visible.
 
+   From contract 1.7 a slot of the kinds `detail.tab`, `detail.field`, `list.column`, `dashboard.card` and
+   `form.field` may declare `"requiredApis": []`: the part calls no interface, and every signed-in user who can
+   open the page sees it. A place that the table of slots limits to administrators keeps that limit. In a form the
+   part gets neither `onChange` nor `onSubmitted`, so it cannot add tags. The packer refuses the package if its
+   remote takes more from the toolkit than `Alert`, `DetailLink`, `FeaturePluginStack`, `FeaturePluginText`,
+   `HelperDoc`, `InlineStatus`, `Label`, `Link`, `Loader`, `Progress`, `Spin` and `Text`. It cannot find a
+   hand-written `fetch`: such a request runs in the user's own session and the platform's permission check decides.
+   Do not combine the empty list with `platformActions` or `resourceConfigs`.
+
    To restrict an entry to specific IAM2 identities, add `iam2Identities` on that route or slot
    alongside `requiredApis`. Use one or both of `ProjectNormalUser` and `OrganizationOperator`,
-   without duplicates. For example, a route with `"iam2Identities":["OrganizationOperator"]`
+   without duplicates. `ProjectNormalUser` stands for every user of a project; from contract 1.7 the project's
+   leader and managers get plugin entries like a member, by the plugin role they hold in that project.
+   For example, a route with `"iam2Identities":["OrganizationOperator"]`
    is hidden from admins and project users. Its menu inherits that restriction. Do not combine
    this field with `platformActions` or `resourceConfigs`. Omitting it preserves prior visibility.
 
@@ -1638,6 +1649,8 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
   a failed read and a successful empty list distinct. Validate direct API calls separately.
 - Feedback and navigation use `Alert`, `InlineStatus`, `Link`, `Loader`, `Spin`, `Text`, `DetailLink`,
   `globalToast`, `Dialog`, `DialogBody`, `DialogContent`, `DialogDivider`, `DialogFooter` and `DialogHeaderLarge`.
+  `HelperDoc` (contract 1.7) opens a page of the platform's help: `<HelperDoc path="ZStack_User_Guide_0085.html" />`.
+  This needs toolkit 1.7.0: request it with `requiredVersion: ">=1.7.0 <2.0.0"` as described below.
 - Queries and helpers use `FeaturePluginApiError`, `useFeaturePluginAction`, `useFeaturePluginQuery`,
   `useFeaturePluginRead`, `FeaturePluginResourceFilter`, `useServerTime` and `useTime`.
 - For an Excel download call `downloadFeaturePluginXlsx(fileName, headers, rows)` with the

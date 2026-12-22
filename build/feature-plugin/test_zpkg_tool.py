@@ -2522,6 +2522,52 @@ class TestUiCheck(CheckCase):
         self.assertIn('ui-required-apis: /plugin/tpm/x requires contract >=1.5',
                       self.ui_stage(files=files, requires={'contract': '>=2.0'}))
 
+    def test_slot_that_calls_no_interface_declares_an_empty_list(self):
+        note = {'slot': 'form.field', 'resource': 'CreateVmInstance', 'module': './Note', 'title': 'tpm.tab',
+                'requiredApis': []}
+        toolkit = {'name': '@zstack/design-biz-cloud/feature-plugin-v1', 'singleton': True}
+
+        def check(slots, contract='>=1.7', routes=()):
+            return self.ui_stage(files={
+                'ui/remote/mf-manifest.json': json.dumps({'shared': [toolkit]}),
+                'ui/remote/static/js/index.js': self.CONSUMES,
+                'ui/routes.json': json.dumps(list(routes)), 'ui/menus.json': '[]',
+                'ui/slots.json': json.dumps(slots)}, requires={'contract': contract})
+
+        self.assertEqual([], check([note]))
+        for kind, resource in (('detail.tab', 'Host'), ('list.column', 'SecurityGroupRule'), ('detail.field', 'Cluster'),
+                               ('dashboard.card', 'Dashboard')):
+            self.assertEqual([], check([dict(note, slot=kind, resource=resource)]), kind)
+        self.assertEqual([], check([dict(note, iam2Identities=['ProjectNormalUser'])]))
+        refused = 'ui-required-apis: %s must be a non-empty list of fully qualified API class names'
+        self.assertEqual([refused % 'form.field CreateVmInstance'], check([note], '>=1.6'))
+        page = {'path': '/plugin/tpm/x', 'module': './Page', 'requiredApis': []}
+        self.assertIn(refused % '/plugin/tpm/x', check([note], routes=[page]))
+        for kind, resource in (('form.requiredField', 'CreateVmInstance'), ('list.toolbar', 'Host'),
+                               ('wizard.step', 'CreateVmInstance'), ('replace.block', zpkg_tool.REPLACE_BLOCKS[0])):
+            self.assertIn(refused % ('%s %s' % (kind, resource)), check([dict(note, slot=kind, resource=resource)]))
+        for extra in (dict(resourceConfigs=[dict(category='vm', name='bootMenuSplashTimeout')]),
+                      dict(platformActions=['org.zstack.header.network.l2.APIAttachL2NetworkToClusterMsg'])):
+            self.assertIn(refused % 'form.field CreateVmInstance', check([dict(note, **extra)]))
+
+    def test_remote_with_a_slot_that_calls_no_interface_takes_display_components_only(self):
+        note = {'slot': 'form.field', 'resource': 'CreateVmInstance', 'module': './Note', 'title': 'tpm.tab'}
+        chunk = 'ui/remote/static/js/async/r.js'
+
+        def check(names, slot):
+            toolkit = '{Pg(t,e,i){var n=i("cLM");%s}}' % ','.join('n.' + name for name in names)
+            problems = self.ui_stage(files={
+                'ui/remote/static/js/index.js': self.CONSUMES, chunk: toolkit, 'ui/routes.json': '[]',
+                'ui/menus.json': '[]', 'ui/slots.json': json.dumps([slot])}, requires={'contract': '>=1.7'})
+            return [p for p in problems if p.startswith('ui-required-apis')]
+
+        silent = dict(note, requiredApis=[])
+        self.assertEqual([], check(['Alert', 'HelperDoc', '__esModule'], silent))
+        refused = 'ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)'
+        for name in ('useFeaturePluginQuery', 'gql', 'Input', 'NotYetThere'):
+            self.assertEqual([refused % (name, chunk)], check(['Alert', name], silent))
+            self.assertEqual([], check(['Alert', name], note))
+
     def test_menu_cannot_declare_required_apis_separately(self):
         files = {'ui/menus.json': '[{"key":"tpm.x","parent":"network.service",'
                                   '"title":"tpm.menu","route":"/plugin/tpm/x","order":1,'
