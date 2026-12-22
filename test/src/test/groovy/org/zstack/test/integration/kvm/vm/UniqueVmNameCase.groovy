@@ -79,6 +79,9 @@ class UniqueVmNameCase extends SubCase {
         String renamed = Q.New(VmInstanceVO.class).select(VmInstanceVO_.uuid)
                 .eq(VmInstanceVO_.name, "renamed").findValue()
         assert rename(renamed, "renamed").error == null
+
+        // also one that it shares with others since before the setting was on
+        assert vmUuids.findAll { it != renamed }.every { rename(it, "not-unique").error == null }
     }
 
     CreateVmInstanceAction.Result create(String vmName) {
