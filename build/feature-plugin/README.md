@@ -1783,9 +1783,9 @@ load-failed text. The platform's slots (a module package adds those its module d
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
 | `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
-| `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource}` (the row) | appends one column per slot, headed `title` |
-| `list.column` | `Host.VmInstance` | host detail, related virtual machines (administrators only) | `{resourceUuid, resource, parentUuid, pageUuids}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
-| `list.column` | `VmInstance` | main VM list (administrators only, excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. This slot does not contribute fields to native server-side exports. |
+| `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
+| `list.column` | `Host.VmInstance` | host detail, related virtual machines (administrators only) | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
+| `list.column` | `VmInstance` | main VM list (administrators only, excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. This slot does not contribute fields to native server-side exports. |
 | `list.exportColumn` | `VmInstance` | main VM list and its native CSV dialog (administrators only) | declarative text column | Use the plugin's own read API for both page cells and selected CSV fields. |
 | `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
 | `detail.field` | `Cluster` | cluster detail, basic information (KVM, xdragon and other clusters) | `{resourceUuid, resource}` | the same |
@@ -1793,8 +1793,8 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
 | `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
 | `form.requiredField` | `ResizeRootVolume`, `ResizeDataVolume` | the same resize dialogs | `{resourceUuids, resources, onChange({valid, systemTags})}` | waits for all required fields to report valid before the dialog can submit |
-| `form.field` | `CreateVmInstance` | the create-VM wizard, its standard tab, at the end of the base configuration step | `{resourceUuids: [], resources: [], values: {imageUuid, imageFormat, platform, count, rootDiskOfferingUuid, rootDiskSize}, onChange(systemTags)}` | renders the field after the step's own fields; adds the tags it reports to the `systemTags` of the create call |
-| `form.requiredField` | `CreateVmInstance` | standard creation wizard, base configuration | as for the optional VM field, with `onChange({valid, systemTags})` | requires a valid report for the current configuration |
+| `form.field` | `CreateVmInstance` | the create-VM page: its standard tab, at the end of the base configuration step, and (host R5) its quick tab, after the image and offering card | `{resourceUuids: [], resources: [], values: {imageUuid, imageFormat, platform, count, rootDiskOfferingUuid, rootDiskSize}, onChange(systemTags)}` | renders the field after the step's own fields; adds the tags it reports to the `systemTags` of the create call |
+| `form.requiredField` | `CreateVmInstance` | the same two places | as for the optional VM field, with `onChange({valid, systemTags})` | requires a valid report for the current configuration |
 | `form.field` | `CreatePrimaryStorage` | standard primary storage creation | `{resourceUuids: [], resources: [], values: {type, zoneUuid}, onChange(systemTags)}` | adds options to the form |
 | `form.field` | `CreateL2Network` | new L2 network creation page | `{resourceUuids: [], resources: [], values: {zoneUuid, type, vSwitchType, clusterUuids}, onChange(systemTags), onSubmitted}` | appends optional tags after native tags |
 | `form.field` | `CloneVmInstance` | clone VM dialog | `{resourceUuids, resources, onChange(systemTags), onSubmitted}` | source VM context, optional VM tags |
@@ -1937,6 +1937,12 @@ The callback accepts no query arguments and returns no page data. Handle a faile
 completed change. A callback retained after unmount or called while the slot displays another resource does
 nothing. Older hosts can omit it. The plugin still owns the refresh of its own queries.
 
+A `list.column` therefore also gets `refreshCount?: number` (contract 1.6, UI95 host R5). It rises by one each time
+its table starts a refresh: by the table's button, by `refresh()` or after a finished operation. The rows stay
+mounted and the other props can stay the same, so repeat your own query when the number changes, one request for the
+page, and keep showing the old value until the new one arrives. A `list.exportColumn` needs nothing: the platform
+repeats its query. Older hosts omit the number; there a cell asks again only when its page changes.
+
 A `list.toolbar` component can also call `await props.refresh?.()` after a successful action.
 The host starts a refresh of the table that owns this toolbar with its current filters.
 Other tables for the same resource keep their data. The request may still be in flight
@@ -1980,8 +1986,10 @@ one is), and `count`, the number of VMs to create. The tags it reports are added
 `systemTags` of the create call, once for the whole call: a count of three creates three VMs with the same tags.
 The confirmation step does not show them. The field's own input is not in the wizard's cached step data, so after
 a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
-password) is gone. Only the wizard's standard tab offers the slot: the fast-create and OVF
-import tabs do not, and a create from them carries no plugin tag. A create call's system tags are checked by the
+password) is gone. The same happens on a change between the standard and the quick tab: each tab has its own fields,
+the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The
+OVF import does not offer the slot, and a create from it carries no plugin tag; `wizard.step` belongs to the standard
+tab. A create call's system tags are checked by the
 platform against the loaded tag definitions (see "System tags on existing operations").
 `zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or resource.
 
@@ -2043,7 +2051,8 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 | `console.action` | An action registered in `guestActions`, such as `send.file` | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
 The main VM list's `list.filter` allowlist (contract 1.6, UI95 host) names native columns and how each is
-searched. A declared key adds that column to the search field menu; an undeclared column stays as it is.
+searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host
+ignores a key that its list does not have yet, so one package can serve hosts of different age.
 
 | Key | Column | Search |
 | --- | --- | --- |
@@ -2053,13 +2062,18 @@ searched. A declared key adds that column to the search field menu; an undeclare
 | `cpuNum` | CPU | number range |
 | `memorySize` | 内存 | number range, entered in GiB |
 | `totalVolumeSize` | 云盘总容量 | number range in GiB, on the sum of the VM's volume sizes |
-| `actuallySize` | 云盘真实容量 | number range in GiB, on the sum of the VM's volume actual sizes |
+| `actuallySize` | 存储占用量 | number range in GiB, on the sum of the VM's volume actual sizes |
 | `createDate` | 创建时间 | date and time range |
-| `lastOpDate` | 更新时间 | date and time range |
+| `lastOpDate` | 最后操作时间 | date and time range |
+| `defalutL3NetworkType` | 默认网络类型 | one of IPv4, IPv6 and 双栈 (host R5); the key is spelled as in the native column |
+| `zramSavedBytes` | 内存压缩节省合计 | number range in MiB (host R5), for the VMs that show a value in the column |
 
 A range applies its lower bound as at least and its upper bound as at most; either may be left open.
+The saved memory is a metric, not a field of the VM: the page server asks for it once for all VMs and passes the UUIDs
+in the range on to the list query, which holds about 1,700 of them. A wider range on a larger cloud is refused with
+an error, never answered with a part of the VMs.
 From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
-`ui/slots.json`, for example `vm-primary-storage-filter` 1.1.0 with `list.filter` entries next to its
+`ui/slots.json`, for example `vm-primary-storage-filter` 1.2.0 with `list.filter` entries next to its
 `list.toolbar` select. Each native entry passes the same checks as in a package without remote code, and each
 title, with `<title>.description` for `globalConfig.field`, needs a text in both primary locales. A package that
 declares a contract below 1.6 still needs a separate package without remote code for native entries.
