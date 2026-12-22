@@ -164,7 +164,8 @@ public class TestRouterPluginServices {
 
         @Override
         protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            if (!name.equals(own.getName())) {
+            // with its nested classes: the weaver moves a method with a completion into one
+            if (!(name + "$").startsWith(own.getName() + "$")) {
                 return super.loadClass(name, resolve);
             }
             synchronized (getClassLoadingLock(name)) {
