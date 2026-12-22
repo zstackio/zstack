@@ -44,14 +44,16 @@ public class QueryPlugin extends AbstractQueryVisitorPlugin {
             }
         }
         if (!queryNames.isEmpty()) {
+            // with the alias: in a query with a join Hibernate does not know whose field a bare name is
+            String names = queryNames.stream().map(qt -> String.format("%s.%s", entityAlias, qt)).collect(Collectors.joining(","));
             if (function != null) {
                 if (isDistinct(function)) {
-                    queryTarget = String.format("%s %s.%s", function.getFunctionName(), entityAlias, StringUtils.join(queryNames, ","));
+                    queryTarget = String.format("%s %s", function.getFunctionName(), names);
                 } else {
                     queryTarget = queryNames.stream().map(qt -> String.format("%s(%s.%s)", function.getFunctionName(), entityAlias, qt)).collect(Collectors.joining(","));
                 }
             } else {
-                queryTarget = StringUtils.join(queryNames, ",");
+                queryTarget = names;
             }
         }
         if (!groupByNames.isEmpty()) {

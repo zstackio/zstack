@@ -171,6 +171,20 @@ public class TestPageOrder {
         assertOrder("ORDER BY name DESC LIMIT 100", "query pagedref order by name desc limit 100");
     }
 
+    // in a query with a join Hibernate does not know whose field a bare name is
+    @Test
+    public void everySelectedFieldNamesItsEntity() {
+        assertEquals("SELECT PagedThingInventory.uuid,PagedThingInventory.name FROM PagedThingVO PagedThingInventory"
+                + " left join PagedRefVO PagedRefInventory on PagedThingInventory.uuid = PagedRefInventory.thingUuid"
+                + " ORDER BY PagedRefInventory.name ASC,PagedThingInventory.uuid ASC LIMIT 100",
+                sql("query pagedthing.uuid,name left join pagedref on pagedthing.uuid=pagedref.thingUuid"
+                        + " order by pagedref.name asc limit 100"));
+        assertEquals("SELECT distinct PagedThingInventory.name,PagedThingInventory.size FROM PagedThingVO PagedThingInventory",
+                sql("query distinct(pagedthing.name,size)"));
+        assertEquals("SELECT PagedThingInventory.name FROM PagedThingVO PagedThingInventory GROUP BY name",
+                sql("query pagedthing.name group by name"));
+    }
+
     @Test
     public void theAuditsKeepTheOrderTheirIndexServes() {
         assertOrder("ORDER BY createTime DESC LIMIT 10", "query audits order by createTime desc limit 10");
