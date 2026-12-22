@@ -426,6 +426,47 @@ public class VmInstanceBase extends AbstractVmInstance {
             sql.execute();
         }
 
+        publishVmStateChange(bs, state, stateChangeSource);
+        return self;
+    }
+
+    private ErrorCode tryChangeVmStateForHaStart(VmInstanceStateEvent event) {
+        VmInstanceState expected = self.getState();
+        VmInstanceState next = expected.nextState(event);
+        // VM queues are local to an MN. Only the winner may publish the event or start the workflow.
+        UpdateQuery update = UpdateQuery.New(VmInstanceVO.class)
+                .eq(VmInstanceVO_.uuid, self.getUuid())
+                .eq(VmInstanceVO_.state, expected)
+                .set(VmInstanceVO_.state, next);
+        if (self.getHostUuid() == null) {
+            String lastHostUuid = self.getLastHostUuid();
+            update.isNull(VmInstanceVO_.hostUuid)
+                    .condAnd(VmInstanceVO_.lastHostUuid, lastHostUuid == null ? Op.NULL : Op.EQ, lastHostUuid);
+        } else {
+            update.eq(VmInstanceVO_.hostUuid, self.getHostUuid());
+            if (next == VmInstanceState.Stopped) {
+                update.set(VmInstanceVO_.lastHostUuid, self.getHostUuid()).set(VmInstanceVO_.hostUuid, null);
+            }
+        }
+        // Capture this transition before another MN can advance the VM after commit.
+        VmInstanceVO updated = new SQLBatchWithReturn<VmInstanceVO>() {
+            @Override
+            protected VmInstanceVO scripts() {
+                return update.update() == 0 ? null : findByUuid(self.getUuid(), VmInstanceVO.class);
+            }
+        }.execute();
+        if (updated == null) {
+            return err(ORG_ZSTACK_COMPUTE_VM_10019, VmErrors.NOT_IN_CORRECT_STATE,
+                    "cannot start VM[uuid:%s] for HA because its state or host changed since the HA check", self.getUuid());
+        }
+
+        originalCopy = ObjectUtils.newAndCopy(self, self.getClass());
+        self = updated;
+        publishVmStateChange(expected, next, next == VmInstanceState.Stopped ? HaStartVmInstanceMsg.class.getName() : null);
+        return null;
+    }
+
+    private void publishVmStateChange(VmInstanceState bs, VmInstanceState state, String stateChangeSource) {
         if (bs != state) {
             logger.debug(String.format("vm[uuid:%s] changed state from %s to %s in db", self.getUuid(), bs, state));
 
@@ -442,15 +483,13 @@ public class VmInstanceBase extends AbstractVmInstance {
                     new ForEachFunction<VmStateChangedExtensionPoint>() {
                         @Override
                         public void run(VmStateChangedExtensionPoint ext) {
-                            ext.vmStateChanged(inv, bs, self.getState());
+                            ext.vmStateChanged(inv, bs, state);
                         }
                     });
 
             //TODO: remove this
             notifyEmitter.notifyVmStateChange(VmInstanceInventory.valueOf(self), bs, state);
         }
-
-        return self;
     }
 
     @Override
@@ -1073,8 +1112,11 @@ public class VmInstanceBase extends AbstractVmInstance {
                 }).run(new WhileDoneCompletion(msg, chain) {
                     @Override
                     public void done(ErrorCodeList errorCodeList) {
-                        if (!errList.getCauses().isEmpty()) {
-                            reply.setError(errList.getCauses().get(0));
+                        String hostUuid = self.getHostUuid();
+                        ErrorCode error = errList.getCauses().isEmpty() ?
+                                tryChangeVmStateForHaStart(VmInstanceStateEvent.stopped) : errList.getCauses().get(0);
+                        if (error != null) {
+                            reply.setError(error);
                             bus.reply(msg, reply);
                             recorder.withFailReason(reply.getError().getDetails())
                                     .end(null);
@@ -1084,10 +1126,8 @@ public class VmInstanceBase extends AbstractVmInstance {
 
                         logger.debug(String.format("HaStartVmJudger[%s] says the VM[uuid:%s, name:%s] is qualified for HA start, now we are starting it",
                                 judger.getClass(), self.getUuid(), self.getName()));
-                        String hostUuid = self.getHostUuid();
                         String suspectHostUuid = StringUtils.trimToNull(hostUuid);
                         String peerHostUuid = StringUtils.trimToNull(msg.getAccessiblePeerHostUuid());
-                        changeVmStateInDb(VmInstanceStateEvent.stopped, null, HaStartVmInstanceMsg.class.getName());
                         if (suspectHostUuid == null) {
                             logger.debug(String.format("HA-start vm[%s]: skip creating pre-fence tag because suspect host is absent",
                                     self.getUuid()));
@@ -8252,7 +8292,15 @@ public class VmInstanceBase extends AbstractVmInstance {
         VmInstanceInventory inv = spec.getVmInventory();
         final VmInstanceState originState = self.getState();
         final String originClusterUuid = self.getClusterUuid();
-        changeVmStateInDb(VmInstanceStateEvent.starting);
+        if (spec.getMessage() instanceof HaStartVmInstanceMsg) {
+            ErrorCode error = tryChangeVmStateForHaStart(VmInstanceStateEvent.starting);
+            if (error != null) {
+                completion.fail(error);
+                return;
+            }
+        } else {
+            changeVmStateInDb(VmInstanceStateEvent.starting);
+        }
 
         logger.debug("we keep vm state on 'Starting' until startVm over or restart mn.");
 
