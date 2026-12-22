@@ -359,6 +359,16 @@ class CloudBus3Case extends SubCase {
             bus.call(qmsg)
         }
 
+        def apiListeners = { bus.eventListeners[new APIEvent().type.toString()] ?: [:] }
+        Set listeners = apiListeners().keySet().toSet()
+        APIStartVmInstanceMsg amsg = new APIStartVmInstanceMsg()
+        bus.makeServiceIdByManagementNodeId(amsg, SERVICE_ID, "some-fake-uuid2")
+        expect(OperationFailureException.class) {
+            bus.send(amsg, { evt -> } as Consumer<APIEvent>)
+        }
+        // no answer comes for a message that was not sent, so its listener is gone too
+        assert (apiListeners().keySet() - listeners).isEmpty()
+
         bus.unregisterService(service)
     }
 

@@ -359,7 +359,12 @@ public class CloudBusImpl3 implements CloudBus, CloudBusIN {
             return false;
         }, new APIEvent()));
 
-        send(msg);
+        try {
+            send(msg);
+        } catch (Throwable notSent) {
+            receipt.get().unsubscribeAll(); // no answer comes
+            throw notSent;
+        }
     }
 
     private void evaluateMessageTimeout(NeedReplyMessage msg) {
