@@ -2902,19 +2902,20 @@ class TestStaging(unittest.TestCase):
         self.assertEqual(['drivers/hsm-test-1.0.0.jar', 'plugin.yaml'], self.stage(desc))
 
 
-PLUGIN_EXTENSION = 'org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint'
+PLUGIN_EXTENSIONS = 'org.zstack.core.plugin.FeaturePlugin'
+PLUGIN_EXTENSION = PLUGIN_EXTENSIONS + 'RuntimeExtensionPoint'
 SPRING_FILES = os.path.join(REPO, 'conf', 'springConfigXml')
 PREMIUM_SPRING_FILES = os.path.join(REPO, 'premium', 'conf', 'springConfigXml')
 
 
 def plugin_extensions(path):
-    """Bean id -> the order of its FeaturePluginRuntimeExtensionPoint extension, in a spring file."""
+    """(bean id, interface) -> the order of its extension of the plugin framework, in a spring file."""
     found = {}
     for bean in ET.parse(path).iter():
         if bean.tag.split('}')[-1] == 'bean' and bean.get('id'):
             for e in bean.iter():
-                if e.tag.split('}')[-1] == 'extension' and e.get('interface') == PLUGIN_EXTENSION:
-                    found[bean.get('id')] = e.get('order')
+                if e.tag.split('}')[-1] == 'extension' and (e.get('interface') or '').startswith(PLUGIN_EXTENSIONS):
+                    found[bean.get('id'), e.get('interface').split('.')[-1]] = e.get('order')
     return found
 
 
@@ -2927,7 +2928,7 @@ def extensions_premium_lacks(conf, premium):
         other = os.path.join(premium, name)
         if os.path.exists(other):
             theirs = plugin_extensions(other)
-            missing += ['%s: %s%s' % (name, bean, '' if order is None else ' order %s' % order)
+            missing += ['%s: %s %s%s' % (name, bean[0], bean[1], '' if order is None else ' order %s' % order)
                         for bean, order in sorted(plugin_extensions(path).items())
                         if bean not in theirs or theirs[bean] != order]
     return missing
@@ -2956,7 +2957,7 @@ class TestPremiumSpringFiles(unittest.TestCase):
         self.assertEqual(len(lines) - 1, len(kept))
         with open(os.path.join(premium, 'resourceConfig.xml'), 'w') as f:
             f.writelines(kept)
-        self.assertEqual(['resourceConfig.xml: ResourceConfigFacade order 45'], extensions_premium_lacks(conf, premium))
+        self.assertEqual(['resourceConfig.xml: ResourceConfigFacade FeaturePluginRuntimeExtensionPoint order 45'], extensions_premium_lacks(conf, premium))
 
     def test_a_line_without_an_order_is_compared_too(self):
         tmp = tempfile.mkdtemp()
@@ -2967,7 +2968,7 @@ class TestPremiumSpringFiles(unittest.TestCase):
             os.makedirs(os.path.join(tmp, folder))
             with open(os.path.join(tmp, folder, 'facade.xml'), 'w') as f:
                 f.write(spring % extension)
-        self.assertEqual(['facade.xml: Facade'], extensions_premium_lacks(os.path.join(tmp, 'conf'),
+        self.assertEqual(['facade.xml: Facade FeaturePluginRuntimeExtensionPoint'], extensions_premium_lacks(os.path.join(tmp, 'conf'),
                                                                           os.path.join(tmp, 'premium')))
 
 
