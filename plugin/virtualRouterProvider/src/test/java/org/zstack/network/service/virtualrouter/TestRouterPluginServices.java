@@ -4,7 +4,9 @@ import com.google.gson.JsonObject;
 import org.apache.commons.io.IOUtils;
 import org.junit.Test;
 import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.beans.factory.support.RootBeanDefinition;
@@ -21,12 +23,14 @@ import org.zstack.header.plugin.contract.RouterPluginCommands;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -222,7 +226,7 @@ public class TestRouterPluginServices {
                 pluginBean(platform, PlatformBean.class);
                 fail("a platform bean got router plugin services");
             } catch (BeanCreationException expected) {
-                assertTrue(expected.getMostSpecificCause().getMessage().contains("feature plugin's own beans"));
+                assertTrue(expected.getMostSpecificCause() instanceof NoSuchBeanDefinitionException);
             }
             try {
                 platform.getBean("RouterPluginServices");
@@ -230,6 +234,34 @@ public class TestRouterPluginServices {
             } catch (BeanCreationException expected) {
                 // no injection point, no plugin
             }
+        } finally {
+            loaded(new HashMap<>());
+        }
+    }
+
+    /** Takes every bean of the platform by type, as AnsibleRunner's autowired Map<String, Object> property does. */
+    public static class CollectsEveryBean {
+        Map<String, Object> arguments;
+
+        public void setArguments(Map<String, Object> arguments) {
+            this.arguments = arguments;
+        }
+    }
+
+    @Test
+    public void aPlatformBeanThatCollectsEveryBeanByTypeIsCreatedWithoutTheServices() throws Exception {
+        PluginLoader a = new PluginLoader();
+        Class<?> beanA = a.loadClass(PluginBean.class.getName());
+        loaded(Collections.singletonMap("plugin-a", a));
+        try {
+            GenericApplicationContext platform = platform();
+            CollectsEveryBean bean = new CollectsEveryBean();
+            // what @Configurable(autowire = BY_TYPE) does for each new object
+            platform.getBeanFactory().autowireBeanProperties(bean, AutowireCapableBeanFactory.AUTOWIRE_BY_TYPE, false);
+            assertFalse(bean.arguments.isEmpty());
+            assertFalse(bean.arguments.containsKey("RouterPluginServices"));
+            RouterPluginServices commandsA = (RouterPluginServices) field(beanA, "commands").get(pluginBean(platform, beanA));
+            assertEquals("plugin-a", commandsA.pluginId());
         } finally {
             loaded(new HashMap<>());
         }

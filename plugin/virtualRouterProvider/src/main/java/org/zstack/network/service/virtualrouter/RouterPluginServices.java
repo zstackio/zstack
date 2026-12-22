@@ -46,16 +46,12 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
 
     /**
      * The factory of the prototype bean: the instance for the feature plugin whose class declares the injected field,
-     * method or constructor. Anything else, a platform bean or a lookup without injection, gets none.
+     * method or constructor. Anything else gets none: Spring then has no such bean for a platform bean that asks for
+     * the services, and leaves it out for one that takes every bean by type, as each new AnsibleRunner does.
      */
     public static RouterPluginServices boundTo(InjectionPoint point) {
-        Class<?> owner = point.getMember().getDeclaringClass();
-        String id = FeaturePlugins.pluginIdOf(owner);
-        if (id == null) {
-            throw new IllegalStateException(String.format("the router plugin services are injected into a feature"
-                    + " plugin's own beans only, not into %s", owner.getName()));
-        }
-        return new RouterPluginServices(id);
+        String id = FeaturePlugins.pluginIdOf(point.getMember().getDeclaringClass());
+        return id == null ? null : new RouterPluginServices(id);
     }
 
     String pluginId() {
