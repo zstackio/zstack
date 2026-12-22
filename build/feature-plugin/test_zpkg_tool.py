@@ -1997,7 +1997,9 @@ class TestUiCheck(CheckCase):
         policy = {'sso.landingProject': 'soleProject'}
         self.assertEqual([], check(policy))
         for targets in (['project'], ['zone'], ['project', 'zone'], ['zone', 'project']):
-            self.assertEqual([], check({'iam2.uniqueContext': targets}))
+            self.assertEqual([], check({'iam2.uniqueContext': targets}, '>=1.6'))
+            self.assertEqual(['ui-defaults: iam2.uniqueContext requires contract >=1.6'],
+                             check({'iam2.uniqueContext': targets}))
         for targets in ([], 'project', ['project', 'project'], ['account'], ['zone', 'other']):
             self.assertIn('ui-defaults: unsupported declaration', check({'iam2.uniqueContext': targets}))
         for version in ('>=1.4', '>=2.0'):
@@ -2234,6 +2236,79 @@ class TestUiCheck(CheckCase):
                 self.assertEqual(['ui-shared: %s must request a version range containing React 19.3.1' % module['name']],
                                  check([dict(module, requiredVersion=required)]))
         self.assertEqual([refused], check([react, toolkit], {chunk: react18}))
+
+    # The entry chunk of a built remote maps module ids to the shared modules it takes from the shell.
+    CONSUMES = ('__webpack_require__.consumesLoadingData={moduleIdToConsumeDataMapping:{'
+                'aD:{shareScope:"default",shareKey:"@zstack/design-biz-cloud",import:null},'
+                '"94":{shareScope:"default",shareKey:"@zstack/utils",import:null},'
+                'cLM:{shareScope:"default",shareKey:"@zstack/design-biz-cloud/feature-plugin-v1",import:null}}}')
+
+    def export_problems(self, chunk, contract):
+        files = {'ui/remote/static/js/index.js': self.CONSUMES, 'ui/remote/static/js/async/r.js': chunk}
+        return [p for p in self.ui_stage(files=files, requires={'contract': contract}) if p.startswith('ui-export')]
+
+    def test_remote_uses_only_exports_of_its_lowest_contract(self):
+        page = ('push([["r"],{Pg(t,e,i){i.r(e);var a=i("x0U"),n=i("aD"),r=i(94);let o=(0,n.useAuth)();'
+                'e.default=()=>(0,a.jsx)(n.FeaturePluginTable,{rows:r.getFileSize(o)})}}])')
+        missing = 'ui-export: %s of %s is not in the UI of contract %s (%s)'
+        chunk = 'ui/remote/static/js/async/r.js'
+        table = missing % ('FeaturePluginTable', '@zstack/design-biz-cloud', '1.5', chunk)
+        auth = missing % ('useAuth', '@zstack/design-biz-cloud', '1.5', chunk)
+        size = missing % ('getFileSize', '@zstack/utils', '1.5', chunk)
+        self.assertEqual([table, auth, size], self.export_problems(page, '>=1.5'))
+        # an older contract has no list of its own and is held to the oldest one
+        self.assertEqual([table, auth, size], self.export_problems(page, '>=1.2'))
+        known = page.replace('useAuth', 'useFeaturePluginQuery').replace('getFileSize', 'AESCipher')
+        self.assertEqual([table], self.export_problems(known, '>=1.5'))
+        self.assertEqual([], self.export_problems(known, '>=1.6'))
+        # a contract newer than every list is held to the newest one
+        toolkit = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable,n.NotYetThere}}'
+        for contract in ('>=1.6', '>=1.7'):
+            self.assertEqual([missing % ('NotYetThere', '@zstack/design-biz-cloud/feature-plugin-v1', '1.6', chunk)],
+                             self.export_problems(toolkit, contract))
+        self.assertEqual([table], self.export_problems('{Pg(t,e,i){(0,i("aD").FeaturePluginTable)()}}', '>=1.5'))
+
+    def test_reused_short_names_are_not_shared_exports(self):
+        # A minifier gives inner functions and other modules the short name of an import they do not use.
+        for code in ('let f=(n,r)=>n.Address4+r', 'let f=n=>n.Address4', 'function f({a:n}){return n.Address4}',
+                     'for(let n of t)n.Address4', 'try{t()}catch(n){n.Address4}', 'if(t){let a=1,n=t;n.Address4}',
+                     'let f=()=>{var q=[1,2],n;return n.Address4}', 't.n.Address4', 'let f="n.Address4",g=/["`]n.Address4/',
+                     'let f=`n.Address4 ${`"n.Address4`}`', 'let f={m(n=1){return n.Address4}}'):
+            chunk = '{Pg(t,e,i){var n=i("aD");%s},Qx(t,e,i){var n=t;n.Address4}}' % code
+            self.assertEqual([], self.export_problems(chunk, '>=1.5'), code)
+        for code in ('let f=(r=n.Address4)=>r', 'let f=`${n.Address4}`', 'let f=r=>n.Address4,g=n=>n.b',
+                     'if(t){let n=1}n.Address4', 'let f=t/2;n.Address4', 'let {a:r=n.Address4}=t'):
+            chunk = '{Pg(t,e,i){var n=i("aD");%s}}' % code
+            self.assertEqual(1, len(self.export_problems(chunk, '>=1.5')), code)
+
+    def test_remote_whose_shared_uses_cannot_be_read_is_refused(self):
+        manifest = json.dumps({'shared': [{'name': '@zstack/design-biz-cloud', 'singleton': True}]})
+        problems = self.ui_stage(files={'ui/remote/mf-manifest.json': manifest, 'ui/remote/static/js/index.js': 'let a=1'},
+                                 requires={'contract': '>=1.5'})
+        self.assertIn('ui-export: cannot read how the remote uses @zstack/design-biz-cloud', problems)
+        self.assertEqual(['ui-export: cannot read ui/remote/static/js/async/r.js: unbalanced }'],
+                         self.export_problems('i("aD")}', '>=1.5'))
+
+    def test_ui_export_list_is_read_from_the_shell(self):
+        def release(name, exports):
+            path = os.path.join(self.tmp, name)
+            shell = ('[{name:"@zstack/design-biz-cloud",version:"1.2.2",factory:()=>Promise.all([__webpack_require__.e("c9")])'
+                     '.then(()=>()=>__webpack_require__("ty"))}]')
+            with tarfile.open(path, 'w:gz') as tar:
+                for n, text in (('index.js', shell), ('ty.js', '{ty(e,t,r){r.r(t),r.d(t,{%s});let n=1}}' % exports)):
+                    info = tarfile.TarInfo('./zstack-ui/' + n)
+                    info.size = len(text)
+                    tar.addfile(info, io.BytesIO(text.encode()))
+            return path
+        first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})')
+        second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c')
+        self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}}, zpkg_tool.shell_exports([first, second]))
+        out = os.path.join(self.tmp, 'exports.txt')
+        zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'b', 'a'}})
+        zpkg_tool.write_ui_exports(out, '1.6', {'@zstack/utils': {'a'}})
+        zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'c', 'a'}})
+        self.assertEqual({(1, 5): {'@zstack/utils': {'a', 'c'}}, (1, 6): {'@zstack/utils': {'a'}}},
+                         zpkg_tool.load_ui_exports(out))
 
     def test_valid_ui_part(self):
         self.assertEqual([], self.ui_stage())

@@ -5,6 +5,7 @@
   check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE]
   gen-contract-list --platform-lib DIR [--out FILE]
   gen-metric-catalog --platform-lib DIR [--out FILE] [--baseline FILE]
+  gen-ui-exports --contract X.Y --ui ZSTACK_UI_TGZ... [--out FILE]
   pack  --plugin-dir DIR [--ui-dir UI] --out DIR
   sign  --package PKG --key PRIVATE_KEY_PEM
 
@@ -50,6 +51,8 @@ OPTIONAL_UI_LOCALES = ('de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th
 # The React of the Cloud UI shell; from contract 1.6 the shell shares it with remotes, which carry no copy of it.
 UI_REACT = '19.3.1'
 UI_REACT_MODULES = ('react', 'react/jsx-runtime', 'react-dom')
+# The names the shared @zstack modules of the shipped UI releases export, by contract (gen-ui-exports).
+UI_EXPORTS = os.path.join(HERE, 'ui-exports.txt')
 # A bundled React 18 (its JSX runtime or React itself) reaches its owner through internals React 19 removed, so it
 # fails when the shell's React 19 is shared to it. React 19 code may name the first one only, as a fallback.
 REACT18_MARKERS = (b'__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED', b'ReactCurrentOwner')
@@ -1970,6 +1973,270 @@ def react18_file(files):
     return next((name for name, data in files if all(m in data for m in REACT18_MARKERS)), None)
 
 
+_JS_TOKEN = re.compile(r"""\s+|//[^\n]*|/\*.*?\*/|([\w$]+|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"""
+                       r"""|=>|\.\.\.|\?\.|[=!]==?|[<>]=|.)""", re.S)
+_JS_REGEX = re.compile(r'/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/\w*')
+_JS_TEMPLATE = re.compile(r'(?:[^`\\$]|\\.|\$(?!\{))*(`|\$\{)', re.S)
+_JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
+_JS_PAIRS = {'(': ')', '[': ']', '{': '}'}
+_JS_BEFORE_REGEX = ('return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'throw', 'new', 'else', 'do', 'yield', 'await')
+
+
+class JsScopes:
+    """The tokens of a minified script and where its short names are declared: enough to tell an import's name from
+    the same letter reused by an inner function or another module."""
+
+    def __init__(self, text):
+        self.tokens, self.match, self.parent, opened, templates = [], {}, [], [], []
+        tokens, pos = self.tokens, 0
+
+        def add(token):
+            if token in (')', ']', '}'):
+                if not opened or _JS_PAIRS[tokens[opened[-1]]] != token:
+                    raise ValueError('unbalanced %s' % token)
+                self.match[len(tokens)] = opened[-1]
+                self.match[opened.pop()] = len(tokens)
+            self.parent.append(opened[-1] if opened else -1)
+            if token in _JS_PAIRS:
+                opened.append(len(tokens))
+            tokens.append(token)
+
+        def template(pos):
+            part = _JS_TEMPLATE.match(text, pos)
+            if not part:
+                raise ValueError('unfinished template')
+            if part.group(1) == '`':
+                add('""')
+            else:
+                add('(')  # an expression inside a template
+                templates.append(len(opened))
+            return part.end()
+
+        while pos < len(text):
+            last = tokens[-1] if tokens else ';'
+            if text[pos] == '`':
+                pos = template(pos + 1)
+                continue
+            if text[pos] == '}' and templates and templates[-1] == len(opened):
+                templates.pop()
+                add(')')
+                pos = template(pos + 1)
+                continue
+            value = last in (')', ']', '}') or (last[0] in '"\'/' and len(last) > 1) or (
+                re.match(r'[\w$]', last) and last not in _JS_BEFORE_REGEX)
+            regex = text[pos] == '/' and text[pos + 1:pos + 2] not in ('/', '*') and not value and _JS_REGEX.match(text, pos)
+            found = regex or _JS_TOKEN.match(text, pos)
+            if regex:
+                add(found.group())
+            elif found.group(1):
+                add(found.group(1))
+            pos = found.end()
+        if opened:
+            raise ValueError('unbalanced %s' % tokens[opened[-1]])
+        self.names, self.requires = {}, {}
+        self._declare()
+
+    def _expression_end(self, i):
+        while i < len(self.tokens) and self.tokens[i] not in (',', ';', ')', ']', '}', 'let', 'const', 'var'):
+            i = self.match[i] + 1 if self.tokens[i] in _JS_PAIRS else i + 1
+        return i
+
+    def _pattern(self, i, end):
+        """The names a parameter list or a destructuring pattern declares, without its default values."""
+        while i < end:
+            if self.tokens[i] == '=':
+                i = self._expression_end(i + 1)
+                continue
+            if _JS_NAME.fullmatch(self.tokens[i]) and self.tokens[i + 1] != ':':
+                yield self.tokens[i]
+            i += 1
+
+    def _declare(self):
+        tokens, match, functions = self.tokens, self.match, set()
+
+        def declare(names, start, end):
+            for name in names:
+                self.names.setdefault(name, []).append((start, end))
+
+        for i, token in enumerate(tokens):
+            if token == '=>':
+                start = match[i - 1] if tokens[i - 1] == ')' else i - 1
+                params = list(self._pattern(start, i))
+                block = tokens[i + 1] == '{'
+                end = match[i + 1] if block else self._expression_end(i + 1)
+                functions.update([i + 1] if block else [])
+            elif token == '{' and i and tokens[i - 1] == ')':
+                start = match[i - 1]
+                if tokens[start - 1] in ('if', 'for', 'while', 'switch', 'with'):
+                    continue
+                params, end = list(self._pattern(start, i)), match[i]
+                if tokens[start - 1] != 'catch':
+                    functions.add(i)
+            else:
+                continue
+            declare(params, start, end)
+            if len(params) == 3:  # a bundled module: (module, exports, require)
+                self.requires[start, end] = params
+        for i, token in enumerate(tokens):
+            if token not in ('let', 'const', 'var', 'function', 'class') or i and tokens[i - 1] == '.' \
+                    or i + 1 == len(tokens) or tokens[i + 1] in (':', '(', ',', '}', '='):
+                continue
+            scope = self.parent[i]
+            if token == 'var':
+                while scope != -1 and scope not in functions:
+                    scope = self.parent[scope]
+            end = match[scope] if scope != -1 else len(tokens)
+            if scope != -1 and tokens[scope] == '(' and tokens[scope - 1] == 'for':
+                end = match[end + 1] if tokens[end + 1] == '{' else self._expression_end(end + 1)
+            i += 1
+            if token in ('function', 'class'):
+                i += tokens[i] == '*'
+                declare([tokens[i]] if _JS_NAME.fullmatch(tokens[i]) and tokens[i] != 'extends' else [], scope, end)
+                continue
+            while True:
+                after = match[i] + 1 if tokens[i] in _JS_PAIRS else i + 1
+                declare(self._pattern(i, after), scope, end)
+                if after < len(tokens) and tokens[after] == '=':
+                    after = self._expression_end(after + 1)
+                if after >= len(tokens) or tokens[after] != ',':
+                    break
+                i = after + 1
+
+    def scope(self, name, i):
+        """The innermost scope around token i that declares the name, None for a global one."""
+        return min((s for s in self.names.get(name, ()) if s[0] <= i <= s[1]), key=lambda s: s[1] - s[0], default=None)
+
+    def members(self, ids):
+        """(id, name) of each member the script reads from a bundled module with one of these ids."""
+        tokens, imports = self.tokens, {}
+        for i in range(1, len(tokens) - 3):
+            if tokens[i + 1] != '(' or tokens[i + 3] != ')' or tokens[i + 2].strip('"\'') not in ids:
+                continue
+            module = self.requires.get(self.scope(tokens[i], i))
+            if not module or module[2] != tokens[i]:
+                continue
+            module_id = tokens[i + 2].strip('"\'')
+            if tokens[i + 4:i + 5] == ['.']:
+                yield module_id, tokens[i + 5]
+            elif tokens[i - 1] == '=':
+                imports[tokens[i - 2], self.scope(tokens[i - 2], i - 2)] = module_id
+        names = {name for name, _ in imports}
+        for i in range(1, len(tokens) - 2):
+            if tokens[i] in names and tokens[i + 1] == '.' and tokens[i - 1] not in ('.', '?.'):
+                module_id = imports.get((tokens[i], self.scope(tokens[i], i)))
+                if module_id:
+                    yield module_id, tokens[i + 2]
+
+    def exports(self, module_id):
+        """The names the bundled module exports; None when it is not in this script or re-exports a computed list."""
+        tokens = self.tokens
+        for i in range(len(tokens) - 1):
+            if tokens[i].strip('"\'') != module_id or tokens[i + 1] != '(':
+                continue
+            body = self.match[i + 1] + 1
+            params = self.requires.get((i + 1, self.match.get(body)))
+            if tokens[body] != '{' or not params:
+                continue
+            found = None
+            for j in range(body, self.match[body]):
+                if tokens[j:j + 5] != [params[2], '.', 'd', '(', params[1]] \
+                        or self.scope(params[2], j) != (i + 1, self.match[body]):
+                    continue
+                k = j + 5
+                while tokens[k] == ',':
+                    if tokens[k + 1] != '{':
+                        return None
+                    end, k = self.match[k + 1], k + 2
+                    found = found or set()
+                    while k < end:
+                        found.add(tokens[k].strip('"\''))
+                        k = self._expression_end(k + 1) + 1
+                    k = end + 1
+            return found
+        return None
+
+
+def load_ui_exports(path):
+    """{(major, minor): {module: names}}"""
+    exports = {}
+    with open(path) as f:
+        for line in f:
+            if line.strip() and not line.startswith('#'):
+                contract, module, *names = line.split()
+                exports.setdefault(tuple(map(int, contract.split('.'))), {})[module] = set(names)
+    return exports
+
+
+def write_ui_exports(path, contract, modules):
+    """Replace one contract's lists and keep the comments and the other contracts."""
+    lines = []
+    if os.path.exists(path):
+        with open(path) as f:
+            lines = [l for l in f if not l.startswith(contract + ' ')]
+    lines += ['%s %s %s\n' % (contract, m, ' '.join(sorted(names))) for m, names in sorted(modules.items())]
+    with open(path, 'w') as f:
+        f.writelines(lines)
+
+
+def shell_exports(releases):
+    """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares. A module that
+    re-exports a computed list is left out."""
+    result = None
+    for release in releases:
+        with tarfile.open(release, 'r:gz') as tar:
+            texts = [tar.extractfile(m).read().decode('utf-8', 'replace') for m in tar
+                     if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name)]
+        ids = {}
+        for text in texts:
+            for name, module_id in re.findall(r'\{name:"(@zstack/[^"]+)",version:"[^"]*",factory:\(\)=>'
+                                              r'(?:(?!factory:).)*?\(\)=>\(\)=>__webpack_require__\("?([^")]+)"?\)', text, re.S):
+                ids.setdefault(name, module_id)
+        found, scripts = {}, {}
+        for name, module_id in ids.items():
+            for n, text in enumerate(texts):
+                if re.search(r'[{,]"?%s"?\(' % re.escape(module_id), text):
+                    if n not in scripts:
+                        scripts[n] = JsScopes(text)
+                    names = scripts[n].exports(module_id)
+                    if names:
+                        found[name] = names
+                        break
+        result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
+    if not result:
+        raise ValueError('no shared @zstack module found in the shell')
+    return result
+
+
+def ui_export_problems(version, manifest, files):
+    """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
+    A contract without a list of its own is held to the newest list before it, or to the oldest one."""
+    lists = load_ui_exports(UI_EXPORTS)
+    contract = max((c for c in lists if c <= version), default=min(lists))
+    scripts = [(name, data.decode('utf-8', 'replace')) for name, data in files if name.endswith('.js')]
+    ids = {}
+    for _, text in scripts:
+        ids.update(re.findall(r'[{,]"?([\w+/]+)"?:\{shareScope:"[^"]*",shareKey:"(@zstack/[^"]+)"', text))
+    shared = manifest.get('shared') if isinstance(manifest, dict) else None
+    # A bundler that writes the shared modules another way must not turn this check off.
+    problems = ['ui-export: cannot read how the remote uses %s' % m['name'] for m in shared or ()
+                if scripts and isinstance(m, dict) and m.get('name') in lists[contract] and m['name'] not in ids.values()]
+    missing = {}
+    for name, text in scripts:
+        if not any(re.search(r'\(["\']?%s["\']?\)' % re.escape(i), text) for i in ids):
+            continue
+        try:
+            members = set(JsScopes(text).members(ids))
+        except ValueError as e:
+            problems.append('ui-export: cannot read %s: %s' % (name, e))
+            continue
+        for module_id, member in members:
+            module = ids[module_id]
+            if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
+                missing.setdefault((module, member), name)
+    return problems + ['ui-export: %s of %s is not in the UI of contract %d.%d (%s)' % ((member, module) + contract + (name,))
+                       for (module, member), name in sorted(missing.items())]
+
+
 def _ui_shared_problems(version, manifest):
     # The shell provides the toolkit. Older remotes still use their original singletons.
     toolkit = '@zstack/design-biz-cloud/feature-plugin-v1'
@@ -2032,7 +2299,10 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             problems.append('ui-defaults: requires contract >=1.5')
         if ui != {'defaults': path} or [n for n in package_files(stage) if n.startswith('ui/')] != [path]:
             return problems + ['ui-defaults: expected only ui/defaults.json']
-        if load(path, None) not in (
+        value = load(path, None)
+        if isinstance(value, dict) and 'iam2.uniqueContext' in value and version < (1, 6):
+            problems.append('ui-defaults: iam2.uniqueContext requires contract >=1.6')
+        if value not in (
                 {'sso.landingProject': 'soleProject'},
                 {'iam2.uniqueContext': ['project']},
                 {'iam2.uniqueContext': ['zone']},
@@ -2054,12 +2324,12 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
     problems += ['ui-missing: %s' % n for n in required if not os.path.exists(os.path.join(stage, *n.split('/')))]
 
     manifest = 'ui/remote/mf-manifest.json'
+    shared = None
     if manifest in required and os.path.isfile(os.path.join(stage, manifest)):
         try:
             shared = load(manifest, None)
         except ValueError:
-            # Legacy packages did not validate the federation manifest.
-            shared = None
+            pass  # Legacy packages did not validate the federation manifest.
         problems += _ui_shared_problems(version, shared)
 
     def remote_files():
@@ -2070,6 +2340,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
     bundled = react18_file(remote_files())
     if bundled:
         problems.append('ui-shared: remote built for React 18 (%s)' % bundled)
+    problems += ui_export_problems(version, shared, remote_files())
 
     routes = load('ui/routes.json', [])
     slot_entries = load('ui/slots.json', [])
@@ -2390,8 +2661,19 @@ def main():
     m.add_argument('--out', help='file to write the catalog to; stdout without it')
     m.add_argument('--baseline', default=METRIC_CATALOG_BASELINE,
                    help='an earlier catalog whose metrics and labels must remain; defaults to contract 1.5')
+    u = sub.add_parser('gen-ui-exports', help="what the shared modules of shipped UI releases export, for one contract")
+    u.add_argument('--contract', required=True, help='the contract these releases ship, X.Y')
+    u.add_argument('--ui', required=True, nargs='+', help='zstack_ui.tgz of each release; only what all export is listed')
+    u.add_argument('--out', default=UI_EXPORTS, help='the list to update')
     args = parser.parse_args()
 
+    if args.command == 'gen-ui-exports':
+        try:
+            modules = shell_exports(args.ui)
+        except (IOError, OSError, ValueError) as e:
+            parser.error(str(e))
+        write_ui_exports(args.out, args.contract, modules)
+        return
     if args.command == 'sign':
         sign(args.package, args.key)
         return

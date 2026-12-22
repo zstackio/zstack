@@ -17,6 +17,7 @@ when it builds the package and writes to `plugin.yaml` as `activation`:
 | `zpkg_tool.py` | builds, checks, packs and signs a plugin; `gen-contract-list` lists a platform's contract classes (`zpkg_tool.py --help`) |
 | `hotload-v2.txt` | the platform classes hot loading is verified with |
 | `contract-services.txt` | the platform services and extension interfaces of the plugin contract, kept by hand |
+| `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules, generated |
 | `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
 | `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
 
@@ -1749,6 +1750,24 @@ The check flags a numeric or pixel `fontSize` and hexadecimal text `color` in th
 It does not cover dynamically computed styles, external stylesheets or every possible
 alias. Oxlint alone skips these ESLint checks. Compare the rendered page with a native page, including collapsed navigation,
 empty rows, long values and narrow windows.
+
+**UI exports by contract.** `check` (and so `build`) refuses a package whose built remote reads a name that the
+UI of its lowest declared contract does not export, for example
+`ui-export: FeaturePluginTable of @zstack/design-biz-cloud is not in the UI of contract 1.5`. Import what that UI
+has, or raise `requires.contract`. The names are in `ui-exports.txt`: contract 1.5 from the 5.7.0 build 850 UI
+UI91 R4, contract 1.6 from UI95 R3 on build 850 and the build 880 UI, which export the same names. A contract
+without a list is held to the newest list before it, one older than 1.5 to the 1.5 list. Only `@zstack` modules the
+shell shares are covered, not third-party ones or `@zstack/components`, whose exports are computed when it loads.
+
+Refresh the list when a UI release is shipped for a contract, from the shipped archives, never from the UI source.
+Give every release that serves the contract, as only names all of them export are kept:
+
+```
+python3 build/feature-plugin/zpkg_tool.py gen-ui-exports --contract 1.6 \
+  --ui <850 release>/zstack_ui.tgz <880 release>/zstack_ui.tgz
+```
+
+The command replaces the lines of that contract. A removed name in the diff breaks installed plugins.
 
 Check that every serving shell provides these exports before upgrading the package. A management
 node contract check alone does not establish UI compatibility. On rollback restore dependent packages
