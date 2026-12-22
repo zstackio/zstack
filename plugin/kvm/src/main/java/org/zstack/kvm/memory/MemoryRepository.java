@@ -1091,6 +1091,11 @@ public class MemoryRepository {
             return new Observation(SampleResult.STALE, Collections::emptyList);
         }
         String previous = state.getState();
+        Object knownKills = previousObservation == null ? null : previousObservation.get("oomKilledVms");
+        if (knownKills != null && response.state.get("oomKilledVms") == null && sameBoot(previousObservation, response.state)) {
+            // Out of memory the Host may not read its kernel log; the kills known before stay known.
+            response.state.put("oomKilledVms", knownKills);
+        }
         state.setState(GSON.toJson(response.state));
         state.setLastSampleTime(now);
         Object capabilities = response.state.get("capabilities");

@@ -24,7 +24,7 @@ public final class MemoryObservationRules {
      * services on purpose; a Host meant to be active whose service stopped
      * without a drain reports it stopped, and its failure is reported. A Host
      * reclaiming to its swap disk keeps the ZRAM service drained, so its
-     * drained samples report the swap disk and the VMs the kernel killed.
+     * drained samples report the swap disk.
      */
     static List<HostMemoryOptimizationServiceStateChangedData> serviceEvents(String host,
             MemoryAgentResponse response, MemoryStateVO current, String previousSample, long now) {
@@ -51,14 +51,16 @@ public final class MemoryObservationRules {
         if (!"active".equals(desired.get("control"))) {
             return result;
         }
+        // This sample replaces an unreadable one, so the next comparison is exact again.
+        Map<?, ?> previous = previousSample == null ? null : readJson(previousSample, java.util.LinkedHashMap.class,
+                String.format("Host[%s] previous memory sample is unreadable; this sample is compared with none", host));
+        // A Host out of memory may not be able to tell its control, but it names the VMs the kernel killed.
+        oomKillEvents(result, host, state, previous);
         Object control = state.get("control");
         boolean swapBackend = "swap".equals(field(desired.get("reclaim"), "backend"));
         if (!("active".equals(control) || "stopped".equals(control) || swapBackend && "drained".equals(control))) {
             return result;
         }
-        // This sample replaces an unreadable one, so the next comparison is exact again.
-        Map<?, ?> previous = previousSample == null ? null : readJson(previousSample, java.util.LinkedHashMap.class,
-                String.format("Host[%s] previous memory sample is unreadable; this sample is compared with none", host));
         Map<?, ?> ksm = map(state.get("ksm"));
         Map<?, ?> previousKsm = previous == null ? null : map(previous.get("ksm"));
         if (Boolean.TRUE.equals(field(desired.get("ksm"), "enabled")) && ksm != null) {
@@ -78,7 +80,6 @@ public final class MemoryObservationRules {
         if (swapBackend) {
             swapDiskEvent(result, host, map(state.get("reclaim")), map(previous == null ? null : previous.get("reclaim")));
         }
-        oomKillEvents(result, host, state, previous);
         Map<?, ?> status = map(field(state.get("zram"), "status"));
         if (Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
                 && Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"))
@@ -116,7 +117,8 @@ public final class MemoryObservationRules {
                                            String host, String service, Object state, Object before) {
         if ("failed".equals(state) && !"failed".equals(before)) {
             events.add(serviceEvent(host, service, "Failed", "SYSTEMD_FAILED"));
-        } else if ("active".equals(state) && "failed".equals(before)) {
+        } else if ("active".equals(state) && before != null && !"active".equals(before)) {
+            // A failed service can be seen starting or stopped before it runs again. Without an open alarm it clears nothing.
             events.add(serviceEvent(host, service, "Recovered", "SYSTEMD_ACTIVE"));
         }
     }

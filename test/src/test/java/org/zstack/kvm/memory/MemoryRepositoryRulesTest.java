@@ -612,6 +612,20 @@ public class MemoryRepositoryRulesTest {
         assertEquals("Active", publicState.getFeatureState());
     }
 
+    @Test public void aVmKilledWhileTheHostWasOutOfMemoryIsReportedOnce() {
+        List<?> kill = Collections.singletonList(Collections.singletonMap("vmUuid", "vm-1"));
+        // Out of memory the Host first reads neither its kernel log nor its control, then only the log.
+        Object[][] samples = {{"active", new ArrayList<>()}, {"unknown", null}, {"unknown", kill}, {"active", kill}};
+        for (Object[] sample : samples) {
+            MemoryAgentResponse response = ksmSample(3, "active");
+            response.state.put("bootId", "boot-1");
+            response.state.put("control", sample[0]);
+            response.state.put("oomKilledVms", sample[1]);
+            repository.observe("host1", response);
+        }
+        assertEquals(1, fired.size());
+    }
+
     @Test public void theFirstNewSampleReplacesAlegacyHostClockValueWithManagementReceiveTime() {
         long oldHostSample = System.currentTimeMillis() - 120000;
         stored.setState("{\"bootId\":\"same-boot\",\"sampleTime\":" + oldHostSample + "}");

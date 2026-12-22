@@ -46,6 +46,9 @@ public class MemoryObservationRulesTest {
         observer.put("serviceState", "active");
         assertEquals("Recovered", MemoryObservationRules.serviceEvents("host", response, enabled,
                 "{\"hotMemory\":{\"serviceState\":\"failed\"}}", now).get(0).getStatus());
+        // Seen starting before it runs again, it has recovered all the same.
+        assertEquals("Recovered", MemoryObservationRules.serviceEvents("host", response, enabled,
+                "{\"hotMemory\":{\"serviceState\":\"activating\"}}", now).get(0).getStatus());
         // A Host without the observer, or with the statistics off, reports nothing.
         observer.put("serviceState", "absent");
         assertEquals(0, MemoryObservationRules.serviceEvents("host", response, enabled, null, now).size());
@@ -96,6 +99,7 @@ public class MemoryObservationRulesTest {
         response.state.put("oomKilledVms", JSONObjectUtil.toObject("[{\"vmUuid\":\"vm-1\",\"time\":\"10.5\"}]", java.util.ArrayList.class));
         assertEquals("vm-oom Failed VM_KILLED_OUT_OF_MEMORY:vm-1", swapEvents(response, swap, active, now));
         // A drained Host reclaiming to the ZRAM pool stopped its services on purpose.
+        response.state.remove("oomKilledVms");
         response.state.put("reclaim", JSONObjectUtil.toObject("{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}", LinkedHashMap.class));
         assertEquals("", swapEvents(response, desired("{\"control\":\"active\",\"reclaim\":{\"backend\":\"zram\"}}"), active, now));
     }
@@ -112,6 +116,10 @@ public class MemoryObservationRulesTest {
                 swapEvents(response, policy, String.format(previous, "boot-1", first), now));
         assertEquals("", swapEvents(response, policy, String.format(previous, "boot-1", first + "," + second), now));
         assertEquals(2, swapEvents(response, policy, String.format(previous, "boot-0", first), now).split(";").length);
+        // A Host out of memory cannot tell its control, but it names the VM.
+        response.state.put("control", "unknown");
+        assertEquals("vm-oom Failed VM_KILLED_OUT_OF_MEMORY:vm-1",
+                swapEvents(response, policy, String.format(previous, "boot-1", first), now));
         // Kills from before the Agent reported them are not new.
         assertEquals("", swapEvents(response, policy, "{\"bootId\":\"boot-1\"}", now));
         assertEquals("", swapEvents(response, policy, null, now));
