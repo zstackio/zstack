@@ -1555,6 +1555,11 @@ No wildcards or optional segments. Multiple matching templates, invalid escapes 
 separators show the same fallback as an unavailable page. Query strings stay separate.
 Treat parameters as user input. Validate each id and enforce resource access on the server.
 
+An open page stays mounted, with what the user typed, while another plugin is installed, upgraded or removed (UI95
+host R5; earlier hosts mount it anew). A new package of its own plugin mounts the page anew, and the page goes away
+with its package or its route. A change of the license, of the user's rights or of the session takes every plugin
+page away until the new state is known.
+
 ### Cloud page components
 
 For a menu entry in `ui/menus.json`, set the optional `"iconKey": "shield"` to a name in
