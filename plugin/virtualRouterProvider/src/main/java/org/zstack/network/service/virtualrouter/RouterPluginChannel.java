@@ -30,7 +30,13 @@ import java.util.function.BiFunction;
  */
 final class RouterPluginChannel implements BiFunction<String, String, String> {
     interface Provider {
+        /** The plugin's channel, or null when the delivery does not include the plugin or is not current any more. */
         RouterPluginChannel forInstalledPlugin(String routerUuid, String pluginId);
+
+        /** Whether the plugin is in the delivery, current or not. */
+        default boolean includes(String pluginId) {
+            return true;
+        }
     }
 
     /** Posts a JSON body to a zvr command of one router and returns zvr's JSON answer. */

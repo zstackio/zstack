@@ -39,6 +39,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExtensionPoint,
@@ -119,8 +121,19 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         return deployment == null ? java.util.Collections.emptyMap() : deployment.routerProblems();
     }
 
-    // The last event of a router whose plugins got it without a channel, because the delivery failed or took too long.
-    private final Map<String, RouterConnectContext.Scenario> undelivered = new java.util.concurrent.ConcurrentHashMap<>();
+    /** A create, start, reboot or reconnect of a router, and the hooks that got it with a channel. */
+    private static class Event {
+        final RouterConnectContext.Scenario scenario;
+        final Set<String> reached = ConcurrentHashMap.newKeySet();
+
+        Event(RouterConnectContext.Scenario scenario) {
+            this.scenario = scenario;
+        }
+    }
+
+    // The last event of a router as long as a hook misses it: the delivery failed, took too long or was not current any
+    // more at the hook's turn, or an earlier call of the hook had not finished. That hook gets it again at a later poll.
+    private final Map<String, Event> undelivered = new ConcurrentHashMap<>();
 
     private static final int MAX_PENDING = 128;
     private final Map<String, Long> pending = new HashMap<>();
@@ -318,9 +331,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                                 && online(uuid)) {
                             RouterPluginChannel.Provider channels = deployment.poll(uuid);
                             if (channels != null) {
-                                // this delivery stands in for one that failed, and the plugins get its event again
-                                RouterConnectContext.Scenario event = undelivered.remove(uuid);
-                                invokeHooks(uuid, event == null ? RouterConnectContext.Scenario.POLL : event, null, channels);
+                                invokeHooks(uuid, RouterConnectContext.Scenario.POLL, null, channels);
                                 dispatched = true;
                             }
                         }
@@ -346,16 +357,22 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         List<RouterConnectHook> hooks = new ArrayList<>(pluginRgty.getExtensionList(RouterConnectHook.class));
         hooks.sort(Comparator.comparing(h -> h.getClass().getName()));
         String forWhat = String.format("for router[uuid:%s] after %s", uuid, scenario);
+        Event event = undelivered.get(uuid);
         new While<>(hooks).each((hook, completion) ->
                 calls.call(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
                         () -> pluginRgty.getExtensionList(RouterConnectHook.class).stream()
                                 .anyMatch(current -> current == hook),
                         TimeUnit.SECONDS.toMillis(boundSeconds),
                         c -> {
-                            RouterConnectContext context = contextFor(channels, hook, uuid, scenario);
+                            boolean missed = event != null && !event.reached.contains(keyOf(hook));
+                            RouterConnectContext.Scenario now = missed ? event.scenario : scenario;
+                            RouterConnectContext context = contextFor(channels, hook, uuid, now);
+                            if (missed && context.hasPluginChannel()) {
+                                event.reached.add(keyOf(hook));
+                            }
                             if (trigger == null && !context.hasPluginChannel()) {
                                 c.success();
-                            } else if (scenario == RouterConnectContext.Scenario.POLL) {
+                            } else if (now == RouterConnectContext.Scenario.POLL) {
                                 hook.onPoll(context, c);
                             } else {
                                 hook.onConnected(context, c);
@@ -379,6 +396,10 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                         })).run(new WhileDoneCompletion(trigger) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
+                if (event != null && channels != null && hooks.stream().allMatch(hook ->
+                        event.reached.contains(keyOf(hook)) || !channels.includes(pluginIdOf(hook)))) {
+                    undelivered.remove(uuid, event);
+                }
                 if (trigger == null) {
                     finished(uuid);
                 } else {
@@ -412,14 +433,18 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                     return;
                 }
                 String uuid = router.getUuid();
+                Event event = new Event(scenario);
+                undelivered.put(uuid, event);
                 java.util.concurrent.atomic.AtomicReference<RouterPluginChannel.Provider> ready =
                         new java.util.concurrent.atomic.AtomicReference<>();
                 calls.call(thdf, "router-runtime", "router-plugin-sync-" + uuid, "for router " + uuid,
                         () -> true, TimeUnit.SECONDS.toMillis(boundSeconds), completion -> {
                             try {
                                 ready.set(deployment.synchronize(uuid));
+                                if (ready.get() == null) {
+                                    undelivered.remove(uuid, event); // the router gets no plugins
+                                }
                             } catch (Exception failure) {
-                                undelivered.put(uuid, scenario);
                                 logger.warn(String.format("Router plugin sync unavailable for %s (%s)", uuid,
                                         failure.getClass().getSimpleName()));
                             }
@@ -427,15 +452,11 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                         }, new Completion(trigger) {
                             @Override
                             public void success() {
-                                if (ready.get() != null) {
-                                    undelivered.remove(uuid);
-                                }
                                 invokeHooks(router.getUuid(), scenario, trigger, ready.get());
                             }
 
                             @Override
                             public void fail(ErrorCode errorCode) {
-                                undelivered.put(uuid, scenario);
                                 invokeHooks(router.getUuid(), scenario, trigger, null);
                             }
                         });

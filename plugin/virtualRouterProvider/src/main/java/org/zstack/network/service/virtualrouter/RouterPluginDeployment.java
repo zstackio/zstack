@@ -179,22 +179,30 @@ class RouterPluginDeployment {
             }
         }
         // A callback may outlive an installation. Retain only the receipt, never package bytes.
-        return (router, id) -> {
-            if (!routerUuid.equals(router) || !receipt.contains(id) || binding.acknowledged.get() != receipt) {
+        return new RouterPluginChannel.Provider() {
+            @Override
+            public RouterPluginChannel forInstalledPlugin(String router, String id) {
+                if (!routerUuid.equals(router) || !receipt.contains(id) || binding.acknowledged.get() != receipt) {
+                    return null;
+                }
+                try {
+                    if (binding == directory.apply(router) && snapshots.current(receipt)) {
+                        RouterPluginChannel channel = binding.readers.forInstalledPlugin(router, id);
+                        if (binding == directory.apply(router) && binding.acknowledged.get() == receipt) {
+                            return channel;
+                        }
+                    }
+                } catch (SQLException | RuntimeException unavailable) {
+                    // A stale callback must never retire a newer receipt for the same revision.
+                }
+                binding.acknowledged.compareAndSet(receipt, null);
                 return null;
             }
-            try {
-                if (binding == directory.apply(router) && snapshots.current(receipt)) {
-                    RouterPluginChannel channel = binding.readers.forInstalledPlugin(router, id);
-                    if (binding == directory.apply(router) && binding.acknowledged.get() == receipt) {
-                        return channel;
-                    }
-                }
-            } catch (SQLException | RuntimeException unavailable) {
-                // A stale callback must never retire a newer receipt for the same revision.
+
+            @Override
+            public boolean includes(String id) {
+                return receipt.contains(id);
             }
-            binding.acknowledged.compareAndSet(receipt, null);
-            return null;
         };
     }
 }
