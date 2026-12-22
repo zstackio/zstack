@@ -2273,9 +2273,13 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.export_problems(known, '>=1.6'))
         # a contract newer than every list is held to the newest one
         toolkit = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable,n.NotYetThere}}'
-        for contract in ('>=1.6', '>=1.7'):
-            self.assertEqual([missing % ('NotYetThere', '@zstack/design-biz-cloud/feature-plugin-v1', '1.6', chunk)],
+        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.7')):
+            self.assertEqual([missing % ('NotYetThere', '@zstack/design-biz-cloud/feature-plugin-v1', held_to, chunk)],
                              self.export_problems(toolkit, contract))
+        help_link = '{Pg(t,e,i){var n=i("cLM");n.HelperDoc}}'
+        self.assertEqual([missing % ('HelperDoc', '@zstack/design-biz-cloud/feature-plugin-v1', '1.6', chunk)],
+                         self.export_problems(help_link, '>=1.6'))
+        self.assertEqual([], self.export_problems(help_link, '>=1.7'))
         self.assertEqual([table], self.export_problems('{Pg(t,e,i){(0,i("aD").FeaturePluginTable)()}}', '>=1.5'))
 
     def test_reused_short_names_are_not_shared_exports(self):
