@@ -102,4 +102,22 @@ doc {
 		type "List"
 		since "5.5.48"
 	}
+	field {
+		name "routerArchitectures"
+		desc "插件的云路由器部分支持的CPU架构，没有路由器部分时为空"
+		type "List"
+		since "5.7.0"
+	}
+	field {
+		name "routerGuestOsTypes"
+		desc "插件的云路由器部分支持的路由器操作系统，没有路由器部分时为空"
+		type "List"
+		since "5.7.0"
+	}
+	field {
+		name "routerContract"
+		desc "插件的云路由器部分要求的路由器契约版本，没有路由器部分时为空"
+		type "String"
+		since "5.7.0"
+	}
 }

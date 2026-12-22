@@ -76,12 +76,36 @@ public class FeaturePluginInventory  {
         return this.deployingHosts;
     }
 
+    public java.lang.Integer deployingRouters;
+    public void setDeployingRouters(java.lang.Integer deployingRouters) {
+        this.deployingRouters = deployingRouters;
+    }
+    public java.lang.Integer getDeployingRouters() {
+        return this.deployingRouters;
+    }
+
+    public java.util.List routerStates;
+    public void setRouterStates(java.util.List routerStates) {
+        this.routerStates = routerStates;
+    }
+    public java.util.List getRouterStates() {
+        return this.routerStates;
+    }
+
     public java.util.List hostStates;
     public void setHostStates(java.util.List hostStates) {
         this.hostStates = hostStates;
     }
     public java.util.List getHostStates() {
         return this.hostStates;
+    }
+
+    public java.util.List hostHealth;
+    public void setHostHealth(java.util.List hostHealth) {
+        this.hostHealth = hostHealth;
+    }
+    public java.util.List getHostHealth() {
+        return this.hostHealth;
     }
 
     public java.lang.String activation;

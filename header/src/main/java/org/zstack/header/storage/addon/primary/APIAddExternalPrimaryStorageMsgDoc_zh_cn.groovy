@@ -50,6 +50,15 @@ doc {
 					since "5.0.0"
 				}
 				column {
+					name "featurePluginId"
+					enclosedIn "params"
+					desc "期望由哪个功能插件提供该存储，不填则不检查"
+					location "body"
+					type "String"
+					optional true
+					since "5.7.0"
+				}
+				column {
 					name "url"
 					enclosedIn "params"
 					desc ""

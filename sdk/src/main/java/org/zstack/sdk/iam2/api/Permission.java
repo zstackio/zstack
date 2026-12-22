@@ -12,4 +12,12 @@ public class Permission  {
         return this.allow;
     }
 
+    public java.lang.String featurePluginId;
+    public void setFeaturePluginId(java.lang.String featurePluginId) {
+        this.featurePluginId = featurePluginId;
+    }
+    public java.lang.String getFeaturePluginId() {
+        return this.featurePluginId;
+    }
+
 }

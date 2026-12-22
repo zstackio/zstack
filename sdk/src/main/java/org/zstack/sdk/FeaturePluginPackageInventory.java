@@ -133,4 +133,28 @@ public class FeaturePluginPackageInventory  {
         return this.requires;
     }
 
+    public java.util.List routerArchitectures;
+    public void setRouterArchitectures(java.util.List routerArchitectures) {
+        this.routerArchitectures = routerArchitectures;
+    }
+    public java.util.List getRouterArchitectures() {
+        return this.routerArchitectures;
+    }
+
+    public java.util.List routerGuestOsTypes;
+    public void setRouterGuestOsTypes(java.util.List routerGuestOsTypes) {
+        this.routerGuestOsTypes = routerGuestOsTypes;
+    }
+    public java.util.List getRouterGuestOsTypes() {
+        return this.routerGuestOsTypes;
+    }
+
+    public java.lang.String routerContract;
+    public void setRouterContract(java.lang.String routerContract) {
+        this.routerContract = routerContract;
+    }
+    public java.lang.String getRouterContract() {
+        return this.routerContract;
+    }
+
 }

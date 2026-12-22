@@ -61,10 +61,28 @@ doc {
 		since "5.5.48"
 	}
 	field {
+		name "deployingRouters"
+		desc "没有运行插件当前路由器部分的云路由器数量"
+		type "Integer"
+		since "5.7.0"
+	}
+	field {
+		name "routerStates"
+		desc "其中部分云路由器的状态和原因"
+		type "List"
+		since "5.7.0"
+	}
+	field {
 		name "hostStates"
 		desc "其中最多 20 台物理机，拒绝或加载失败的在前：每项含 hostUuid、hostName、state（Waiting 等待连接时补装、Refused 拒绝、Failed 加载失败）、version（物理机仍在运行的版本，没有则无）、reason（原因）"
 		type "List"
 		since "5.5.48"
+	}
+	field {
+		name "hostHealth"
+		desc "已连接物理机最近一次上报的插件健康状态：每项含 hostUuid、hostName、health、version、checkedAt"
+		type "List"
+		since "5.7.0"
 	}
 	field {
 		name "activation"
