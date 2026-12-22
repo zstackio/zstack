@@ -505,14 +505,17 @@ or repeated events.
   callback. It cannot change the outcome. Use trusted plugins only. A persisted login may also produce
   an audit record, so use the audit stream alone when counting committed audit rows.
 * `AuditRecordHook.saved(record)` reports one committed AuditsVO row on the writing management node. The current
-  database driver calls it after the independent persist transaction returns. The outer operation can itself fail.
-  A request may have several rows, so use the row ID to distinguish them. Only persisted audits are eligible.
-  The record includes time, API, request UUID, outcome, acting session account and operator UUIDs, resource type
-  and UUID. Identity fields may be absent, for example on failed login. The session account can be a project
-  backing account or a placeholder. It does not establish project identity, resource ownership or permission
-  to forward data. This hook sees metadata across accounts. Use only in trusted plugins. It supplies no request
-  or response body, headers, client address, session ID or error text. Reliable forwarding needs a separate
-  recovery mechanism and recipient authorization.
+  database driver calls it after the independent persist transaction returns. The outer operation can itself
+  fail. A request may have several rows, so use the row ID to distinguish them. Only persisted audits are
+  eligible. The record includes time, API, request UUID, outcome, acting session account and operator UUIDs,
+  resource type and UUID. Contract 1.7 adds the operator's name, client address, kind of browser, start time,
+  resource name and, for a failed login only, the reason. Identity fields may be absent, for example on failed
+  login, where the operator's name is what was typed. A deleted resource often has no name left. Do not take the
+  client address as proof: a direct API client can state any. The session account can be a project backing
+  account or a placeholder. It does not establish project identity, resource ownership or permission to forward
+  data. This hook sees metadata across accounts. Use only in trusted plugins. It supplies no request or response
+  body, session ID or error text of anything but a login. Reliable forwarding needs a separate recovery
+  mechanism and recipient authorization.
 
 ### Committed resource changes (contract 1.4)
 
