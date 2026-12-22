@@ -1216,7 +1216,7 @@ public class MemoryRepository {
         row.setFeatureState(featureState(observed, zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE,
                 swapBackend));
         row.setZramState(zramState(observed, desired, row.getStatus()));
-        row.setAllowedActions(JSONObjectUtil.toJsonString(allowedActions(state.getControl(), state.getStatus(), observed, swapBackend)));
+        row.setAllowedActions(allowedActions(state.getControl(), state.getStatus(), observed, swapBackend));
         row.setLastObservedAt(state.getLastSampleTime());
         row.setSwapDirectCapability(swapDirectCapability(observed, MemoryLifecycleHooks.reclaiming(observed, row.getZramState()),
                 desired != null && "swap".equals(field(desired.get("reclaim"), "backend"))));
@@ -1424,7 +1424,7 @@ public class MemoryRepository {
      * or faulty migrates the ordinary way, as the migration selection decides, whatever its Agent reports. The Agent
      * of a Host set to a swap disk it does not use reports the ZRAM pool instead; the swap backend is the one shown.
      */
-    static String swapDirectCapability(Map<String, Object> observed, boolean reclaiming, boolean swapConfigured) {
+    static LinkedHashMap swapDirectCapability(Map<String, Object> observed, boolean reclaiming, boolean swapConfigured) {
         Object proof = field(observed.get("capabilities"), "swapDirect");
         if (!(proof instanceof Map)) {
             return null;
@@ -1450,7 +1450,8 @@ public class MemoryRepository {
                 }
             }
         }
-        return JSONObjectUtil.toJsonString(summary);
+        // As read back from the row: an unchanged capability must not differ by its number type and update the row.
+        return JSONObjectUtil.toObject(JSONObjectUtil.toJsonString(summary), LinkedHashMap.class);
     }
 
     static List<String> allowedActions(String control, String status, Map<String, Object> observed, boolean swapBackend) {
@@ -1509,7 +1510,7 @@ public class MemoryRepository {
                 }
                 row = new HostMemoryStateVO(); row.setHostUuid(host);
                 row.setStatus("Applying"); row.setFeatureState("Unknown"); row.setZramState("Unknown"); row.setActiveJobUuid(job);
-                row.setAllowedActions(JSONObjectUtil.toJsonString(Collections.singletonList("query")));
+                row.setAllowedActions(Collections.singletonList("query"));
                 em.persist(row);
                 return null;
             }

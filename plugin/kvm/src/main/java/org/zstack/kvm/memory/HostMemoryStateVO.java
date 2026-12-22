@@ -1,6 +1,11 @@
 package org.zstack.kvm.memory;
 
+import org.zstack.utils.gson.JSONObjectUtil;
+
 import javax.persistence.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 
 /** Public Host memory state for QueryHostMemoryState, refreshed from MemoryStateVO by the presentation rules. */
 @Entity
@@ -32,10 +37,10 @@ public class HostMemoryStateVO {
     public void setReason(String value) { reason = value; }
 
     @Column(columnDefinition = "TEXT")
-    private String allowedActions;
-    public String getAllowedActions() { return allowedActions; }
-    public void setAllowedActions(String value) { allowedActions = value; }
-
+    @Convert(converter = ActionsConverter.class)
+    private List<String> allowedActions;
+    public List<String> getAllowedActions() { return allowedActions; }
+    public void setAllowedActions(List<String> value) { allowedActions = value; }
 
     @Column(length = 32)
     private String activeJobUuid;
@@ -48,9 +53,10 @@ public class HostMemoryStateVO {
     public void setLastObservedAt(Long value) { lastObservedAt = value; }
 
     @Column(columnDefinition = "TEXT")
-    private String swapDirectCapability;
-    public String getSwapDirectCapability() { return swapDirectCapability; }
-    public void setSwapDirectCapability(String value) { swapDirectCapability = value; }
+    @Convert(converter = CapabilityConverter.class)
+    private LinkedHashMap swapDirectCapability;
+    public LinkedHashMap getSwapDirectCapability() { return swapDirectCapability; }
+    public void setSwapDirectCapability(LinkedHashMap value) { swapDirectCapability = value; }
 
     @Column(nullable = false)
     private java.sql.Timestamp createDate;
@@ -73,4 +79,25 @@ public class HostMemoryStateVO {
 
     @PreUpdate
     private void onUpdate() { lastOpDate = new java.sql.Timestamp(System.currentTimeMillis()); }
+
+    // The columns hold JSON; a query that names its fields reads them without HostMemoryStateInventory.valueOf.
+    @Converter
+    public static class ActionsConverter implements AttributeConverter<List<String>, String> {
+        @Override public String convertToDatabaseColumn(List<String> value) {
+            return value == null ? null : JSONObjectUtil.toJsonString(value);
+        }
+        @Override public List<String> convertToEntityAttribute(String json) {
+            return json == null ? null : JSONObjectUtil.toObject(json, ArrayList.class);
+        }
+    }
+
+    @Converter
+    public static class CapabilityConverter implements AttributeConverter<LinkedHashMap, String> {
+        @Override public String convertToDatabaseColumn(LinkedHashMap value) {
+            return value == null ? null : JSONObjectUtil.toJsonString(value);
+        }
+        @Override public LinkedHashMap convertToEntityAttribute(String json) {
+            return json == null ? null : JSONObjectUtil.toObject(json, LinkedHashMap.class);
+        }
+    }
 }
