@@ -7,10 +7,11 @@ import org.zstack.header.plugin.sdk.PluginSdk;
  * Sets a feature plugin's fill-ins on a cloud router: lines zvr adds at declared places of the haproxy, firewall and
  * dnsmasq configuration it writes itself. Each call replaces the plugin's complete set on that router; an empty set
  * removes it. The plugin's descriptor must declare each slot it uses (vrouter.fillIns), and zvr checks every line
- * against its allow-lists and the service's own checker; a set or line it refuses leaves the router on its own
- * configuration and the plugin Failed on that router. Send the set again from RouterConnectHook.onConnected and
- * whenever the plugin's data changes. A plugin autowires the bean into its own beans and gets an instance bound to
- * itself at injection.
+ * against its allow-lists and the service's own checker. A set with a line or a slot that is not allowed is refused
+ * as a whole and changes nothing: the plugin's previous set stays in effect. Lines the service's checker refuses leave
+ * that listener, table or service on the router's own configuration. In both cases the plugin is Failed on that
+ * router, with the reason. Send the set again from RouterConnectHook.onConnected and whenever the plugin's data
+ * changes. A plugin autowires the bean into its own beans and gets an instance bound to itself at injection.
  */
 @PluginSdk(since = "1.7")
 public interface RouterFillIns {
