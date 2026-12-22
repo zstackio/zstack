@@ -908,8 +908,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             @Override
             public void run(SyncTaskChain chain) {
                 Runnable after = null;
-                // all management nodes share the desired plugins, one plugin operation at a time in the cluster
-                GLock lock = new GLock(FEATURE_PLUGIN_OPERATION_SIGNATURE, 0);
+                // all management nodes share the desired plugins, one plugin operation at a time in the cluster;
+                // it waits 5 seconds, a delivery to a router holds the lock for a short transaction
+                GLock lock = new GLock(FEATURE_PLUGIN_OPERATION_SIGNATURE, 5);
                 boolean locked = false;
                 try {
                     lock.lock();
