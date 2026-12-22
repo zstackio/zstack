@@ -84,6 +84,11 @@ public class MemoryObservationRulesTest {
         assertEquals("swap-disk Recovered SWAP_DISK_ACTIVE", swapEvents(response, swap,
                 "{\"reclaim\":{\"reason\":\"SWAP_DISK_OPERATION_IN_PROGRESS\"}}", now));
         assertEquals("", swapEvents(response, swap, active, now));
+        // The new disk is enabled while its Host is still drained, where a fault is not reported.
+        MemoryStateVO drained = desired("{\"control\":\"drained\",\"reclaim\":{\"backend\":\"swap\"}}");
+        assertEquals("swap-disk Recovered SWAP_DISK_ACTIVE", swapEvents(response, drained, "{\"reclaim\":{\"backend\":\"zram\"}}", now));
+        response.state.put("reclaim", JSONObjectUtil.toObject("{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}", LinkedHashMap.class));
+        assertEquals("", swapEvents(response, drained, active, now));
     }
 
     @Test public void aHostReclaimingToItsSwapDiskReportsItsFaultsWhileTheZramServiceIsDrained() {
@@ -250,14 +255,16 @@ public class MemoryObservationRulesTest {
         assertEquals("zram-writeback Recovered WRITEBACK_BACKEND_ACTIVE", swapEvents(response, policy, lost, now));
         assertEquals("", swapEvents(response, policy, active, now));
         // Drained and prepared again: recovered once, when the new disk serves the pool.
-        response.state.put("control", "drained");
+        response.state.put("control", "drained"); backend.put("state", "PREPARED"); backend.put("active", false);
         assertEquals("", swapEvents(response, policy, lost, now));
         String drained = JSONObjectUtil.toJsonString(response.state);
-        response.state.put("control", "active"); backend.put("state", "PREPARED"); backend.put("active", false);
+        response.state.put("control", "active");
         assertEquals("", swapEvents(response, policy, drained, now));
         String prepared = JSONObjectUtil.toJsonString(response.state);
         backend.put("state", "ACTIVE"); backend.put("active", true);
         assertEquals("zram-writeback Recovered WRITEBACK_BACKEND_ACTIVE", swapEvents(response, policy, prepared, now));
+        assertEquals("zram-writeback Recovered WRITEBACK_BACKEND_ACTIVE", swapEvents(response, desired(
+                "{\"control\":\"active\",\"zram\":{\"enabled\":true},\"writeback\":{\"enabled\":false}}"), prepared, now));
         // A first activation is reported the same way; with no open alarm it clears nothing.
         backend.put("state", "NOT_CONFIGURED"); backend.put("active", false);
         String notConfigured = JSONObjectUtil.toJsonString(response.state);
