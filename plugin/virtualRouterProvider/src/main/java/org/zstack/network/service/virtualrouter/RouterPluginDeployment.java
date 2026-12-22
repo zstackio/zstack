@@ -119,11 +119,11 @@ class RouterPluginDeployment {
             return null;
         }
         final RouterPluginSnapshot.Receipt receipt;
-        if (!poll) {
-            lifecycleDue.add(routerUuid);
-        }
         synchronized (binding) {
-            boolean lifecycle = !poll || lifecycleDue.contains(routerUuid);
+            if (!poll) {
+                lifecycleDue.add(routerUuid); // not while a poll delivers, whose end takes the mark away
+            }
+            boolean lifecycle = lifecycleDue.contains(routerUuid);
             // Never reuse an attempt without a positive acknowledgement. Force a fresh
             // transfer on lifecycle events and periodically after a lost guest runtime.
             RouterPluginSnapshot.Receipt cached = binding.acknowledged.get();
