@@ -104,6 +104,7 @@ import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static java.util.Arrays.asList;
@@ -6424,12 +6425,6 @@ public class VmInstanceBase extends AbstractVmInstance {
                 boolean update = false;
                 if (msg.getName() != null) {
                     String oldName = self.getName();
-                    Boolean unique = VmGlobalConfig.UNIQUE_VM_NAME.value(Boolean.class);
-                    boolean exists = Q.New(VmInstanceVO.class).eq(VmInstanceVO_.name, msg.getName()).notEq(VmInstanceVO_.uuid, self.getUuid()).isExists();
-                    if (unique && exists) {
-                        trigger.fail(operr(ORG_ZSTACK_COMPUTE_VM_10280, "could not create vm, a vm with the name [%s] already exists", msg.getName()));
-                        return;
-                    }
                     self.setName(msg.getName());
                     update = true;
                     if (!Objects.equals(oldName, msg.getName())) {
@@ -6476,16 +6471,19 @@ public class VmInstanceBase extends AbstractVmInstance {
 
                 if (update) {
                     try {
-                        new SQLBatch() {
+                        Supplier<VmInstanceVO> updateVm = () -> new SQLBatchWithReturn<VmInstanceVO>() {
                             @Override
-                            protected void scripts() {
+                            protected VmInstanceVO scripts() {
                                 dbf.getEntityManager().find(VmInstanceVO.class, self.getUuid(), javax.persistence.LockModeType.PESSIMISTIC_WRITE);
                                 if (msg.getPlatform() != null && !msg.getPlatform().equals(vm.getPlatform())) {
                                     nicManager.changeVmPlatform(VmInstanceInventory.valueOf(self));
                                 }
-                                merge(self);
+                                return merge(self);
                             }
                         }.execute();
+                        UniqueVmNameGuard.instance.write(self.getUuid(), msg.getName(),
+                                () -> operr(ORG_ZSTACK_COMPUTE_VM_10280, "could not create vm, a vm with the name [%s] already exists", msg.getName()),
+                                updateVm);
                     } catch (OperationFailureException e) {
                         refreshVO();
                         trigger.fail(e.getErrorCode());

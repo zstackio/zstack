@@ -533,6 +533,7 @@
   "ORG_ZSTACK_COMPUTE_VM_10372": "不能删除资源配置 %s：云主机[uuid:%s]当前状态为 %s，必须处于 %s 状态",
   "ORG_ZSTACK_COMPUTE_VM_10373": "无法为云主机[uuid:%s]开启安全引导，需要使用 UEFI 引导模式",
   "ORG_ZSTACK_COMPUTE_VM_10374": "安全引导仅支持 x86_64 云主机，云主机[uuid:%s]的架构为 %s",
+  "ORG_ZSTACK_COMPUTE_VM_10375": "无法检查名称为 [%s] 的云主机是否已存在：在 %s 秒内未能获得云主机名称锁，请稍后重试",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10001": "快照组[uuid:%s]包含 TPM 或 NVRAM 安全附件，无法解绑",
   "ORG_ZSTACK_STORAGE_VOLUME_10102": "云主机[uuid:%s]已添加 vTPM 设备，不支持创建包含内存的快照组",
   "ORG_ZSTACK_STORAGE_CDP_10122": "云主机[uuid:%s]已添加 vTPM 设备，不支持从 CDP 备份恢复",

@@ -1402,6 +1402,9 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor, APIResou
             throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_COMPUTE_VM_10201, "could not create vm, a vm with the name [%s] already exists",
                     msg.getName()));
         }
+        if (uniqueVmName) {
+            UniqueVmNameGuard.markNameChecked((APIMessage) msg);
+        }
 
         Set<String> macs = new HashSet<>();
         if (null != msg.getSystemTags()) {

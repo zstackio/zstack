@@ -10280,6 +10280,8 @@ public class CloudOperationsErrorCode {
 
     public static final String ORG_ZSTACK_COMPUTE_VM_10374 = "ORG_ZSTACK_COMPUTE_VM_10374";
 
+    public static final String ORG_ZSTACK_COMPUTE_VM_10375 = "ORG_ZSTACK_COMPUTE_VM_10375";
+
     public static final String ORG_ZSTACK_IDENTITY_LOGIN_10000 = "ORG_ZSTACK_IDENTITY_LOGIN_10000";
 
     public static final String ORG_ZSTACK_STORAGE_VOLUME_BLOCK_EXPON_10000 = "ORG_ZSTACK_STORAGE_VOLUME_BLOCK_EXPON_10000";

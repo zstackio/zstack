@@ -89,6 +89,7 @@ import java.util.*;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static java.lang.Integer.parseInt;
@@ -1230,7 +1231,7 @@ public class VmInstanceManagerImpl extends AbstractService implements
         VmInstanceFactory factory = getVmInstanceFactory(type);
 
         VmInstanceVO finalVo = vo;
-        vo = new SQLBatchWithReturn<VmInstanceVO>() {
+        Supplier<VmInstanceVO> persistVm = () -> new SQLBatchWithReturn<VmInstanceVO>() {
             @Override
             protected VmInstanceVO scripts() {
                 finalVo.setAccountUuid(msg.getAccountUuid());
@@ -1239,6 +1240,9 @@ public class VmInstanceManagerImpl extends AbstractService implements
                 return reload(finalVo);
             }
         }.execute();
+        vo = UniqueVmNameGuard.instance.write(finalVo.getUuid(), UniqueVmNameGuard.isNameChecked(msg) ? msg.getName() : null,
+                () -> operr(ORG_ZSTACK_COMPUTE_VM_10201, "could not create vm, a vm with the name [%s] already exists", msg.getName()),
+                persistVm);
 
         FlowChain chain = FlowChainBuilder.newShareFlowChain();
         chain.setName(String.format("do-create-vmInstance-%s", vo.getUuid()));
