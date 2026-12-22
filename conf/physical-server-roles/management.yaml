@@ -3,17 +3,24 @@ isolationMode: SHARED
 sliceName: zstack-management.slice
 # Refresh resizes the existing cpuSet to this count; removing the field leaves it unchanged.
 defaultCpuCount: 8
+# memoryMin is in bytes and counts towards the role limit on cgroup v2.
 services:
   - name: management-node
     handleType: SYSTEMD_UNIT
     value: zstack-management-node.service
     required: true
     restartable: false
+    memoryMin: 536870912
+    disableSwap: true
+    oomScoreAdjust: -990
   - name: mariadb
     handleType: SYSTEMD_UNIT
     value: mariadb.service
     required: false
     restartable: false
+    memoryMin: 268435456
+    disableSwap: true
+    oomScoreAdjust: -990
   - name: prometheus
     handleType: SYSTEMD_UNIT
     value: prometheus.service
