@@ -35,11 +35,12 @@ import java.util.stream.Collectors;
  * them. The filters are read when a plugin loads and dropped when it unloads. A filter runs on a thread of the platform
  * for at most the bound; one that throws or runs past it fails the allocation with an error naming the plugin
  * (FeaturePluginHookCalls), and so does one that refuses every candidate left: the adapter throws with the plugin's
- * reasons rather than return an empty list, which FilterFlow would answer with a generic error naming no plugin.
+ * reasons, and those of the plugins that refused other hosts before it, rather than return an empty list, which
+ * FilterFlow would answer with a generic error naming no plugin.
  */
 public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     static final long HOOK_BOUND_SECONDS = 5;
-    // the refused hosts named in the error of a filter that left none
+    // the refused hosts named for each plugin in the error of a filter that left none
     static final int LISTED_HOSTS = 5;
 
     @Autowired
@@ -126,6 +127,7 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
     public List<HostVO> filterHostCandidates(List<HostVO> candidates, HostAllocatorSpec spec) {
         List<Hook<HostCandidateFilter>> current = filters.hooks;
         List<HostVO> left = candidates;
+        StringBuilder before = new StringBuilder();
         for (Hook<HostCandidateFilter> hook : current) {
             List<String> uuids = Collections.unmodifiableList(left.stream().map(HostVO::getUuid).collect(Collectors.toList()));
             String vmUuid = spec.getVmInstance() == null ? null : spec.getVmInstance().getUuid();
@@ -139,7 +141,11 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
             }
             List<HostVO> kept = left.stream().filter(h -> !refused.containsKey(h.getUuid())).collect(Collectors.toList());
             if (kept.isEmpty()) {
-                throw new OperationFailureException(calls.failure(hook.pluginId, leftNoHost(uuids, refused)));
+                throw new OperationFailureException(calls.failure(hook.pluginId,
+                        "left no host: " + reasons(uuids, refused) + before));
+            }
+            if (kept.size() < left.size()) {
+                before.append(String.format("; refused before by feature plugin[%s]: %s", hook.pluginId, reasons(uuids, refused)));
             }
             left = kept;
         }
@@ -211,13 +217,14 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         return end < tier.size() ? nextTier : 0;
     }
 
-    private static String leftNoHost(List<String> uuids, Map<String, String> refused) {
-        List<String> reasons = uuids.stream().limit(LISTED_HOSTS)
+    private static String reasons(List<String> uuids, Map<String, String> refused) {
+        List<String> hosts = uuids.stream().filter(refused::containsKey).collect(Collectors.toList());
+        List<String> reasons = hosts.stream().limit(LISTED_HOSTS)
                 .map(u -> String.format("%s: %s", u, refused.get(u))).collect(Collectors.toList());
-        if (uuids.size() > LISTED_HOSTS) {
-            reasons.add(String.format("and %d more", uuids.size() - LISTED_HOSTS));
+        if (hosts.size() > LISTED_HOSTS) {
+            reasons.add(String.format("and %d more", hosts.size() - LISTED_HOSTS));
         }
-        return "left no host: " + String.join("; ", reasons);
+        return String.join("; ", reasons);
     }
 
     @Override

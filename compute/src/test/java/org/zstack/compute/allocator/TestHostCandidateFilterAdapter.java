@@ -297,6 +297,28 @@ public class TestHostCandidateFilterAdapter {
     }
 
     @Test
+    public void theFilterThatLeavesNoHostNamesThePluginsThatRefusedTheOthers() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        adapter.add("p1", Collections.singletonList(refusing(Collections.singletonMap("h1", "no baseline"), new ArrayList<>())));
+        adapter.add("p2", Collections.singletonList(refusing(Collections.emptyMap(), new ArrayList<>())));
+        Map<String, String> refused = new LinkedHashMap<>();
+        for (int i = 2; i <= 8; i++) {
+            refused.put("h" + i, "full");
+        }
+        refused.put("not a candidate", "ignored");
+        adapter.add("p3", Collections.singletonList(refusing(refused, new ArrayList<>())));
+        adapter.add("p4", Collections.singletonList(refusing(Collections.singletonMap("h9", "no card"), new ArrayList<>())));
+        try {
+            adapter.filterHostCandidates(hosts("h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "h9"), spec());
+            fail("an empty candidate list was returned");
+        } catch (OperationFailureException e) {
+            assertEquals("feature plugin[p4] failed in HostCandidateFilter: left no host: h9: no card; "
+                    + "refused before by feature plugin[p1]: h1: no baseline; refused before by feature plugin[p3]: h2: full; "
+                    + "h3: full; h4: full; h5: full; h6: full; and 2 more; ", text(e));
+        }
+    }
+
+    @Test
     public void aFilterThatThrowsFailsTheAllocation() throws Exception {
         HostCandidateFilterAdapter adapter = adapter(5000);
         adapter.add("p1", Collections.singletonList((vm, op, candidates) -> {
