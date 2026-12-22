@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.plugin.FeaturePlugins;
 import org.zstack.header.message.APIMessage;
@@ -19,6 +20,7 @@ import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.role.*;
 import org.zstack.header.resource.ResourceSourceRefVO;
 import org.zstack.header.vo.ResourceVO;
+import org.zstack.header.vo.ResourceVO_;
 import org.zstack.utils.gson.JSONObjectUtil;
 
 import javax.persistence.EntityManager;
@@ -78,21 +80,23 @@ public class RoleUtils {
         Set<String> owned = ownedRoles(em, id);
         for (RBAC.Role role : roles) {
             String uuid = role.getUuid();
-            ResourceVO existing = em.find(ResourceVO.class, uuid);
+            // Loading a ResourceVO joins the table of every resource type, more than MariaDB allows in a query.
+            boolean taken = Q.New(ResourceVO.class).eq(ResourceVO_.uuid, uuid).isExists();
+            SystemRoleVO existing = taken ? em.find(SystemRoleVO.class, uuid) : null;
             // The original preset remains a platform role. Never turn it into a plugin-owned deletion target.
-            if (!role.legacyActions().isEmpty() && existing != null) {
-                if (!(existing instanceof SystemRoleVO) || !matchesModuleRole(em, (SystemRoleVO) existing, role)) {
+            if (!role.legacyActions().isEmpty() && taken) {
+                if (existing == null || !matchesModuleRole(em, existing, role)) {
                     throw new CloudRuntimeException("platform module role differs from its catalog: " + uuid);
                 }
                 continue;
             }
             if (owned.remove(uuid)) {
-                if (!(existing instanceof SystemRoleVO) || !matches(em, id, (SystemRoleVO) existing, role.toStatement())) {
+                if (existing == null || !matches(em, id, existing, role.toStatement())) {
                     throw new CloudRuntimeException("feature plugin role ownership or policy changed: " + uuid);
                 }
                 continue;
             }
-            if (existing != null || assigned(em, uuid) || !em.createQuery("select r.uuid from RoleVO r where r.name = :name")
+            if (taken || assigned(em, uuid) || !em.createQuery("select r.uuid from RoleVO r where r.name = :name")
                     .setParameter("name", "predefined: " + role.getName()).setMaxResults(1).getResultList().isEmpty()) {
                 throw new CloudRuntimeException("feature plugin role already exists: " + uuid);
             }
