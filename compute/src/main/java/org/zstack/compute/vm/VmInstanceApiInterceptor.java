@@ -573,7 +573,8 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor, APIResou
                 }
 
                 boolean uniqueVmName = VmGlobalConfig.UNIQUE_VM_NAME.value(Boolean.class);
-                if (uniqueVmName && Q.New(VmInstanceVO.class).eq(VmInstanceVO_.name, msg.getName()).notEq(VmInstanceVO_.uuid, msg.getUuid()).isExists()) {
+                if (uniqueVmName && UniqueVmNameGuard.newName(vo.getName(), msg.getName()) != null
+                        && Q.New(VmInstanceVO.class).eq(VmInstanceVO_.name, msg.getName()).notEq(VmInstanceVO_.uuid, msg.getUuid()).isExists()) {
                     throw new ApiMessageInterceptionException(operr(ORG_ZSTACK_COMPUTE_VM_10123, "could not create vm, a vm with the name [%s] already exists",
                             msg.getName()));
                 }

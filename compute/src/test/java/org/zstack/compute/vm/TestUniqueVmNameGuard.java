@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -263,19 +264,34 @@ public class TestUniqueVmNameGuard {
         assertTrue(UniqueVmNameGuard.isNameChecked(NewVmInstanceMsgBuilder.fromAPINewVmInstanceMsg(api)));
     }
 
+    // whoever asks (the guard does not know) may not be allowed to see the vm that holds the name
     @Test
-    public void checkRefusesATakenNameAndNamesTheVmThatHoldsIt() {
+    public void theRefusalNamesNoOtherVm() {
         names.put("vm-abc", "web");
+        String refusal = "could not create vm, a vm with the name [web] already exists";
         try {
             node.doCheckName("web");
             fail("a taken name was not refused");
         } catch (ApiMessageInterceptionException e) {
-            String details = e.getError().getDetails();
             assertEquals(ORG_ZSTACK_COMPUTE_VM_10201, e.getError().getGlobalErrorCode());
-            assertTrue(details, details.contains("web"));
-            assertTrue(details, details.contains("vm-abc"));
-            assertTrue(details, details.contains("Running"));
+            assertEquals(refusal, e.getError().getDetails());
         }
+        ErrorCode atTheWrite = node.nameTaken("web", "vm-new");
+        assertEquals(ORG_ZSTACK_COMPUTE_VM_10201, atTheWrite.getGlobalErrorCode());
+        assertEquals(refusal, atTheWrite.getDetails());
+    }
+
+    @Test
+    public void anUpdateThatKeepsTheNameIsNoRename() {
+        names.put("vm1", "web");
+        names.put("vm2", "web");
+        assertNull(UniqueVmNameGuard.newName("web", "web"));
+        assertNull(UniqueVmNameGuard.newName("web", null));
+        assertEquals(WRITTEN, node.write("vm1", UniqueVmNameGuard.newName("web", "web"), () -> coded("TAKEN", ""), () -> WRITTEN));
+
+        assertEquals("db", UniqueVmNameGuard.newName("web", "db"));
+        assertEquals("WEB", UniqueVmNameGuard.newName("web", "WEB"));
+        assertEquals("web", UniqueVmNameGuard.newName(null, "web"));
     }
 
     @Test

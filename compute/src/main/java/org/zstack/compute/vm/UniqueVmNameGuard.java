@@ -9,12 +9,12 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.message.Message;
-import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -69,6 +69,14 @@ public class UniqueVmNameGuard {
 
     public static boolean isNameChecked(Message msg) {
         return Boolean.TRUE.equals(msg.getHeaderEntry(NAME_CHECKED_HEADER));
+    }
+
+    /**
+     * The name an update of a vm asks for, or null if it sets none or keeps the present one. That is no rename and has
+     * to work for a vm that shares its name with another one since before the setting was on.
+     */
+    static String newName(String presentName, String name) {
+        return Objects.equals(presentName, name) ? null : name;
     }
 
     void doCheckName(String name) {
@@ -134,7 +142,7 @@ public class UniqueVmNameGuard {
         return Q.New(VmInstanceVO.class).eq(VmInstanceVO_.name, name).notEq(VmInstanceVO_.uuid, exceptVmUuid).isExists();
     }
 
-    // the error for the write under the lock: the same text and code as the eager check, naming the vm that holds it
+    // the error for the write under the lock: the same text and code as the eager check
     ErrorCode nameTaken(String name, String exceptVmUuid) {
         return describe(name, findHolder(name, exceptVmUuid));
     }
@@ -148,13 +156,13 @@ public class UniqueVmNameGuard {
         return q.limit(1).find();
     }
 
+    // the caller may have no right to see the vm that holds the name, so only the log names it
     private ErrorCode describe(String name, VmInstanceVO holder) {
-        String holderName = holder == null ? name : holder.getName();
-        String holderUuid = holder == null ? "" : holder.getUuid();
-        Object holderState = holder == null ? VmInstanceState.Created : holder.getState();
-        return error(ORG_ZSTACK_COMPUTE_VM_10201,
-                "could not create vm, a vm with the name [%s] already exists; it is held by vm[name:%s, uuid:%s] in state %s",
-                name, holderName, holderUuid, holderState);
+        if (holder != null) {
+            logger.info(String.format("the vm name[%s] is held by vm[name:%s, uuid:%s, state:%s]",
+                    name, holder.getName(), holder.getUuid(), holder.getState()));
+        }
+        return error(ORG_ZSTACK_COMPUTE_VM_10201, "could not create vm, a vm with the name [%s] already exists", name);
     }
 
     // returns what releases the lock

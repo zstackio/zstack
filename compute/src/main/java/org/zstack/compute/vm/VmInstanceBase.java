@@ -6481,7 +6481,7 @@ public class VmInstanceBase extends AbstractVmInstance {
                                 return merge(self);
                             }
                         }.execute();
-                        UniqueVmNameGuard.instance.write(self.getUuid(), msg.getName(),
+                        UniqueVmNameGuard.instance.write(self.getUuid(), UniqueVmNameGuard.newName(vm.getName(), msg.getName()),
                                 () -> operr(ORG_ZSTACK_COMPUTE_VM_10280, "could not create vm, a vm with the name [%s] already exists", msg.getName()),
                                 updateVm);
                     } catch (OperationFailureException e) {
