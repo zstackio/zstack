@@ -353,6 +353,11 @@ public class MemoryRepositoryRulesTest {
         assertTrue(repository.refreshHostState(em, stored, publicState));
         assertEquals("Applied", publicState.getStatus());
         assertEquals("BACKEND_IDENTITY_NOT_CONFIRMED", publicState.getReason());
+
+        // Turning writeback off does not bring back the pages on the lost disk.
+        stored.setDesired(stored.getDesired().replace("\"writeback\":{\"enabled\":true}", "\"writeback\":{\"enabled\":false}"));
+        assertTrue(repository.refreshHostState(em, stored, publicState));
+        assertEquals("BACKEND_IDENTITY_NOT_CONFIRMED", publicState.getReason());
     }
 
     @Test public void theHostStateShowsWhatColdPageDirectMigrationTheHostCanDo() {
@@ -610,6 +615,59 @@ public class MemoryRepositoryRulesTest {
         assertTrue(Math.abs(stored.getLastSampleTime() - receiveTime) < 5000);
         assertEquals(stored.getLastSampleTime(), publicState.getLastObservedAt());
         assertEquals("Active", publicState.getFeatureState());
+    }
+
+    @Test public void aVmKilledWhileTheHostWasOutOfMemoryIsReportedOnce() {
+        List<?> kill = Collections.singletonList(Collections.singletonMap("vmUuid", "vm-1"));
+        // Out of memory the Host first reads neither its kernel log nor its control, then only the log.
+        Object[][] samples = {{"active", new ArrayList<>()}, {"unknown", null}, {"unknown", kill}, {"active", kill}};
+        for (Object[] sample : samples) {
+            MemoryAgentResponse response = ksmSample(3, "active");
+            response.state.put("bootId", "boot-1");
+            response.state.put("control", sample[0]);
+            response.state.put("oomKilledVms", sample[1]);
+            repository.observe("host1", response);
+        }
+        assertEquals(1, fired.size());
+    }
+
+    private static final String ZRAM_WANTED =
+            "{\"control\":\"active\",\"ksm\":{},\"zram\":{\"enabled\":true},\"writeback\":{\"enabled\":true}}";
+
+    private static MemoryAgentResponse zramSample(String status, String reason, String unit, String control) {
+        MemoryAgentResponse response = ksmSample(3, "active");
+        response.setSuccess(!MemoryRepository.FAILED.equals(status)); response.status = status; response.reasonCode = reason;
+        response.state.put("control", control);
+        response.state.put("zram", Collections.singletonMap("serviceState", unit));
+        return response;
+    }
+
+    @Test public void aZramServiceThatDoesNotStartAfterARebootIsReportedOnce() {
+        stored.setDesired(ZRAM_WANTED);
+        // Until its writeback disk is prepared the service refuses to start at this boot: not a failure.
+        repository.observe("host1", zramSample(MemoryRepository.SUCCEEDED, null, "failed", "unknown"));
+        repository.record("host1", 3, zramSample(MemoryRepository.CONVERGING, "BACKEND_PREPARING", "inactive", "stopped"));
+        assertEquals(0, fired.size());
+        repository.record("host1", 3, zramSample(MemoryRepository.FAILED, "MEMORY_SERVICE_START_FAILED", "failed", "stopped"));
+        repository.observe("host1", zramSample(MemoryRepository.SUCCEEDED, null, "failed", "stopped"));
+        assertEquals(1, fired.size());
+    }
+
+    @Test public void aHostGivenUpWithoutTheZramServiceItWantsIsReportedWithTheReason() {
+        // The service runs; a Host that reclaims to a swap disk keeps it stopped; a writeback disk is missing after a reboot.
+        String[][] hosts = {{ZRAM_WANTED, "active"}, {ZRAM_WANTED.replace("\"ksm\"", "\"reclaim\":{\"backend\":\"swap\"},\"ksm\""),
+                "inactive"}, {ZRAM_WANTED, "failed"}};
+        for (String[] host : hosts) {
+            stored.setDesired(host[0]); stored.setFailures(0);
+            for (int i = 0; i < MemoryRepository.FAILURES_BEFORE_FAILED; i++) {
+                assertEquals(0, fired.size());
+                repository.record("host1", 3, zramSample(MemoryRepository.FAILED, "REBOOT_BACKEND_NOT_ELIGIBLE", host[1], "unknown"));
+            }
+            assertEquals(MemoryRepository.FAILED, stored.getStatus());
+        }
+        assertEquals(1, fired.size());
+        assertEquals("REBOOT_BACKEND_NOT_ELIGIBLE",
+                ((MemoryCanonicalEvents.HostMemoryOptimizationServiceStateChangedData) fired.get(0)).getReason());
     }
 
     @Test public void theFirstNewSampleReplacesAlegacyHostClockValueWithManagementReceiveTime() {
