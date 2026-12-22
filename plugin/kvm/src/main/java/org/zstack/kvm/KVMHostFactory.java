@@ -17,6 +17,7 @@ import org.zstack.core.jsonlabel.JsonLabel;
 import org.zstack.core.jsonlabel.JsonLabelInventory;
 import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.cloudbus.CloudBusListCallBack;
 import org.zstack.core.cloudbus.CloudBusSteppingCallback;
 import org.zstack.core.cloudbus.EventFacade;
@@ -59,6 +60,7 @@ import org.zstack.header.network.l2.L2NetworkType;
 import org.zstack.header.network.l2.L2NetworkVO;
 import org.zstack.header.network.l2.L2NetworkVO_;
 
+import org.zstack.header.rest.JsonAsyncRESTCallback;
 import org.zstack.header.rest.RESTFacade;
 import org.zstack.header.rest.SyncHttpCallHandler;
 import org.zstack.header.tag.FormTagExtensionPoint;
@@ -137,6 +139,7 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
         ManagementNodeReadyExtensionPoint,
         MaxDataVolumeNumberExtensionPoint,
         GuestOsExtensionPoint,
+        HostAfterConnectedExtensionPoint,
         HypervisorMessageFactory {
     private static final CLogger logger = Utils.getLogger(KVMHostFactory.class);
 
@@ -197,6 +200,14 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
     KvmVmSyncPingTask pingTask;
     private Future<Void> checkSocketChannelTimeoutThread;
     public static int skipHostPingTimeWhenKvmagentBusy = 300;
+
+    // An agent is restarted only while no task runs on its host, and it reports being over its limit only once in half
+    // an hour. The platform's own syncs after each ping are such tasks as well, so a restart refused for running tasks
+    // is tried again for a minute.
+    private static final int RESTART_KVMAGENT_TRIES = 7;
+    private static final long RESTART_KVMAGENT_INTERVAL_IN_SEC = 10;
+    // host uuid -> the report whose restart is still being tried
+    private final Map<String, HostProcessPhysicalMemoryUsageAlarmCmd> kvmagentRestarts = new ConcurrentHashMap<>();
 
     @Override
     public HostVO createHost(HostVO vo, AddHostMessage msg) {
@@ -516,10 +527,77 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
 
         logger.debug("The zstack-kvmagent service has exceeded the hard limit for physical memory usage, " +
                 "and we will try restart it later");
+        kvmagentRestarts.put(cmd.getHostUuid(), cmd);
+        restartKvmagent(cmd, 1);
+    }
+
+    private void restartKvmagent(HostProcessPhysicalMemoryUsageAlarmCmd report, int attempt) {
         RestartKvmAgentMsg restartKvmAgentMsg = new RestartKvmAgentMsg();
-        restartKvmAgentMsg.setHostUuid(cmd.getHostUuid());
+        restartKvmAgentMsg.setHostUuid(report.getHostUuid());
         bus.makeTargetServiceIdByResourceUuid(restartKvmAgentMsg, HostConstant.SERVICE_ID, restartKvmAgentMsg.getHostUuid());
-        bus.send(restartKvmAgentMsg);
+        bus.send(restartKvmAgentMsg, new CloudBusCallBack(null) {
+            @Override
+            public void run(MessageReply reply) {
+                if (!reply.isSuccess() && ORG_ZSTACK_KVM_10016.equals(reply.getError().getGlobalErrorCode())) {
+                    restartKvmagentLater(report, attempt, "tasks are running on the host");
+                } else {
+                    kvmagentRestarts.remove(report.getHostUuid(), report);
+                }
+            }
+        });
+    }
+
+    private void restartKvmagentLater(HostProcessPhysicalMemoryUsageAlarmCmd report, int attempt, String reason) {
+        if (attempt < RESTART_KVMAGENT_TRIES) {
+            thdf.submitTimeoutTask(() -> restartKvmagentAgain(report, attempt + 1),
+                    TimeUnit.SECONDS, RESTART_KVMAGENT_INTERVAL_IN_SEC);
+            return;
+        }
+
+        kvmagentRestarts.remove(report.getHostUuid(), report);
+        logger.warn(String.format("give up restarting the zstack-kvmagent service on host[uuid:%s] after %s tries, " +
+                "it stays over the hard limit for physical memory usage: %s", report.getHostUuid(), attempt, reason));
+    }
+
+    private void restartKvmagentAgain(HostProcessPhysicalMemoryUsageAlarmCmd report, int attempt) {
+        String hostUuid = report.getHostUuid();
+        KVMHostVO host = dbf.findByUuid(hostUuid, KVMHostVO.class);
+        // the report is no longer there when the host was connected again or the agent reported anew; a connect that
+        // another management node makes would not be noticed here
+        if (host == null || kvmagentRestarts.get(hostUuid) != report || !destMaker.isManagedByUs(hostUuid)) {
+            kvmagentRestarts.remove(hostUuid, report);
+            return;
+        }
+
+        PingCmd cmd = new PingCmd();
+        cmd.hostUuid = hostUuid;
+        fillAgentMemoryLimits(cmd);
+        restf.asyncJsonPost(createHostContext(host).buildUrl(KVMConstant.KVM_PING_PATH), cmd, new JsonAsyncRESTCallback<PingResponse>(null) {
+            @Override
+            public void success(PingResponse rsp) {
+                // another agent process, it does not know its host before it is connected
+                if (!hostUuid.equals(rsp.getHostUuid())) {
+                    kvmagentRestarts.remove(hostUuid, report);
+                    return;
+                }
+                restartKvmagent(report, attempt);
+            }
+
+            @Override
+            public void fail(ErrorCode err) {
+                restartKvmagentLater(report, attempt, "the agent does not answer");
+            }
+
+            @Override
+            public Class<PingResponse> getReturnClass() {
+                return PingResponse.class;
+            }
+        }, TimeUnit.SECONDS, HostGlobalConfig.PING_HOST_TIMEOUT.value(Long.class));
+    }
+
+    @Override
+    public void afterHostConnected(HostInventory host) {
+        kvmagentRestarts.remove(host.getUuid());
     }
 
     private void initLibvirtTlsCA() {
