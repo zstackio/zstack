@@ -49,6 +49,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
 
     private MemoryStateVO state(String host) { return repository.state(host); }
 
+    /** Whether the stopped KSM of the Host is held so by memory optimization: no reason to deploy the Host again. */
+    public boolean ksmHeldStopped(String host) { return MemoryRepository.ksmHeldStopped(state(host)); }
+
     /**
      * The first half of the VM's migration hold operation, derived from the API, else the task, that migrates it,
      * the way WorkFlowChain derives its uuid; each reservation adds a random second half. The management node

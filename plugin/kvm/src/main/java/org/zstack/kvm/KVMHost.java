@@ -6917,6 +6917,10 @@ public class KVMHost extends HostBase implements Host {
                         }
 
                         String enableKsm = rcf.getResourceConfigValue(KVMGlobalConfig.HOST_KSM, self.getUuid(), String.class);
+                        if (memoryLifecycleHooks.ksmHeldStopped(self.getUuid())) {
+                            // memory optimization stopped the KSM of this paused or drained host and starts it on resume
+                            enableKsm = "none";
+                        }
                         kvmHostConfigChecker.setRequireKsmCheck(enableKsm);
                         kvmHostConfigChecker.setRequireReservePorts("49152-49215");
                         deployArguments.setIsEnableKsm(enableKsm);

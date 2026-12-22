@@ -427,6 +427,20 @@ public class MemoryRepositoryRulesTest {
         assertFalse(capability.containsKey("reasonCode"));
     }
 
+    @Test public void onlyAPausedOrDrainedHostWhoseKsmTheAgentManagesHasItsKsmHeldStopped() {
+        stored.setCapabilities("{\"supported\":true,\"ksm\":true}");
+        assertFalse("an active Host runs the KSM its configuration asks for", MemoryRepository.ksmHeldStopped(stored));
+        for (String control : Arrays.asList("paused", "drained")) {
+            stored.setControl(control);
+            assertTrue(control, MemoryRepository.ksmHeldStopped(stored));
+        }
+        stored.setCapabilities("{\"supported\":false,\"reasonCode\":\"UNSUPPORTED_OS_RELEASE\"}");
+        assertFalse("the Agent leaves the KSM of such a Host as the platform set it", MemoryRepository.ksmHeldStopped(stored));
+        stored.setCapabilities(null);
+        assertFalse("a Host not observed yet", MemoryRepository.ksmHeldStopped(stored));
+        assertFalse("a Host without memory state", MemoryRepository.ksmHeldStopped(null));
+    }
+
     private static Tuple hostRow(String host, String cluster) {
         Tuple row = mock(Tuple.class);
         when(row.get(0, String.class)).thenReturn(host);
