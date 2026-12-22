@@ -37,6 +37,9 @@ public class FeaturePlugins {
     private static final Map<String, String[]> states = new ConcurrentHashMap<>();
     // class loader -> id of the plugin loaded by it
     private static volatile Map<ClassLoader, String> classLoaders = Collections.emptyMap();
+    // the same from the start of a load until the class loader is released: a plugin's beans need the id while they are
+    // created; no tenant access follows from it
+    private static final Map<ClassLoader, String> owners = new ConcurrentHashMap<>();
     // what the plugins taking effect with a restart had laid into the war when this node started
     private static Map<String, BootRecord> bootRecords;
     // file laid into the war -> id of the plugin taking effect with a restart
@@ -487,6 +490,14 @@ public class FeaturePlugins {
         classLoaders = current;
     }
 
+    static void loading(ClassLoader cl, String id) {
+        owners.put(cl, id);
+    }
+
+    static void released(ClassLoader cl) {
+        owners.remove(cl);
+    }
+
     // A role can outlive a package switch. Only the published, successfully loaded class
     // may accept a tenant grant. A failed or unlicensed package retains no tenant access.
     public static boolean tenantApiReady(String id, Class<?> api) {
@@ -506,7 +517,7 @@ public class FeaturePlugins {
         if (cl == null) {
             return null;
         }
-        String id = classLoaders.get(cl);
+        String id = classLoaders.getOrDefault(cl, owners.get(cl));
         if (id != null || cl != FeaturePlugins.class.getClassLoader()) {
             return id;
         }

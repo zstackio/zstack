@@ -1,9 +1,11 @@
 package org.zstack.network.service.virtualrouter;
 
 import com.google.gson.JsonObject;
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
 import org.junit.Test;
 import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
@@ -12,22 +14,35 @@ import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.context.annotation.AnnotationConfigUtils;
 import org.springframework.context.support.GenericApplicationContext;
+import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.componentloader.PluginRegistryImpl;
+import org.zstack.core.plugin.FeaturePluginLoader;
 import org.zstack.core.plugin.FeaturePlugins;
+import org.zstack.core.thread.SyncTaskStatistic;
+import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.plugin.contract.RouterFillInSet;
 import org.zstack.header.plugin.contract.RouterFillIns;
 import org.zstack.header.plugin.contract.RouterPluginCommands;
 
+import javax.tools.ToolProvider;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -236,6 +251,116 @@ public class TestRouterPluginServices {
             }
         } finally {
             loaded(new HashMap<>());
+        }
+    }
+
+    /** The last bean of the plugin made by pluginFolder; it can make the load fail when the bean before it is there. */
+    public static class LastBean implements InitializingBean {
+        static boolean fails;
+        static Object probe;
+
+        public void setProbe(Object bean) {
+            probe = bean;
+        }
+
+        @Override
+        public void afterPropertiesSet() {
+            if (fails) {
+                throw new IllegalStateException("made-up failure of a plugin bean");
+            }
+        }
+    }
+
+    /** A plugin's folder as zstack-ctl lays it out; only the plugin's own class loader can define the class of its bean. */
+    private static File pluginFolder() throws Exception {
+        File dir = Files.createTempDirectory("router-probe").toFile();
+        File source = new File(dir, "probe/ProbeBean.java");
+        FileUtils.writeStringToFile(source, "package probe;\n"
+                + "import org.springframework.beans.factory.annotation.Autowired;\n"
+                + "public class ProbeBean {\n"
+                + "    @Autowired org.zstack.header.plugin.contract.RouterPluginCommands commands;\n"
+                + "    @Autowired org.zstack.header.plugin.contract.RouterFillIns fillIns;\n"
+                + "}\n", StandardCharsets.UTF_8);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-classpath", System.getProperty("java.class.path"), source.getPath()));
+        File jar = new File(dir, "lib/router-probe.jar");
+        assertTrue(jar.getParentFile().mkdir());
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar.toPath()))) {
+            out.putNextEntry(new JarEntry("probe/ProbeBean.class"));
+            out.write(Files.readAllBytes(new File(dir, "probe/ProbeBean.class").toPath()));
+        }
+        FileUtils.writeStringToFile(new File(dir, "plugin.yaml"),
+                "id: router-probe\nmn:\n  jars: [lib/router-probe.jar]\n", StandardCharsets.UTF_8);
+        FileUtils.writeStringToFile(new File(dir, "classes/pluginSpringConfigXml/router-probe.xml"),
+                "<beans xmlns=\"http://www.springframework.org/schema/beans\""
+                        + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\""
+                        + "http://www.springframework.org/schema/beans"
+                        + " http://www.springframework.org/schema/beans/spring-beans-3.0.xsd\">"
+                        + "<bean id=\"probe\" class=\"probe.ProbeBean\"/>"
+                        + "<bean id=\"last\" class=\"" + LastBean.class.getName() + "\">"
+                        + "<property name=\"probe\" ref=\"probe\"/></bean></beans>", StandardCharsets.UTF_8);
+        return dir;
+    }
+
+    /** The loader of the management node, which knows of no plugin but those it loads. */
+    private static FeaturePluginLoader loader() throws Exception {
+        FeaturePluginLoader loader = new FeaturePluginLoader();
+        loader.setApplicationContext(platform());
+        field(FeaturePluginLoader.class, "pluginRgty").set(loader, new PluginRegistryImpl());
+        field(FeaturePluginLoader.class, "bus").set(loader, Proxy.newProxyInstance(CloudBus.class.getClassLoader(),
+                new Class[]{CloudBus.class}, (proxy, method, args) -> null));
+        field(FeaturePluginLoader.class, "thdf").set(loader, new ThreadFacadeImpl() {
+            @Override
+            public Map<String, SyncTaskStatistic> getSyncTaskStatistics() {
+                return Collections.emptyMap();
+            }
+
+            @Override
+            public int cancelTasksOf(ClassLoader cl) {
+                return 0;
+            }
+        });
+        return loader;
+    }
+
+    private static void assertBothServicesAreOf(String pluginId, Object bean) throws Exception {
+        for (String name : new String[]{"commands", "fillIns"}) {
+            assertEquals(pluginId, ((RouterPluginServices) field(bean.getClass(), name).get(bean)).pluginId());
+        }
+    }
+
+    @Test
+    public void aPluginGetsBothServicesWhenTheManagementNodeLoadsIt() throws Exception {
+        FeaturePluginLoader loader = loader();
+        File dir = pluginFolder();
+        LastBean.fails = false;
+        try {
+            Object bean = loader.load("router-probe", dir).getApplicationContext().getBean("probe");
+            assertBothServicesAreOf("router-probe", bean);
+            assertEquals("router-probe", FeaturePlugins.pluginIdOf(bean.getClass()));
+            loader.unload("router-probe");
+            assertNull(FeaturePlugins.pluginIdOf(bean.getClass()));
+        } finally {
+            FileUtils.deleteQuietly(dir);
+        }
+    }
+
+    @Test
+    public void aFailedLoadIsForgottenAndTheNextLoadGetsBothServices() throws Exception {
+        FeaturePluginLoader loader = loader();
+        File dir = pluginFolder();
+        LastBean.fails = true;
+        try {
+            loader.load("router-probe", dir);
+            fail("a plugin was loaded although one of its beans fails");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("made-up failure of a plugin bean"));
+            assertNull(FeaturePlugins.pluginIdOf(LastBean.probe.getClass()));
+            LastBean.fails = false;
+            assertBothServicesAreOf("router-probe", loader.load("router-probe", dir).getApplicationContext().getBean("probe"));
+            loader.unload("router-probe");
+        } finally {
+            FileUtils.deleteQuietly(dir);
         }
     }
 

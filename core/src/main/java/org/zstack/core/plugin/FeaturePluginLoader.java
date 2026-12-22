@@ -347,6 +347,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                 urls.add(new File(dir, jar).toURI().toURL());
             }
             p.classLoader = new URLClassLoader(urls.toArray(new URL[0]), getClass().getClassLoader());
+            FeaturePlugins.loading(p.classLoader, id);
             for (String jar : jars) {
                 try (JarFile f = new JarFile(new File(dir, jar))) {
                     for (JarEntry e : Collections.list(f.entries())) {
@@ -789,6 +790,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
 
         ClassLoader cl = p.classLoader;
         FeaturePluginClasses.remove(cl);
+        FeaturePlugins.released(cl);
         JSONObjectUtil.forgetTypes(cl);
         CloudBusGson.forgetTypes(cl);
         LogSafeGson.forgetTypes(cl);
