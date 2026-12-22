@@ -98,8 +98,9 @@ named `zvr` next to the program's socket.
 A plugin changes what zvr itself writes only through `RouterFillIns.set(router, set, completion)`: haproxy
 lines per listener (allow-listed statements, sample fetches and server options; files as `@file:<name>`; backends
 only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sha256(id)>*` with observe or policy
-jumps (IPv4 and IPv6), and dnsmasq records. zvr checks each set and the resulting configuration; what it refuses
-leaves the router on its own configuration and the plugin Failed on that router. Send the set again from
+jumps (IPv4 and IPv6), and dnsmasq records. zvr checks each set and the resulting configuration; a set it refuses
+or cannot store changes nothing: the plugin's previous set stays in effect (without one the router runs on its own
+configuration), and the plugin is Failed on that router with the reason. Send the set again from
 `RouterConnectHook.onConnected`, and use `postWithPeer`/`setWithPeer` for HA pairs. A plugin keyed to listeners
 also declares `VirtualRouterLoadBalancerExtensionPoint` (1.7): `afterRefreshLoadBalancerListener(vrUuid, completion)`
 runs after the platform refreshed a router's listeners (a listener or load balancer attached or changed); complete at
