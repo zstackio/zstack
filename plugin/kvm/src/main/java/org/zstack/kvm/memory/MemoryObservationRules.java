@@ -20,12 +20,12 @@ public final class MemoryObservationRules {
     }
 
     /**
-     * Service failures and recoveries of a fresh sample on an active Host, as
-     * changes from the previous sample. A paused or drained Host stops its
-     * services on purpose; a Host meant to be active whose service stopped
-     * without a drain reports it stopped, and its failure is reported. A Host
-     * reclaiming to its swap disk keeps the ZRAM service drained, so its
-     * drained samples report the swap disk.
+     * Service failures and recoveries of a fresh sample, as changes from the
+     * previous sample. A paused or drained Host stops its services on purpose,
+     * so only its recoveries are reported; a Host meant to be active whose
+     * service stopped without a drain reports it stopped, and its failure is
+     * reported. A Host reclaiming to its swap disk keeps the ZRAM service
+     * drained, so its drained samples report the swap disk.
      */
     static List<HostMemoryOptimizationServiceStateChangedData> serviceEvents(String host,
             MemoryAgentResponse response, MemoryStateVO current, String previousSample, long now) {
@@ -50,19 +50,10 @@ public final class MemoryObservationRules {
         if (desired == null) {
             return result;
         }
-        if (!"active".equals(desired.get("control"))) {
-            return result;
-        }
         // This sample replaces an unreadable one, so the next comparison is exact again.
         Map<?, ?> previous = previousSample == null ? null : readJson(previousSample, java.util.LinkedHashMap.class,
                 String.format("Host[%s] previous memory sample is unreadable; this sample is compared with none", host));
-        // A Host out of memory may not be able to tell its control, but it names the VMs the kernel killed.
-        oomKillEvents(result, host, state, previous);
-        Object control = state.get("control");
         boolean swapBackend = "swap".equals(field(desired.get("reclaim"), "backend"));
-        if (!("active".equals(control) || "stopped".equals(control) || swapBackend && "drained".equals(control))) {
-            return result;
-        }
         Map<?, ?> ksm = map(state.get("ksm"));
         Map<?, ?> previousKsm = previous == null ? null : map(previous.get("ksm"));
         if (Boolean.TRUE.equals(field(desired.get("ksm"), "enabled")) && ksm != null) {
@@ -83,8 +74,8 @@ public final class MemoryObservationRules {
             swapDiskEvent(result, host, map(state.get("reclaim")), map(previous == null ? null : previous.get("reclaim")));
         }
         Map<?, ?> status = map(field(state.get("zram"), "status"));
+        boolean writeback = Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"));
         if (Boolean.TRUE.equals(field(desired.get("zram"), "enabled"))
-                && Boolean.TRUE.equals(field(desired.get("writeback"), "enabled"))
                 && status != null && Boolean.TRUE.equals(status.get("resource_authorized"))
                 && observationFailure(status.get("observed_at"), sampled, ttl) == null) {
             Map<?, ?> health = map(status.get("backend_health"));
@@ -92,21 +83,32 @@ public final class MemoryObservationRules {
             Map<?, ?> previousHealth = previousStatus == null ? null : map(previousStatus.get("backend_health"));
             String lost = writebackBackendFault(desired, state);
             if (lost != null) {
-                if (writebackBackendFault(desired, previous) == null) {
+                if (writeback && writebackBackendFault(desired, previous) == null) {
                     result.add(serviceEvent(host, "zram-writeback", "Failed", lost));
                 }
-            } else if (writebackFailed(health) && !writebackFailed(previousHealth)) {
+            } else if (writeback && writebackFailed(health) && !writebackFailed(previousHealth)) {
                 result.add(serviceEvent(host, "zram-writeback", "Failed", "NATIVE_BACKEND_IO_ERROR_BACKOFF"));
             } else if (!writebackFailed(health) && "ACTIVE".equals(field(status.get("backend_resource"), "state"))
                     && !"ACTIVE".equals(field(field(previousStatus, "backend_resource"), "state"))) {
-                // A lost disk recovers once the service serves the pool from its owned disk again: after
-                // the same disk returns, or after a drain and a new preparation. Without an open alarm it
-                // clears nothing.
+                // A lost disk recovers once the service serves the pool from its owned disk again: after the
+                // same disk returns, or after a drain and a new preparation, which may come before writeback
+                // is turned on. Without an open alarm it clears nothing.
                 result.add(serviceEvent(host, "zram-writeback", "Recovered", "WRITEBACK_BACKEND_ACTIVE"));
             } else if (health != null && writebackRecovered(status, health)
                     && !(previousHealth != null && writebackRecovered(previousStatus, previousHealth))) {
                 result.add(serviceEvent(host, "zram-writeback", "Recovered", "WRITEBACK_IO_SUCCEEDED_AFTER_BACKOFF"));
             }
+        }
+        Object control = state.get("control");
+        boolean active = "active".equals(desired.get("control"));
+        if (!active || !("active".equals(control) || "stopped".equals(control) || swapBackend && "drained".equals(control))) {
+            // A replaced swap disk is enabled before its Host is resumed: without that recovery, the next
+            // failure would be taken for the one already reported.
+            result.removeIf(event -> "Failed".equals(event.getStatus()));
+        }
+        if (active) {
+            // A Host out of memory may not be able to tell its control, but it names the VMs the kernel killed.
+            oomKillEvents(result, host, state, previous);
         }
         return result;
     }
