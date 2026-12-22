@@ -696,8 +696,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             if (msg.getContent() != null) {
                 byte[] content = Base64.getDecoder().decode(msg.getContent());
                 if (!DigestUtils.sha256Hex(content).equals(msg.getSha256())) {
-                    throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002,
-                            "feature plugin package[%s] is damaged in transit", msg.getPackageName()));
+                    throw new OperationFailureException(error("%s", String.format(
+                            "feature plugin package[%s] is damaged in transit", msg.getPackageName())));
                 }
                 addPackage(msg.getPackageName(), content);
             }
@@ -742,7 +742,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     .filter(p -> msg.getSha256().equals(p.getSha256()))
                     .findFirst().orElse(null);
             if (pkg == null) {
-                reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "no feature plugin package with sha256[%s]", msg.getSha256()));
+                reply.setError(error("%s", String.format("no feature plugin package with sha256[%s]", msg.getSha256())));
             } else {
                 reply.setPackageName(new File(pkg.getPath()).getName());
                 reply.setContent(Base64.getEncoder().encodeToString(Files.readAllBytes(new File(pkg.getPath()).toPath())));
@@ -753,6 +753,18 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
         }
         bus.reply(msg, reply);
+    }
+
+    // overridden by tests, which make errors without the platform's error facade
+    ErrorCode error(String fmt, Object... args) {
+        return operr(ORG_ZSTACK_CORE_PLUGIN_10002, fmt, args);
+    }
+
+    // the code's translation takes one argument, so the whole text is that argument
+
+    ErrorCode installUndone(String pluginId, Map<String, String> failures, String undoResult) {
+        return error("%s", String.format("feature plugin %s cannot be loaded, the install is undone: %s%s", pluginId,
+                failures, undoResult == null ? "" : "; " + undoResult));
     }
 
     List<FeaturePluginPackageInventory> packages() {

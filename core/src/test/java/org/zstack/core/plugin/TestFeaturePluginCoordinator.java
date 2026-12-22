@@ -13,6 +13,7 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginVO;
+import org.zstack.header.core.external.plugin.FetchFeaturePluginPackageMsg;
 import org.zstack.header.core.external.plugin.FetchFeaturePluginPackageReply;
 import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
 import org.zstack.header.core.external.plugin.GetFeaturePluginsOnNodeReply;
@@ -649,6 +650,15 @@ public class TestFeaturePluginCoordinator {
             return answers.getOrDefault(args, "{}");
         }
 
+        // the arguments of each error made for a user
+        final List<Object[]> errors = new ArrayList<>();
+
+        @Override
+        ErrorCode error(String fmt, Object... args) {
+            errors.add(args);
+            return new ErrorCode("ORG_ZSTACK_CORE_PLUGIN_10002", "failed", String.format(fmt, args));
+        }
+
         @Override
         void refreshDrivers() {
         }
@@ -1003,6 +1013,45 @@ public class TestFeaturePluginCoordinator {
             FileUtils.deleteQuietly(new File(FeaturePlugins.recordDir(), "test-upgrade.yaml"));
             FeaturePlugins.refresh();
         }
+    }
+
+    // a user reads the translation of the error code, filled with the arguments of the error
+    private static void assertShown(Object[] args, String... parts) throws Exception {
+        for (String locale : new String[]{"zh_CN", "en_US"}) {
+            String shown = String.format(TestFeaturePluginHookCalls.templates(new File(TestFeaturePluginHookCalls.LOCALES,
+                    "global-error-" + locale + ".json")).get("ORG_ZSTACK_CORE_PLUGIN_10002"), args);
+            for (String part : parts) {
+                assertTrue(shown, shown.contains(part));
+            }
+        }
+    }
+
+    @Test
+    public void aUserReadsWhyAnInstallIsUndoneOnEachNode() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        Map<String, String> failures = new LinkedHashMap<>();
+        failures.put("10.0.0.1", "missing toolkit");
+        failures.put("10.0.0.2", "no such bean");
+        c.installUndone("net", failures, "its data is kept");
+        assertShown(c.errors.get(0), "net", "10.0.0.1=missing toolkit", "10.0.0.2=no such bean", "its data is kept");
+    }
+
+    @Test
+    public void aUserReadsWhyAPackageIsNotPassedOn() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        captureReplies(c);
+        SyncFeaturePluginPackageMsg damaged = new SyncFeaturePluginPackageMsg();
+        damaged.setPackageName("net-1.0.0.zpkg");
+        damaged.setSha256(SHA_NEW);
+        damaged.setContent(Base64.getEncoder().encodeToString("bytes".getBytes(StandardCharsets.UTF_8)));
+        c.syncFromPeer(damaged);
+        assertShown(c.errors.get(0), "net-1.0.0.zpkg", "damaged in transit");
+
+        c.answers.put("list --json", "[]");
+        FetchFeaturePluginPackageMsg unknown = new FetchFeaturePluginPackageMsg();
+        unknown.setSha256(SHA_NEW);
+        c.handle(unknown);
+        assertShown(c.errors.get(1), "no feature plugin package", SHA_NEW);
     }
 
     @Test

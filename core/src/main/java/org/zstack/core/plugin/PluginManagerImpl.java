@@ -1006,9 +1006,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 @SuppressWarnings("unchecked")
                 String undoResult = coordinator.undoInstall(pkg.getId(), previous, (String) ret.get("sha256"),
                         (List<String>) ret.get("created"));
-                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002,
-                        "feature plugin %s cannot be loaded, the install is undone: %s%s", pkg.getId(), failures,
-                        undoResult == null ? "" : "; " + undoResult));
+                throw new OperationFailureException(coordinator.installUndone(pkg.getId(), failures, undoResult));
             }
 
             pkg.setInstalled(true);

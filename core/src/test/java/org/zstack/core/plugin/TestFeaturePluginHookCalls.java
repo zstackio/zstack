@@ -80,10 +80,10 @@ public class TestFeaturePluginHookCalls {
         }
     }
 
-    private static final File LOCALES = new File("../conf/i18n/globalErrorCodeMapping");
+    static final File LOCALES = new File("../conf/i18n/globalErrorCodeMapping");
     private static final String CODE = "ORG_ZSTACK_PLUGIN_SDK_10002";
 
-    private static Map<String, String> templates(File file) throws IOException {
+    static Map<String, String> templates(File file) throws IOException {
         return JSONObjectUtil.toObject(FileUtils.readFileToString(file, StandardCharsets.UTF_8), LinkedHashMap.class);
     }
 
