@@ -1,9 +1,12 @@
 package org.zstack.test.integration.kvm.vm.migrate
 
 import org.springframework.http.HttpEntity
+import org.zstack.compute.host.HostGlobalConfig
 import org.zstack.core.CoreGlobalProperty
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
+import org.zstack.core.upgrade.AgentVersionVO
+import org.zstack.core.upgrade.UpgradeGlobalConfig
 import org.zstack.header.Constants
 import org.zstack.header.host.HostVO
 import org.zstack.header.tag.SystemTagVO
@@ -69,6 +72,7 @@ class KvmModuleParametersMigrationCase extends SubCase {
             testAmdAndNonX86Hosts()
             testUnavailableParametersClearOldTag()
             testMissingParameterTag()
+            testGrayscaleUpgradeMigration()
             testMigrateFromDestination()
             testSameMacLiveMigration()
             testSameHostAndColdRelocation()
@@ -253,6 +257,61 @@ class KvmModuleParametersMigrationCase extends SubCase {
                 refreshHost(hostUuid, factData(intelParameters(true, true)))
                 assertModuleTags(hostUuid, "true", "true")
             }
+        }
+    }
+
+    private void testGrayscaleUpgradeMigration() {
+        def grayscale = UpgradeGlobalConfig.GRAYSCALE_UPGRADE
+        def pingInterval = HostGlobalConfig.PING_HOST_INTERVAL
+        String originalGrayscale = grayscale.value()
+        String originalInterval = pingInterval.value()
+        Map<String, String> versions = new ConcurrentHashMap<>()
+        env.afterSimulator(KVMConstant.KVM_PING_PATH) { KVMAgentCommands.PingResponse rsp, HttpEntity<String> entity ->
+            rsp.version = versions.getOrDefault(rsp.hostUuid, rsp.version)
+            return rsp
+        }
+        try {
+            Map legacyFacts = [cpuArchitecture: "x86_64", hvmCpuFlag: "vmx"]
+            refreshHost(source.uuid, legacyFacts)
+            refreshHost(target.uuid, legacyFacts)
+            assertRejected(target.uuid, [source.uuid], "reconnect")
+
+            grayscale.updateValue(true)
+            pingInterval.updateValue(1)
+            versions[source.uuid] = "5.5.38.1"
+            versions[target.uuid] = "5.5.38.1"
+            waitForAgentVersions(versions)
+            assertMigrated(target.uuid)
+            assertMigrated(source.uuid)
+
+            versions[target.uuid] = KVMConstant.MIN_KVM_MODULE_PARAMETERS_AGENT_VERSION
+            waitForAgentVersions(versions)
+            assertRejected(target.uuid, [target.uuid], "reconnect")
+            refreshHost(target.uuid, factData(intelParameters(true, true)))
+            assertMigrated(target.uuid)
+            assertMigrated(source.uuid)
+
+            versions[source.uuid] = "unknown"
+            waitForAgentVersions(versions)
+            assertRejected(target.uuid, [source.uuid], "reconnect")
+            versions[source.uuid] = "5.5.38.1"
+            setIntelParameters(intelParameters(true, true), intelParameters(true, false))
+            waitForAgentVersions(versions)
+            assertRejected(target.uuid, [source.uuid, target.uuid], "nested")
+        } finally {
+            versions.clear()
+            pingInterval.updateValue(originalInterval)
+            grayscale.updateValue(originalGrayscale)
+        }
+    }
+
+    private void waitForAgentVersions(Map<String, String> versions) {
+        retryInSecs(30) {
+            versions.each { uuid, expected ->
+                String actual = dbFindByUuid(uuid, AgentVersionVO.class)?.currentVersion
+                assert actual == expected : "Agent version for ${uuid} expected=${expected}, actual=${actual}"
+            }
+            return true
         }
     }
 

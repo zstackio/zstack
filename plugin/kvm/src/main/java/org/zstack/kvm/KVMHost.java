@@ -42,6 +42,7 @@ import org.zstack.core.thread.*;
 import org.zstack.core.timeout.ApiTimeoutManager;
 import org.zstack.core.timeout.ApiTimeoutManagerImpl;
 import org.zstack.core.timeout.TimeHelper;
+import org.zstack.core.upgrade.AgentVersionVO;
 import org.zstack.core.upgrade.UpgradeChecker;
 import org.zstack.core.upgrade.UpgradeGlobalConfig;
 import org.zstack.core.workflow.FlowChainBuilder;
@@ -3476,6 +3477,17 @@ public class KVMHost extends HostBase implements Host {
         return error != null ? error : compareKvmModuleParameter(s, KVMSystemTags.KVM_MODULE_NESTED, KVM_NESTED_TOKEN);
     }
 
+    private boolean canSkipMissingKvmModuleParameter(String hostUuid) {
+        if (!UpgradeGlobalConfig.GRAYSCALE_UPGRADE.value(Boolean.class)) {
+            return false;
+        }
+
+        AgentVersionVO agent = dbf.findByUuid(hostUuid, AgentVersionVO.class);
+        String version = agent == null ? null : agent.getCurrentVersion();
+        return StringUtils.isNotBlank(version) && NUMERIC_VERSION_TOKEN.matcher(version).matches()
+                && new VersionComparator(version).lessThan(KVMConstant.MIN_KVM_MODULE_PARAMETERS_AGENT_VERSION);
+    }
+
     private ErrorCode compareKvmModuleParameter(MigrateStruct s, PatternedSystemTag tag, String name) {
         List<String> hosts = Arrays.asList(s.srcHostUuid, s.dstHostUuid);
         Map<String, String> values = new HashMap<>();
@@ -3485,15 +3497,17 @@ public class KVMHost extends HostBase implements Host {
             }
         }
         for (String hostUuid : hosts) {
-            if (values.get(hostUuid) == null) {
+            if (values.get(hostUuid) == null && !canSkipMissingKvmModuleParameter(hostUuid)) {
                 return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] " +
                         "is unavailable on host[uuid:%s]; reconnect the host to refresh its facts", s.vmUuid, name, hostUuid);
             }
         }
-        if (!values.get(s.srcHostUuid).equals(values.get(s.dstHostUuid))) {
+        String srcValue = values.get(s.srcHostUuid);
+        String dstValue = values.get(s.dstHostUuid);
+        if (srcValue != null && dstValue != null && !srcValue.equals(dstValue)) {
             return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] differs " +
                     "between source host[uuid:%s, value:%s] and destination host[uuid:%s, value:%s]",
-                    s.vmUuid, name, s.srcHostUuid, values.get(s.srcHostUuid), s.dstHostUuid, values.get(s.dstHostUuid));
+                    s.vmUuid, name, s.srcHostUuid, srcValue, s.dstHostUuid, dstValue);
         }
         return null;
     }
