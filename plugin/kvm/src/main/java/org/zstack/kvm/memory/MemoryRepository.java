@@ -1277,6 +1277,18 @@ public class MemoryRepository {
                 || zramEnabled && zramSupported(observed);
     }
 
+    /**
+     * Whether memory optimization holds the Host's KSM stopped: the Agent stops the KSM it manages on a paused or
+     * drained Host and starts it again on Resume. A Host whose KSM the Agent cannot manage keeps the platform's.
+     */
+    static boolean ksmHeldStopped(MemoryStateVO state) {
+        if (state == null || "active".equals(state.getControl()) || state.getCapabilities() == null) {
+            return false;
+        }
+        return Boolean.TRUE.equals(field(MemoryObservationRules.readJson(state.getCapabilities(), LinkedHashMap.class,
+                String.format("Host[%s] stored memory capabilities are unreadable", state.getHostUuid())), "ksm"));
+    }
+
     /** A Host that reports it cannot run ZRAM runs without it; the Agent leaves it unmanaged. */
     static boolean zramSupported(Map<String, Object> observed) {
         Object capabilities = observed.get("capabilities");
