@@ -1241,7 +1241,7 @@ public class VmInstanceManagerImpl extends AbstractService implements
             }
         }.execute();
         vo = UniqueVmNameGuard.instance.write(finalVo.getUuid(), UniqueVmNameGuard.isNameChecked(msg) ? msg.getName() : null,
-                () -> operr(ORG_ZSTACK_COMPUTE_VM_10201, "could not create vm, a vm with the name [%s] already exists", msg.getName()),
+                () -> UniqueVmNameGuard.instance.nameTaken(msg.getName(), finalVo.getUuid()),
                 persistVm);
 
         FlowChain chain = FlowChainBuilder.newShareFlowChain();

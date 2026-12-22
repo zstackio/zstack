@@ -4,10 +4,12 @@ import org.zstack.core.db.GLock;
 import org.zstack.core.db.Q;
 import org.zstack.core.defer.Defer;
 import org.zstack.core.defer.Deferred;
+import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.message.Message;
+import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.utils.Utils;
@@ -18,6 +20,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 import static org.zstack.core.Platform.operr;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_10201;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_10375;
 
 /**
@@ -26,7 +29,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTAC
  * share: two requests that both looked before either wrote would both find the name free. While the setting is off the
  * write runs at once, with no lock and no lookup.
  */
-class UniqueVmNameGuard {
+public class UniqueVmNameGuard {
     private static final CLogger logger = Utils.getLogger(UniqueVmNameGuard.class);
 
     // one lock for all names: the database takes "VM1" and "vm1" for the same name, a lock per name would not
@@ -46,15 +49,36 @@ class UniqueVmNameGuard {
     }
 
     /**
-     * Marks a create request whose name was checked when it came in: the write checks it again. The other ways to a new
-     * vm (clone, restore from a backup, auto scaling group, appliance and so on) have no check and are not marked.
+     * Refuses at once, with the same error code as the write, a user-facing request that asks for a name another vm
+     * already has, while the setting is on. Every way a user names a new vm (create, clone, restore from a backup,
+     * import from ovf) calls this when the request comes in, so the user is told before anything is built; the write
+     * under the lock is still the one that keeps two requests at the same moment apart.
      */
-    static void markNameChecked(Message msg) {
+    public static void checkName(String name) {
+        instance.doCheckName(name);
+    }
+
+    /**
+     * Marks a message whose name was checked when its request came in, so that the write checks it again under the lock.
+     * A way to a new vm that no user names (auto scaling group, fault tolerance, appliance, vcenter sync and so on) is
+     * not marked and keeps today's path.
+     */
+    public static void markNameChecked(Message msg) {
         msg.putHeaderEntry(NAME_CHECKED_HEADER, true);
     }
 
-    static boolean isNameChecked(Message msg) {
+    public static boolean isNameChecked(Message msg) {
         return Boolean.TRUE.equals(msg.getHeaderEntry(NAME_CHECKED_HEADER));
+    }
+
+    void doCheckName(String name) {
+        if (name == null || !isEnabled()) {
+            return;
+        }
+        VmInstanceVO holder = findHolder(name, null);
+        if (holder != null) {
+            throw new ApiMessageInterceptionException(describe(name, holder));
+        }
     }
 
     /**
@@ -108,6 +132,29 @@ class UniqueVmNameGuard {
 
     boolean isTaken(String name, String exceptVmUuid) {
         return Q.New(VmInstanceVO.class).eq(VmInstanceVO_.name, name).notEq(VmInstanceVO_.uuid, exceptVmUuid).isExists();
+    }
+
+    // the error for the write under the lock: the same text and code as the eager check, naming the vm that holds it
+    ErrorCode nameTaken(String name, String exceptVmUuid) {
+        return describe(name, findHolder(name, exceptVmUuid));
+    }
+
+    // the vm that holds the name (not the one being written), or null
+    VmInstanceVO findHolder(String name, String exceptVmUuid) {
+        Q q = Q.New(VmInstanceVO.class).eq(VmInstanceVO_.name, name);
+        if (exceptVmUuid != null) {
+            q.notEq(VmInstanceVO_.uuid, exceptVmUuid);
+        }
+        return q.limit(1).find();
+    }
+
+    private ErrorCode describe(String name, VmInstanceVO holder) {
+        String holderName = holder == null ? name : holder.getName();
+        String holderUuid = holder == null ? "" : holder.getUuid();
+        Object holderState = holder == null ? VmInstanceState.Created : holder.getState();
+        return error(ORG_ZSTACK_COMPUTE_VM_10201,
+                "could not create vm, a vm with the name [%s] already exists; it is held by vm[name:%s, uuid:%s] in state %s",
+                name, holderName, holderUuid, holderState);
     }
 
     // returns what releases the lock

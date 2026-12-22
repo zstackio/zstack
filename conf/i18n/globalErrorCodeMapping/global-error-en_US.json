@@ -534,6 +534,7 @@
   "ORG_ZSTACK_COMPUTE_VM_10373": "cannot enable Secure Boot on vm[uuid:%s], UEFI boot mode is required",
   "ORG_ZSTACK_COMPUTE_VM_10374": "Secure Boot requires an x86_64 VM, but vm[uuid:%s] has architecture %s",
   "ORG_ZSTACK_COMPUTE_VM_10375": "cannot check whether a vm with the name [%s] already exists: the lock of the vm names was not free within %s seconds, please try again later",
+  "ORG_ZSTACK_COMPUTE_VM_10201": "could not create vm, a vm with the name [%s] already exists; it is held by vm[name:%s, uuid:%s] in state %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10001": "volume snapshot group[uuid:%s] holds TPM or NVRAM backup files, cannot be ungrouped",
   "ORG_ZSTACK_STORAGE_VOLUME_10102": "VM[uuid:%s] has a TPM device, cannot create a volume snapshot group with memory",
   "ORG_ZSTACK_STORAGE_CDP_10122": "VM[uuid:%s] has a TPM device, restoring it from CDP backup is not supported",

@@ -2,11 +2,14 @@ package org.zstack.compute.vm;
 
 import org.junit.After;
 import org.junit.Test;
+import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.vm.APICreateVmInstanceMsg;
+import org.zstack.header.vm.VmInstanceState;
+import org.zstack.header.vm.VmInstanceVO;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -27,6 +30,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_10201;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_10375;
 
 /**
@@ -92,6 +96,21 @@ public class TestUniqueVmNameGuard {
         @Override
         ErrorCode error(String globalErrorCode, String fmt, Object... args) {
             return coded(globalErrorCode, String.format(fmt, args));
+        }
+
+        @Override
+        VmInstanceVO findHolder(String name, String exceptVmUuid) {
+            return names.entrySet().stream()
+                    .filter(vm -> !vm.getKey().equals(exceptVmUuid) && vm.getValue().equals(name))
+                    .findFirst()
+                    .map(entry -> {
+                        VmInstanceVO vo = new VmInstanceVO();
+                        vo.setUuid(entry.getKey());
+                        vo.setName(entry.getValue());
+                        vo.setState(VmInstanceState.Running);
+                        return vo;
+                    })
+                    .orElse(null);
         }
     }
 
@@ -242,5 +261,38 @@ public class TestUniqueVmNameGuard {
 
         UniqueVmNameGuard.markNameChecked(api);
         assertTrue(UniqueVmNameGuard.isNameChecked(NewVmInstanceMsgBuilder.fromAPINewVmInstanceMsg(api)));
+    }
+
+    @Test
+    public void checkRefusesATakenNameAndNamesTheVmThatHoldsIt() {
+        names.put("vm-abc", "web");
+        try {
+            node.doCheckName("web");
+            fail("a taken name was not refused");
+        } catch (ApiMessageInterceptionException e) {
+            String details = e.getError().getDetails();
+            assertEquals(ORG_ZSTACK_COMPUTE_VM_10201, e.getError().getGlobalErrorCode());
+            assertTrue(details, details.contains("web"));
+            assertTrue(details, details.contains("vm-abc"));
+            assertTrue(details, details.contains("Running"));
+        }
+    }
+
+    @Test
+    public void checkPassesAFreeName() {
+        node.doCheckName("web");
+    }
+
+    @Test
+    public void checkDoesNothingWhileTheSettingIsOff() {
+        settingOn = false;
+        names.put("vm-abc", "web");
+        node.doCheckName("web");
+    }
+
+    @Test
+    public void checkIgnoresNoName() {
+        names.put("vm-abc", "web");
+        node.doCheckName(null);
     }
 }
