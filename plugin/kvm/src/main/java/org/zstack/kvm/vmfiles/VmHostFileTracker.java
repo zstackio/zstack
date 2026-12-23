@@ -5,12 +5,9 @@ import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
-import org.zstack.core.cloudbus.EventCallback;
-import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.config.GlobalConfigUpdateExtensionPoint;
 import org.zstack.core.db.Q;
-import org.zstack.core.db.SQL;
 import org.zstack.core.thread.PeriodicTask;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.timeout.TimeHelper;
@@ -18,7 +15,6 @@ import org.zstack.header.Component;
 import org.zstack.header.core.WhileDoneCompletion;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.message.MessageReply;
-import org.zstack.header.vm.VmCanonicalEvents;
 import org.zstack.header.vm.VmInstanceAO_;
 import org.zstack.header.vm.VmInstanceConstant;
 import org.zstack.header.vm.VmInstanceEO;
@@ -68,8 +64,6 @@ public class VmHostFileTracker implements Component {
     private ResourceDestinationMaker destinationMaker;
     @Autowired
     private TimeHelper timeHelper;
-    @Autowired
-    private EventFacade eventFacade;
 
     private Future<Void> trackerThread;
     private Future<Void> cleanupThread;
@@ -83,7 +77,6 @@ public class VmHostFileTracker implements Component {
 
         submitTrackerTask();
         submitCleanupTask();
-        setupCanonicalEvents();
 
         GlobalConfigUpdateExtensionPoint listener = (oldConfig, newConfig) -> {
             logger.debug(String.format("%s changed from %s to %s, restarting vm-host-file-tracker",
@@ -106,52 +99,6 @@ public class VmHostFileTracker implements Component {
             cleanupThread.cancel(true);
         }
         return true;
-    }
-
-    private void setupCanonicalEvents() {
-        eventFacade.on(VmCanonicalEvents.VM_HOST_FILE_CHANGED_PATH, new EventCallback<Object>() {
-            @Override
-            protected void run(Map tokens, Object data) {
-                if (!(data instanceof VmCanonicalEvents.VmHostFileChangedData)) {
-                    return;
-                }
-
-                VmCanonicalEvents.VmHostFileChangedData d = (VmCanonicalEvents.VmHostFileChangedData) data;
-                String hostUuid = d.getHostUuid();
-                String vmUuid = d.getVmUuid();
-                List<String> types = d.getTypes();
-
-                if (hostUuid == null || vmUuid == null || types == null || types.isEmpty()) {
-                    logger.warn(String.format("received VM_HOST_FILE_CHANGED event with incomplete data: hostUuid=%s, vmUuid=%s", hostUuid, vmUuid));
-                    return;
-                }
-
-                long now = System.currentTimeMillis();
-                for (String type : types) {
-                    VmHostFileType fileType;
-                    try {
-                        fileType = VmHostFileType.valueOf(type);
-                    } catch (Exception e) {
-                        logger.warn(String.format("ignore invalid vm host file type in event: vmUuid=%s, hostUuid=%s, type=%s",
-                                vmUuid, hostUuid, type), e);
-                        continue;
-                    }
-
-                    long updated = SQL.New(VmHostFileVO.class)
-                            .eq(VmHostFileVO_.hostUuid, hostUuid)
-                            .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
-                            .eq(VmHostFileVO_.type, fileType)
-                            .set(VmHostFileVO_.changeDate, now)
-                            .update();
-
-                    if (updated > 0) {
-                        logger.debug(String.format("marked VmHostFile changed: vmUuid=%s, hostUuid=%s, type=%s", vmUuid, hostUuid, type));
-                    } else {
-                        logger.warn(String.format("no VmHostFileVO found for vmUuid=%s, hostUuid=%s, type=%s", vmUuid, hostUuid, type));
-                    }
-                }
-            }
-        });
     }
 
     private synchronized void submitTrackerTask() {

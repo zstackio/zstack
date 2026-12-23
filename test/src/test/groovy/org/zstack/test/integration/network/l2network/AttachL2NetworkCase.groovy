@@ -143,6 +143,7 @@ public class AttachL2NetworkCase extends SubCase{
 
         NetworkGlobalProperty.BRIDGE_DISABLE_IPTABLES = true
         assert L2NetworkGlobalConfig.BridgeMulticastSnooping.value(Boolean.class) == true
+        assert L2NetworkGlobalConfig.BridgeMulticastQuerier.value(Boolean.class) == false
         updateGlobalConfig {
             category = L2NetworkGlobalConfig.CATEGORY
             name = L2NetworkGlobalConfig.BridgeMulticastSnooping.name
@@ -160,7 +161,7 @@ public class AttachL2NetworkCase extends SubCase{
         }
         assert createCmd.disableIptables == true
         assert createCmd.enableMulticastSnooping == false
-        assert createCmd.enableMulticastQuerier == true
+        assert createCmd.enableMulticastQuerier == false
 
         updateGlobalConfig {
             category = L2NetworkGlobalConfig.CATEGORY
@@ -191,7 +192,7 @@ public class AttachL2NetworkCase extends SubCase{
         updateGlobalConfig {
             category = L2NetworkGlobalConfig.CATEGORY
             name = L2NetworkGlobalConfig.BridgeMulticastQuerier.name
-            value = false
+            value = true
         }
 
         KVMAgentCommands.CreateVlanBridgeCmd createCmd = null
@@ -206,12 +207,12 @@ public class AttachL2NetworkCase extends SubCase{
         }
         assert createCmd.disableIptables == true
         assert createCmd.enableMulticastSnooping == true
-        assert createCmd.enableMulticastQuerier == false
+        assert createCmd.enableMulticastQuerier == true
 
         updateGlobalConfig {
             category = L2NetworkGlobalConfig.CATEGORY
             name = L2NetworkGlobalConfig.BridgeMulticastQuerier.name
-            value = true
+            value = false
         }
 
         retryInSecs{
@@ -253,13 +254,18 @@ public class AttachL2NetworkCase extends SubCase{
 
         reconnectHost { uuid = host.uuid }
         assert bridgeCmds.size() == 2
-        assert bridgeCmds.every { it.enableMulticastSnooping == false && it.enableMulticastQuerier == true }
+        assert bridgeCmds.every { it.enableMulticastSnooping == false && it.enableMulticastQuerier == false }
 
         updateGlobalConfig {
             category = L2NetworkGlobalConfig.CATEGORY
             name = L2NetworkGlobalConfig.BridgeMulticastSnooping.name
             value = true
         }
+
+        bridgeCmds.clear()
+        reconnectHost { uuid = host.uuid }
+        assert bridgeCmds.size() == 2
+        assert bridgeCmds.every { it.enableMulticastSnooping == true && it.enableMulticastQuerier == false }
     }
 
     void testAttachL2NoVlanNetworkSynchronously(){

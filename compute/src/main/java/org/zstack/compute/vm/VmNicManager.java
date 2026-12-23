@@ -23,7 +23,7 @@ public interface VmNicManager {
 
     void changeVmPlatform(VmInstanceInventory target);
 
-    void setNicDriverType(VmNicInventory nic, boolean isImageSupportVirtIo, boolean isParaVirtualization, VmInstanceInventory vm);
+    String getDefaultNicDriver(VmInstanceInventory vm, VmNicInventory nic, String inheritedDriverType);
 
     VmNicType getVmNicType(String vmUuid, L3NetworkInventory l3nw);
 

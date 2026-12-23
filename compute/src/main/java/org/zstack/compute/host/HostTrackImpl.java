@@ -405,6 +405,7 @@ public class HostTrackImpl implements HostTracker, ManagementNodeChangeListener,
                 HostCanonicalEvents.HostStatusChangedData d = (HostCanonicalEvents.HostStatusChangedData) data;
                 if (HostStatus.Connected.toString().equals(d.getNewStatus())) {
                     hostDisconnectCount.remove(d.getHostUuid());
+                    skippedPingHostDeadline.invalidate(d.getHostUuid());
                 } else if (HostStatus.Disconnected.toString().equals(d.getNewStatus()) &&
                         HostStatus.Connecting.toString().equals(d.getOldStatus())) {
                     hostDisconnectCount.computeIfAbsent(d.getHostUuid(), key -> new AtomicInteger(0)).addAndGet(1);
