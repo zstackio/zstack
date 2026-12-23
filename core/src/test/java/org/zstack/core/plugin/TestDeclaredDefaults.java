@@ -9,8 +9,6 @@ import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistryImpl;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacadeImpl;
-import org.zstack.core.thread.ThreadFacadeImpl;
-import org.zstack.core.thread.SyncTaskStatistic;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 
 import java.io.File;
@@ -90,17 +88,7 @@ public class TestDeclaredDefaults {
         FeaturePluginLoader loader = new FeaturePluginLoader();
         set(loader, "pluginRgty", registry);
         set(loader, "bus", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class}, (p, m, a) -> null));
-        set(loader, "thdf", new ThreadFacadeImpl() {
-            @Override
-            public Map<String, SyncTaskStatistic> getSyncTaskStatistics() {
-                return Collections.emptyMap();
-            }
-
-            @Override
-            public int cancelTasksOf(ClassLoader cl) {
-                return 0;
-            }
-        });
+        set(loader, "thdf", new TestFeaturePluginUnloadOrder.QuietThreadFacade());
         coordinator = new FeaturePluginCoordinator();
         set(coordinator, "loader", loader);
         set(coordinator, "pluginRgty", registry);
