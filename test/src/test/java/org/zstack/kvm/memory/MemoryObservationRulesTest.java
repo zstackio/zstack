@@ -103,9 +103,12 @@ public class MemoryObservationRulesTest {
         response.state.put("bootId", "boot-1");
         response.state.put("oomKilledVms", JSONObjectUtil.toObject("[{\"vmUuid\":\"vm-1\",\"time\":\"10.5\"}]", java.util.ArrayList.class));
         assertEquals("vm-oom Failed VM_KILLED_OUT_OF_MEMORY:vm-1", swapEvents(response, swap, active, now));
-        // A drained Host reclaiming to the ZRAM pool stopped its services on purpose.
         response.state.remove("oomKilledVms");
         response.state.put("reclaim", JSONObjectUtil.toObject("{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}", LinkedHashMap.class));
+        // Without a license the configuration names no backend; the disk still in use is watched as before.
+        assertEquals("swap-disk Failed SWAP_DISK_IO_ERROR",
+                swapEvents(response, desired("{\"control\":\"active\",\"zram\":{\"enabled\":false}}"), active, now));
+        // A drained Host reclaiming to the ZRAM pool stopped its services on purpose.
         assertEquals("", swapEvents(response, desired("{\"control\":\"active\",\"reclaim\":{\"backend\":\"zram\"}}"), active, now));
     }
 

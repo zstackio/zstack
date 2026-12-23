@@ -390,6 +390,15 @@ public class MemoryRepository {
                 && ((Map<?, ?>) reclaim).get("reason") == null && ((Map<?, ?>) reclaim).get("reasons") == null;
     }
 
+    /**
+     * Whether the Host reclaims to a swap disk. A configuration made without a license names no backend:
+     * the Host stays on the one it uses, and only its observation tells which.
+     */
+    static boolean usesSwapDisk(Map<?, ?> desired, Map<?, ?> observed) {
+        Object backend = field(desired.get("reclaim"), "backend");
+        return backend == null ? !observedWithoutSwapDisk(observed.get("reclaim")) : "swap".equals(backend);
+    }
+
     /** Whether a VM migrating its cold pages to or from this Host's swap disk holds the disk. */
     public boolean swapMigrationHeld(String host) {
         return transaction(em -> {
@@ -1223,14 +1232,15 @@ public class MemoryRepository {
             reason = MemoryObservationRules.writebackBackendFault(desired, observed);
         }
         row.setReason(trim(reason));
-        boolean swapBackend = desired != null && swapWanted(desired);
+        boolean swapDisk = desired != null && usesSwapDisk(desired, observed);
+        boolean swapBackend = swapDisk && "active".equals(desired.get("control"));
         row.setFeatureState(featureState(observed, zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE,
                 swapBackend));
         row.setZramState(zramState(observed, desired, row.getStatus()));
         row.setAllowedActions(allowedActions(state.getControl(), state.getStatus(), observed, swapBackend));
         row.setLastObservedAt(state.getLastSampleTime());
         row.setSwapDirectCapability(swapDirectCapability(observed, MemoryLifecycleHooks.reclaiming(observed, row.getZramState()),
-                desired != null && "swap".equals(field(desired.get("reclaim"), "backend"))));
+                swapDisk));
         if (created) {
             em.persist(row);
         }
@@ -1368,7 +1378,7 @@ public class MemoryRepository {
      */
     static String zramState(Map<String, Object> observed, Map<String, Object> desired, String status) {
         // A Host that reclaims to a swap disk does not use ZRAM, whatever its ZRAM switch or support says.
-        if (desired != null && "swap".equals(field(desired.get("reclaim"), "backend"))) {
+        if (desired != null && usesSwapDisk(desired, observed)) {
             return "Disabled";
         }
         if (!observed.isEmpty() && !zramSupported(observed)) {

@@ -57,6 +57,9 @@ public class MemoryZramStateTest {
         ((Map<String, Object>) noZram.get("capabilities")).put("zram", false);
         assertEquals("a swap-disk Host does not use ZRAM, even where ZRAM cannot run", "Disabled",
                 state(noZram, disk, "Applied"));
+        noZram.put("reclaim", Collections.singletonMap("backend", "swap"));
+        assertEquals("without a license only the observation names the swap disk", "Disabled",
+                state(noZram, zramOff(), "Applied"));
     }
 
     @Test public void onlyKsmWorkingIsNotZramActive() {
