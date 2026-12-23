@@ -1995,22 +1995,25 @@ An unavailable provider, failed lookup, changed package or incomplete reply fail
 The built-in list and exports without the plugin field make no requests to that provider.
 
 A `list.column` is appended after the list's own columns and is always shown: in contract 1.1 it is not part of the
-user's column chooser nor of an export of the list. A cell's module gets its own row only, not the page nor the
-other rows. A `detail.field` appears where the page's layout places plugin fields: on the VM page and on the
-cluster page (each of its three layouts) at the end of the basic information; with no plugin field the page shows
-nothing there. A `detail.field` module may render its own buttons and dialogs inside its item (there is no slot for
-a page action); it stays mounted while the page refreshes its detail. A `form.field`'s resource is the operation the
-dialog calls, so one plugin field serves every dialog of that operation that offers the slot (those in the table);
-an operation started elsewhere carries no plugin option. In a resize `form.field`, `resourceUuids` are the uuids of
-the volumes being resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes
-or block volumes in the others; read `resourceUuids`. A `form.field` brings its own label: its `title` is not shown
-(it heads a `list.column` and labels a `detail.field` or a `detail.tab`), the module renders the label with the
-field. The field calls `onChange` with the system tags it wants on the calls (a field that never reports adds none,
-and with no plugin field a resize dialog sends no `systemTags`); the platform does not check system tags on the
-resize calls, the plugin checks its own (see "System tags on existing operations"). A field's tags are dropped when
-it leaves the page (its dialog closed, the wizard left, or the field replaced by its error boundary), so a field
-reports when it appears and at every change, not only on a change; reporting the same tags again is ignored, so a
-field may report at every render.
+user's column chooser nor of an export of the list. A cell's module gets its own row only, not the page nor the other
+rows. A `detail.field` appears where the page's layout places plugin fields: on the VM page and on the cluster page
+(each of its three layouts) at the end of the basic information; with no plugin field the page shows nothing there. A
+`detail.field` module may render its own buttons and dialogs inside its item (there is no slot for a page action); it
+stays mounted while the page refreshes its detail. A `form.field`'s resource is the operation the dialog calls, so one
+plugin field serves every dialog of that operation that offers the slot (those in the table); an operation started
+elsewhere carries no plugin option. In a resize `form.field`, `resourceUuids` are the uuids of the volumes being
+resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes or block volumes in
+the others; read `resourceUuids`. A `form.field` brings its own label: its `title` is not shown (it heads a
+`list.column` and labels a `detail.field` or a `detail.tab`), the module renders the label with the field. The page
+sets the field in line with its form: in the column of the inputs on the page that creates an L2 network and in the
+dialogs that resize a volume or clone a VM, in a card of its own on the pages that create a VM or a primary storage. So
+the module draws no label column of the platform's width and no card, and its inputs get the width of the native ones;
+a field that renders nothing takes no room. The field calls `onChange` with the system tags it wants on the calls (a
+field that never reports adds none, and with no plugin field a resize dialog sends no `systemTags`); the platform does
+not check system tags on the resize calls, the plugin checks its own (see "System tags on existing operations"). A
+field's tags are dropped when it leaves the page (its dialog closed, the wizard left, or the field replaced by its
+error boundary), so a field reports when it appears and at every change, not only on a change; reporting the same tags
+again is ignored, so a field may report at every render.
 
 On `CreateVmInstance` the field gets empty `resourceUuids` and `resources` (the VM does not exist yet) and `values`,
 which follow the wizard's form as the user changes it: `imageUuid` and `platform` of the image chosen (absent until
