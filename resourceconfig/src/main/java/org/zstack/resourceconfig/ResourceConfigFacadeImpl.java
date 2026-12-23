@@ -278,12 +278,9 @@ public class ResourceConfigFacadeImpl extends AbstractService implements Resourc
     }
 
     /**
-     * Registers on Task 2's LogSafeGson message-masker list and REST request-log masker list the maskers that print a
-     * secret setting's value as the mark in the logs of the three update APIs: the single global and resource updates
-     * (L1 takes category and name from the path), and the batch update, whose items are each masked by their own
-     * category and name. The test is "this body's or item's (category,name) is a secret setting": an ordinary update
-     * body is logged byte-for-byte as before, with no copy made (the three-argument overload's test runs before any
-     * copy of a message; the request-log body is guarded inside the masker, where no message object is at hand).
+     * Registers the maskers that print a secret setting's value as the mark in the logs of the three update APIs: the
+     * updates of one global or resource setting, and the batch update, whose items are each masked by their own
+     * category and name. An ordinary update is logged as before, without a copy of the message.
      */
     public static void registerSecretLogMaskers(BiPredicate<String, String> isSecret) {
         LogSafeGson.addMessageMasker(APIUpdateGlobalConfigMsg.class,

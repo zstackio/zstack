@@ -1034,7 +1034,16 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
             if (!waitDBConnected(5, 5)) {
                 throw t;
             }
-            claimLongJob(vo);
+            // the claim, and what followed it, may have been stored before the connection was lost
+            LongJobVO now = dbf.findByUuid(vo.getUuid(), LongJobVO.class);
+            if (now == null || LongJobState.finalStates.contains(now.getState())) {
+                return;
+            }
+            if (Platform.getManagementServerId().equals(now.getManagementNodeUuid())) {
+                doLoadLongJob(now, getLoadOperation(now));
+            } else {
+                claimLongJob(now);
+            }
         }
     }
 

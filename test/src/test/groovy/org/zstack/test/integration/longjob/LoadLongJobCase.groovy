@@ -3,6 +3,7 @@ package org.zstack.test.integration.longjob
 import com.google.gson.Gson
 import org.zstack.core.Platform
 import org.zstack.core.cloudbus.CloudBus
+import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
 import org.zstack.header.image.APICreateDataVolumeTemplateFromVolumeMsg
@@ -13,11 +14,16 @@ import org.zstack.header.longjob.LongJobVO
 import org.zstack.header.longjob.LongJobVO_
 import org.zstack.header.message.MessageReply
 import org.zstack.longjob.LongJobManager
+import org.zstack.longjob.LongJobManagerImpl
 import org.zstack.sdk.*
 import org.zstack.test.integration.ZStackTest
 import org.zstack.test.integration.storage.Env
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
+
+import javax.persistence.EntityManager
+import java.sql.SQLNonTransientConnectionException
+
 /**
  * Created by kayo on 2018/4/23.
  */
@@ -53,7 +59,80 @@ class LoadLongJobCase extends SubCase {
             testUserSuspendedJobIsNotResumedOnLoad()
             testLoadCancelingJob()
             testLoadWaitingJob()
+            testJobGoesOnWhenTheConnectionIsLostWhileItIsClaimed()
         }
+    }
+
+    static class ConnectionLostOnce implements DatabaseFacade {
+        @Delegate
+        DatabaseFacade dbf
+        Closure before
+        boolean lost
+
+        @Override
+        EntityManager getEntityManager() {
+            if (!lost) {
+                lost = true
+                before()
+                throw new SQLNonTransientConnectionException("connection lost")
+            }
+            return dbf.getEntityManager()
+        }
+    }
+
+    // whether the claim was stored before the connection was lost or not, the job is resumed, and only once
+    void testJobGoesOnWhenTheConnectionIsLostWhileItIsClaimed() {
+        LongJobVO original = dbFindByUuid(jobInv.uuid, LongJobVO.class)
+        LongJobManagerImpl manager = longJobManager as LongJobManagerImpl
+        DatabaseFacade dbf = manager.@dbf
+        String node = Platform.getManagementServerId()
+        APIAddImageMsg addImage = new APIAddImageMsg()
+        addImage.setResourceUuid(Platform.getUuid())
+
+        int resumeCalls = 0
+        env.message(ImageDeletionMsg.class) { ImageDeletionMsg msg, CloudBus bus ->
+            resumeCalls++
+            bus.reply(msg, new MessageReply())
+        }
+
+        for (boolean stored in [true, false]) {
+            resumeCalls = 0
+            SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobInv.uuid)
+                    .set(LongJobVO_.jobName, APIAddImageMsg.simpleName)
+                    .set(LongJobVO_.jobData, gson.toJson(addImage))
+                    .set(LongJobVO_.state, LongJobState.Running)
+                    .set(LongJobVO_.managementNodeUuid, null)
+                    .update()
+
+            manager.@dbf = new ConnectionLostOnce(dbf: dbf, before: {
+                if (stored) {
+                    // in a thread of its own, the transaction of the claim is rolled back
+                    Thread.start {
+                        SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobInv.uuid)
+                                .set(LongJobVO_.managementNodeUuid, node)
+                                .update()
+                    }.join()
+                }
+            })
+            try {
+                longJobManager.loadLongJob()
+            } finally {
+                manager.@dbf = dbf
+            }
+
+            retryInSecs() {
+                LongJobVO job = dbFindByUuid(jobInv.uuid, LongJobVO.class)
+                assert resumeCalls == 1
+                assert job.state == LongJobState.Failed
+                assert job.managementNodeUuid == node
+            }
+        }
+
+        env.cleanSimulatorAndMessageHandlers()
+        SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobInv.uuid)
+                .set(LongJobVO_.jobName, original.jobName)
+                .set(LongJobVO_.jobData, original.jobData)
+                .update()
     }
 
     void testUserSuspendedJobIsNotResumedOnLoad() {
