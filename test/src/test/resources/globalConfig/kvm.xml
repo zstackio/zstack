@@ -288,4 +288,12 @@
         <defaultValue>10737418240</defaultValue>
         <type>java.lang.Long</type>
     </config>
+
+    <config>
+        <category>kvm</category>
+        <name>kvmagent.physicalmemory.usage.warn.before.hardlimit</name>
+        <description>Whether the alarm for the physical memory usage of the kvmagent process is only a notice (level Normal instead of Important) while the usage is below the hard limit.</description>
+        <defaultValue>false</defaultValue>
+        <type>java.lang.Boolean</type>
+    </config>
 </globalConfig>
