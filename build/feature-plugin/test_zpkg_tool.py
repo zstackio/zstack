@@ -1986,6 +1986,50 @@ UI_PART = {'remote': 'ui/remote/', 'routes': 'ui/routes.json', 'menus': 'ui/menu
            'i18n': 'ui/locale/'}
 
 
+# entries globalConfig.field: the setting named, the contract, texts beside title and description, and the refusal (None:
+# accepted); zstack-ctl's test_feature_plugin has the same table
+SETTING_XML = '<globalConfig>%s</globalConfig>' % ''.join(
+    '<config><category>tpm</category><name>%s</name><type>java.lang.%s</type>%s</config>' % setting for setting in (
+        ('featureEnabled', 'Boolean', '<defaultValue>false</defaultValue>'), ('keepDays', 'Integer', '<defaultValue>7</defaultValue>'),
+        ('maxRows', 'Long', '<defaultValue>1000</defaultValue>'), ('server', 'String', '<defaultValue></defaultValue>'),
+        ('pin', 'String', '<secret>true</secret>'), ('ratio', 'Double', '<defaultValue>0.5</defaultValue>')))
+SETTING_SHAPE = 'globalConfig.field takes <category>.<name> of a setting, not %s'
+SETTING_UNKNOWN = 'globalConfig.field %s: this package declares no such setting of type Boolean, Integer, Long or String'
+SETTING_CONTRACT = 'globalConfig.field %s needs requires.contract >=1.8: before it a page shows only the true/false settings of a plugin'
+SETTING_SECRET = 'globalConfig.field %s: a plugin cannot show a secret setting of the platform'
+SETTING_LABEL = 'invalid native UI label'
+SETTING_CASES = [
+    ('vm.uniqueVmName', '>=1.5', {}, None),
+    ('kvm.reservedMemory', '>=1.7', {}, None),
+    ('mevoco.threadPool.size_2', '>=1.8', {'unit': 'threads', 'empty': 'none'}, None),
+    ('tpm.featureEnabled', '>=1.5', {}, None),
+    ('tpm.keepDays', '>=1.8', {'unit': 'days'}, None),
+    ('tpm.maxRows', '>=1.8', {}, None),
+    ('tpm.server', '>=1.8', {'empty': 'not forwarded', 'value.udp': 'UDP', 'value.a.b:1': 'A'}, None),
+    ('tpm.pin', '>=1.8', {}, None),
+    ('tpm.keepDays', '>=1.7', {}, SETTING_CONTRACT % 'tpm.keepDays'),
+    ('tpm.maxRows', '>=1.5', {}, SETTING_CONTRACT % 'tpm.maxRows'),
+    ('tpm.server', '>=1.7', {}, SETTING_CONTRACT % 'tpm.server'),
+    ('tpm.pin', '>=1.7', {}, SETTING_CONTRACT % 'tpm.pin'),
+    ('tpm.absent', '>=1.8', {}, SETTING_UNKNOWN % 'tpm.absent'),
+    ('tpm.ratio', '>=1.8', {}, SETTING_UNKNOWN % 'tpm.ratio'),
+    ('virtualRouter.vrouter.password', '>=1.8', {}, SETTING_SECRET % 'virtualRouter.vrouter.password'),
+    ('zwatch.receiver.signatureSecret', '>=1.7', {}, SETTING_SECRET % 'zwatch.receiver.signatureSecret'),
+    ('zwatch.receiver.TOKEN', '>=1.8', {}, SETTING_SECRET % 'zwatch.receiver.TOKEN'),
+    ('console.vnc.token.timeout', '>=1.8', {}, None),
+    ('./Other', '>=1.8', {}, SETTING_SHAPE % './Other'),
+    ('uniqueVmName', '>=1.8', {}, SETTING_SHAPE % 'uniqueVmName'),
+    ('vm.', '>=1.8', {}, SETTING_SHAPE % 'vm.'),
+    ('vm.name\n', '>=1.8', {}, SETTING_SHAPE % 'vm.name\n'),
+    ([], '>=1.8', {}, 'invalid native UI declaration'),
+    ('vm.uniqueVmName', '>=1.7', {'unit': 'days'}, SETTING_LABEL),
+    ('vm.uniqueVmName', '>=1.8', {'value': 'x'}, SETTING_LABEL),
+    ('vm.uniqueVmName', '>=1.8', {'value.': 'x'}, SETTING_LABEL),
+    ('vm.uniqueVmName', '>=1.8', {'units': 'x'}, SETTING_LABEL),
+    ('vm.uniqueVmName', '>=1.8', {'unit': ' '}, SETTING_LABEL),
+]
+
+
 class TestUiCheck(CheckCase):
     def ui_stage(self, ui=None, files=None, module_packages=(), requires=None, api_classes=None, driver_api_classes=None):
         stage = os.path.join(self.tmp, 'ui-stage')
@@ -2122,7 +2166,7 @@ class TestUiCheck(CheckCase):
                                   dict((k, v) for k, v in texts.items() if k != title)), title)
         for entries in ([toolbar, cpu, cpu], [toolbar, dict(cpu, module='./Cpu')], [toolbar, dict(cpu, title='other.cpu')],
                         [toolbar, dict(native[-1], module='share.other')],
-                        [toolbar, dict(native[-2], module='vm.unapproved')], [toolbar, dict(native[-3], module='./Send')]):
+                        [toolbar, dict(native[-2], module='vm.root.password')], [toolbar, dict(native[-3], module='./Send')]):
             self.assertTrue(check(entries), entries)
 
 
@@ -2146,35 +2190,31 @@ class TestUiCheck(CheckCase):
                         [dict(slot, title='tpm.absent')], [dict(slot, query='a')]):
             self.assertTrue(check(entries), entries)
 
-    def test_boolean_config_fields_are_declarative_and_scoped(self):
+    def test_settings_on_the_global_settings_page(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
         slot = {'slot': 'globalConfig.field', 'resource': 'VmInstance', 'module': 'vm.uniqueVmName', 'title': 'tpm.flag'}
-        labels = '{"tpm.flag":"Flag", "tpm.flag.description":"Toggle flag"}'
+        texts = {'tpm.flag': 'Flag', 'tpm.flag.description': 'Toggle flag'}
 
-        def check(entries, contract='>=1.5', **extra):
-            files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels,
-                     'ui/locale/zh-CN.json': labels, **extra}
-            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json']))
-            files.setdefault('ui/menus.json', None)
+        def check(entries, contract='>=1.8', labels=texts, chinese=None, more=None):
+            files = {'ui/slots.json': entries, 'ui/locale/en-US.json': labels, 'ui/locale/zh-CN.json': chinese or labels}
+            files = {name: json.dumps(value) for name, value in dict(files, **(more or {})).items()}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json', 'ui/menus.json']))
+            files['classes/globalConfig/tpm.xml'] = SETTING_XML
             return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
 
-        self.assertEqual([], check([slot]))
+        # the same cases as zstack-ctl's test_feature_plugin: the packer and zstack-ctl refuse the same settings for the same reason
+        for module, contract, more, reason in SETTING_CASES:
+            labels = dict(texts, **{'tpm.flag.' + key: text for key, text in more.items()})
+            self.assertEqual([reason] if reason else [], check([dict(slot, module=module)], contract, labels), (module, contract, more))
         self.assertTrue(check([slot], '>=1.4'))
-        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='vm.unapproved')],
-                        [dict(slot, module='foreign.flag')], [dict(slot, module='./Other')],
-                        [dict(slot, module=[])], [dict(slot, title='tpm.other')],
-                        [dict(slot, requiredApis=['a.b'])], [dict(slot, title='other.flag')]):
+        for entries in ([slot, slot], [dict(slot, resource='NoSuchPage')], [dict(slot, title='tpm.other')],
+                        [dict(slot, requiredApis=['a.b'])], [dict(slot, title='other.flag')], [dict(slot, unit='days')]):
             self.assertTrue(check(entries), entries)
-        self.assertTrue(check([slot], **{'ui/locale/zh-CN.json': '{"tpm.flag":"Flag"}'}))
-        self.assertTrue(check([slot], **{'ui/remote/app.js': 'unused'}))
-        own = dict(slot, module='tpm.featureEnabled')
-        path = 'classes/globalConfig/tpm.xml'
-        xml = ('<globalConfig><config><name>featureEnabled</name><category>tpm</category>'
-               '<type>java.lang.Boolean</type><defaultValue>false</defaultValue></config></globalConfig>')
-        self.assertTrue(check([own]))
-        self.assertEqual([], check([own], **{path: xml}))
-        self.assertTrue(check([own], **{path: xml.replace('Boolean', 'String')}))
-        self.assertTrue(check([own], **{path: xml.replace('</config>', '<secret>true</secret></config>')}))
+        self.assertTrue(check([slot], labels={'tpm.flag': 'Flag'}))
+        self.assertTrue(check([slot], more={'ui/remote/app.js': 'unused'}))
+        unit = dict(texts, **{'tpm.flag.unit': 'days'})
+        self.assertEqual([], check([slot], labels=unit, chinese=unit))
+        self.assertTrue(check([slot], labels=unit, chinese=texts))
 
     def test_console_action_may_open_a_window_of_the_plugin(self):
         window = {'slot': 'console.action', 'resource': 'VmInstance', 'module': './Window', 'title': 'tpm.tab', 'requiredApis': []}
@@ -3242,7 +3282,7 @@ class TestOneListOfPageSlots(unittest.TestCase):
             installer = importlib.import_module('zstackctl.feature_plugin')
         finally:
             sys.path.remove(folder)
-        for name in ('UI_PATHS', 'UI_LOCALES', 'REPLACE_BLOCKS', 'UI_BOOLEAN_CONFIGS', 'UI_HIDEABLE_ACTIONS',
+        for name in ('UI_PATHS', 'UI_LOCALES', 'REPLACE_BLOCKS', 'UI_HIDEABLE_ACTIONS',
                      'UI_TOOLKIT_SLOTS', 'UI_TOOLKIT_18', 'UI_SLOTS', 'SLOT_KINDS', 'UI_OPEN_KINDS'):
             self.assertEqual(getattr(installer, name), getattr(zpkg_tool, name), name)
 
