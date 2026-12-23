@@ -1624,6 +1624,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     # a table of the plugin is one its schema files create, as zstack-ctl establishes a plugin's own tables
     own_tables = schema_tables(stage)
     problems += [r for r in (cleanup_reason(sql, own_tables) for sql in cleanup) if r]
+    # an adoption changes the tables of its module, adoption_migrations() checks how
+    problems += [] if 'adopts' in desc else foreign_changes(stage)
 
     if 'vrouter' in desc or os.path.isdir(os.path.join(stage, 'agent', 'vrouter')):
         programs = [n for n in package_files(stage) if n.startswith('agent/vrouter/')]
@@ -1816,6 +1818,29 @@ def schema_tables(stage):
             if m.group(3) not in names:
                 names.append(m.group(3))
     return names
+
+
+# what changes a table or its rows, at the start of a statement or of one in the body of a procedure, one space between
+# two words: the last group is the table, or the list of tables. zstack-ctl has the same two patterns.
+TABLE_CHANGE = re.compile(
+    r'(?:^|\b(?:BEGIN|THEN|ELSE|DO) )(?:ALTER (?:ONLINE |IGNORE )*TABLE|(?:DROP|RENAME) TABLE|TRUNCATE(?: TABLE)?|'
+    r'UPDATE(?: LOW_PRIORITY| IGNORE)*|'
+    r'(?:INSERT|REPLACE|DELETE)(?: (?:LOW_PRIORITY|HIGH_PRIORITY|DELAYED|QUICK|IGNORE|INTO|FROM))*|'
+    r'(?:CREATE|DROP) [^(]*?\b(?:INDEX|TRIGGER) [^(]*? ON) (?:IF EXISTS )?([\w$]+(?: ?[.,] ?[\w$]+)*)', re.I)
+CREATED_TABLE = re.compile(r'\bCREATE (?:OR REPLACE )?(?:TEMPORARY )?TABLE (?:IF NOT EXISTS )?(?:ZSTACK ?\. ?)?([\w$]+)', re.I)
+
+
+def foreign_changes(stage):
+    """The statements of the schema files that change a table none of them creates, or its rows, which zstack-ctl
+    refuses too. An uninstall drops the plugin's tables and would leave such a change."""
+    scripts = []
+    for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
+        with open(path) as f:
+            scripts += [(os.path.basename(path), text, plain) for text, plain in sql_statements(f.read())]
+    created = set(name for _, _, plain in scripts for name in CREATED_TABLE.findall(plain))
+    return ['foreign-table: %s: %s' % (name, text) for name, text, plain in scripts
+            if any(re.sub(r'^ZSTACK\.', '', table) not in created for tables in TABLE_CHANGE.findall(plain)
+                   for table in tables.replace(' ', '').split(','))]
 
 
 def stamp_activation(stage, activation):
