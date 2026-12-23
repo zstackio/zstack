@@ -230,10 +230,12 @@ named `zvr` next to the program's socket.
 A plugin changes what zvr itself writes only through `RouterFillIns.set(router, set, completion)`: haproxy
 lines per listener (allow-listed statements, sample fetches and server options; files as `@file:<name>`; backends
 only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sha256(id)>*` with observe or policy
-jumps (IPv4 and IPv6), and dnsmasq records. zvr checks each set and the resulting configuration; a set it refuses
-or cannot store changes nothing: the plugin's previous set stays in effect (without one the router runs on its own
-configuration), and the plugin is Failed on that router with the reason. Call `set` in `RouterConnectHook.onConnected`,
-in `onPoll` and whenever the plugin's data changes, and use `postWithPeer`/`setWithPeer` for HA pairs. Since 1.8 a set
+jumps (IPv4 and IPv6), and dnsmasq records. A set with a line or a slot that is not allowed, or that zvr cannot store,
+changes nothing: the plugin's previous set stays in effect. Then the checker of haproxy, the firewall or dnsmasq reads
+the resulting configuration. Where it refuses the plugin's lines, that listener, table or service runs without them, and
+without those of the previous set. In both cases the plugin is Failed on that router with the reason. So check what a
+user types before it goes into a line. Call `set` in `RouterConnectHook.onConnected`, in `onPoll` and whenever the
+plugin's data changes, and use `postWithPeer`/`setWithPeer` for HA pairs. Since 1.8 a set
 the router already has is sent again only after a reconnect and every five minutes, so a plugin keeps no record of
 what it has sent, and a set lost on the way goes out with the next poll. A set takes at most 128 files of up to
 64 KiB, 4 MiB in total; the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
