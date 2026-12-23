@@ -834,8 +834,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         } catch (OperationFailureException e) {
             reply.setError(e.getErrorCode());
-        } catch (Exception e) {
-            reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
+        } catch (Throwable t) {
+            // an Error too, the other node waits for the answer
+            reply.setError(unexpected(t));
         }
         bus.reply(msg, reply);
     }
@@ -856,10 +857,16 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         } catch (OperationFailureException e) {
             reply.setError(e.getErrorCode());
-        } catch (Exception e) {
-            reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
+        } catch (Throwable t) {
+            // an Error too, the other node waits for the answer
+            reply.setError(unexpected(t));
         }
         bus.reply(msg, reply);
+    }
+
+    ErrorCode unexpected(Throwable t) {
+        logger.warn("a feature plugin operation failed", t);
+        return error("%s", t instanceof Error ? t.toString() : t.getMessage());
     }
 
     // overridden by tests, which make errors without the platform's error facade

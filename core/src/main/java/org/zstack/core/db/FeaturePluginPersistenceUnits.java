@@ -50,6 +50,8 @@ public class FeaturePluginPersistenceUnits {
     private static final CLogger logger = Utils.getLogger(FeaturePluginPersistenceUnits.class);
     private static final Object PLATFORM = new Object();
     private static final int MAX_CACHED_STATEMENTS = 10000;
+    // a statement holds its values; one with many of them comes once and takes much memory
+    private static final int MAX_CACHED_LENGTH = 4000;
 
     static class Unit {
         final String pluginId;
@@ -359,7 +361,7 @@ public class FeaturePluginPersistenceUnits {
                         " plugin together with those of the platform or another plugin: %s", jpql));
             }
             u = found.isEmpty() ? PLATFORM : found.iterator().next();
-            if (unitOfStatement.size() < MAX_CACHED_STATEMENTS) {
+            if (jpql.length() < MAX_CACHED_LENGTH && unitOfStatement.size() < MAX_CACHED_STATEMENTS) {
                 unitOfStatement.put(jpql, u);
             }
         }

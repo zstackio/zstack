@@ -1328,6 +1328,23 @@ public class TestFeaturePluginCoordinator {
     }
 
     @Test
+    public void anotherNodeGetsAnAnswerAlsoWhenAnErrorIsThrownHere() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        List<Object> replies = captureReplies(c);
+        for (String command : Arrays.asList("reconcile --json", "list --json")) {
+            c.effects.put(command, () -> {
+                throw new NoClassDefFoundError("org/zstack/Missing");
+            });
+        }
+        c.syncFromPeer(new SyncFeaturePluginPackageMsg());
+        c.handle(new FetchFeaturePluginPackageMsg());
+        assertEquals(2, replies.size());
+        for (Object reply : replies) {
+            assertTrue(((MessageReply) reply).getError().getDetails().contains("NoClassDefFoundError: org/zstack/Missing"));
+        }
+    }
+
+    @Test
     public void anUninstallWithoutThePackageChecksumRemovesNothing() throws Exception {
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.answers.put("uninstall net --json", "{\"id\": \"net\", \"removal\": true, \"sha256\": \"x;reboot\"}");

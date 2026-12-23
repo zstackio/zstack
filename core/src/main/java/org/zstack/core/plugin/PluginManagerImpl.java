@@ -940,8 +940,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                     }
                 } catch (OperationFailureException e) {
                     event.setError(e.getErrorCode());
-                } catch (Exception e) {
-                    event.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
+                } catch (Throwable t) {
+                    // an Error too: it must leave neither the lock nor the queue of the operations taken
+                    event.setError(coordinator.unexpected(t));
                 }
 
                 try {
