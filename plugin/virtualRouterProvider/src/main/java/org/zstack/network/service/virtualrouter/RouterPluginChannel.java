@@ -229,8 +229,8 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 String echo = "{\"routerUuid\":\"" + routerUuid + "\"}";
                 facts = succeeded(parse(poster.post("/pluginruntime/echo", echo, echo, COMMAND_TIMEOUT)));
             } catch (NotFound e) {
-                // a router still on an older zvr: it gets the runtime at its next reconnect
-                throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.IncompatibleTarget);
+                // a router still on an older zvr: it gets the runtime at its next reconnect, which asks again
+                throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.IncompatibleTarget, true);
             }
             Map<String, String> target = verifyTarget(routerUuid, facts);
             String arch = target.get("architecture");
