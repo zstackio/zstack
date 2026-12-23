@@ -2619,7 +2619,9 @@ python3 build/feature-plugin/zpkg_tool.py gen-ui-exports --contract 1.6 \
 ```
 
 The command replaces the lines of that contract, with those of the names of lists and pages. A removed name in the diff
-breaks installed plugins.
+breaks installed plugins. Two names are left out of 1.5 to 1.7 on purpose, `usePluginDetailFields` and
+`usePluginDetailTabs` of `@zstack/design-biz-cloud`: only pages of the platform called them, and the UI of 1.8 does not
+export them any more. Take them out again after refreshing one of these lists.
 
 Check that every serving shell provides these exports before upgrading the package. A management
 node contract check alone does not establish UI compatibility. On rollback restore dependent packages
