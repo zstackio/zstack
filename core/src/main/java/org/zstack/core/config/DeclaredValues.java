@@ -50,11 +50,16 @@ public class DeclaredValues {
     }
 
     private static void seeing(Map<GlobalConfig, String> values, Runnable check) {
+        Map<GlobalConfig, String> outer = seen.get();
         seen.set(values);
         try {
             check.run();
         } finally {
-            seen.remove();
+            if (outer == null) {
+                seen.remove();
+            } else {
+                seen.set(outer);
+            }
         }
     }
 

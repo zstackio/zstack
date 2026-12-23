@@ -166,6 +166,18 @@ public class TestDeclaredValues {
     }
 
     @Test
+    public void aCheckInsideACheckLeavesTheValuesOfTheOuterOne() {
+        List<String> seen = new ArrayList<>();
+        alarm.installValidateExtension((category, name, oldValue, newValue) -> {
+            DeclaredValues.checkUpdate(limit, "7");
+            seen.add(limit.value());
+        });
+        declare("probe", "kvm.memory.alarm", "10", "kvm.memory.limit", "20");
+        assertEquals(Collections.singletonList("20"), seen);
+        assertEquals("2", limit.value());
+    }
+
+    @Test
     public void theOtherNodeTellsItsOwnListenersTheSame() {
         inEffect("kvm.memory.alarm", "10", "kvm.memory.limit", "20");
         told.clear();
