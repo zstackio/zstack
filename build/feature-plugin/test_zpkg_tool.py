@@ -1567,6 +1567,26 @@ class TestContractList(CheckCase):
         self.assertIn('contract-startup-registration: %s (resource)' % child,
                       self.run_check(classes={child: ()}, supers={child: [base]}, desc=desc))
 
+    def test_projects_reach_a_package_with_resources_only_when_each_of_them_has_an_owner(self):
+        base, owner = 'org.zstack.header.vo.ResourceVO', 'org.zstack.header.identity.OwnedByAccount'
+        thing, plain, rights = 'org.zstack.tpm.TpmVO', 'org.zstack.tpm.TpmLogVO', 'org.zstack.tpm.RBACInfo'
+        self.platform_has(base, owner)
+        classes = {thing: (zpkg_tool.ENTITY,), plain: (zpkg_tool.ENTITY,),
+                   rights: ('normalAPIs', 'org/zstack/header/identity/rbac/RBAC$PermissionBuilder')}
+
+        def refused(contract, supers, given=classes):
+            return self.run_check(classes=given, supers=supers, desc={
+                'platform': None, 'requires': {'contract': contract}, 'mn': {'entities': [thing, plain]}})
+        text = ('the package opens APIs to projects and stores resources (TpmVO): declare all its APIs in adminOnlyAPIs, or'
+                ' require contract >=1.8 and let every one of these resources implement OwnedByAccount')
+        self.assertEqual([], refused('>=1.8', {thing: [base, owner]}))
+        self.assertEqual([text], refused('>=1.7', {thing: [base, owner]}))
+        self.assertEqual([text], refused('>=1.8', {thing: [base]}))
+        self.assertEqual([], refused('>=1.7', {thing: [base]}, dict(classes, **{rights: ('adminOnlyAPIs',)})))
+        self.assertEqual(['a plugin entity that implements OwnedByAccount must extend ResourceVO, the platform keeps an'
+                          ' owner for resources only: ' + plain],
+                         refused('>=1.8', {thing: [base, owner], plain: ['java.lang.Object', owner]}))
+
     def test_earlier_design_still_restarts_for_tag_definitions(self):
         self.assertEqual(([], 'R', ['startup-registration: org.zstack.tpm.TpmTags (system tag)']),
                          self.run_full(classes={'org.zstack.tpm.TpmTags': ('Lorg/zstack/header/tag/TagDefinition;',)}))
