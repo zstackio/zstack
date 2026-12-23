@@ -14,6 +14,8 @@ import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.PeriodicTask;
 import org.zstack.core.thread.SyncTaskChain;
 import org.zstack.core.plugin.FeaturePluginLoader;
+import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.AbstractService;
 import org.zstack.header.Component;
@@ -42,7 +44,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
  * Created by xing5 on 2017/3/1.
  */
 public class GarbageCollectorManagerImpl extends AbstractService
-        implements GarbageCollectorManager, Component, ManagementNodeReadyExtensionPoint {
+        implements GarbageCollectorManager, Component, ManagementNodeReadyExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     static final CLogger logger = Utils.getLogger(GarbageCollectorManagerImpl.class);
 
     @Autowired
@@ -167,7 +169,7 @@ public class GarbageCollectorManagerImpl extends AbstractService
     }
 
     void deregisterGC(GarbageCollector gc) {
-        managedGarbageCollectors.remove(gc.uuid);
+        managedGarbageCollectors.remove(gc.uuid, gc);
     }
 
     @Override
@@ -253,6 +255,33 @@ public class GarbageCollectorManagerImpl extends AbstractService
                 startCleanUpCompletedJobs();
             }
         });
+    }
+
+    @Override
+    public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
+        // the scan of orphan jobs starts the plugin's jobs
+    }
+
+    @Override
+    public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
+        // the plugin's running operations being drained may still submit jobs
+    }
+
+    /**
+     * Releases the jobs of the classes the plugin's class loader defined, for its next version to take over.
+     */
+    @Override
+    public void featurePluginDrained(LoadedFeaturePlugin plugin) {
+        for (GarbageCollector gc : managedGarbageCollectors.values()) {
+            if (gc.getClass().getClassLoader() != plugin.getClassLoader()) {
+                continue;
+            }
+            try {
+                gc.release();
+            } catch (RuntimeException e) {
+                logger.warn(String.format("[GC] cannot release the job[name:%s, id:%s] of feature plugin %s", gc.NAME, gc.uuid, plugin.getId()), e);
+            }
+        }
     }
 
     @Override

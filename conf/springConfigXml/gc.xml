@@ -15,6 +15,7 @@
     <bean id="GarbageCollectorManager" class="org.zstack.core.gc.GarbageCollectorManagerImpl" >
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint"/>
+            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint"/>
             <zstack:extension interface="org.zstack.header.Component"/>
             <zstack:extension interface="org.zstack.header.Service"/>
         </zstack:plugin>
