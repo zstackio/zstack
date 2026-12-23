@@ -1687,7 +1687,8 @@ cannot enforce this check. Test the installed page in the browser as well.
 The v1 entry exposes these runtime names. Keep feature-specific rendering and calculations in the package.
 
 - Layout and files use `FeaturePluginPageLayout`, `FeaturePluginToolbar`, `FeaturePluginStack`,
-  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`.
+  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`, for several files at once
+  `FeaturePluginMultiFileInput` (contract 1.8): it hands over every choice, the page keeps and shows the list.
 - `Progress` and the type `ProgressProps` use the Cloud design library. Older
   1.6 hosts may lack this optional export. Import the v1 namespace as `Toolkit`,
   keep the text summary visible and render the bar only when `Toolkit.Progress`
