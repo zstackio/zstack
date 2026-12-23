@@ -2394,11 +2394,14 @@ without page code. The platform counts in the session of the user, with one requ
 - `lists`: one to three lists, whose numbers are added. The line `1.8 count` of `ui-exports.txt` has the lists that can
   be counted, those whose rows are one kind of resource. A user without the right to see a list gets no number of it,
   and no card when none is left.
-- `conditions` limit the total. `groups`, up to four, are further counts of the same rows, each with a title.
+- A card counts the kind of rows the list shows (`FlatNetwork` no public network, `Image` no image of the platform's
+  own), in all zones and in every state, the recycle bin included. `VpcVrouter` also counts the routers of the HA
+  groups, which have a page of their own.
+- `conditions` limit the total further. `groups`, up to four, are further counts of the same rows, each with a title.
 - A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
   `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50,
   `like` finds the value anywhere in the field.
-- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user's own list shows.
+- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user may read.
   `Tenant` keeps the licence and the right the monitor screen has. A number that cannot be read leaves its card out.
 - The monitor screen draws the groups as parts of the total, with the rest as 其它. Groups that count a row twice are
   shown as numbers without a rest.
