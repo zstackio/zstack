@@ -369,22 +369,36 @@ public final class RouterPluginSnapshot {
                 LicenseCheckPoint.LOAD) == null, "Router plugin license unavailable");
     }
 
+    // The packages of this node as zstack-ctl last listed them. Every router gets its complete set again every few
+    // minutes, and zstack-ctl is a program of its own: it runs only for a package that is not in this list yet. The
+    // checksum of a package fixes all that is taken from the list.
+    private volatile List<FeaturePluginPackageInventory> catalog = Collections.emptyList();
+
+    private static FeaturePluginPackageInventory find(List<FeaturePluginPackageInventory> catalog, String id, Target t) {
+        return catalog.stream().filter(pkg -> id.equals(pkg.getId())
+                && t.sha.equals(pkg.getSha256()) && t.version.equals(pkg.getVersion())
+                && Objects.equals(t.addon, pkg.getLicenseAddon()) && Boolean.TRUE.equals(pkg.getDesired())
+                && FeaturePluginInventory.ACTIVATION_HOT.equals(pkg.getActivation())
+                && pkg.getError() == null && pkg.getIncompatible() == null).findFirst().orElse(null);
+    }
+
     // Check every package against the catalog of this node; the cuts are read when a router asks for its CPU type.
-    private void materialize(Map<String, Target> targets) {
+    void materialize(Map<String, Target> targets) {
         if (targets.isEmpty()) {
             return;
         }
-        List<FeaturePluginPackageInventory> catalog = coordinator.packages();
+        List<FeaturePluginPackageInventory> last = catalog;
+        boolean listed = targets.entrySet().stream().allMatch(e -> find(last, e.getKey(), e.getValue()) != null);
+        List<FeaturePluginPackageInventory> packages = listed ? last : coordinator.packages();
+        if (!listed) {
+            catalog = packages;
+        }
         for (Map.Entry<String, Target> e : targets.entrySet()) {
             String id = e.getKey();
             Target t = e.getValue();
             verifyLicense(id, t);
-            FeaturePluginPackageInventory p = catalog.stream().filter(pkg -> id.equals(pkg.getId())
-                    && t.sha.equals(pkg.getSha256()) && t.version.equals(pkg.getVersion())
-                    && Objects.equals(t.addon, pkg.getLicenseAddon()) && Boolean.TRUE.equals(pkg.getDesired())
-                    && FeaturePluginInventory.ACTIVATION_HOT.equals(pkg.getActivation())
-                    && pkg.getError() == null && pkg.getIncompatible() == null).findFirst()
-                    .orElseThrow(() -> new IllegalStateException("Missing or incompatible router package"));
+            FeaturePluginPackageInventory p = find(packages, id, t);
+            require(p != null, "Missing or incompatible router package");
             require(t.contract.equals(p.getRouterContract())
                     && (!t.binary || p.getRouterArchitectures() != null && !p.getRouterArchitectures().isEmpty())
                     && p.getRouterGuestOsTypes() != null && !p.getRouterGuestOsTypes().isEmpty(),

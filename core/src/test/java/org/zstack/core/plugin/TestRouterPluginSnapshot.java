@@ -8,6 +8,11 @@ import org.junit.rules.TemporaryFolder;
 
 import org.apache.commons.codec.digest.DigestUtils;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
+import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.core.external.plugin.FeaturePluginPackageInventory;
+import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.plugin.sdk.LicenseCheckPoint;
+import org.zstack.header.plugin.sdk.PluginDescriptor;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Proxy;
@@ -40,9 +45,13 @@ public class TestRouterPluginSnapshot {
     public TemporaryFolder folder = new TemporaryFolder();
 
     private static RouterPluginSnapshot.Target target(String vrouter, String contract) {
+        return target(vrouter, contract, SHA);
+    }
+
+    private static RouterPluginSnapshot.Target target(String vrouter, String contract, String sha) {
         String text = "{\"id\":\"router-probe\",\"version\":\"1.0.0\",\"requires\":{\"contract\":\"" + contract + "\"},\"vrouter\":" + vrouter + "}";
         JsonObject desc = new JsonParser().parse(text).getAsJsonObject();
-        return new RouterPluginSnapshot.Target(text, "1.0.0", SHA, desc);
+        return new RouterPluginSnapshot.Target(text, "1.0.0", sha, desc);
     }
 
     private static void refused(Runnable r, String what) {
@@ -291,6 +300,59 @@ public class TestRouterPluginSnapshot {
         // without router plugins there is nothing to know
         assertEquals(Collections.emptyMap(), onNode("n1").deployingRouters(Collections.emptyMap(),
                 Collections.singletonList(delivered("n3-unknown", "{}")), reports));
+    }
+
+    private static FeaturePluginPackageInventory listed(String sha) {
+        FeaturePluginPackageInventory pkg = new FeaturePluginPackageInventory();
+        pkg.setId("router-probe");
+        pkg.setVersion("1.0.0");
+        pkg.setSha256(sha);
+        pkg.setDesired(true);
+        pkg.setActivation(FeaturePluginInventory.ACTIVATION_HOT);
+        pkg.setRouterContract(">=1.7");
+        pkg.setRouterArchitectures(Collections.singletonList("x86_64"));
+        pkg.setRouterGuestOsTypes(Collections.singletonList("openEuler 22.03"));
+        return pkg;
+    }
+
+    // zstack-ctl is a program of its own, and every router gets its complete set again every few minutes
+    @Test
+    public void zstackCtlListsThePackagesOnlyForOneItHasNotListedYet() {
+        List<FeaturePluginPackageInventory> packages = new ArrayList<>();
+        int[] lists = {0};
+        RouterPluginSnapshot snapshots = new RouterPluginSnapshot(null, new FeaturePluginCoordinator() {
+            @Override
+            List<FeaturePluginPackageInventory> packages() {
+                lists[0]++;
+                return new ArrayList<>(packages);
+            }
+
+            @Override
+            ErrorCode licenseError(PluginDescriptor plugin, LicenseCheckPoint point) {
+                return null;
+            }
+        }, null, folder.getRoot().toPath(), Collections::emptyList);
+        String vrouter = "{\"binary\":\"agent/vrouter/{arch}/plugin\"}";
+
+        packages.add(listed(SHA));
+        for (int delivery = 0; delivery < 3; delivery++) {
+            RouterPluginSnapshot.Target target = target(vrouter, ">=1.7");
+            snapshots.materialize(Collections.singletonMap("router-probe", target));
+            assertEquals(Collections.singleton("x86_64"), target.architectures);
+            assertEquals(Collections.singleton("openEuler 22.03"), target.guestOsTypes);
+        }
+        assertEquals(1, lists[0]);
+
+        // another build of the plugin is another package; one zstack-ctl reports an error of is asked for again
+        String other = SHA.replace('0', 'f');
+        FeaturePluginPackageInventory broken = listed(other);
+        broken.setError("unreadable");
+        packages.set(0, broken);
+        refused(() -> snapshots.materialize(Collections.singletonMap("router-probe", target(vrouter, ">=1.7", other))), "a broken package was taken");
+        packages.set(0, listed(other));
+        snapshots.materialize(Collections.singletonMap("router-probe", target(vrouter, ">=1.7", other)));
+        snapshots.materialize(Collections.singletonMap("router-probe", target(vrouter, ">=1.7", other)));
+        assertEquals(3, lists[0]);
     }
 
     private static Map<String, String> state(String state, String reason) {
