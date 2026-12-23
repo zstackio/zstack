@@ -180,8 +180,9 @@ public class UpgradeChecker implements Component, GlobalApiMessageInterceptor {
                         logger.warn(String.format("grayUpgrade config of %s in %s is ignored, the platform defines it", command, file.getAbsolutePath()));
                     }
                 });
-            } catch (IOException e) {
-                throw new RuntimeException(String.format("unable to parse grayUpgrade json file[%s], exception: %s", file.getAbsolutePath(), e.getMessage()));
+            } catch (Exception e) {
+                // the node starts without the versions of this plugin's fields, which concerns the plugin alone
+                logger.warn(String.format("unable to parse grayUpgrade json file[%s] of feature plugin %s, it is ignored", file.getAbsolutePath(), plugin.getId()), e);
             }
         }
     }
