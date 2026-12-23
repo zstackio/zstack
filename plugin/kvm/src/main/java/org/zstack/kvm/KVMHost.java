@@ -5511,12 +5511,22 @@ public class KVMHost extends HostBase implements Host {
         }
 
         if (UpgradeGlobalConfig.GRAYSCALE_UPGRADE.value(Boolean.class)) {
-            if (ret.getVersion() != null) {
+            if (!inconsistentHostUuid(ret) && ret.getVersion() != null) {
                 logger.debug("skip fire host disconnected event and reconnect host during grayscale upgrade");
                 return;
             }
 
-            logger.debug("still fire host disconnected event when kvmagent report version is null");
+            logger.debug(String.format("still fire host disconnected event during grayscale upgrade because hostUuid[expected:%s, actual:%s] is inconsistent or agent version[%s] is null",
+                    self.getUuid(), ret.getHostUuid(), ret.getVersion()));
+        }
+
+        if (self.getStatus() == HostStatus.Disconnected) {
+            logger.debug(String.format("host[uuid:%s] is already disconnected, skip firing duplicate host disconnected event", self.getUuid()));
+            ReconnectHostMsg rmsg = new ReconnectHostMsg();
+            rmsg.setHostUuid(self.getUuid());
+            bus.makeTargetServiceIdByResourceUuid(rmsg, HostConstant.SERVICE_ID, self.getUuid());
+            bus.send(rmsg);
+            return;
         }
 
         changeConnectionState(HostStatusEvent.disconnected);
