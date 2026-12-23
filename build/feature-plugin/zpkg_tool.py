@@ -73,7 +73,7 @@ UI_TOOLKIT_18 = '1.8.0'
 # The creation forms contract 1.8 opened to the fields of plugins.
 UI_CREATE_FORMS_18 = (
     'CreateVolume', 'CreateImage', 'CreateHost', 'CreateCluster', 'CreateFlatNetwork', 'CreateVpcNetwork', 'CreateVip',
-    'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateVpcVrouter', 'CreateBackupJob',
+    'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateBackupJob',
     'CreateInstanceOffering', 'CreateDiskOffering')
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'),
