@@ -2033,15 +2033,13 @@ load-failed text. The platform's slots (a module package adds those its module d
 
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
-| `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
+| `detail.tab` | `Host`, `VmInstance`, `IAM2Project`; every name with a detail page (1.8) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | `Volume` | main volume list (1.8) | the same | the same |
 | `list.column` with the name of a column as `module` | `VmInstance`, `Volume` (1.8) | the same lists, their export and their filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
-| `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
-| `detail.field` | `Cluster` | cluster detail, basic information (KVM, xdragon and other clusters) | `{resourceUuid, resource}` | the same |
-| `detail.field` | `BackupJob` | backup job detail, basic information | `{resourceUuid, resource}` | labels each item with its translated title |
+| `detail.field` | `VmInstance`, `Cluster`, `BackupJob`; every name with a detail page but `GpuDeviceSpec`, `VGpuDeviceSpec`, `Organization` and `Tag` (1.8) | the resource's detail page, basic information | `{resourceUuid, resource}` | adds one field per slot, labelled `title` ("Detail pages") |
 | `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
 | `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
 | `form.field` | `CreateVmInstance` | the create-VM page: its standard tab, at the end of the base configuration step, and (host R5) its quick tab, after the image and offering card | `{resourceUuids: [], resources: [], values: {imageUuid, imageFormat, platform, count, rootDiskOfferingUuid, rootDiskSize}, onChange(systemTags)}` | renders the field after the step's own fields; adds the tags it reports to the `systemTags` of the create call |
@@ -2071,8 +2069,17 @@ lowest declared contract does not have,
 `ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
 does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
 
-A `BackupJob` detail field receives only `uuid`, `name`, `state` and `status` on its resource.
-The platform keeps the underlying job configuration private. Apply the usual permission checks in any plugin API.
+**Detail pages.** A `detail.tab` stands after the page's own tabs. It starts when the user opens it and ends when the
+user opens another tab. In the address of a page that keeps its open tab there, it is `tab=plugin.<id>`; a further tab
+of the same package with the module `./Name` is `tab=plugin.<id>.Name`. A `detail.field` stands below the last field of
+the page's first card, the basic information. Both are on the page only, not on a detail that opens in a dialog or a
+drawer. A deleted VM shows no tab of a plugin.
+
+**`resource` of a detail page or a row.** For `Host`, `Host.VmInstance`, `VmInstance`, `SecurityGroupRule`,
+`IAM2Project` and `Cluster` it is what the page has loaded. For every other name it has only `uuid`, `name`, `state`
+and `status`, as far as the object has them: the rest of the platform's queries changes with every release. Read what
+else you need with `useFeaturePluginListRead` or from the plugin's server part, with the usual permission checks there.
+`resourceUuid` is always set; check `resource` before you read it.
 
 The `BackupJob` detail field and the `CreateL2Network` and `CloneVmInstance` form fields require contract 1.6 and
 Cloud UI toolkit 1.6.1 or later in the 1.x series, every package of contract 1.8 with a page part toolkit 1.8.0. Upgrade the installer and all Cloud
@@ -2240,9 +2247,11 @@ Never put a secret into a line.
 In contract 1.4, a `detail.tab`, `detail.field` or `list.column` with a host refresh handler also gets
 `refresh?: () => Promise<void>`. After a successful change, call `await props.refresh?.()` to request a refresh
 of that detail or that table using the page's current query. A table can return as soon as it starts the refresh.
-The callback accepts no query arguments and returns no page data. Handle a failed refresh separately from the
-completed change. A callback retained after unmount or called while the slot displays another resource does
-nothing. Older hosts can omit it. The plugin still owns the refresh of its own queries.
+The callback accepts no query arguments and returns no page data. Most detail pages draw their content anew when they
+load again, and a part on them starts from its first state; those of a VM, a host, a cluster, a primary storage and a
+security group keep it. Handle a failed refresh separately from the completed change. A callback retained after unmount
+or called while the slot displays another resource does nothing. Older hosts can omit it. The plugin still owns the
+refresh of its own queries.
 
 A `list.column` therefore also gets `refreshCount?: number` (contract 1.6, UI95 host R5). It rises by one each time
 its table starts a refresh: by the table's button, by `refresh()` or after a finished operation. The rows stay
@@ -2291,10 +2300,8 @@ The built-in list and exports without the plugin field make no requests to that 
 
 A `list.column` is appended after the list's own columns and is always shown: in contract 1.1 it is not part of the
 user's column chooser nor of an export of the list. A cell's module gets its own row only, not the page nor the other
-rows. A `detail.field` appears where the page's layout places plugin fields: on the VM page and on the cluster page
-(each of its three layouts) at the end of the basic information; with no plugin field the page shows nothing there. A
-`detail.field` module may render its own buttons and dialogs inside its item (there is no slot for a page action); it
-stays mounted while the page refreshes its detail. A `form.field`'s resource is the operation the dialog calls, so one
+rows. A `detail.field` module may render its own buttons and dialogs beside its value (there is no slot for a page
+action). A `form.field`'s resource is the operation the dialog calls, so one
 plugin field serves every dialog of that operation that offers the slot (those in the table); an operation started
 elsewhere carries no plugin option. In a resize `form.field`, `resourceUuids` are the uuids of the volumes being
 resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes or block volumes in
