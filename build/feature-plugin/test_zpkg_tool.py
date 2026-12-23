@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import unittest.mock as mock
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -2156,13 +2157,16 @@ class TestUiCheck(CheckCase):
                                  requires={'contract': version})
 
         self.assertEqual([], check([toolbar] + native))
-        self.assertEqual([], check([toolbar, column, card] + native, '>=1.8'))
+        # the networks have a name for each of their lists from 1.8 on
+        self.assertEqual(['ui-slot: action.hide L3Network'], check([toolbar, column, card] + native, '>=1.8'))
+        native_18 = [e for e in native if e['slot'] != 'action.hide']
+        self.assertEqual([], check([toolbar, column, card] + native_18, '>=1.8'))
         for entry in native:
             self.assertTrue(check([toolbar, entry], '>=1.5'), entry)
         for entry in (column, card):
             self.assertTrue(check([toolbar, entry], '>=1.7'), entry)
         for title in ('tpm.cpu', 'tpm.vms', 'tpm.metrics', 'tpm.flag.description'):
-            self.assertTrue(check([toolbar, column, card] + native, '>=1.8',
+            self.assertTrue(check([toolbar, column, card] + native_18, '>=1.8',
                                   dict((k, v) for k, v in texts.items() if k != title)), title)
         for entries in ([toolbar, cpu, cpu], [toolbar, dict(cpu, module='./Cpu')], [toolbar, dict(cpu, title='other.cpu')],
                         [toolbar, dict(native[-1], module='share.other')],
@@ -2207,7 +2211,11 @@ class TestUiCheck(CheckCase):
             labels = dict(texts, **{'tpm.flag.' + key: text for key, text in more.items()})
             self.assertEqual([reason] if reason else [], check([dict(slot, module=module)], contract, labels), (module, contract, more))
         self.assertTrue(check([slot], '>=1.4'))
-        for entries in ([slot, slot], [dict(slot, resource='NoSuchPage')], [dict(slot, title='tpm.other')],
+        self.assertEqual(['ui-slot: globalConfig.field NoSuchPage'], check([dict(slot, resource='NoSuchPage')]))
+        self.assertEqual([], check([dict(slot, resource='SecurityGroup')]))
+        self.assertEqual(['ui-slot: globalConfig.field SecurityGroup requires contract >=1.8'],
+                         check([dict(slot, resource='SecurityGroup')], '>=1.7'))
+        for entries in ([slot, slot], [dict(slot, title='tpm.other')],
                         [dict(slot, requiredApis=['a.b'])], [dict(slot, title='other.flag')], [dict(slot, unit='days')]):
             self.assertTrue(check(entries), entries)
         self.assertTrue(check([slot], labels={'tpm.flag': 'Flag'}))
@@ -2392,7 +2400,7 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.export_problems(known, '>=1.6'))
         # a contract newer than every list is held to the newest one
         toolkit = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable,n.NotYetThere}}'
-        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.7')):
+        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.8'), ('>=1.9', '1.8')):
             self.assertEqual([missing % ('NotYetThere', '@zstack/design-biz-cloud/feature-plugin-v1', held_to, chunk)],
                              self.export_problems(toolkit, contract))
         help_link = '{Pg(t,e,i){var n=i("cLM");n.HelperDoc}}'
@@ -2423,25 +2431,61 @@ class TestUiCheck(CheckCase):
                          self.export_problems('i("aD")}', '>=1.5'))
 
     def test_ui_export_list_is_read_from_the_shell(self):
-        def release(name, exports):
+        def release(name, exports, places):
             path = os.path.join(self.tmp, name)
             shell = ('[{name:"@zstack/design-biz-cloud",version:"1.2.2",factory:()=>Promise.all([__webpack_require__.e("c9")])'
                      '.then(()=>()=>__webpack_require__("ty"))}]')
             with tarfile.open(path, 'w:gz') as tar:
-                for n, text in (('index.js', shell), ('ty.js', '{ty(e,t,r){r.r(t),r.d(t,{%s});let n=1}}' % exports)):
-                    info = tarfile.TarInfo('./zstack-ui/' + n)
+                for n, text in (('zstack-ui/index.js', shell),
+                                ('zstack-ui/ty.js', '{ty(e,t,r){r.r(t),r.d(t,{%s});let n=1}}' % exports),
+                                ('zstack-ui-server/ui-config/plugin-places.json', json.dumps(places))):
+                    info = tarfile.TarInfo('./' + n)
                     info.size = len(text)
                     tar.addfile(info, io.BytesIO(text.encode()))
             return path
-        first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})')
-        second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c')
-        self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}}, zpkg_tool.shell_exports([first, second]))
+        host = {'slots': ['list.toolbar', 'detail.tab'], 'type': 'Host'}
+        first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})',
+                        {'Host': dict(host, export=True), 'Zone': {'slots': ['list.toolbar']}})
+        second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c', {'Host': dict(host, export=True, filter=True)})
+        self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}, 'list.toolbar': {'Host'}, 'detail.tab': {'Host'},
+                          'export': {'Host'}}, zpkg_tool.shell_exports([first, second]))
         out = os.path.join(self.tmp, 'exports.txt')
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'b', 'a'}})
         zpkg_tool.write_ui_exports(out, '1.6', {'@zstack/utils': {'a'}})
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'c', 'a'}})
         self.assertEqual({(1, 5): {'@zstack/utils': {'a', 'c'}}, (1, 6): {'@zstack/utils': {'a'}}},
                          zpkg_tool.load_ui_exports(out))
+
+    def test_places_have_the_names_of_the_page_of_the_lowest_contract(self):
+        exports = os.path.join(self.tmp, 'ui-exports.txt')
+        names = {'list.toolbar': {'Cluster', 'VmInstance'}, 'list.column': {'Cluster', 'VmInstance'}, 'export': {'Cluster'},
+                 'detail.tab': {'VpcFirewall'}, 'detail.field': {'VpcFirewall'}, 'globalConfig.field': {'VpcFirewall'}}
+        zpkg_tool.write_ui_exports(exports, '1.7', {'@zstack/utils': {'a'}})
+        zpkg_tool.write_ui_exports(exports, '1.8', dict(names, **{'@zstack/utils': {'a'}}))
+        zpkg_tool.write_ui_exports(exports, '1.9', dict(names, **{'@zstack/utils': {'a'}, 'detail.tab': {'VpcFirewall', 'Zone'}}))
+
+        def check(slot, resource, contract='>=1.8', module='./Part', **more):
+            entry = dict({'slot': slot, 'resource': resource, 'module': module, 'title': 'tpm.tab'}, **more)
+            with mock.patch.object(zpkg_tool, 'UI_EXPORTS', exports):
+                return self.ui_stage(files={'ui/slots.json': json.dumps([entry]), 'ui/remote/mf-manifest.json': json.dumps(
+                    {'shared': [{'name': zpkg_tool.UI_TOOLKIT, 'singleton': True}]})}, requires={'contract': contract})
+        for slot, resource in (('list.toolbar', 'Cluster'), ('list.column', 'Cluster'), ('detail.tab', 'VpcFirewall'),
+                               ('detail.field', 'VpcFirewall')):
+            self.assertEqual([], check(slot, resource), slot)
+            self.assertEqual(['ui-slot: %s %s requires contract >=1.8' % (slot, resource)], check(slot, resource, '>=1.7'))
+        self.assertEqual(['ui-slot: detail.tab Zone requires contract >=1.9'], check('detail.tab', 'Zone'))
+        # a contract without a list of its own is held to the newest one before it
+        self.assertEqual([], check('detail.tab', 'Zone', '>=1.10'))
+        self.assertEqual(['ui-slot: list.toolbar NoSuchList'], check('list.toolbar', 'NoSuchList'))
+        # what earlier contracts had counts only for them; the kinds without such a name are always the same
+        self.assertEqual([], check('list.toolbar', 'Vip', '>=1.7'))
+        self.assertEqual(['ui-slot: list.toolbar Vip'], check('list.toolbar', 'Vip'))
+        self.assertEqual([], check('form.field', 'CreateVmInstance'))
+        self.assertEqual(['ui-slot: form.field VpcFirewall'], check('form.field', 'VpcFirewall'))
+        # what a list can do beside
+        self.assertEqual([], check('list.column', 'Cluster', column='rate', export=True))
+        self.assertEqual(['ui-slot: list Cluster does not support "filter"'],
+                         check('list.column', 'Cluster', column='rate', export=True, filter=True))
 
     def test_valid_ui_part(self):
         self.assertEqual([], self.ui_stage())
@@ -2818,7 +2862,7 @@ class TestUiCheck(CheckCase):
             self.assertEqual([], check(entries), entries)
         self.assertEqual(['ui slot list.column VmInstance in this form requires contract >=1.8'], check([column], '>=1.7'))
         for entries in ([column, both], [dict(column, export='true')], [dict(column, module='../other')], [dict(column, path='/x')],
-                        [dict(column, title='foreign.title')], [dict(column, title='tpm.absent')], [dict(column, resource='Zone')],
+                        [dict(column, title='foreign.title')], [dict(column, title='tpm.absent')], [dict(column, resource='NoSuchList')],
                         [dict(both, columnLayout={'size': 79})]):
             self.assertTrue(check(entries), entries)
 
@@ -2843,7 +2887,7 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.ui_stage(files={'ui/slots.json': '[%s]' % ', '.join(
             '{"slot": "%s", "resource": "%s", "module": "./T", "title": "tpm.tab"}' % s for s in slots)}))
         # another resource of these kinds is still refused
-        self.assertEqual(['ui-slot: list.column Zone'], self.ui_stage(files={
+        self.assertEqual(['ui-slot: list.column Zone requires contract >=1.8'], self.ui_stage(files={
             'ui/slots.json': '[{"slot": "list.column", "resource": "Zone", "module": "./T", "title": "tpm.tab"}]'}))
 
     def test_stage_3_slots_are_platform_slots(self):
@@ -3286,9 +3330,18 @@ class TestOneListOfPageSlots(unittest.TestCase):
                      'UI_TOOLKIT_SLOTS', 'UI_TOOLKIT_18', 'UI_SLOTS', 'SLOT_KINDS', 'UI_OPEN_KINDS'):
             self.assertEqual(getattr(installer, name), getattr(zpkg_tool, name), name)
 
+    def page(self, *names):
+        return os.path.join(self.beside('ZPKG_TEST_UI_REPO', 'zstack-ui-next', 'ui-next'), 'packages', 'products', 'cloud', *names)
+
+    def test_the_page_has_every_name_of_the_packer(self):
+        # the page may be ahead by the names of its next release; one that it lost would break installed plugins
+        with open(self.page('bff', 'src', 'ui-config', 'plugin-places.json'), encoding='utf-8') as f:
+            page = zpkg_tool.ui_named_places(json.load(f))
+        packer = zpkg_tool.ui_contract_places()
+        self.assertEqual([], sorted(packer[max(packer)] - page))
+
     def test_the_page_has_the_same_slots(self):
-        path = os.path.join(self.beside('ZPKG_TEST_UI_REPO', 'zstack-ui-next', 'ui-next'), 'packages', 'products', 'cloud',
-                            'shared', 'design-biz', 'src', 'feature-plugin', 'slots.ts')
+        path = self.page('shared', 'design-biz', 'src', 'feature-plugin', 'slots.ts')
         with open(path, encoding='utf-8') as f:
             table = re.search(r'FEATURE_PLUGIN_SLOTS = (\{.*?\n\}) as const;', f.read(), re.S).group(1)
         page = json.loads(re.sub(r',(\s*[\]}])', r'\1', table))

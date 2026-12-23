@@ -1640,7 +1640,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     size = agent_archive_size(stage)
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
-    slots = set(UI_SLOTS)
+    slots = set()
     for m in modules:
         slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
     return problems + ui_problems(stage, desc, slots, api_platform_libs, mn_supers), activation, reasons
@@ -1864,13 +1864,15 @@ UI_REPLACED_SLOTS = {
     'form.requiredField': 'form.field with "required": true',
     'monitor.widget': 'dashboard.card on Tenant with the module count',
 }
+# From contract 1.8 every list, detail page and heading of settings has a name; this file of the page server says what
+# each one takes. UI_SLOTS has the places of these kinds that earlier contracts knew, and all of the other kinds.
+UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
+UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
+                  'globalConfig.field', 'action.hide')
 # What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card.
-UI_LIST_FEATURES = {
-    'export': ('VmInstance', 'Volume'),
-    'filter': ('VmInstance', 'Volume'),
-    'count': ('VmInstance', 'Volume', 'Image', 'FlatNetwork', 'VpcNetwork', 'Vip', 'Eip', 'SecurityGroup', 'LoadBalancer',
-              'VpcVrouter'),
-}
+UI_LIST_FEATURES = ('export', 'filter', 'count')
+UI_COUNTED_LISTS = ('VmInstance', 'Volume', 'Image', 'FlatNetwork', 'VpcNetwork', 'Vip', 'Eip', 'SecurityGroup',
+                    'LoadBalancer', 'VpcVrouter')
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
 UI_KEY = r'[a-z][A-Za-z0-9]*'
 UI_LANGUAGES = ('zh-CN', 'en-US', 'de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
@@ -1980,6 +1982,18 @@ def ui_entry_places(entry):
     if kind == 'dashboard.card' and 'count' in entry:
         places += [('count', name) for name in entry['count']['lists']]
     return places
+
+
+def ui_named_places(places):
+    """What the file UI_PLACES offers: (kind, name), and (feature, name) for what a list can do beside."""
+    return {(kind, name) for name, place in places.items()
+            for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+
+
+def ui_places(named):
+    """The places of a page with these names; None as named: a page of before contract 1.8, which has none."""
+    return ({slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
+            | {('count', name) for name in UI_COUNTED_LISTS})
 
 
 def ui_platform_action_reason(name):
@@ -2406,13 +2420,17 @@ def write_ui_exports(path, contract, modules):
 
 
 def shell_exports(releases):
-    """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares. A module that
-    re-exports a computed list is left out."""
+    """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares, and {kind: names}
+    of the places its page server has. A module that re-exports a computed list is left out."""
     result = None
     for release in releases:
+        texts, places = [], {}
         with tarfile.open(release, 'r:gz') as tar:
-            texts = [tar.extractfile(m).read().decode('utf-8', 'replace') for m in tar
-                     if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name)]
+            for m in tar:
+                if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name):
+                    texts.append(tar.extractfile(m).read().decode('utf-8', 'replace'))
+                elif re.fullmatch(r'(\./)?' + re.escape(UI_PLACES), m.name):
+                    places = json.loads(tar.extractfile(m).read().decode('utf-8'))
         ids = {}
         for text in texts:
             for name, module_id in re.findall(r'\{name:"(@zstack/[^"]+)",version:"[^"]*",factory:\(\)=>'
@@ -2428,10 +2446,34 @@ def shell_exports(releases):
                     if names:
                         found[name] = names
                         break
+        if not found:
+            raise ValueError('no shared @zstack module found in the shell')
+        for kind, name in ui_named_places(places):
+            found.setdefault(kind, set()).add(name)
         result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
-    if not result:
-        raise ValueError('no shared @zstack module found in the shell')
     return result
+
+
+def ui_contract_places():
+    """{contract: what its page calls its lists, pages and headings, and what the lists can do}, from contract 1.8 on."""
+    places = {contract: {(kind, name) for kind in UI_NAMED_KINDS + UI_LIST_FEATURES for name in lists.get(kind, ())}
+              for contract, lists in load_ui_exports(UI_EXPORTS).items()}
+    return {contract: named for contract, named in places.items() if named}
+
+
+def ui_place_problems(entries, module_slots, version):
+    """What the entries ask of the page and the page of their lowest contract does not have. A contract without names of
+    its own is held to those of the newest one before it."""
+    contracts = ui_contract_places()
+    named = contracts.get(max((c for c in contracts if c <= version), default=None))
+    available, problems = ui_places(named) | set(module_slots), []
+    for place in dict.fromkeys(place[:2] for entry in entries for place in ui_entry_places(entry)):
+        if place not in available:
+            later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
+            problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
+                                           else '%s %s' % place)
+                            + (' requires contract >=%d.%d' % later[0] if later else ''))
+    return problems
 
 
 def ui_export_problems(version, manifest, files, display_only=False, operations=False):
@@ -2503,9 +2545,9 @@ def _ui_shared_problems(version, manifest):
     return []
 
 
-def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
+def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
     """Format problems of the ui part, the same rules zstack-ctl applies before installing. slots: the page slots
-    the plugin may use, the platform's and those of the module packages it is checked with."""
+    of the module packages it is checked with, which the plugin may use beside those of the platform."""
     ui = desc.get('ui') or {}
     if not ui:
         # zstack-ctl deploys ui/ files by their path, undeclared they would skip every check below
@@ -2652,8 +2694,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 binding = (kind, resource, title if kind == 'dashboard.card' else action)
                 optional = {'columnLayout', 'export', 'filter', 'requiredApis', 'iam2Identities'} if kind == 'list.column' else {'count'}
             if (not fields <= set(entry) <= fields | optional
-                    or not ui_platform_drawn(entry) or (kind, resource) not in UI_SLOTS
-                    or not isinstance(action, str) or binding in actions
+                    or not ui_platform_drawn(entry) or not isinstance(action, str) or binding in actions
                     or not isinstance(title, str)
                     or not re.fullmatch(re.escape(pid) + r'\.[A-Za-z][A-Za-z0-9_-]*', title)):
                 return problems + ['invalid native UI declaration']
@@ -2683,6 +2724,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             not isinstance(m, dict) or any(not isinstance(m.get(t), str) or not m[t].strip() for t in titles)
             for m in messages):
         return problems + ['invalid native UI label']
+    problems += ui_place_problems([s for s in slot_entries if ui_platform_drawn(s) or 'count' not in s], slots, version)
     replacements = set()
     scoped_modules = set()
     # a column of the server part is one column on the page, drawn by the platform or by the package
@@ -2709,7 +2751,6 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             resource, module = slot['resource'], slot['module']
             title = slot.get('title')
             if (version[0] != 1 or version[1] < (5 if kind in ('wizard.step', 'list.toolbar', 'list.action') else 6)
-                    or (kind, resource) not in UI_SLOTS
                     or not isinstance(module, str) or not re.fullmatch(r'[.]/[A-Za-z][A-Za-z0-9_]*', module)
                     or not isinstance(title, str) or not title.startswith(pid + '.')
                     or any(not isinstance(m, dict) or not isinstance(m.get(title), str)
@@ -2720,8 +2761,6 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 problems.append('invalid or duplicate %s: %s' % (kind, resource))
             else:
                 scoped_modules.add((kind, resource, module))
-        elif (slot.get('slot'), slot.get('resource')) not in slots:
-            problems.append('ui-slot: %s' % where)
         problems += _required_api_problems(slot, where, spec, api_classes, slot=True)
         problems += _resource_config_problems(slot, where, spec)
         problems += _platform_action_problems(slot, where, spec, unusable)

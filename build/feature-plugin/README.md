@@ -17,7 +17,7 @@ when it builds the package and writes to `plugin.yaml` as `activation`:
 | `zpkg_tool.py` | builds, checks, packs and signs a plugin; `gen-contract-list` lists a platform's contract classes (`zpkg_tool.py --help`) |
 | `hotload-v2.txt` | the platform classes hot loading is verified with |
 | `contract-services.txt` | the platform services and extension interfaces of the plugin contract, kept by hand |
-| `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules, generated |
+| `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules and, from 1.8, the names of its lists and pages, generated |
 | `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
 | `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
 
@@ -1826,7 +1826,8 @@ python3 build/feature-plugin/zpkg_tool.py gen-ui-exports --contract 1.6 \
   --ui <850 release>/zstack_ui.tgz <880 release>/zstack_ui.tgz
 ```
 
-The command replaces the lines of that contract. A removed name in the diff breaks installed plugins.
+The command replaces the lines of that contract, with those of the names of lists and pages. A removed name in the diff
+breaks installed plugins.
 
 Check that every serving shell provides these exports before upgrading the package. A management
 node contract check alone does not establish UI compatibility. On rollback restore dependent packages
@@ -1866,6 +1867,15 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
+
+**Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
+`detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
+`resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
+that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, the lines `1.8 export` and
+`1.8 filter` which lists put a plugin's column into their export or their filters. A name keeps its meaning; a later
+contract may add names. The build refuses a name that the UI of the lowest declared contract does not have,
+`ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
+does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
 
 A `BackupJob` detail field receives only `uuid`, `name`, `state` and `status` on its resource.
 The platform keeps the underlying job configuration private. Apply the usual permission checks in any plugin API.
