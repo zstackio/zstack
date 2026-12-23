@@ -1363,7 +1363,7 @@ public class TestFeaturePluginCoordinator {
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": [\"net\"]}");
         c.fetchMissingPackages();
-        assertEquals(Arrays.asList("reconcile --json --dry-run", "reconcile --json", "APPLY HERE"), c.calls);
+        assertEquals(Arrays.asList("reconcile --json --dry-run", "reconcile --json --dry-run", "reconcile --json", "APPLY HERE"), c.calls);
         // nothing changed: nothing to do
         c = new ScriptedCoordinator();
         c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": []}");
@@ -1372,12 +1372,13 @@ public class TestFeaturePluginCoordinator {
     }
 
     @Test
-    public void whatAnotherNodeLeftUndoneIsDoneWhenItIsBack() throws Exception {
+    public void whatAnotherNodeLeftUndoneIsDoneWhenItLeavesOrIsBack() throws Exception {
         // it changed the desired state and went away before it told this node, which has the package already
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": [], \"materialized\": [\"net\"]}");
-        List<String> done = Arrays.asList("reconcile --json --dry-run", "reconcile --json", "APPLY HERE");
-        c.effects.put("reconcile --json --dry-run", () -> assertFalse(c.locked));
+        List<String> done = Arrays.asList("reconcile --json --dry-run", "reconcile --json --dry-run", "reconcile --json", "APPLY HERE");
+        // an operation waits 5 seconds only: a look that finds nothing takes no lock
+        c.effects.put("reconcile --json --dry-run", () -> assertEquals(c.calls.size() > 1, c.locked));
         c.effects.put("reconcile --json", () -> assertTrue("beside an operation of a node", c.locked));
         Field thdf = FeaturePluginCoordinator.class.getDeclaredField("thdf");
         thdf.setAccessible(true);
@@ -1386,13 +1387,57 @@ public class TestFeaturePluginCoordinator {
             return null;
         }));
 
-        ((ManagementNodeChangeListener) c).nodeJoin(null);
+        c.nodeJoin(null);
+        c.nodeLeft(null);
         assertEquals("the ready hook of a starting node does it", Collections.emptyList(), c.calls);
         c.managementNodeReady();
         assertEquals(done, c.calls);
         c.calls.clear();
-        ((ManagementNodeChangeListener) c).nodeJoin(null);
+        c.nodeJoin(null);
         assertEquals(done, c.calls);
+        c.calls.clear();
+        c.nodeLeft(null);
+        assertEquals(done, c.calls);
+    }
+
+    @Test
+    public void whatRunsHereStaysWhileTheDesiredStateCannotBeReachedHere() throws Exception {
+        // another node upgraded the plugin and went away; zstack-ctl would take the old version out
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        String plan = "{\"missing\": [%s], \"removed\": [\"net\"], \"materialized\": [],"
+                + " \"skipped\": [{\"id\": \"net\", \"status\": \"%s\", \"reason\": \"\"}]}";
+        String missing = "{\"id\": \"net\", \"sha256\": \"" + SHA_NEW + "\", \"packageName\": \"net-1.1.0.zpkg\"}";
+        c.answers.put("reconcile --json --dry-run", String.format(plan, missing, "PackageMissing"));
+        MessageReply refusal = new MessageReply();
+        refusal.setError(new ErrorCode("SYS.1001", "timeout", "no reply"));
+        FetchFeaturePluginPackageReply content = new FetchFeaturePluginPackageReply();
+        content.setPackageName("net-1.1.0.zpkg");
+        content.setContent(Base64.getEncoder().encodeToString("bytes".getBytes(StandardCharsets.UTF_8)));
+        MessageReply[] answer = {refusal};
+        Field bus = FeaturePluginCoordinator.class.getDeclaredField("bus");
+        bus.setAccessible(true);
+        bus.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class}, (proxy, method, args) -> {
+            if (!"call".equals(method.getName())) {
+                return null;
+            }
+            if (answer[0] == content) {
+                c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": [], \"materialized\": [\"net\"], \"skipped\": []}");
+            }
+            return answer[0];
+        }));
+        c.fetchMissingPackages();
+        assertFalse(c.calls.toString(), c.calls.contains("reconcile --json"));
+
+        // a host is being added whose system is not known yet
+        c.answers.put("reconcile --json --dry-run", String.format(plan, "", "Incompatible"));
+        c.fetchMissingPackages();
+        assertFalse(c.calls.toString(), c.calls.contains("reconcile --json"));
+
+        // the node is back
+        c.answers.put("reconcile --json --dry-run", String.format(plan, missing, "PackageMissing"));
+        answer[0] = content;
+        c.fetchMissingPackages();
+        assertEquals(Arrays.asList("reconcile --json", "APPLY HERE"), c.calls.subList(c.calls.size() - 2, c.calls.size()));
     }
 
     @Test

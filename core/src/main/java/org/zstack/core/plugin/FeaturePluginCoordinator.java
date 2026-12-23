@@ -45,6 +45,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.zstack.core.Platform.operr;
@@ -1116,19 +1117,16 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         fetchMissingPackagesLater();
     }
 
-    /**
-     * A node that comes back may have gone away between its change of the desired plugins and its message to this one, or
-     * the two may not have reached each other. While this node starts, its ready hook looks.
-     */
+    // a node may go away between its change of the desired plugins and its message to this one, or the two may not reach
+    // each other: this node looks when one leaves, and when one is back, which then gives the packages
     @Override
     public void nodeJoin(ManagementNodeInventory inv) {
-        if (ready) {
-            fetchMissingPackagesLater();
-        }
+        fetchMissingPackagesLater();
     }
 
     @Override
     public void nodeLeft(ManagementNodeInventory inv) {
+        fetchMissingPackagesLater();
     }
 
     @Override
@@ -1140,6 +1138,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     private void fetchMissingPackagesLater() {
+        if (!ready) {
+            // the ready hook does it
+            return;
+        }
         thdf.submit(new Task<Void>() {
             @Override
             public Void call() {
@@ -1194,9 +1196,20 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         }
 
-        logger.info(String.format("fetched missing feature plugin packages %s from other management nodes, applying the"
-                + " feature plugins; not laid out before: %s; no longer installed: %s", missing, materialized, removed));
+        logger.info(String.format("the feature plugins of this node are not in the desired state, applying it; packages"
+                + " missing before: %s; not laid out before: %s; no longer installed: %s", missing, materialized, removed));
         withOperationLock(() -> {
+            // zstack-ctl also takes out what runs here of a plugin that cannot be brought to the desired state on this
+            // node, e.g. the old version while no other node gives the new one; it stays, this may be the only node left
+            Map<String, Object> now = runCtlJson("reconcile --json --dry-run");
+            List<String> leaving = (List<String>) now.getOrDefault("removed", new ArrayList<>());
+            List<Map<String, Object>> skipped = (List<Map<String, Object>>) now.getOrDefault("skipped", new ArrayList<>());
+            List<Map<String, Object>> stuck = skipped.stream().filter(s -> leaving.contains(s.get("id"))).collect(Collectors.toList());
+            if (!stuck.isEmpty()) {
+                logger.warn(String.format("feature plugins run on this node and cannot be brought to the desired state here,"
+                        + " they stay and nothing is changed: %s", stuck));
+                return;
+            }
             Map<String, Object> result = runCtlJson("reconcile --json");
             refreshDrivers();
             Map<String, String> failures = applyAndPublish(agentChanged(result));
