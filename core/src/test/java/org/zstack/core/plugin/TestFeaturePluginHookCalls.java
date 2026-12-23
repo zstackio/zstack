@@ -446,7 +446,7 @@ public class TestFeaturePluginHookCalls {
             // one alarm for them, and the state of the plugin says so until the calls end
             assertEquals("p", alarms.poll(5, TimeUnit.SECONDS));
             assertNull(alarms.poll(300, TimeUnit.MILLISECONDS));
-            assertEquals("AgentCommandPayload did not finish in 0.2 s", FeaturePlugins.notResponding.get("p")[1]);
+            assertEquals("AgentCommandPayload did not finish in 0.2 s", FeaturePlugins.notResponding("p"));
             // the check of another plugin is still asked
             LoadedFeaturePlugin other = provider("q", name, invalid);
             checks.featurePluginLoaded(other);
@@ -459,12 +459,37 @@ public class TestFeaturePluginHookCalls {
         } finally {
             release.countDown();
         }
-        for (int i = 0; i < 100 && FeaturePlugins.notResponding.containsKey("p"); i++) {
+        for (int i = 0; i < 100 && FeaturePlugins.notResponding("p") != null; i++) {
             Thread.sleep(20);
         }
-        assertFalse(FeaturePlugins.notResponding.containsKey("p"));
+        assertNull(FeaturePlugins.notResponding("p"));
         // a check that refuses or throws raises none
         assertTrue(alarms.isEmpty());
+    }
+
+    @Test
+    public void theStateOfAPluginNamesAHookUntilNoneOfItsHooksHangs() throws Exception {
+        CountDownLatch[] release = {new CountDownLatch(1), new CountDownLatch(1)};
+        try {
+            for (int i = 0; i < release.length; i++) {
+                CountDownLatch hook = release[i];
+                assertNull(calls.callOrPass(thdf, "two", "hook" + i, "for a vm", () -> true, 200 + 100 * i,
+                        () -> hook.await(5, TimeUnit.SECONDS)));
+            }
+            assertEquals("AgentCommandPayload did not finish in 0.2 s", FeaturePlugins.notResponding("two"));
+            release[0].countDown();
+            for (int i = 0; i < 100 && !"AgentCommandPayload did not finish in 0.3 s".equals(FeaturePlugins.notResponding("two")); i++) {
+                Thread.sleep(20);
+            }
+            assertEquals("AgentCommandPayload did not finish in 0.3 s", FeaturePlugins.notResponding("two"));
+        } finally {
+            release[0].countDown();
+            release[1].countDown();
+        }
+        for (int i = 0; i < 100 && FeaturePlugins.notResponding("two") != null; i++) {
+            Thread.sleep(20);
+        }
+        assertNull(FeaturePlugins.notResponding("two"));
     }
 
     private DeclaredCheck platformChecks(long timeout) {

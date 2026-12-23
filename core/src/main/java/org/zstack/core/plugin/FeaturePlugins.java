@@ -35,8 +35,8 @@ public class FeaturePlugins {
     private static Set<String> adopted = Collections.emptySet();
     // plugin id -> {status, error} of loading it; a record's own status (left by zstack-ctl) comes first
     private static final Map<String, String[]> states = new ConcurrentHashMap<>();
-    // plugin id -> {key, text} of the first of its hooks a call of which hangs while what it was asked about goes on
-    static final Map<String, String[]> notResponding = new ConcurrentHashMap<>();
+    // plugin id -> {key -> text} of its hooks a call of which hangs while what it was asked about goes on, the first first
+    private static final Map<String, Map<String, String>> notResponding = new ConcurrentHashMap<>();
     // class loader -> id of the plugin loaded by it
     private static volatile Map<ClassLoader, String> classLoaders = Collections.emptyMap();
     // the same from the start of a load until the class loader is released: a plugin's beans need the id while they are
@@ -125,9 +125,8 @@ public class FeaturePlugins {
             if (inv.getStatus() == null && isRestart(r) && booted(r.getId(), r.getSha256())) {
                 inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
             }
-            String[] hook = notResponding.get(r.getId());
-            if (hook != null && inv.getError() == null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())) {
-                inv.setError(hook[1]);
+            if (inv.getError() == null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())) {
+                inv.setError(notResponding(r.getId()));
             }
             ret.add(inv);
         }
@@ -487,6 +486,30 @@ public class FeaturePlugins {
     static void setState(String id, String status, String error) {
         states.put(id, new String[]{status, error});
         notResponding.remove(id);
+    }
+
+    /**
+     * @param id null for an extension that is no plugin's
+     * @param text what the list says while a call of the hook hangs, null when none hangs any more
+     */
+    static void notResponding(String id, String key, String text) {
+        if (id == null) {
+            return;
+        }
+        notResponding.compute(id, (i, known) -> {
+            Map<String, String> hooks = known == null ? new LinkedHashMap<>() : new LinkedHashMap<>(known);
+            if (text == null) {
+                hooks.remove(key);
+            } else {
+                hooks.putIfAbsent(key, text);
+            }
+            return hooks.isEmpty() ? null : hooks;
+        });
+    }
+
+    static String notResponding(String id) {
+        Map<String, String> hooks = notResponding.get(id);
+        return hooks == null ? null : hooks.values().iterator().next();
     }
 
     static boolean failed(String id) {
