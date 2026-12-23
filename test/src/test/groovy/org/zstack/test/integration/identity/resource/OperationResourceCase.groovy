@@ -1,6 +1,9 @@
 package org.zstack.test.integration.identity.resource
 
+import org.zstack.core.Platform
 import org.zstack.core.db.DatabaseFacade
+import org.zstack.core.db.FeaturePluginPersistenceUnits
+import org.zstack.core.errorcode.GlobalErrorCodeI18nService
 import org.zstack.header.errorcode.OperationFailureException
 import org.zstack.header.identity.AccountConstant
 import org.zstack.header.identity.rbac.RBAC
@@ -32,12 +35,17 @@ package trial
 
 import org.springframework.http.HttpMethod
 import org.zstack.header.identity.Action
+import org.zstack.header.identity.OwnedByAccount
 import org.zstack.header.identity.rbac.RBACDescription
 import org.zstack.header.image.ImageVO
 import org.zstack.header.message.*
 import org.zstack.header.rest.RestRequest
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.header.zone.ZoneVO
+
+class TrialThingVO implements OwnedByAccount {
+    String accountUuid
+}
 
 @Action(category = "trial", names = ["read"])
 @RestRequest(path = "/trial", method = HttpMethod.GET, responseClass = APIReply)
@@ -50,6 +58,8 @@ class APIReadTrialMsg extends APISyncCallMessage {
     String anyVmUuid
     @APIParam(resourceType = ZoneVO, required = false)
     String zoneUuid
+    @APIParam(resourceType = TrialThingVO, required = false)
+    String thingUuid
 }
 
 @Action(category = "trial", names = ["write"])
@@ -63,6 +73,8 @@ class APIWriteTrialMsg extends APIMessage {
     String anyVmUuid
     @APIParam(resourceType = ZoneVO, required = false)
     String zoneUuid
+    @APIParam(resourceType = TrialThingVO, required = false)
+    String thingUuid
 }
 
 class TrialRBACInfo implements RBACDescription {
@@ -252,6 +264,7 @@ class TrialRBACInfo implements RBACDescription {
         APIMessage.addPluginApiClasses(classes)
         def rbac = RBAC.addContractDescriptions("trial", classes, rbacInfo.classLoader)
         def apis = classes.findAll { APIMessage.isAssignableFrom(it) }
+        def i18n = bean(GlobalErrorCodeI18nService.class)
         // the code of the refusal by each of the two APIs, null for a call that goes through
         def refusals = { String accountUuid, Map params ->
             apis.collect {
@@ -262,6 +275,11 @@ class TrialRBACInfo implements RBACDescription {
                     return null
                 } catch (OperationFailureException e) {
                     assert params.values().flatten().any { e.errorCode.details.contains(it) }
+                    ["en_US", "zh_CN"].each {
+                        def said = e.errorCode.copy()
+                        i18n.localizeErrorCode(said, it)
+                        assert !said.message.contains("%s")
+                    }
                     return e.errorCode.globalErrorCode
                 }
             }
@@ -270,6 +288,7 @@ class TrialRBACInfo implements RBACDescription {
         def allowed = [null, null]
 
         try {
+            FeaturePluginPersistenceUnits.byClass = [(classes.find { it.simpleName == "TrialThingVO" }): null]
             // the VM belongs to accountInventory since the first test
             assert apis.size() == 2
             assert refusals(tenant.uuid, [vmUuid: vm.uuid]) == refused
@@ -283,7 +302,14 @@ class TrialRBACInfo implements RBACDescription {
             assert refusals(tenant.uuid, [imageUuids: [image.uuid]]) == allowed
             share(vm.uuid)
             assert refusals(tenant.uuid, [vmUuid: vm.uuid]) == allowed
+
+            // an object of the plugin itself, of another account, then of a type that is not loaded
+            def foreign = ["ORG_ZSTACK_IDENTITY_RBAC_10007"] * 2
+            assert refusals(tenant.uuid, [thingUuid: Platform.uuid]) == foreign
+            FeaturePluginPersistenceUnits.byClass = [:]
+            assert refusals(tenant.uuid, [thingUuid: Platform.uuid]) == foreign
         } finally {
+            FeaturePluginPersistenceUnits.byClass = [:]
             RBAC.remove(rbac)
             APIMessage.removePluginApiClasses(classes)
             deleteAccount {

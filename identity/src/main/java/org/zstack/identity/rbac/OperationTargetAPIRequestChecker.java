@@ -179,24 +179,25 @@ public class OperationTargetAPIRequestChecker implements APIRequestChecker {
 
             private void checkPluginOwner(APIMessage.FieldParam param) throws IllegalAccessException {
                 Class<?> type = param.param.resourceType();
+                List<String> ids = getResourceUuids(param);
+                String account = rbacEntity.getApiMessage().getSession().getAccountUuid();
                 if (!FeaturePluginPersistenceUnits.isAccountResource(type) || param.param.noOwnerCheck()) {
                     throw new OperationFailureException(operr(ORG_ZSTACK_IDENTITY_RBAC_10007,
-                            "permission denied, no account ownership check for resource type[%s]", type.getName()));
+                            "permission denied, the account[uuid:%s] cannot be the owner of the resource[uuid:%s, type:%s]",
+                            account, ids, type.getName()));
                 }
-                List<String> ids = getResourceUuids(param);
                 if (ids.isEmpty()) {
                     return;
                 }
-                String account = rbacEntity.getApiMessage().getSession().getAccountUuid();
                 List<String> owned = q(AccountResourceRefVO.class).select(AccountResourceRefVO_.resourceUuid)
                         .eq(AccountResourceRefVO_.ownerAccountUuid, account)
                         .eq(AccountResourceRefVO_.concreteResourceType, type.getName())
                         .in(AccountResourceRefVO_.resourceUuid, ids).listValues();
-                if (!new HashSet<>(owned).containsAll(ids)) {
+                ids.stream().filter(id -> !owned.contains(id)).findFirst().ifPresent(id -> {
                     throw new OperationFailureException(operr(ORG_ZSTACK_IDENTITY_RBAC_10007,
-                            "permission denied, the account[uuid:%s] is not the owner of the requested resources[type:%s]",
-                            account, type.getSimpleName()));
-                }
+                            "permission denied, the account[uuid:%s] is not the owner of the resource[uuid:%s, type:%s]",
+                            account, id, type.getSimpleName()));
+                });
             }
 
             private void checkIfTheAccountOperationItSelf(APIMessage.FieldParam param) throws IllegalAccessException {
