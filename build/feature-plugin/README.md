@@ -1729,6 +1729,7 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
   user's session and expires after an hour like the native exports. This needs toolkit 1.6.2:
   request it with `requiredVersion: ">=1.6.2 <2.0.0"` on the v1 entry of `featurePluginShared`.
   For CSV keep `formatCsv` and `downloadCsv` of `@zstack/utils` in the package.
+- `useFeaturePluginImageUpload` (contract 1.8) sends a file as an image: "Sending a file as an image" below.
 - Use type-only imports for `FeaturePluginTableColumn`, `FeaturePluginApiParams`,
   `FeaturePluginApiRequest`, `FeaturePluginFilterProps`, `InlineStatusSemantic`, `MultiSelectOption` and `TreeMoveEvent`.
 
@@ -1915,6 +1916,29 @@ UI nodes before installing a package that declares one of these slots. The norma
 rejects incompatible shells. A node syncing a desired version it cannot load can remove
 the previous local copy. Keep the previous package available and roll back the plugin
 before reverting the UI. Enforce business constraints on the server for all clients.
+
+A `console.action` with a module `./Name` (contract 1.8) draws its button with the given `trigger` and brings the window
+itself. `uuid` is the VM of this console.
+
+```tsx
+export default function SendDisc({ uuid, title, trigger }: {
+  uuid: string;
+  title: string;
+  trigger: (title: string, open: () => void, icon?: string) => ReactNode;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <>
+      {trigger(title, () => setVisible(true), "cd")}
+      {visible && <DiscWindow vmUuid={uuid} onClose={() => setVisible(false)} />}
+    </>
+  );
+}
+```
+
+`icon` is a name from the platform's icon set, `plugin` when it is left out. A click asks first whether the same version
+of the package is still installed and opens nothing otherwise. Unlike a native action, which needs its page right and a
+suitable guest, the button stands in the console of every VM; the window says when it cannot work on this one.
 
 Add `"required": true` to a `form.field` for an input the user must complete (contract 1.8). The field component owns
 the input and explains validation errors. It cannot stand beside `"requiredApis": []`, because such a part reports
@@ -2557,6 +2581,44 @@ itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and 
 call's operation that failed without a management node's error, carries no `code`. A page decides by `code`,
 `causes[].code` and `args`, and treats a failure without a code as an unknown one, never by the text, which changes
 with the console's language.
+
+#### Sending a file as an image (contract 1.8)
+
+`useFeaturePluginImageUpload()` returns a function that sends a file to an image storage as a new image: a file the user
+chose, or one the page makes itself, such as several files packed as a CD image. It is the upload of the image page:
+rights and quota of the user, the task in the task list with its progress and with 暂停 and 取消, and then an image like
+any other. The entry that uses it declares both operations; without one of them nothing is started.
+
+```json
+"platformActions": ["org.zstack.header.image.APIAddImageMsg", "org.zstack.header.longjob.APICancelLongJobMsg"]
+```
+
+```tsx
+const upload = useFeaturePluginImageUpload();
+
+const { done, cancel } = upload(
+  { pluginId: "my-plugin", blob: file, name: file.name, format: "iso", mediaType: "ISO", backupStorageUuid,
+    architecture, platform: "Linux", systemTags: [`my-plugin::disc::${vmUuid}`] },
+  ({ phase, sent, total }) => setProgress({ phase, sent, total }),
+);
+const { imageUuid } = await done;
+```
+
+`phase` is `adding`, `uploading`, `paused` (the connection broke, or somebody paused the task) or `confirming` (all is
+sent, the storage still works on it). After a broken connection the function goes on by itself. `done` rejects with an
+error named `AbortError` when the task was cancelled, by `cancel()` or in the task list, otherwise with a
+`FeaturePluginApiError`. What an author has to know:
+
+- **`done` means that the image is ready and as large as the file. For `qcow2` it means only that it is ready:** the
+  platform shows the size of the disk inside such a file, which says nothing about the size of the file.
+- **An upload cannot be continued after a reload of the page.** The browser gives the file to that page only. The upload
+  goes on when the user opens another page of the console in the same tab, and ends when the tab is reloaded or closed.
+  About 30 seconds later the platform pauses the task, and the unfinished image stays until the task is cancelled. Let
+  the browser ask before the page is left (`beforeunload`), and let the package clean up: with a tag of its own on the
+  image the page finds the task again (`operationLongjobList`), and a server part can cancel it (`CancelLongJobMsg`).
+- **`cancel()` may take up to a minute.** Shortly after a broken connection the storage still waits for the rest, and a
+  cancel at that moment could leave data behind, so the function waits first. **It may also find the image ready.** Then
+  `done` has the `imageUuid`, and the page deletes the image itself (declare `org.zstack.header.image.APIDeleteImageMsg`).
 
 ### Require an add-on for a package
 
