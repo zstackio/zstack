@@ -327,6 +327,13 @@ file does not name are refused: a plugin carries its own copy. `org.springframew
 bean looked up through `ApplicationContext.getBean`, like a class reached by reflection, is a way around the list
 the check cannot see.
 
+Contract 1.8 closes the gaps between an open class and the types in its methods: a plugin can read the data every open
+message and inventory carries (`HostNUMANode` in `GetHostNumaTopologyReply`), set it (`VmInstanceDeletionPolicy` in
+`DestroyVmInstanceMsg`) and use what the services take and return (`Q.New` of several entities, `CloudBus.send` with a
+limit of messages at a time, `ThreadFacade.singleFlightSubmit`). What stays closed is closed on purpose: interceptors
+and hooks that would outlive the plugin, registries of types, `VmInstanceSpec`, and the quota classes, for which
+`ResourceQuota` stands.
+
 Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
 (`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
 (`IAM2Constant.PROJECT_RETIRE_DATE_ATTRIBUTE`, a row of `IAM2ProjectAttributeVO`): when the platform retires it, as
@@ -1109,6 +1116,15 @@ plugin checks its own option, its value and who may give it, in a `GlobalApiMess
 given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
 them.
 
+A plugin's own code writes such a tag through its field, with `org.zstack.tag.SystemTagCreator` (contract 1.8):
+
+```java
+SystemTagCreator creator = REMINDER.newSystemTagCreator(vmUuid);
+creator.setTagByTokens(Collections.singletonMap("time", time));
+creator.recreate = true; // the new value takes the place of the earlier one
+creator.create();
+```
+
 A tag carrying a secret is marked `@SensitiveTag(tokens = {"<token>"})` (`org.zstack.tag.SensitiveTag`, contract
 1.3) on its `PatternedSystemTag` field. While the plugin is loaded, the values of those tokens are printed `*****`
 (`probeSecret::*****`) wherever the management node prints or records the `systemTags` or `userTags` of a message:
@@ -1691,7 +1707,8 @@ cannot enforce this check. Test the installed page in the browser as well.
 The v1 entry exposes these runtime names. Keep feature-specific rendering and calculations in the package.
 
 - Layout and files use `FeaturePluginPageLayout`, `FeaturePluginToolbar`, `FeaturePluginStack`,
-  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`.
+  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`, for several files at once
+  `FeaturePluginMultiFileInput` (contract 1.8): it hands over every choice, the page keeps and shows the list.
 - `Progress` and the type `ProgressProps` use the Cloud design library. Older
   1.6 hosts may lack this optional export. Import the v1 namespace as `Toolkit`,
   keep the text summary visible and render the bar only when `Toolkit.Progress`
