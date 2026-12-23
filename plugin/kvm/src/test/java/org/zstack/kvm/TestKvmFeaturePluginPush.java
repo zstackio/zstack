@@ -13,9 +13,6 @@ import org.zstack.core.thread.SyncTaskChain;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.core.ReturnValueCompletion;
-import org.zstack.header.core.progress.ChainInfo;
-import org.zstack.header.core.progress.PendingTaskInfo;
-import org.zstack.header.core.progress.RunningTaskInfo;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.host.Host;
 import org.zstack.header.host.HostState;
@@ -98,17 +95,6 @@ public class TestKvmFeaturePluginPush {
                 if (queue.size() == 1) {
                     runFirst(queue);
                 }
-            } else if (method.getName().equals("getChainTaskInfo")) {
-                ChainInfo info = new ChainInfo();
-                int tasks = queues.getOrDefault((String) args[0], new ArrayDeque<>()).size();
-                for (int i = 0; i < tasks; i++) {
-                    if (i == 0) {
-                        info.addRunningTask(new RunningTaskInfo());
-                    } else {
-                        info.addPendingTask(new PendingTaskInfo());
-                    }
-                }
-                return info;
             }
             return null;
         }));
@@ -314,16 +300,31 @@ public class TestKvmFeaturePluginPush {
     }
 
     @Test
-    public void aHostWithAnOpenPushOrOfAnotherNodeOrWithoutConnectionIsNotReconnected() {
+    public void aHostOfAnotherNodeOrWithoutConnectionIsNotReconnected() {
         waiting(HOST, "h2", "h3");
         othersHosts.add("h2");
-        push(HOST, "aa");
+        deployer.reconnectWaitingHosts();
+        assertEquals(Collections.singleton(HOST), reconnects.keySet());
+    }
+
+    @Test
+    public void aHostWhosePushRunsOrIsStillInLineIsNotReconnected() {
+        // one push at a time
+        deployer.pushAndWait(Arrays.asList(new String[]{HOST, "p"}, new String[]{"h2", "p"}), Collections.singletonMap("p", "aa"),
+                Collections.singletonMap("p", "archive"), 1, 0);
+        assertEquals(1, calls.size());
+        assertEquals(1, deployer.of(HOST).size());
+        assertEquals(1, deployer.of("h2").size());
         deployer.reconnectWaitingHosts();
         assertTrue(reconnects.isEmpty());
 
-        agentAnswers(false, null, "no archive");
+        agentAnswers(true, "Loaded", null);
         deployer.reconnectWaitingHosts();
-        assertEquals(Collections.singleton(HOST), reconnects.keySet());
+        assertTrue(deployer.of(HOST).isEmpty());
+        assertTrue(reconnects.isEmpty());
+
+        agentAnswers(false, null, "no archive");
+        assertEquals(Collections.singleton("h2"), reconnects.keySet());
     }
 
     @Test
