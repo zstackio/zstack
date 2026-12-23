@@ -2301,7 +2301,7 @@ Discard missing, ambiguous or stale data. Check the timestamp gauge's value in s
 Without usable observations, the example leaves the platform's host order unchanged. Online logical CPUs
 are a topology hint only. The plugin does not bind vCPUs, reserve memory or change running VMs.
 
-**Publishing host gauges in ZWatch (contract 1.5, M10).** A snapshot stays private by default.
+**Publishing gauges in ZWatch (contract 1.5, M10; labels and gauges of VMs since 1.8).** A snapshot stays private by default.
 To make a subscribed gauge available in the administrator's host metric list, charts and threshold
 rules, pass a second argument mapping its suffix to a platform unit. The following declaration belongs to `gauge-probe`.
 
@@ -2312,12 +2312,33 @@ rules, pass a second argument mapping its suffix to a platform unit. The followi
 </bean>
 ```
 
-The exporter supplies one gauge per host. Publish only values that need the `HostUuid` dimension.
+Charts and alarms tell the hosts apart by the label `HostUuid`. A third argument (1.8) lists at most 8 further
+labels of the exporter that the published gauges keep, for example `disk`: queries, charts and alarm rules choose by
+them. Every gauge of a subscription carries them, the timestamp too.
 The chart and alarm use namespace `ZStack/Host` and metric
 `zstack_feature_plugin_gauge_probe__latency_us`. Supported units are `TimeDuration` (microseconds),
-`Bytes`, `Count` and `Percent`. A localized label can use the full namespace and metric name as its
-key in the package's existing ZWatch translations. Otherwise the name is shown. The timestamp
-in this example stays private.
+`Bytes`, `Count` and `Percent`. The timestamp in this example stays private.
+
+The pages show a gauge only when the package names it in both languages, with the line
+`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_us: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
+`classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone.
+
+Gauges of VMs (1.8) take a subscription of their own, next to the one for hosts; a package has at most one of each.
+
+```xml
+<bean id="vmSubscription" class="org.zstack.zwatch.prometheus.HostMetricSubscription">
+    <constructor-arg value="VM"/>
+    <constructor-arg><list><value>vm_sample_time</value><value>steal_percent</value></list></constructor-arg>
+    <constructor-arg><map><entry key="steal_percent" value="Percent"/></map></constructor-arg>
+    <constructor-arg><list/></constructor-arg>
+</bean>
+```
+
+The collector names the VM in the label `vmUuid`. ZWatch and the points of `snapshot()` name it `VMUuid`; the snapshot
+stays keyed by host. The gauges stand in the namespace `ZStack/VM`. Whoever sees a VM reads its gauges and sets alarms
+on them. Gauges of hosts stay with administrators, and only administrators send gauges of either kind to an HTTP
+receiver, which gets them for all accounts. While a host still reports a VM that has moved away or is gone, that series
+is left out everywhere; what it reported before the VM moved stays in the VM's history.
 
 Queries read existing KVM exporter scrapes directly and require no recording rule reload. No plugin
 expression is accepted. After unloading, the gauge disappears from the catalog and its existing
