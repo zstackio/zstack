@@ -232,6 +232,15 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         }
 
         try {
+            DeclaredValues declared = hiddenBy(globalConfig, msg.getValue());
+            if (declared != null) {
+                evt.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10006, "the global config[category:%s, name:%s] already has the" +
+                        " platform's default; the feature plugin %s gives it the value %s as long as the plugin runs. Set" +
+                        " another value or uninstall the plugin", msg.getCategory(), msg.getName(), declared.getPluginId(),
+                        globalConfig.value()));
+                bus.publish(evt);
+                return;
+            }
             globalConfig.updateValueFromApi(msg.getValue());
 
             GlobalConfigInventory inv = GlobalConfigInventory.valueOf(globalConfig.reload());
@@ -245,6 +254,20 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         bus.publish(evt);
     }
 
+    /**
+     * The group of a feature plugin that hides an update to this value, null when the update can go on: the value is the
+     * platform's default, which is stored already, while the plugin gives the setting another one.
+     */
+    DeclaredValues hiddenBy(GlobalConfig config, String value) {
+        DeclaredValues declared = config.getDeclared();
+        if (declared == null || !declared.isInEffect()) {
+            return null;
+        }
+        // a value the setting does not take is refused as any other time
+        DeclaredValues.checkUpdate(config, value);
+        return config.isDefault(value) && !config.value().equals(config.normalized(value)) ? declared : null;
+    }
+
     private void handle(APIGetGlobalConfigOptionsMsg msg) {
         APIGetGlobalConfigOptionsReply reply = new APIGetGlobalConfigOptionsReply();
         GlobalConfig globalConfig = knownConfig(msg.getIdentity());
@@ -256,7 +279,13 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         }
 
         try {
-            reply.setOptions(globalConfig.getOptions());
+            GlobalConfigOptions options = globalConfig.getOptions();
+            // a plugin says itself which of its settings hold a secret
+            if (globalConfig.isNamedSecret() && !isPluginConfig(msg.getIdentity())) {
+                options = options == null ? new GlobalConfigOptions() : options;
+                options.setSecret(true);
+            }
+            reply.setOptions(options);
         } catch (GlobalConfigException e) {
             reply.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10003, e.getMessage()));
             logger.warn(e.getMessage(), e);

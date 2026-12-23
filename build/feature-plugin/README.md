@@ -1046,7 +1046,44 @@ them as a bean under `classes/pluginSpringConfigXml/`, which needs no plugin jar
 A key is the setting's category, a dot and its name. The values are in effect while every setting of the group still has
 the platform's default: an administrator who changes one of them selects the platform's values for the whole group, and
 resetting it brings the plugin's back. What is stored in the database is never touched, and unloading the plugin ends
-the effect. One setting takes a default from one plugin only; a second plugin that names it fails to load.
+the effect. Each value passes the check of its setting when the package loads. One setting takes a default from one
+plugin only; a second plugin that names it fails to load. Settings that the platform checks against each other, such as
+`mevoco.aio.native` and `kvm.vm.cacheMode`, belong into one group, also one that keeps the platform's value: an
+administrator's change of either then ends the group and is not refused because of the plugin's value of the other.
+
+The listeners that the platform's modules install for a setting run on every management node when its value in effect
+changes: after the plugin has started, when it is unloaded, and for the whole group when an administrator changes or
+resets one of its settings. In an upgrade of the package they run for the values that differ; the platform's value is
+not in effect in between.
+
+**When the package is removed, or cannot be loaded when a node starts, the platform's value is back and its listeners
+run at once.** Some delete then what the platform keeps no longer: with `prometheus.storage.local.retention` at 12, the
+monitoring data older than the platform's 6 months. A package that keeps something longer than the platform says so in
+its `description`.
+
+When a node starts, the values are in effect before the platform's components start, so a setting that is read only at
+the start has the plugin's value too; after the installation on running nodes it needs a restart, which the author finds
+out by trying. This holds for a map as above: write the values as literals. A value with a placeholder (`${...}`) or a
+map given by a reference is in effect when the package has loaded, which is after the platform's components started.
+
+These settings take no other default, the load fails naming the setting and the reason:
+
+- a plugin's own (also its `list.defaultOrder.<list>`), and one the platform does not have;
+- the category `quota`: each account copies the stored value; the category `encrypt`: it says how stored data is
+  encrypted;
+- one that holds a secret: its name ends with `password`, `secret` or `token`;
+- those whose change is carried out by one management node only: `billing.billing.enable`,
+  `console.agent.ping.interval`, `cryptoAuthentication.crypto.authLogin.enable`, `ha.enable`, `ha.network.group.enable`,
+  `ha.self.fencer.strategy`, `ha.vm.ha.strategy`, `keyProvider.default.keyProviderUuid`, `kvm.host.ksm`,
+  `kvm.memory.ksm.*`, `kvm.memory.writeback.*`, `kvm.memory.zram.*`, `mevoco.enableSpiceChannelSupportTLS`,
+  `mevoco.overProvisioning.memory`, `mevoco.overProvisioning.primaryStorage`, `networkPlugin.gratuitousARP.interval`,
+  `scim.receiver.enabled`, `twofa.twofa.enable`.
+
+A query of the global settings, `zstack-ctl` and anything else that reads the database show the stored value, the
+platform's default. The list of plugins has the values in `declaredDefaults` (`category`, `name`, `value`, `inEffect`).
+While the plugin's value is in effect, an `UpdateGlobalConfig` call with the platform's default is refused
+(`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored already and the plugin's would stay. A caller that sends unchanged
+values back gets this error as well: send only what changes.
 
 ### System tags on existing operations
 

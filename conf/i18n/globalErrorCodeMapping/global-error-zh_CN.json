@@ -368,6 +368,7 @@
   "ORG_ZSTACK_VPC_10036": "dns[%s] 不是IP地址",
   "ORG_ZSTACK_CORE_CONFIG_10004": "不允许跳过验证",
   "ORG_ZSTACK_CORE_CONFIG_10005": "全局配置[类别:%s, 名称:%s]属于功能插件%s，该插件未加载；插件加载前不能修改该配置",
+  "ORG_ZSTACK_CORE_CONFIG_10006": "全局配置[类别:%s, 名称:%s]保存的已是平台默认值；功能插件%s运行期间，该配置的生效值为%s。请设置为其他值，或卸载该插件",
   "ORG_ZSTACK_NETWORK_PLUGIN_10000": "应用 Gratuitous ARP 错误，因为:%s",
   "ORG_ZSTACK_ALIYUN_IMAGE_10001": "指示的镜像 [%s] 正在导入到数据中心 [%s] 中...",
   "ORG_ZSTACK_ALIYUN_CORE_10011": "无法输入长度为0的文件作为VM镜像！",

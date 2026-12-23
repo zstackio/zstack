@@ -3598,6 +3598,8 @@ public class CloudOperationsErrorCode {
 
     public static final String ORG_ZSTACK_CORE_CONFIG_10005 = "ORG_ZSTACK_CORE_CONFIG_10005";
 
+    public static final String ORG_ZSTACK_CORE_CONFIG_10006 = "ORG_ZSTACK_CORE_CONFIG_10006";
+
     public static final String ORG_ZSTACK_ALIYUN_STORAGE_DISK_10000 = "ORG_ZSTACK_ALIYUN_STORAGE_DISK_10000";
 
     public static final String ORG_ZSTACK_ALIYUN_STORAGE_DISK_10001 = "ORG_ZSTACK_ALIYUN_STORAGE_DISK_10001";
