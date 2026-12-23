@@ -47,6 +47,7 @@
     <bean id="KvmFeaturePluginAgentDeployer" class="org.zstack.kvm.KvmFeaturePluginAgentDeployer">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.core.plugin.FeaturePluginAgentExtensionPoint" />
+            <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint" />
             <zstack:extension interface="org.zstack.kvm.KVMHostAddSshFileMd5CheckerExtensionPoint" />
             <zstack:extension interface="org.zstack.kvm.KVMHostConnectExtensionPoint" />
         </zstack:plugin>
