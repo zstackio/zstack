@@ -27,6 +27,7 @@ import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.message.MessageReply;
+import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
 import org.zstack.header.plugin.sdk.PluginLicenseChecker;
@@ -44,6 +45,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -762,6 +764,55 @@ public class TestFeaturePluginCoordinator {
         c.installedOnAllNodes(reply);
         assertEquals(Collections.singletonList("10.0.0.2"), reply.getUnknownNodes());
         assertFalse(reply.getLoadedIdsByNode().containsKey("10.0.0.2"));
+    }
+
+    /** The cluster lock of the plugin operations is held while a node waits for another one. */
+    @Test
+    public void aNodeThatDoesNotAnswerIsNotWaitedForLongerThanAnInstallTakes() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        List<NeedReplyMessage> sent = new ArrayList<>();
+        Field bus = FeaturePluginCoordinator.class.getDeclaredField("bus");
+        bus.setAccessible(true);
+        bus.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{CloudBus.class},
+                (proxy, method, args) -> {
+                    if (!"call".equals(method.getName())) {
+                        return null;
+                    }
+                    sent.add((NeedReplyMessage) args[0]);
+                    MessageReply reply = new MessageReply();
+                    reply.setError(new ErrorCode("SYS.1001", "timeout", "no reply"));
+                    return reply;
+                }));
+
+        assertEquals(Collections.singleton("10.0.0.2"), c.syncToPeers(null, "net").keySet());
+        c.answers.put("reconcile --json --dry-run", "{\"missing\": [{\"id\": \"net\", \"sha256\": \"" + SHA_OLD
+                + "\", \"packageName\": \"net-1.0.0.zpkg\"}]}");
+        c.fetchMissingPackages();
+
+        assertEquals(2, sent.size());
+        assertTrue(sent.get(0) instanceof SyncFeaturePluginPackageMsg);
+        assertTrue(sent.get(1) instanceof FetchFeaturePluginPackageMsg);
+        // the other node may itself wait for a plugin that does not come back
+        long longest = TimeUnit.SECONDS.toMillis(120 + 30 + 30 + 47);
+        for (NeedReplyMessage msg : sent) {
+            assertTrue(msg.getClass().getSimpleName() + " waits " + msg.getTimeout() + " ms",
+                    msg.getTimeout() > longest && msg.getTimeout() <= TimeUnit.MINUTES.toMillis(5));
+        }
+    }
+
+    @Test
+    public void anInstallAsksFirstWhetherTheOtherNodesAnswer() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.checkPeersAnswer();
+
+        c.peerPlugins = null;
+        try {
+            c.checkPeersAnswer();
+            fail("an install goes on although the other node does not answer");
+        } catch (OperationFailureException e) {
+            assertShown(c.errors.get(0), "10.0.0.2", "did not answer");
+        }
+        assertTrue(c.calls.isEmpty());
     }
 
     @Test

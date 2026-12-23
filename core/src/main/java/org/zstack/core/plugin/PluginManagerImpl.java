@@ -1014,6 +1014,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 throw new OperationFailureException(licenseError);
             }
 
+            coordinator.checkPeersAnswer();
             FeaturePluginVO previous = Q.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, pkg.getId()).find();
             Map<String, Object> ret = coordinator.runCtlJson(String.format("install %s --json", pkg.getPath()));
             coordinator.refreshDrivers();
