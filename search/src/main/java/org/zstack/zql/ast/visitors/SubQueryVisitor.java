@@ -3,6 +3,7 @@ package org.zstack.zql.ast.visitors;
 import org.apache.commons.lang.StringUtils;
 import org.zstack.header.zql.ASTNode;
 import org.zstack.header.zql.ASTVisitor;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.zql.ZQLContext;
 import org.zstack.zql.ast.ZQLMetadata;
 
@@ -23,6 +24,7 @@ public class SubQueryVisitor implements ASTVisitor<String, ASTNode.SubQuery> {
     @Override
     public String visit(ASTNode.SubQuery node) {
         ZQLMetadata.InventoryMetadata inventory = ZQLMetadata.findInventoryMetadata(node.getTarget().getEntity());
+        LongJobQueryGuard.checkFields(inventory.selfInventoryClass, node.getTarget().getFields());
         ZQLContext.pushQueryTargetInventoryName(inventory.fullInventoryName());
 
         String fieldName = node.getTarget().getFields() == null || node.getTarget().getFields().isEmpty() ? "" : node.getTarget().getFields().get(0);

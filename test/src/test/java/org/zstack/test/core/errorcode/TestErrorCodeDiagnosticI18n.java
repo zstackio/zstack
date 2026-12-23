@@ -64,6 +64,46 @@ public class TestErrorCodeDiagnosticI18n {
                 "cannot stop vm[name:测试VM-100%, uuid:vm-uuid]: host[uuid:host-uuid] does not exist");
     }
 
+    @Test
+    public void testVipAlreadyExistsPlaceholderOrderAcrossLocales() {
+        String requiredIp = "172.24.10.209";
+        String l3NetworkUuid = "21a60c9101534a90953e6be7d1074283";
+        String[] args = new String[]{requiredIp, l3NetworkUuid};
+
+        Assert.assertEquals(
+                String.format("There is already a VIP[%s] associated with L3 Network[UUID:%s].", requiredIp, l3NetworkUuid),
+                i18nService.getLocalizedMessage(ORG_ZSTACK_NETWORK_SERVICE_VIP_10008, "en_US", args));
+        Assert.assertEquals(
+                String.format("已经在 l3Network[uuid:%s] 上存在一个 vip[%s]", l3NetworkUuid, requiredIp),
+                i18nService.getLocalizedMessage(ORG_ZSTACK_NETWORK_SERVICE_VIP_10008, "zh_CN", args));
+        Assert.assertEquals(
+                String.format("已經在 l3Network[uuid:%s] 上存在一個 vip[%s]", l3NetworkUuid, requiredIp),
+                i18nService.getLocalizedMessage(ORG_ZSTACK_NETWORK_SERVICE_VIP_10008, "zh_TW", args));
+        Assert.assertEquals(
+                String.format("L3 Network[UUID:%s]にはすでにVIP[%s]が関連付けられています。", l3NetworkUuid, requiredIp),
+                i18nService.getLocalizedMessage(ORG_ZSTACK_NETWORK_SERVICE_VIP_10008, "ja-JP", args));
+        Assert.assertEquals(
+                String.format("L3 네트워크[UUID:%s]에 이미 연결된 VIP[%s]가 있습니다.", l3NetworkUuid, requiredIp),
+                i18nService.getLocalizedMessage(ORG_ZSTACK_NETWORK_SERVICE_VIP_10008, "ko-KR", args));
+
+        ErrorCode error = new ErrorCode("SYS.1006", "An operation error",
+                String.format("there is already a vip[%s] on l3Network[uuid:%s]", requiredIp, l3NetworkUuid));
+        error.setGlobalErrorCode(ORG_ZSTACK_NETWORK_SERVICE_VIP_10008);
+        error.setFormatArgs(args);
+
+        ErrorCode localizedZh = i18nService.localizeErrorCodeDetails(error, "zh_CN");
+        String expectedZh = String.format("已经在 l3Network[uuid:%s] 上存在一个 vip[%s]", l3NetworkUuid, requiredIp);
+        Assert.assertEquals(expectedZh, localizedZh.getMessage());
+        Assert.assertEquals(expectedZh, localizedZh.getDetails());
+        Assert.assertArrayEquals(args, localizedZh.getFormatArgs());
+
+        ErrorCode localizedEn = i18nService.localizeErrorCodeDetails(error, "en_US");
+        String expectedEn = String.format("There is already a VIP[%s] associated with L3 Network[UUID:%s].", requiredIp, l3NetworkUuid);
+        Assert.assertEquals(expectedEn, localizedEn.getMessage());
+        Assert.assertEquals(expectedEn, localizedEn.getDetails());
+        Assert.assertArrayEquals(args, localizedEn.getFormatArgs());
+    }
+
     private void assertStopErrorLocalized(String globalErrorCode, String[] args,
                                           String chineseMessage, String englishMessage) {
         ErrorCode error = new ErrorCode("SYS.1006", "Operation Error", englishMessage);

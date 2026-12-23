@@ -77,6 +77,7 @@ import org.zstack.header.volume.VolumeFormat;
 import org.zstack.header.volume.VolumeInventory;
 import org.zstack.header.volume.VolumeVO;
 import org.zstack.kvm.KVMAgentCommands.*;
+import org.zstack.kvm.efi.KvmSecureBootManager;
 import org.zstack.network.l3.ServiceTypeExtensionPoint;
 import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
@@ -167,6 +168,8 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
     private CloudBus bus;
     @Autowired
     private RESTFacade restf;
+    @Autowired
+    private KvmSecureBootManager secureBootManager;
     @Autowired
     private EventFacade evf;
     @Autowired
@@ -733,14 +736,8 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
             return null;
         });
 
-        restf.registerSyncHttpCallHandler(KVMConstant.KVM_REPORT_VM_HOST_FILE_CHANGED, ReportVmHostFileChangedCmd.class, cmd -> {
-            VmCanonicalEvents.VmHostFileChangedData data = new VmCanonicalEvents.VmHostFileChangedData();
-            data.setHostUuid(cmd.hostUuid);
-            data.setVmUuid(cmd.vmUuid);
-            data.setTypes(cmd.types);
-            evf.fire(VmCanonicalEvents.VM_HOST_FILE_CHANGED_PATH, data);
-            return null;
-        });
+        restf.registerSyncHttpCallHandler(KVMConstant.KVM_REPORT_VM_HOST_FILE_CHANGED, ReportVmHostFileChangedCmd.class,
+                secureBootManager::reportVmHostFileChanged);
 
         restf.registerSyncHttpCallHandler(KVMConstant.KVM_HOST_PHYSICAL_NIC_ALARM_EVENT, KVMAgentCommands.PhysicalNicAlarmEventCmd.class, cmd -> {
             if (!isNeedAlarmNic(cmd.host, cmd.nic, cmd.bond)) {
