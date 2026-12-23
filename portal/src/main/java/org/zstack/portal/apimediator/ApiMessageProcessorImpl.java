@@ -104,7 +104,7 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
         this.supportApis = new java.util.concurrent.CopyOnWriteArrayList<>();
 
         registeredGlobalInterceptors = pluginRgty.getExtensionList(GlobalApiMessageInterceptor.class);
-        populateGlobalInterceptors();
+        installedGlobalInterceptors = populateGlobalInterceptors();
 
         try {
             JAXBContext context = JAXBContext.newInstance("org.zstack.portal.apimediator.schema");
@@ -329,15 +329,21 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
             return;
         }
 
-        populateGlobalInterceptors();
-        for (ApiMessageDescriptor desc : descriptors.values()) {
-            installInterceptors(desc);
+        List<GlobalApiMessageInterceptor> registered = populateGlobalInterceptors();
+        try {
+            for (ApiMessageDescriptor desc : descriptors.values()) {
+                installInterceptors(desc);
+            }
+        } finally {
+            // last: an API that meets the change meanwhile waits for the descriptors; also after a failure, which would
+            // come again with every API
+            installedGlobalInterceptors = registered;
         }
         logger.info(String.format("global API interceptors changed, reinstalled the interceptors of %s APIs",
                 descriptors.size()));
     }
 
-    private void populateGlobalInterceptors() {
+    private List<GlobalApiMessageInterceptor> populateGlobalInterceptors() {
         List<GlobalApiMessageInterceptor> registered =
                 new ArrayList<GlobalApiMessageInterceptor>(registeredGlobalInterceptors);
         Map<Class, Set<GlobalApiMessageInterceptor>> byMsg = new HashMap<Class, Set<GlobalApiMessageInterceptor>>();
@@ -359,7 +365,6 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
 
         globalInterceptors = byMsg;
         globalInterceptorsForAllMsg = forAllMsg;
-        // last: the descriptors are rebuilt before an API thread sees no change
-        installedGlobalInterceptors = registered;
+        return registered;
     }
 }
