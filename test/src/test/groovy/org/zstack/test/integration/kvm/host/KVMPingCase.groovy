@@ -1,20 +1,31 @@
 package org.zstack.test.integration.kvm.host
 
 import org.springframework.http.HttpEntity
+import org.springframework.web.util.UriComponentsBuilder
 import org.zstack.compute.host.HostGlobalConfig
 import org.zstack.compute.host.HostManagerImpl
 import org.zstack.compute.host.HostReconnectTask
 import org.zstack.compute.host.HostTrackImpl
 import org.zstack.core.cloudbus.CloudBus
+import org.zstack.core.cloudbus.EventCallback
+import org.zstack.core.cloudbus.EventFacade
 import org.zstack.core.config.GlobalConfigFacadeImpl
+import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
+import org.zstack.core.upgrade.AgentVersionVO
+import org.zstack.core.upgrade.AgentVersionVO_
+import org.zstack.core.upgrade.UpgradeGlobalConfig
 import org.zstack.header.core.NoErrorCompletion
 import org.zstack.header.errorcode.SysErrors
 import org.zstack.header.host.*
+import org.zstack.header.rest.RESTConstant
+import org.zstack.header.rest.RESTFacade
 import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMConstant
 import org.zstack.kvm.KVMGlobalConfig
+import org.zstack.kvm.KVMHostAsyncHttpCallMsg
+import org.zstack.kvm.KVMHostFactory
 import org.zstack.kvm.KVMReconnectHostTask
 import org.zstack.sdk.ClusterInventory
 import org.zstack.sdk.HostInventory
@@ -25,6 +36,11 @@ import org.zstack.utils.FieldUtils
 import org.zstack.utils.gson.JSONObjectUtil
 
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+import static org.zstack.utils.CollectionDSL.e
+import static org.zstack.utils.CollectionDSL.map
 
 class KVMPingCase extends SubCase {
     EnvSpec env
@@ -426,6 +442,254 @@ class KVMPingCase extends SubCase {
         cleanup()
     }
 
+    void testGrayscaleUpgradePingNullHostUuidOnUpgradedHost() {
+        canDoReconnectFunc = { HostReconnectTask.CanDoAnswer.Ready }
+        HostInventory kvm1 = env.inventoryByName("kvm1")
+        DatabaseFacade dbf = bean(DatabaseFacade.class)
+        EventFacade evtf = bean(EventFacade.class)
+        String dbVersion = dbf.getDbVersion()
+
+        AtomicBoolean agentRestarted = new AtomicBoolean(true)
+        AtomicInteger disconnectedEvents = new AtomicInteger(0)
+        AtomicInteger connectCount = new AtomicInteger(0)
+        AtomicInteger vmSyncCount = new AtomicInteger(0)
+
+        EventCallback disconnectedCb = new EventCallback() {
+            @Override
+            protected void run(Map tokens, Object data) {
+                HostCanonicalEvents.HostDisconnectedData d = (HostCanonicalEvents.HostDisconnectedData) data
+                if (d.hostUuid == kvm1.uuid) {
+                    disconnectedEvents.incrementAndGet()
+                }
+            }
+        }
+        evtf.on(HostCanonicalEvents.HOST_DISCONNECTED_PATH, disconnectedCb)
+
+        def vmSyncCleanup = notifyWhenReceivedMessage(KVMHostAsyncHttpCallMsg.class) { KVMHostAsyncHttpCallMsg msg ->
+            if (msg.hostUuid == kvm1.uuid && msg.path == KVMConstant.KVM_VM_SYNC_PATH && !agentRestarted.get()) {
+                vmSyncCount.incrementAndGet()
+            }
+        }
+
+        try {
+            updateGlobalConfig {
+                category = UpgradeGlobalConfig.CATEGORY
+                name = UpgradeGlobalConfig.GRAYSCALE_UPGRADE.name
+                value = "true"
+            }
+
+            env.afterSimulator(KVMConstant.KVM_CONNECT_PATH) { rsp, HttpEntity<String> e ->
+                KVMAgentCommands.ConnectCmd cmd = JSONObjectUtil.toObject(e.body, KVMAgentCommands.ConnectCmd.class)
+                if (cmd.hostUuid == kvm1.uuid) {
+                    connectCount.incrementAndGet()
+                    agentRestarted.set(false)
+                }
+                return rsp
+            }
+
+            // Simulate restarted upgraded kvmagent: hostUuid is null in memory,
+            // while version is read from /var/lib/zstack/kvmagent_version (non-null).
+            env.afterSimulator(KVMConstant.KVM_PING_PATH) { KVMAgentCommands.PingResponse rsp, HttpEntity<String> e ->
+                KVMAgentCommands.PingCmd cmd = JSONObjectUtil.toObject(e.body, KVMAgentCommands.PingCmd.class)
+                if (cmd.hostUuid == kvm1.uuid && agentRestarted.get()) {
+                    rsp.hostUuid = null
+                    rsp.version = dbVersion
+                }
+                return rsp
+            }
+
+            retryInSecs {
+                assert disconnectedEvents.get() >= 1
+                assert connectCount.get() >= 1
+                assert !agentRestarted.get()
+                assert vmSyncCount.get() >= 1
+                assert Q.New(HostVO.class).select(HostVO_.status).eq(HostVO_.uuid, kvm1.uuid).findValue() == HostStatus.Connected
+            }
+        } finally {
+            vmSyncCleanup()
+            evtf.off(disconnectedCb)
+            updateGlobalConfig {
+                category = UpgradeGlobalConfig.CATEGORY
+                name = UpgradeGlobalConfig.GRAYSCALE_UPGRADE.name
+                value = "false"
+            }
+            env.cleanAfterSimulatorHandlers()
+            env.cleanSimulatorHandlers()
+            waitHostConnected(kvm1.uuid)
+        }
+    }
+
+    void testGrayscaleUpgradePingNullHostUuidOnUnupgradedHost() {
+        canDoReconnectFunc = { HostReconnectTask.CanDoAnswer.Ready }
+        HostInventory kvm2 = env.inventoryByName("kvm2")
+        EventFacade evtf = bean(EventFacade.class)
+        String oldVersion = "5.4.16"
+        boolean originVmSyncOnHostPing = KVMGlobalConfig.VM_SYNC_ON_HOST_PING.value(Boolean.class)
+
+        AtomicBoolean agentRestarted = new AtomicBoolean(false)
+        AtomicInteger disconnectedEvents = new AtomicInteger(0)
+        AtomicInteger connectCount = new AtomicInteger(0)
+        AtomicInteger vmSyncCount = new AtomicInteger(0)
+
+        EventCallback disconnectedCb = new EventCallback() {
+            @Override
+            protected void run(Map tokens, Object data) {
+                HostCanonicalEvents.HostDisconnectedData d = (HostCanonicalEvents.HostDisconnectedData) data
+                if (d.hostUuid == kvm2.uuid) {
+                    disconnectedEvents.incrementAndGet()
+                }
+            }
+        }
+        evtf.on(HostCanonicalEvents.HOST_DISCONNECTED_PATH, disconnectedCb)
+
+        def vmSyncCleanup = notifyWhenReceivedMessage(KVMHostAsyncHttpCallMsg.class) { KVMHostAsyncHttpCallMsg msg ->
+            if (msg.hostUuid == kvm2.uuid && msg.path == KVMConstant.KVM_VM_SYNC_PATH) {
+                vmSyncCount.incrementAndGet()
+            }
+        }
+
+        try {
+            KVMGlobalConfig.VM_SYNC_ON_HOST_PING.updateValue(true)
+            updateGlobalConfig {
+                category = UpgradeGlobalConfig.CATEGORY
+                name = UpgradeGlobalConfig.GRAYSCALE_UPGRADE.name
+                value = "true"
+            }
+
+            env.afterSimulator(KVMConstant.KVM_CONNECT_PATH) { rsp, HttpEntity<String> e ->
+                KVMAgentCommands.ConnectCmd cmd = JSONObjectUtil.toObject(e.body, KVMAgentCommands.ConnectCmd.class)
+                if (cmd.hostUuid == kvm2.uuid) {
+                    connectCount.incrementAndGet()
+                }
+                return rsp
+            }
+
+            env.afterSimulator(KVMConstant.KVM_PING_PATH) { KVMAgentCommands.PingResponse rsp, HttpEntity<String> e ->
+                KVMAgentCommands.PingCmd cmd = JSONObjectUtil.toObject(e.body, KVMAgentCommands.PingCmd.class)
+                if (cmd.hostUuid == kvm2.uuid) {
+                    rsp.version = oldVersion
+                    if (agentRestarted.get()) {
+                        rsp.hostUuid = null
+                    }
+                }
+                return rsp
+            }
+
+            // 1. Healthy un-upgraded host: version differs but hostUuid matches -> stay Connected and keep vmsync.
+            retryInSecs {
+                assert Q.New(AgentVersionVO.class)
+                        .select(AgentVersionVO_.currentVersion)
+                        .eq(AgentVersionVO_.uuid, kvm2.uuid)
+                        .findValue() == oldVersion
+                assert vmSyncCount.get() >= 1
+                assert Q.New(HostVO.class).select(HostVO_.status).eq(HostVO_.uuid, kvm2.uuid).findValue() == HostStatus.Connected
+            }
+            assert disconnectedEvents.get() == 0
+            assert connectCount.get() == 0
+
+            // 2. Un-upgraded host restarted: hostUuid=null with persisted oldVersion ->
+            //    must fire Disconnected once and must NOT auto-reconnect/upgrade.
+            agentRestarted.set(true)
+            waitHostDisconnected(kvm2.uuid)
+            TimeUnit.SECONDS.sleep(3L)
+
+            assert disconnectedEvents.get() == 1
+            assert connectCount.get() == 0
+            assert Q.New(HostVO.class).select(HostVO_.status).eq(HostVO_.uuid, kvm2.uuid).findValue() == HostStatus.Disconnected
+
+            // 3. Manual reconnect succeeds and restores Connected state.
+            env.cleanAfterSimulatorHandlers()
+            reconnectHost {
+                uuid = kvm2.uuid
+            }
+            waitHostConnected(kvm2.uuid)
+        } finally {
+            vmSyncCleanup()
+            evtf.off(disconnectedCb)
+            KVMGlobalConfig.VM_SYNC_ON_HOST_PING.updateValue(originVmSyncOnHostPing)
+            updateGlobalConfig {
+                category = UpgradeGlobalConfig.CATEGORY
+                name = UpgradeGlobalConfig.GRAYSCALE_UPGRADE.name
+                value = "false"
+            }
+            env.cleanAfterSimulatorHandlers()
+            env.cleanSimulatorHandlers()
+            if (Q.New(HostVO.class).select(HostVO_.status).eq(HostVO_.uuid, kvm2.uuid).findValue() != HostStatus.Connected) {
+                reconnectHost {
+                    uuid = kvm2.uuid
+                }
+            }
+            waitHostConnected(kvm2.uuid)
+        }
+    }
+
+    void testClearSkipPingDeadlineWhenHostReconnected() {
+        canDoReconnectFunc = { HostReconnectTask.CanDoAnswer.Ready }
+        HostInventory kvm1 = env.inventoryByName("kvm1")
+        RESTFacade restf = bean(RESTFacade.class)
+        EventFacade evtf = bean(EventFacade.class)
+
+        int originSkipSeconds = KVMHostFactory.skipHostPingTimeWhenKvmagentBusy
+        AtomicBoolean skipEventReceived = new AtomicBoolean(false)
+        AtomicInteger pingCount = new AtomicInteger(0)
+
+        EventCallback skipCb = new EventCallback() {
+            @Override
+            protected void run(Map tokens, Object data) {
+                HostCanonicalEvents.HostPingSkipData d = (HostCanonicalEvents.HostPingSkipData) data
+                if (d.hostUuid == kvm1.uuid) {
+                    skipEventReceived.set(true)
+                }
+            }
+        }
+        evtf.on(HostCanonicalEvents.HOST_PING_SKIP, skipCb)
+
+        def cleanup = notifyWhenReceivedMessage(PingHostMsg.class) { PingHostMsg msg ->
+            if (msg.hostUuid == kvm1.uuid) {
+                pingCount.incrementAndGet()
+            }
+        }
+
+        try {
+            KVMHostFactory.skipHostPingTimeWhenKvmagentBusy = 60
+
+            UriComponentsBuilder ub = UriComponentsBuilder.fromHttpUrl(restf.getBaseUrl())
+            ub.path(RESTConstant.COMMAND_CHANNEL_PATH)
+            String url = ub.build().toUriString()
+
+            KVMAgentCommands.HostKvmagentStatusCmd dumpCmd = new KVMAgentCommands.HostKvmagentStatusCmd()
+            dumpCmd.hostUuid = kvm1.uuid
+            dumpCmd.status = "busy"
+            Map<String, String> header = map(e(RESTConstant.COMMAND_PATH, KVMConstant.HOST_KVMAGENT_STATUS_PATH))
+            restf.syncJsonPost(url, JSONObjectUtil.toJsonString(dumpCmd), header, Void.class)
+
+            retryInSecs {
+                assert skipEventReceived.get()
+            }
+
+            pingCount.set(0)
+            TimeUnit.SECONDS.sleep(2L)
+            assert pingCount.get() == 0
+
+            // Reconnecting host transitions status to Connected and must clear stale skip-ping deadline.
+            reconnectHost {
+                uuid = kvm1.uuid
+            }
+            waitHostConnected(kvm1.uuid)
+
+            pingCount.set(0)
+            retryInSecs(5) {
+                assert pingCount.get() > 0
+            }
+        } finally {
+            KVMHostFactory.skipHostPingTimeWhenKvmagentBusy = originSkipSeconds
+            evtf.off(skipCb)
+            cleanup()
+            env.cleanAfterSimulatorHandlers()
+            env.cleanSimulatorHandlers()
+        }
+    }
+
     void testPingConnectingHost() {
         HostInventory host = env.inventoryByName("kvm1")
         SQL.New(HostVO.class)
@@ -491,6 +755,9 @@ class KVMPingCase extends SubCase {
             testContinuePingIfHostNoReconnect()
             testNoPingIfHostNotReadyToReconnect()
             testManagementNodeReadyConnectAllHost()
+            testGrayscaleUpgradePingNullHostUuidOnUpgradedHost()
+            testGrayscaleUpgradePingNullHostUuidOnUnupgradedHost()
+            testClearSkipPingDeadlineWhenHostReconnected()
             testPingConnectingHost()
 
             canDoReconnectFunc = null
