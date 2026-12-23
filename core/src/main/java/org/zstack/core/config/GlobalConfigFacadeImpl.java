@@ -231,16 +231,14 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             return;
         }
 
+        ErrorCode hidden = hiddenRefusal(globalConfig, msg.getValue());
+        if (hidden != null) {
+            evt.setError(hidden);
+            bus.publish(evt);
+            return;
+        }
+
         try {
-            DeclaredValues declared = hiddenBy(globalConfig, msg.getValue());
-            if (declared != null) {
-                evt.setError(argerr(ORG_ZSTACK_CORE_CONFIG_10006, "the global config[category:%s, name:%s] already has the" +
-                        " platform's default; the feature plugin %s gives it the value %s as long as the plugin runs. Set" +
-                        " another value or uninstall the plugin", msg.getCategory(), msg.getName(), declared.getPluginId(),
-                        globalConfig.value()));
-                bus.publish(evt);
-                return;
-            }
             globalConfig.updateValueFromApi(msg.getValue());
 
             GlobalConfigInventory inv = GlobalConfigInventory.valueOf(globalConfig.reload());
@@ -252,20 +250,6 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
         }
         
         bus.publish(evt);
-    }
-
-    /**
-     * The group of a feature plugin that hides an update to this value, null when the update can go on: the value is the
-     * platform's default, which is stored already, while the plugin gives the setting another one.
-     */
-    DeclaredValues hiddenBy(GlobalConfig config, String value) {
-        DeclaredValues declared = config.getDeclared();
-        if (declared == null || !declared.isInEffect()) {
-            return null;
-        }
-        // a value the setting does not take is refused as any other time
-        DeclaredValues.checkUpdate(config, value);
-        return config.isDefault(value) && !config.value().equals(config.normalized(value)) ? declared : null;
     }
 
     private void handle(APIGetGlobalConfigOptionsMsg msg) {
@@ -1165,6 +1149,34 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
             return null;
         }
         return plugin;
+    }
+
+    /**
+     * The group of a feature plugin that hides an update to this value, null when the update can go on: the value is the
+     * platform's default, which is stored already, while the plugin gives the setting another one.
+     */
+    DeclaredValues hiddenBy(GlobalConfig config, String value) {
+        DeclaredValues declared = config.getDeclared();
+        if (declared == null || !declared.isInEffect()) {
+            return null;
+        }
+        // a value the setting does not take is refused as any other time
+        DeclaredValues.checkUpdate(config, value);
+        return config.isDefault(value) && !config.value().equals(config.normalized(value)) ? declared : null;
+    }
+
+    private ErrorCode hiddenRefusal(GlobalConfig config, String value) {
+        DeclaredValues declared;
+        try {
+            declared = hiddenBy(config, value);
+        } catch (GlobalConfigException e) {
+            // the update refuses the value with its own error
+            return null;
+        }
+        return declared == null ? null : argerr(ORG_ZSTACK_CORE_CONFIG_10006, "the global config[category:%s, name:%s]" +
+                " already has the platform's default; the feature plugin %s gives it the value %s as long as the plugin" +
+                " runs. Set another value or uninstall the plugin", config.getCategory(), config.getName(),
+                declared.getPluginId(), config.value());
     }
 
     // the identities (category.name) of the settings with a row in the secret store
