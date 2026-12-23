@@ -1210,6 +1210,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     // may run on a node that has just joined
     void withOperationLock(Runnable change) {
         GLock lock = new GLock(PluginManagerImpl.FEATURE_PLUGIN_OPERATION_SIGNATURE, OPERATION_WAIT_SECONDS);
+        // with it an operation of a user on this node would wait as long as this one, instead of being refused
+        lock.setAlsoUseMemoryLock(false);
         lock.lock();
         try {
             change.run();
