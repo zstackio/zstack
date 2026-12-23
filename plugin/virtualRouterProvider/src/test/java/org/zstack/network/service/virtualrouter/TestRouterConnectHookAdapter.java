@@ -64,12 +64,15 @@ public class TestRouterConnectHookAdapter {
     private long clock;
     private final Map<Runnable, Long> timers = new LinkedHashMap<>();
 
-    // what ends the wait for the last call
+    // what ends the wait for the last call, and how long each call had
     private Runnable bound;
+    private final List<Long> bounds = new ArrayList<>();
+    // the time limits of the commands the hooks sent
+    private final List<Long> commands = new ArrayList<>();
 
     @Before
     public void setUp() throws Exception {
-        adapter.calls = new FeaturePluginHookCalls("RouterConnectHook") {
+        adapter.deliveries = adapter.calls = new FeaturePluginHookCalls("RouterConnectHook") {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
                 return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error",
@@ -85,10 +88,11 @@ public class TestRouterConnectHookAdapter {
                     }
                     if (method.getName().equals("submitTimeoutTask")) {
                         long delay = ((TimeUnit) args[1]).toNanos((Long) args[2]);
-                        if (delay < TimeUnit.SECONDS.toNanos(RouterConnectHookAdapter.HOOK_BOUND_SECONDS)) {
+                        if (delay < TimeUnit.SECONDS.toNanos(10)) {
                             timers.put((Runnable) args[0], clock + delay);
                         } else {
                             bound = (Runnable) args[0];
+                            bounds.add(TimeUnit.NANOSECONDS.toSeconds(delay));
                         }
                         return (ThreadFacadeImpl.TimeoutTaskReceipt) () -> true;
                     }
@@ -280,12 +284,16 @@ public class TestRouterConnectHookAdapter {
         @Override
         public void onConnected(RouterConnectContext context, Completion completion) {
             calls.add(context.scenario() + " " + context.hasPluginChannel());
+            if (context.hasPluginChannel()) {
+                context.post("lines", "{}");
+            }
             completion.success();
         }
 
         @Override
         public void onPoll(RouterConnectContext context, Completion completion) {
             calls.add("poll");
+            context.post("lines", "{}");
             if (hanging != null && hanging.isEmpty()) {
                 hanging.add(completion);
                 return;
@@ -333,7 +341,10 @@ public class TestRouterConnectHookAdapter {
                     @Override
                     public RouterPluginChannel forInstalledPlugin(String r, String id) {
                         return expired || !includes(id) ? null
-                                : new RouterPluginChannel(r, id, (path, body, logBody, timeout) -> "{}");
+                                : new RouterPluginChannel(r, id, (path, body, logBody, timeout) -> {
+                                    commands.add(timeout);
+                                    return "{\"success\": true}";
+                                });
                     }
 
                     @Override
@@ -348,6 +359,19 @@ public class TestRouterConnectHookAdapter {
                 return synchronize(router);
             }
         });
+    }
+
+    // the routes, IPsec and the firewall rules of a connecting router wait for its plugins, nothing waits for a poll
+    @Test
+    public void aConnectingRouterWaitsTenSecondsForTheDeliveryAndForAHook() throws Exception {
+        deliverTo("router-probe");
+        hooks.add(hookOf("router-probe", new ArrayList<>(), null));
+        run(adapter.vyosPostReconnectFlow(), new ArrayList<>());
+        assertEquals(Arrays.asList(10L, 10L), bounds);
+        assertEquals(Collections.singletonList(7000L), commands);
+        ping("router-1");
+        assertEquals(Arrays.asList(10L, 10L, 30L), bounds);
+        assertEquals(Arrays.asList(7000L, 20000L), commands);
     }
 
     private void ping(String router) {

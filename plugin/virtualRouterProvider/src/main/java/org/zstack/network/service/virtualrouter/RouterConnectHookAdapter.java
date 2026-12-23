@@ -55,6 +55,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     private static final CLogger logger = Utils.getLogger(RouterConnectHookAdapter.class);
 
     public static final long HOOK_BOUND_SECONDS = 30;
+    // for the delivery and for a hook while the router connects: its routes, IPsec and firewall rules wait for them
+    static final long CONNECT_BOUND_SECONDS = 10;
     private long boundSeconds = HOOK_BOUND_SECONDS;
 
     @Autowired
@@ -68,6 +70,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     private RouterPluginDirectory directory;
 
     FeaturePluginHookCalls calls = new FeaturePluginHookCalls("RouterConnectHook", FeaturePluginHookCalls.CONCURRENT_CALLS);
+    // one that hangs concerns its router only
+    FeaturePluginHookCalls deliveries = new FeaturePluginHookCalls("RouterConnectHook");
 
     // package-private: the tests shorten the bound
     void setBoundSeconds(long boundSeconds) {
@@ -85,7 +89,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     }
 
     private RouterConnectContext contextFor(RouterPluginChannel.Provider channels, RouterConnectHook hook, String routerUuid,
-                                            RouterConnectContext.Scenario scenario) {
+                                            RouterConnectContext.Scenario scenario, long bound) {
         String id = FeaturePlugins.pluginIdOf(hook.getClass());
         if (channels == null || id == null) {
             return new RouterConnectContext(routerUuid, scenario);
@@ -94,8 +98,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         if (installed == null) {
             return new RouterConnectContext(routerUuid, scenario);
         }
-        // a command from a hook ends within the hook's own bound, with room for the answer
-        RouterPluginChannel channel = installed.withTimeout(Math.max(1000, TimeUnit.SECONDS.toMillis(boundSeconds) - 10_000));
+        // a command from a hook ends within the hook's own bound, with a third of it left for the answer
+        RouterPluginChannel channel = installed.withTimeout(TimeUnit.SECONDS.toMillis(bound - bound / 3));
         return new RouterConnectContext(routerUuid, scenario, (operation, json) -> {
             if (!id.equals(FeaturePlugins.pluginIdOf(hook.getClass()))
                     || channels.forInstalledPlugin(routerUuid, id) == null) {
@@ -508,6 +512,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         List<Call> all = new ArrayList<>();
         parts.forEach(part -> hooks.forEach(hook -> all.add(new Call(hook, part))));
         Event event = undelivered.get(uuid);
+        long bound = trigger == null ? boundSeconds : CONNECT_BOUND_SECONDS;
         new While<>(all).each((call, completion) -> {
                 RouterConnectHook hook = call.hook;
                 String forWhat = String.format("for router[uuid:%s] after %s", uuid,
@@ -515,11 +520,11 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                 calls.call(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
                         () -> pluginRgty.getExtensionList(RouterConnectHook.class).stream()
                                 .anyMatch(current -> current == hook),
-                        TimeUnit.SECONDS.toMillis(boundSeconds),
+                        TimeUnit.SECONDS.toMillis(bound),
                         c -> {
                             boolean missed = event != null && !event.reached.contains(keyOf(hook));
                             RouterConnectContext.Scenario now = missed ? event.scenario : scenario;
-                            RouterConnectContext context = contextFor(channels, hook, uuid, now);
+                            RouterConnectContext context = contextFor(channels, hook, uuid, now, bound);
                             if (missed && context.hasPluginChannel()) {
                                 event.reached.add(keyOf(hook));
                             }
@@ -596,8 +601,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                 }
                 java.util.concurrent.atomic.AtomicReference<RouterPluginChannel.Provider> ready =
                         new java.util.concurrent.atomic.AtomicReference<>();
-                calls.call(thdf, "router-runtime", "router-plugin-sync-" + uuid, "for router " + uuid,
-                        () -> true, TimeUnit.SECONDS.toMillis(boundSeconds), completion -> {
+                deliveries.call(thdf, "router-runtime", "router-plugin-sync-" + uuid, "for router " + uuid,
+                        () -> true, TimeUnit.SECONDS.toMillis(CONNECT_BOUND_SECONDS), completion -> {
                             try {
                                 ready.set(deployment.synchronize(uuid));
                                 if (ready.get() == null) {
