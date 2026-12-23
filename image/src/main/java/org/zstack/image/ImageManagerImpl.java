@@ -1734,7 +1734,10 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                     @Override
                     public void rollback(FlowRollback trigger, Map data) {
                         if (image != null) {
-                            dbf.remove(image);
+                            SQL.New(ImageVO.class)
+                                    .eq(ImageVO_.uuid, image.getUuid())
+                                    .eq(ImageVO_.status, ImageStatus.Creating)
+                                    .delete();
                         }
 
                         trigger.rollback();
@@ -1875,10 +1878,11 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                             }
                         });
 
-                        bus.send(cmsgs, new CloudBusListCallBack(null) {
+                        bus.send(cmsgs, new CloudBusListCallBack(trigger) {
                             @Override
                             public void run(List<MessageReply> replies) {
-                                int fail = 0;
+                                String imageUuid = image.getUuid();
+                                boolean success = false;
                                 String mdsum = null;
                                 ErrorCode err = null;
                                 String format = null;
@@ -1887,20 +1891,24 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                                     if (!r.isSuccess()) {
                                         logger.warn(String.format("failed to create data volume template from volume[uuid:%s] on backup storage[uuid:%s], %s",
                                                 volumeUuid, bs.getUuid(), r.getError()));
-                                        fail++;
                                         err = r.getError();
                                         continue;
                                     }
 
                                     CreateDataVolumeTemplateFromDataVolumeReply reply = r.castReply();
-                                    ImageBackupStorageRefVO vo = Q.New(ImageBackupStorageRefVO.class)
+                                    int updated = SQL.New(ImageBackupStorageRefVO.class)
                                             .eq(ImageBackupStorageRefVO_.backupStorageUuid, bs.getUuid())
-                                            .eq(ImageBackupStorageRefVO_.imageUuid, image.getUuid())
-                                            .find();
-                                    vo.setStatus(ImageStatus.Ready);
-                                    vo.setInstallPath(reply.getInstallPath());
-                                    dbf.update(vo);
+                                            .eq(ImageBackupStorageRefVO_.imageUuid, imageUuid)
+                                            .eq(ImageBackupStorageRefVO_.status, ImageStatus.Creating)
+                                            .set(ImageBackupStorageRefVO_.status, ImageStatus.Ready)
+                                            .set(ImageBackupStorageRefVO_.installPath, reply.getInstallPath())
+                                            .update();
+                                    if (updated == 0) {
+                                        err = err(SysErrors.RESOURCE_NOT_FOUND, "cannot find creating image[uuid:%s] on backup storage[uuid:%s]", imageUuid, bs.getUuid());
+                                        continue;
+                                    }
 
+                                    success = true;
                                     if (mdsum == null) {
                                         mdsum = reply.getMd5sum();
                                     }
@@ -1914,25 +1922,29 @@ public class ImageManagerImpl extends AbstractService implements ImageManager, M
                                     }
                                 }
 
-                                int backupStorageNum = msgData.getBackupStorageUuids() == null ? 1 : msgData.getBackupStorageUuids().size();
-
-                                if (fail == backupStorageNum) {
-                                    ErrorCode errCode = operr("failed to create data volume template from volume[uuid:%s] on all backup storage%s. See cause for one of errors",
-                                            volumeUuid, msgData.getBackupStorageUuids()).causedBy(err);
-
-                                    trigger.fail(errCode);
-                                } else {
-                                    image = dbf.reload(image);
-                                    if (format != null) {
-                                        image.setFormat(format);
-                                    }
-                                    image.setMd5Sum(mdsum);
-                                    image.setStatus(ImageStatus.Ready);
-                                    image.setActualSize(imageActualSize);
-                                    image = dbf.updateAndRefresh(image);
-
-                                    trigger.next();
+                                if (!success) {
+                                    trigger.fail(operr("failed to create data volume template from volume[uuid:%s] on all backup storage%s. See cause for one of errors",
+                                            volumeUuid, msgData.getBackupStorageUuids()).causedBy(err));
+                                    return;
                                 }
+
+                                UpdateQuery update = SQL.New(ImageVO.class)
+                                        .eq(ImageVO_.uuid, imageUuid)
+                                        .eq(ImageVO_.status, ImageStatus.Creating)
+                                        .set(ImageVO_.md5Sum, mdsum)
+                                        .set(ImageVO_.status, ImageStatus.Ready)
+                                        .set(ImageVO_.actualSize, imageActualSize);
+                                if (format != null) {
+                                    update.set(ImageVO_.format, format);
+                                }
+                                int updated = update.update();
+                                image = dbf.reload(image);
+                                if (updated == 0 || image == null || image.getStatus() != ImageStatus.Ready) {
+                                    trigger.fail(err(SysErrors.RESOURCE_NOT_FOUND, "cannot find image[uuid:%s], it may have been deleted", imageUuid));
+                                    return;
+                                }
+
+                                trigger.next();
                             }
                         });
                     }
