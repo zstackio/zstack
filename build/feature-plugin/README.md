@@ -2584,7 +2584,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | `Volume` | main volume list (1.8) | the same | the same |
-| `list.column` with the name of a column as `module` | `VmInstance`, `Volume` (1.8) | the same lists, their export and their filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
+| `list.column` with the name of a column as `module` | every list (1.8) | the list, and where the list can do it its export and its filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
 | `detail.field` | `VmInstance`, `Cluster`, `BackupJob`; every name with a detail page but `GpuDeviceSpec`, `VGpuDeviceSpec`, `Organization` and `Tag` (1.8) | the resource's detail page, basic information | `{resourceUuid, resource}` | adds one field per slot, labelled `title` ("Detail pages") |
 | `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
 | `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
@@ -2904,16 +2904,17 @@ as the entry says:
   `ui.slots` and `ui.i18n` but no page code. `module` `./Name` is a cell of the package's own.
 - `column`, only beside a cell of one's own, names the column of the server part with the same content. `export` and
   `filter` need it.
-- `export`: the column stands in the export dialog of the list, `filter`: its values stand in the list's tool bar as a
-  filter. Both are off without the key. The installation is refused with the name of the list where a list cannot do it.
+- `export`: the column stands in the export dialog of the list, for the lists of the line `1.8 export` of
+  `ui-exports.txt`. `filter`: its values stand in the list's tool bar as a filter, for those of the line `1.8 filter`.
+  Both are off without the key. The installation is refused with the name of the list where a list cannot do it.
 - `columnLayout.size`: the width, 80 to 480.
 
-The names are lower camel case. The field of a column is `plugin.export.<id>.<column>`, for example
-`plugin.export.metrics.rate`. The platform supplies the translated CSV header and handles the existing list filters,
-pagination, and user selection.
+The names are lower camel case. In the conditions of a list the filter by a column has the key
+`plugin.export.<id>.<column>`, for example `plugin.export.metrics.rate`. In an exported file `title` is the header of
+the column; the platform handles the filters and pages of the list and the user's selection.
 
-Provide a synchronous GET at `/<plugin-id>/export-columns`. The query parameters
-are `resource`, `column` (the module identifier), and `resourceUuids` (up to 50 comma-separated UUIDs).
+Provide a synchronous GET at `/<plugin-id>/export-columns`. The query parameters are `resource` (the list of the entry,
+for example `Cluster.VmInstance`), `column`, and `resourceUuids` (up to 50 comma-separated UUIDs).
 Return `values` as an object keyed by exactly these UUIDs. Each value is plain text. Use an empty string
 when the resource has no related data. Validate the resource, field and identifiers in the plugin.
 The page and the export call it in the session of the user. The column is the administrator's unless its entry names the
