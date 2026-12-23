@@ -69,6 +69,11 @@ UI_TOOLKIT_SLOTS = {
 }
 # The toolkit that knows the entry forms of contract 1.8; an older page leaves out what it does not know.
 UI_TOOLKIT_18 = '1.8.0'
+# The creation forms contract 1.8 opened to the fields of plugins.
+UI_CREATE_FORMS_18 = (
+    'CreateVolume', 'CreateImage', 'CreateHost', 'CreateCluster', 'CreateFlatNetwork', 'CreateVpcNetwork', 'CreateVip',
+    'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateVpcVrouter', 'CreateBackupJob',
+    'CreateInstanceOffering', 'CreateDiskOffering')
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'),
             ('list.column', 'Volume'), ('detail.field', 'VmInstance'),
@@ -83,6 +88,7 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             ('console.action', 'VmInstance'), ('globalConfig.field', 'VmInstance'), ('list.filter', 'VmInstance'),
             ('action.hide', 'L3Network'),
             *UI_TOOLKIT_SLOTS,
+            *(('form.field', name) for name in UI_CREATE_FORMS_18),
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
@@ -1896,7 +1902,7 @@ def ui_form_of_18(entry):
     """Whether an entry of ui/slots.json has a form that contract 1.8 brought."""
     kind, own = entry.get('slot'), ui_own_code(entry)
     return (kind == 'list.column' and (not own or any(k in entry for k in ('column', 'export', 'filter')))
-            or kind == 'form.field' and 'required' in entry
+            or kind == 'form.field' and ('required' in entry or entry.get('resource') in UI_CREATE_FORMS_18)
             or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') == 'Tenant')
             or kind == 'console.action' and own)
 
@@ -1941,7 +1947,8 @@ def ui_form_reasons(entry, version):
                       or own and 'column' not in entry and not entry.get('export') and not entry.get('filter')))
     elif kind == 'form.field':
         # a part that calls no interface reports nothing, the form would wait for it for ever
-        right = type(entry['required']) is bool and not (entry['required'] and entry.get('requiredApis') == [])
+        required = entry.get('required', False)
+        right = type(required) is bool and not (required and entry.get('requiredApis') == [])
     elif kind == 'dashboard.card':
         right = 'count' not in entry if own else entry.get('module') == 'count' and _ui_count(entry.get('count'))
     else:
