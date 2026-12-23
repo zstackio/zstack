@@ -39,6 +39,7 @@ import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.jsonlabel.JsonLabel;
 import org.zstack.core.log.LogSafeGson;
+import org.zstack.core.plugin.FeaturePlugins;
 import org.zstack.core.thread.*;
 import org.zstack.core.timeout.ApiTimeoutManager;
 import org.zstack.core.timeout.ApiTimeoutManagerImpl;
@@ -4897,22 +4898,30 @@ public class KVMHost extends HostBase implements Host {
         String tagValue = VmSystemTags.CLEAN_TRAFFIC.getTokenByResourceUuid(nic.getVmInstanceUuid(), VmSystemTags.CLEAN_TRAFFIC_TOKEN);
         if (Boolean.parseBoolean(tagValue) || (tagValue == null && VmGlobalConfig.VM_CLEAN_TRAFFIC.value(Boolean.class))) {
             List<String> ips = VmNicHelper.getIpAddresses(nic);
-            for (VmNicCleanTrafficIpExtensionPoint ext : pluginRgty.getExtensionList(VmNicCleanTrafficIpExtensionPoint.class)) {
-                // an extension that fails leaves the nic with the IPs it has, the vm still starts
-                try {
-                    List<String> extra = ext.getExtraCleanTrafficIps(nic);
-                    if (extra != null) {
-                        extra.stream().filter(ip -> !ips.contains(ip)).forEach(ips::add);
-                    }
-                } catch (Throwable t) {
-                    logger.warn(String.format("%s failed to give the clean traffic IPs of nic[uuid:%s], they are left out",
-                            ext.getClass().getName(), nic.getUuid()), t);
-                }
-            }
+            addExtraCleanTrafficIps(nic, ips);
             return ips;
         }
 
         return null;
+    }
+
+    void addExtraCleanTrafficIps(VmNicInventory nic, List<String> ips) {
+        for (VmNicCleanTrafficIpExtensionPoint ext : pluginRgty.getExtensionList(VmNicCleanTrafficIpExtensionPoint.class)) {
+            // an extension that fails or does not answer leaves the nic with the IPs it has, the vm still starts
+            try {
+                List<String> extra = factory.cleanTrafficIpCalls.call(thdf, FeaturePlugins.pluginIdOf(ext.getClass()),
+                        String.format("%s-%x", ext.getClass().getName(), System.identityHashCode(ext)),
+                        String.format("for nic[uuid:%s]", nic.getUuid()),
+                        () -> pluginRgty.getExtensionList(VmNicCleanTrafficIpExtensionPoint.class).contains(ext),
+                        TimeUnit.SECONDS.toMillis(5), () -> ext.getExtraCleanTrafficIps(nic));
+                if (extra != null) {
+                    extra.stream().filter(ip -> !ips.contains(ip)).forEach(ips::add);
+                }
+            } catch (Throwable t) {
+                logger.warn(String.format("%s failed to give the clean traffic IPs of nic[uuid:%s], they are left out",
+                        ext.getClass().getName(), nic.getUuid()), t);
+            }
+        }
     }
 
     static String getVolumeTOType(VolumeInventory vol) {
