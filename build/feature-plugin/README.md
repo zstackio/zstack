@@ -2352,7 +2352,7 @@ looks, the entry has no field for it.
 | type `java.lang.Boolean` | switch |
 | `validValues` in `@GlobalConfigValidation` | choice of these values |
 | `inNumberRange`, `numberGreaterThan` or `numberLessThan` in `@GlobalConfigValidation` | number with a unit; the dialog refuses one outside the bounds, which are allowed values themselves |
-| `<secret>true</secret>` | password input; the row shows `******` or 未设置, never the value |
+| `<secret>true</secret>` | password input, which sets and changes the value but does not clear it; the row shows `******` or 未设置, never the value |
 | anything else | text; it may be emptied when its default is empty |
 
 A number without a bound is shown as text, so give every number one. Texts in the locale files beside the title and
@@ -2366,10 +2366,15 @@ A number without a bound is shown as text, so give every number one. Texts in th
 
 A switch of the package's own needs contract 1.5, every other kind `requires.contract` `>=1.8`. Name a setting of the
 platform with `>=1.8` too: an earlier control tool takes only `vm.uniqueVmName`. A setting of the platform that holds a
-secret (its name ends with `password`, `secret` or `token`) is refused. The row of a setting the package declares is there
-while the plugin is loaded; a setting of the platform keeps its value when the package is removed.
+secret (its name ends with `password`, `secret` or `token`) is refused, and a setting of another plugin gets no row: a
+package depends on the contract, never on a second plugin. The row of a setting the package declares is there while the
+plugin is loaded; a setting of the platform keeps its value when the package is removed.
 
-A value that a plugin declares for a setting of the platform is shown as the value in effect, marked 由插件 {name} 设定.
+A value that a plugin gives a setting of the platform ("Another default for settings of the platform") is shown as the
+value in effect, marked 由插件 {name} 设定, on 全局设置 and on the pages of 高可用策略. The pages do not send such a value
+when the administrator left it as it was, so it stays the plugin's. The platform's default, chosen while the plugin's
+is in effect, is refused by the management node with a sentence that names the plugin; 恢复全局设置 brings back the
+plugin's value of every setting. Other pages that read a setting themselves show what is stored, the platform's default.
 
 An account or project member gets no setting of a plugin, except the default order of a list. A platform before 1.8
 answers an ordinary setting to every account that asks the management node, so a value that must stay hidden belongs into
