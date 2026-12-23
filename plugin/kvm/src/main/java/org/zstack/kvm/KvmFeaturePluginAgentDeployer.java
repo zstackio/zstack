@@ -165,10 +165,16 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     synchronized Map<String, String> copyAgentParts() {
         File src = Paths.get(CoreGlobalProperty.DATA_DIR, "feature-plugins", "agent").toFile();
         Map<String, String> before = readIndex(new File(index()));
+        // copied beside the module, then renamed: the playbooks of connecting hosts read the module meanwhile
+        File copy = new File(moduleDir().getParentFile().getParentFile(), "kvm-feature-plugins.new");
         try {
-            FileUtils.deleteDirectory(moduleDir());
+            FileUtils.deleteDirectory(copy);
             if (src.isDirectory()) {
-                FileUtils.copyDirectory(src, moduleDir());
+                FileUtils.copyDirectory(src, copy);
+            }
+            FileUtils.deleteDirectory(moduleDir());
+            if (copy.isDirectory()) {
+                FileUtils.moveDirectory(copy, moduleDir());
             }
         } catch (IOException e) {
             throw new CloudRuntimeException(String.format("cannot copy the agent parts of feature plugins from %s", src), e);

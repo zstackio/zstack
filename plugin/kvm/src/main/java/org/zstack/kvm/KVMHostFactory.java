@@ -35,6 +35,7 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.db.SimpleQuery;
+import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.thread.AsyncThread;
 import org.zstack.core.thread.PeriodicTask;
 import org.zstack.core.thread.ThreadFacade;
@@ -194,6 +195,10 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
     private UpgradeChecker upgradeChecker;
     @Autowired
     KvmVmSyncPingTask pingTask;
+
+    // for all hosts: it knows which calls hang; package-private, a test makes errors without the platform
+    FeaturePluginHookCalls cleanTrafficIpCalls = new FeaturePluginHookCalls("VmNicCleanTrafficIpExtensionPoint",
+            FeaturePluginHookCalls.CONCURRENT_CALLS);
     private Future<Void> checkSocketChannelTimeoutThread;
     public static int skipHostPingTimeWhenKvmagentBusy = 300;
 
