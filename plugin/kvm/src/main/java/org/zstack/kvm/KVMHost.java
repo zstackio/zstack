@@ -4909,7 +4909,7 @@ public class KVMHost extends HostBase implements Host {
         for (VmNicCleanTrafficIpExtensionPoint ext : pluginRgty.getExtensionList(VmNicCleanTrafficIpExtensionPoint.class)) {
             // an extension that fails or does not answer leaves the nic with the IPs it has, the vm still starts
             try {
-                List<String> extra = factory.cleanTrafficIpCalls.call(thdf, FeaturePlugins.pluginIdOf(ext.getClass()),
+                List<String> extra = factory.cleanTrafficIpCalls.callOrPass(thdf, FeaturePlugins.pluginIdOf(ext.getClass()),
                         String.format("%s-%x", ext.getClass().getName(), System.identityHashCode(ext)),
                         String.format("for nic[uuid:%s]", nic.getUuid()),
                         () -> pluginRgty.getExtensionList(VmNicCleanTrafficIpExtensionPoint.class).contains(ext),

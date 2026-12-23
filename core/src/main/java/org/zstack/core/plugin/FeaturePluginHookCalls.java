@@ -27,7 +27,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Function;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
@@ -91,7 +90,7 @@ public class FeaturePluginHookCalls {
 
     private synchronized void ended(String pluginId, String key) {
         if (outstanding.computeIfPresent(key, (k, n) -> n == 1 ? null : n - 1) == null) {
-            FeaturePlugins.notResponding.computeIfPresent(pluginId, (id, hook) -> hook[0].equals(key) ? null : hook);
+            FeaturePlugins.notResponding(pluginId, key, null);
         }
     }
 
@@ -225,9 +224,7 @@ public class FeaturePluginHookCalls {
      */
     public <T> T call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                       long boundMillis, Callable<T> fn) {
-        return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, cause -> {
-            throw new OperationFailureException(failure(pluginId, cause));
-        });
+        return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, null);
     }
 
     /**
@@ -236,10 +233,8 @@ public class FeaturePluginHookCalls {
      */
     public <T> T callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                             long boundMillis, Callable<T> fn) {
-        return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, cause -> {
-            passed(thdf, pluginId, key, forWhat, boundMillis, cause);
-            return null;
-        });
+        return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn,
+                cause -> passed(thdf, pluginId, key, forWhat, boundMillis, cause));
     }
 
     // the log names every operation that goes on, and the plugin's state says until the call ends that it hangs
@@ -247,12 +242,12 @@ public class FeaturePluginHookCalls {
         logger.warn(String.format("%s gave no answer, the operation goes on without it: %s", what(pluginId, key, forWhat), cause));
         synchronized (this) {
             if (outstanding.containsKey(key)) {
-                FeaturePlugins.notResponding.putIfAbsent(pluginId, new String[]{key, hookInterface + " " + bound(boundMillis)});
+                FeaturePlugins.notResponding(pluginId, key, hookInterface + " " + bound(boundMillis));
             }
         }
         // once for the call that hangs, not for the operations that go on meanwhile
         boolean[] due = new boolean[1];
-        if (!EARLIER_CALL.equals(cause)) {
+        if (pluginId != null && !EARLIER_CALL.equals(cause)) {
             long now = System.nanoTime();
             alarms.compute(pluginId, (id, last) -> (due[0] = last == null || now - last >= ALARM_INTERVAL) ? now : last);
         }
@@ -286,11 +281,20 @@ public class FeaturePluginHookCalls {
         new CanonicalEventEmitter().fire(ManagementNodeCanonicalEvent.FEATURE_PLUGIN_NOT_RESPONDING_PATH, data);
     }
 
+    private <T> T noAnswer(String pluginId, String cause, Consumer<String> pass) {
+        if (pass == null) {
+            throw new OperationFailureException(failure(pluginId, cause));
+        }
+        pass.accept(cause);
+        return null;
+    }
+
+    // pass takes the cause when there is no answer and the operation goes on; null when that is a failure
     @SuppressWarnings("unchecked")
     private <T> T call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
-                       long boundMillis, Callable<T> fn, Function<String, T> noAnswer) {
+                       long boundMillis, Callable<T> fn, Consumer<String> pass) {
         if (isOutstanding(key)) {
-            return noAnswer.apply(EARLIER_CALL);
+            return noAnswer(pluginId, EARLIER_CALL, pass);
         }
         String what = what(pluginId, key, forWhat);
         AtomicInteger state = new AtomicInteger(QUEUED);
@@ -337,12 +341,12 @@ public class FeaturePluginHookCalls {
                 pastBound(key);
             }
             if (waited || state.compareAndSet(STARTED, PAST_BOUND)) {
-                logger.warn(String.format(waited ? "%s did not begin within its bound: %s" : "%s failed: %s", what, gaveUp));
-                if (interrupted) {
-                    // the caller itself is stopped, not the hook
-                    throw new OperationFailureException(failure(pluginId, gaveUp));
+                // an interrupt stops the caller itself, not the hook
+                Consumer<String> goesOn = interrupted ? null : pass;
+                if (goesOn == null) {
+                    logger.warn(String.format(waited ? "%s did not begin within its bound: %s" : "%s failed: %s", what, gaveUp));
                 }
-                return noAnswer.apply(gaveUp);
+                return noAnswer(pluginId, gaveUp, goesOn);
             }
             // it ended just now
             ended(pluginId, key);
@@ -362,7 +366,7 @@ public class FeaturePluginHookCalls {
      */
     public void call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                      long boundMillis, Consumer<Completion> fn, Completion done) {
-        call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done, cause -> done.fail(failure(pluginId, cause)));
+        call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done, null);
     }
 
     /**
@@ -371,14 +375,20 @@ public class FeaturePluginHookCalls {
      */
     public void callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                            long boundMillis, Consumer<Completion> fn, Completion done) {
-        call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done, cause -> {
-            passed(thdf, pluginId, key, forWhat, boundMillis, cause);
-            done.success();
-        });
+        call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done,
+                cause -> passed(thdf, pluginId, key, forWhat, boundMillis, cause));
     }
 
     private void call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
-                      long boundMillis, Consumer<Completion> fn, Completion done, Consumer<String> noAnswer) {
+                      long boundMillis, Consumer<Completion> fn, Completion done, Consumer<String> pass) {
+        Consumer<String> noAnswer = cause -> {
+            if (pass == null) {
+                done.fail(failure(pluginId, cause));
+            } else {
+                pass.accept(cause);
+                done.success();
+            }
+        };
         if (isOutstanding(key)) {
             noAnswer.accept(EARLIER_CALL);
             return;
@@ -420,13 +430,17 @@ public class FeaturePluginHookCalls {
         timer[0] = thdf.submitTimeoutTask(() -> {
             String cause = bound(boundMillis);
             if (state.compareAndSet(QUEUED, ABANDONED)) {
-                logger.warn(String.format("%s did not begin within its bound: %s", what, cause));
+                if (pass == null) {
+                    logger.warn(String.format("%s did not begin within its bound: %s", what, cause));
+                }
                 noAnswer.accept(cause);
                 return;
             }
             pastBound(key);
             if (state.compareAndSet(STARTED, PAST_BOUND)) {
-                logger.warn(String.format("%s failed: %s", what, cause));
+                if (pass == null) {
+                    logger.warn(String.format("%s failed: %s", what, cause));
+                }
                 noAnswer.accept(cause);
             } else {
                 ended(pluginId, key);

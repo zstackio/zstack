@@ -103,12 +103,13 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
             return null;
         }
         Map<String, String> context = Collections.unmodifiableMap(new HashMap<>(facts.get()));
+        String forWhat = String.format("for %s of %s", operation, context);
         for (Hook hook : checks.values()) {
             String id = hook.owner.getId();
             BooleanSupplier current = () -> hooks.getOrDefault(operation, Collections.emptyMap()).get(id) == hook;
             try {
                 // a check that gives no answer in time refuses nothing
-                ErrorCode refusal = calls.callOrPass(thdf, id, hook.key, operation, current, boundMillis, () -> {
+                ErrorCode refusal = calls.callOrPass(thdf, id, hook.key, forWhat, current, boundMillis, () -> {
                     try {
                         ErrorCode error = hook.bean.refuse(context);
                         return error == null ? null : calls.refusal(id, error);

@@ -72,8 +72,11 @@ public class TestKvmFeaturePluginAgentDeployer {
             File unreadable = new File(parts, "b.tar.gz");
             write(unreadable, "part 2");
             assertTrue(unreadable.setReadable(false));
-            assertThrows(CloudRuntimeException.class, d::copyAgentParts);
-            assertEquals("a sha2\n", FileUtils.readFileToString(new File(d.index()), StandardCharsets.UTF_8));
+            // root reads it all the same
+            if (!unreadable.canRead()) {
+                assertThrows(CloudRuntimeException.class, d::copyAgentParts);
+                assertEquals("a sha2\n", FileUtils.readFileToString(new File(d.index()), StandardCharsets.UTF_8));
+            }
             assertTrue(unreadable.delete());
 
             // a platform upgrade
