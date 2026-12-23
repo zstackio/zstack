@@ -1835,27 +1835,58 @@ def non_idempotent_statements(sql):
     return bad
 
 
-# what changes a table or its rows, at the start of a statement or of one in the body of a procedure, one space between
-# two words: the last group is the table, or the list of tables. zstack-ctl has the same two patterns.
+# where a statement starts, also in the body of a procedure and after another delimiter, one space between two words.
+# zstack-ctl has the same patterns.
+START = r'(?:^|\b(?:BEGIN|THEN|ELSE|DO) |(?:\$\$|/ ?/) ?)'
+# what changes a table or its rows: the last group is the table, or the list of tables
 TABLE_CHANGE = re.compile(
-    r'(?:^|\b(?:BEGIN|THEN|ELSE|DO) )(?:ALTER (?:ONLINE |IGNORE )*TABLE|(?:DROP|RENAME) TABLE|TRUNCATE(?: TABLE)?|'
+    START + r'(?:ALTER (?:ONLINE |IGNORE )*TABLE|(?:DROP|RENAME) TABLE|TRUNCATE(?: TABLE)?|'
     r'UPDATE(?: LOW_PRIORITY| IGNORE)*|'
     r'(?:INSERT|REPLACE|DELETE)(?: (?:LOW_PRIORITY|HIGH_PRIORITY|DELAYED|QUICK|IGNORE|INTO|FROM))*|'
     r'(?:CREATE|DROP) [^(]*?\b(?:INDEX|TRIGGER) [^(]*? ON) (?:IF EXISTS )?([\w$]+(?: ?[.,] ?[\w$]+)*)', re.I)
+# the tables an UPDATE joins to its first one stand between these two words
+JOINED_UPDATE = re.compile(START + r'UPDATE (.*?) SET ', re.I)
 CREATED_TABLE = re.compile(r'\bCREATE (?:OR REPLACE )?(?:TEMPORARY )?TABLE (?:IF NOT EXISTS )?(?:ZSTACK ?\. ?)?([\w$]+)', re.I)
+CREATED_PROCEDURE = re.compile(r'\bCREATE [^(;]*?\bPROCEDURE (?:IF NOT EXISTS )?(?:ZSTACK ?\. ?)?([\w$]+)', re.I)
+CALLED = re.compile(START + r"CALL (?:ZSTACK ?\. ?)?([\w$]+(?: ?\. ?[\w$]+)?)(?: ?\( ?'([\w$.]+)')?", re.I)
+# the platform's procedures that get the table they change first, see conf/db/upgrade/beforeMigrate.sql. RENAME_TABLE does
+# too, but an uninstall could not follow the new name
+TABLE_PROCEDURES = ('ADD_COLUMN', 'ADD_CONSTRAINT', 'CREATE_INDEX', 'DELETE_INDEX', 'DROP_COLUMN')
+
+
+def joined_tables(statement):
+    """The tables an UPDATE joins to its first one, without those a subquery in brackets reads."""
+    found = []
+    for tables in JOINED_UPDATE.findall(statement):
+        brackets = 1
+        while brackets:
+            tables, brackets = re.subn(r'\([^()]*\)', '#', tables)
+        found += re.findall(r'(?:, ?|\b(?:STRAIGHT_)?JOIN )([\w$]+(?: ?\. ?[\w$]+)?)', tables, re.I)
+    return found
 
 
 def foreign_changes(stage):
-    """The statements of the schema files that change a table none of them creates, or its rows, which zstack-ctl
-    refuses too. An uninstall drops the plugin's tables and would leave such a change."""
+    """The statements of the schema files that change a table none of them creates, or its rows, and those that call a
+    procedure none of them creates, but for a TABLE_PROCEDURES one on a table of theirs. zstack-ctl refuses them too: an
+    uninstall drops the plugin's tables and would leave such a change."""
     scripts = []
     for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
         with open(path) as f:
             scripts += [(os.path.basename(path), text, plain) for text, plain in sql_statements(f.read())]
     created = set(name for _, _, plain in scripts for name in CREATED_TABLE.findall(plain))
-    return ['foreign-table: %s: %s' % (name, text) for name, text, plain in scripts
-            if any(re.sub(r'^ZSTACK\.', '', table) not in created for tables in TABLE_CHANGE.findall(plain)
-                   for table in tables.replace(' ', '').split(','))]
+    own = set(name for _, _, plain in scripts for name in CREATED_PROCEDURE.findall(plain))
+    problems = []
+    for name, text, plain in scripts:
+        tables = TABLE_CHANGE.findall(plain) + joined_tables(plain)
+        # the string literals are emptied in plain
+        for procedure, table in CALLED.findall(text.upper().replace('`', '').replace('"', "'")) if CALLED.search(plain) else []:
+            if procedure in TABLE_PROCEDURES and table:
+                tables.append(table)
+            elif procedure not in own:
+                problems.append('foreign-procedure: %s: %s' % (name, text))
+        if any(re.sub(r'^ZSTACK\.', '', table) not in created for names in tables for table in names.replace(' ', '').split(',')):
+            problems.append('foreign-table: %s: %s' % (name, text))
+    return problems
 
 
 def stamp_activation(stage, activation):
