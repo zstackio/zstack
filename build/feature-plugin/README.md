@@ -2191,6 +2191,23 @@ selected, call `onChange({valid: true, systemTags: []})`. While an entry needs c
 The host drops a failed or unresponsive step and discards its tags. Uninstalling the plugin also removes
 its step and tags. A backend must enforce any required validation independently of the page.
 
+**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, and a `wizard.step` can hand `onChange`
+a second argument: what the user entered, for the step in which the page shows everything before the submit.
+
+```tsx
+onChange({ valid: true, systemTags }, [
+  { label: t("sample.domain"), value: domain },
+  { label: t("sample.unit"), value: unit },
+]);
+```
+
+Each line is a `label` and a `value`, plain texts in the language of the user. A page shows at most 20 lines of a part
+and 200 characters of each text; a longer one ends with `…`. The lines belong to the call: a later one without them
+shows none, nor does an answer that is not valid. In the VM creation the lines of a `form.field` stand at the end of
+the group of the step that has the field, those of a `wizard.step` in a group of its own under the title of the step.
+Without lines there is no group. A page without a confirm step, and the pages of an earlier contract, ignore them.
+Never put a secret into a line.
+
 In contract 1.4, a `detail.tab`, `detail.field` or `list.column` with a host refresh handler also gets
 `refresh?: () => Promise<void>`. After a successful change, call `await props.refresh?.()` to request a refresh
 of that detail or that table using the page's current query. A table can return as soon as it starts the refresh.
@@ -2264,7 +2281,8 @@ On `CreateVmInstance` the field gets empty `resourceUuids` and `resources` (the 
 which follow the wizard's form as the user changes it: `imageUuid` and `platform` of the image chosen (absent until
 one is), and `count`, the number of VMs to create. The tags it reports are added after the platform's own
 `systemTags` of the create call, once for the whole call: a count of three creates three VMs with the same tags.
-The confirmation step does not show them. The field's own input is not in the wizard's cached step data, so after
+The confirmation step does not show the tags, but the lines the field reports with them ("Lines for the confirm step").
+The field's own input is not in the wizard's cached step data, so after
 a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
 password) is gone. The same happens on a change between the standard and the quick tab: each tab has its own fields,
 the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The
@@ -2421,7 +2439,7 @@ looks, the entry has no field for it.
 | type `java.lang.Boolean` | switch |
 | `validValues` in `@GlobalConfigValidation` | choice of these values |
 | `inNumberRange`, `numberGreaterThan` or `numberLessThan` in `@GlobalConfigValidation` | number with a unit; the dialog refuses one outside the bounds, which are allowed values themselves |
-| `<secret>true</secret>` | password input; the row shows `******` or 未设置, never the value |
+| `<secret>true</secret>` | password input, which sets and changes the value but does not clear it; the row shows `******` or 未设置, never the value |
 | anything else | text; it may be emptied when its default is empty |
 
 A number without a bound is shown as text, so give every number one. Texts in the locale files beside the title and
@@ -2435,10 +2453,15 @@ A number without a bound is shown as text, so give every number one. Texts in th
 
 A switch of the package's own needs contract 1.5, every other kind `requires.contract` `>=1.8`. Name a setting of the
 platform with `>=1.8` too: an earlier control tool takes only `vm.uniqueVmName`. A setting of the platform that holds a
-secret (its name ends with `password`, `secret` or `token`) is refused. The row of a setting the package declares is there
-while the plugin is loaded; a setting of the platform keeps its value when the package is removed.
+secret (its name ends with `password`, `secret` or `token`) is refused, and a setting of another plugin gets no row: a
+package depends on the contract, never on a second plugin. The row of a setting the package declares is there while the
+plugin is loaded; a setting of the platform keeps its value when the package is removed.
 
-A value that a plugin declares for a setting of the platform is shown as the value in effect, marked 由插件 {name} 设定.
+A value that a plugin gives a setting of the platform ("Another default for settings of the platform") is shown as the
+value in effect, marked 由插件 {name} 设定, on 全局设置 and on the pages of 高可用策略. The pages do not send such a value
+when the administrator left it as it was, so it stays the plugin's. The platform's default, chosen while the plugin's
+is in effect, is refused by the management node with a sentence that names the plugin; 恢复全局设置 brings back the
+plugin's value of every setting. Other pages that read a setting themselves show what is stored, the platform's default.
 
 An account or project member gets no setting of a plugin, except the default order of a list. A platform before 1.8
 answers an ordinary setting to every account that asks the management node, so a value that must stay hidden belongs into
