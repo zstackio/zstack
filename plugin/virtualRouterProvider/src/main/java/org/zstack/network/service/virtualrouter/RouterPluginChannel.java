@@ -196,7 +196,8 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 || !(VirtualRouterConstant.X86_VPC_EULER_GUEST_OS_TYPE.equals(os)
                 || VirtualRouterConstant.ARM_VPC_VYOS_GUEST_OS_TYPE.equals(os))
                 || !("x86_64".equals(arch) || "aarch64".equals(arch) || "loongarch64".equals(arch))) {
-            throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.IncompatibleTarget);
+            throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.IncompatibleTarget,
+                    routerUuid.equals(result.get("routerUuid")) && VirtualRouterConstant.X86_VPC_VYOS_GUEST_OS_TYPE.equals(os));
         }
         return result;
     }

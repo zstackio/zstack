@@ -437,10 +437,17 @@ public final class RouterPluginSnapshot {
 
     public static final class Refused extends IllegalStateException {
         public final Delivery delivery;
+        // the router's system never takes plugins: its answer stays the same until it starts another system
+        public final boolean permanent;
 
         public Refused(Delivery delivery) {
+            this(delivery, false);
+        }
+
+        public Refused(Delivery delivery, boolean permanent) {
             super(delivery.reason);
             this.delivery = delivery;
+            this.permanent = permanent;
         }
     }
 
@@ -585,13 +592,17 @@ public final class RouterPluginSnapshot {
 
     // The router revision stays stable on retry. The attempt must not, or a late
     // failure of the same revision could overwrite a later success.
-    public boolean finish(Receipt receipt, Delivery failure) throws SQLException {
+    // A removal ends with an acknowledgement, or on a router whose system never takes plugins when it was never
+    // offered a set: nothing is there. One that took a set under another system keeps its removal open.
+    public boolean finish(Receipt receipt, Exception failure) throws SQLException {
+        Refused refused = failure instanceof Refused ? (Refused) failure : null;
         String sql = "UPDATE RouterPluginRevisionVO SET delivery=?"
-                + (failure == null ? ", removals=NULL" : "") + " WHERE routerUuid=? AND ownerUuid=? "
-                + "AND revision=? AND attempt=? AND delivery='Waiting'";
+                + (failure == null ? ", removals=NULL"
+                        : refused != null && refused.permanent ? ", removals=IF(sent IS NULL, NULL, removals)" : "")
+                + " WHERE routerUuid=? AND ownerUuid=? AND revision=? AND attempt=? AND delivery='Waiting'";
         try (Connection db = dbf.getDataSource().getConnection();
              PreparedStatement stmt = db.prepareStatement(sql)) {
-            stmt.setString(1, failure == null ? null : failure.name());
+            stmt.setString(1, failure == null ? null : (refused == null ? Delivery.Unconfirmed : refused.delivery).name());
             stmt.setString(2, receipt.router);
             stmt.setString(3, receipt.owner);
             stmt.setLong(4, receipt.revision);
@@ -736,7 +747,8 @@ public final class RouterPluginSnapshot {
                     revision = Math.addExact(revision, 1L);
                     try (PreparedStatement stmt = db.prepareStatement("INSERT INTO RouterPluginRevisionVO "
                             + "(routerUuid,revision,ownerUuid,desired) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE "
-                            + "revision=VALUES(revision), ownerUuid=VALUES(ownerUuid), desired=VALUES(desired), sent=NULL")) {
+                            + "revision=VALUES(revision), ownerUuid=VALUES(ownerUuid), desired=VALUES(desired), "
+                            + "sent=IF(sent IS NULL, NULL, '')")) {
                         stmt.setString(1, router);
                         stmt.setLong(2, revision);
                         stmt.setString(3, owner);
@@ -773,7 +785,8 @@ public final class RouterPluginSnapshot {
      * The revision for the set actually sent this attempt. The first set sent at a revision is recorded with it; a
      * different set (a plugin kept at its installed version on one attempt and updated on the next) takes the next
      * revision, so the router never sees one revision with two sets. A router that already holds a higher revision than
-     * the platform gets the next one after its own.
+     * the platform gets the next one after its own. The record is NULL on a router that was never offered a set, and
+     * empty on one that was, until the first offer of its present revision.
      *
      * @param above the revision the router reported when it refused the set for its number, else 0
      */
@@ -796,7 +809,7 @@ public final class RouterPluginSnapshot {
                     }
                 }
                 if (!json.equals(recorded) || revision <= above) {
-                    if (recorded != null) {
+                    if (recorded != null && !recorded.isEmpty()) {
                         revision = Math.addExact(Math.max(revision, above), 1L);
                     }
                     try (PreparedStatement stmt = db.prepareStatement(

@@ -18,6 +18,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -88,7 +89,11 @@ public class TestRouterPluginChannel {
     }
 
     private static String echo(String router) {
-        return "{\"success\":true,\"routerUuid\":\"" + router + "\",\"guestOsType\":\"openEuler 22.03\",\"architecture\":\"x86_64\",\"contract\":\"1.7\"}";
+        return echo(router, "openEuler 22.03");
+    }
+
+    private static String echo(String router, String os) {
+        return "{\"success\":true,\"routerUuid\":\"" + router + "\",\"guestOsType\":\"" + os + "\",\"architecture\":\"x86_64\",\"contract\":\"1.7\"}";
     }
 
     @Test
@@ -124,6 +129,7 @@ public class TestRouterPluginChannel {
             fail("a router without the runtime was not refused");
         } catch (RouterPluginSnapshot.Refused expected) {
             assertEquals(RouterPluginSnapshot.Delivery.IncompatibleTarget, expected.delivery);
+            assertFalse("a reconnect brings the runtime", expected.permanent);
         }
         poster.replies.put("/pluginruntime/echo", echo("ffffffffffffffffffffffffffffffff"));
         try {
@@ -131,6 +137,24 @@ public class TestRouterPluginChannel {
             fail("another router's answer was accepted");
         } catch (RouterPluginSnapshot.Refused expected) {
             assertEquals(RouterPluginSnapshot.Delivery.IncompatibleTarget, expected.delivery);
+            assertFalse("it says nothing about this router", expected.permanent);
+        }
+    }
+
+    @Test
+    public void onlyASystemThatNeverTakesPluginsIsRefusedForGood() throws Exception {
+        for (String os : new String[]{"VyOS 1.1.7", "unknown", ""}) {
+            FakePoster poster = new FakePoster();
+            poster.replies.put("/pluginruntime/echo", echo(ROUTER, os));
+            try {
+                new RouterPluginChannel.Sender(poster).reconcile(ROUTER, new FakeSet(), true);
+                fail("a router with the system '" + os + "' was not refused");
+            } catch (RouterPluginSnapshot.Refused expected) {
+                assertEquals(RouterPluginSnapshot.Delivery.IncompatibleTarget, expected.delivery);
+                // an agent that could not read its system may name it the next time
+                assertEquals(os, "VyOS 1.1.7".equals(os), expected.permanent);
+            }
+            assertEquals("no set was offered", Collections.singletonList("/pluginruntime/echo"), poster.paths);
         }
     }
 

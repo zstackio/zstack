@@ -55,6 +55,8 @@ class RouterPluginDeployment {
         private final RouterPluginChannel.Provider readers;
         private final AtomicReference<RouterPluginSnapshot.Receipt> acknowledged = new AtomicReference<>();
         private long deliveredAt;
+        // the attempt that a router refused whose system never takes plugins
+        private RouterPluginSnapshot.Receipt refused;
 
         Binding(Sender controller, RouterPluginChannel.Provider readers) {
             this.controller = controller;
@@ -124,6 +126,10 @@ class RouterPluginDeployment {
                 lifecycleDue.add(routerUuid); // not while a poll delivers, whose end takes the mark away
             }
             boolean lifecycle = lifecycleDue.contains(routerUuid);
+            if (!lifecycle && binding.refused != null && snapshots.current(binding.refused)) {
+                return null; // the same answer until the wanted set changes or the router starts or reconnects
+            }
+            binding.refused = null;
             // Never reuse an attempt without a positive acknowledgement. Force a fresh
             // transfer on lifecycle events and periodically after a lost guest runtime.
             RouterPluginSnapshot.Receipt cached = binding.acknowledged.get();
@@ -165,9 +171,11 @@ class RouterPluginDeployment {
                     }
                 } catch (RuntimeException | IOException | SQLException failure) {
                     try {
-                        snapshots.finish(receipt, failure instanceof RouterPluginSnapshot.Refused
-                                ? ((RouterPluginSnapshot.Refused) failure).delivery
-                                : RouterPluginSnapshot.Delivery.Unconfirmed);
+                        if (snapshots.finish(receipt, failure) && failure instanceof RouterPluginSnapshot.Refused
+                                && ((RouterPluginSnapshot.Refused) failure).permanent) {
+                            binding.refused = receipt;
+                            lifecycleDue.remove(routerUuid);
+                        }
                     } catch (SQLException unavailable) {
                         failure.addSuppressed(unavailable);
                     }

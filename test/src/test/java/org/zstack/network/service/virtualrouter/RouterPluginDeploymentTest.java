@@ -4,6 +4,7 @@ import org.junit.Test;
 import org.zstack.core.plugin.RouterPluginSnapshot;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -68,6 +69,76 @@ public class RouterPluginDeploymentTest {
         deliver(deployment, true);
         deliver(deployment, true);
         assertEquals(Arrays.asList(false, true, true, false), lifecycle);
+    }
+
+    // The answer of a router whose system never takes plugins stays the same. It is asked again only when its set
+    // changes or it starts or reconnects, not every 15 seconds.
+    @Test
+    public void aRouterWhoseSystemNeverTakesPluginsIsAskedOnce() throws Exception {
+        RouterPluginSnapshot snapshots = mock(RouterPluginSnapshot.class);
+        RouterPluginSnapshot.Receipt refused = mock(RouterPluginSnapshot.Receipt.class);
+        RouterPluginSnapshot.Snapshot first = snapshot(refused), later = snapshot(mock(RouterPluginSnapshot.Receipt.class));
+        when(snapshots.prepare(any())).thenReturn(first, later);
+        when(snapshots.current(any())).thenReturn(true);
+        when(snapshots.finish(any(), any())).thenReturn(true);
+        List<Boolean> asked = new ArrayList<>();
+        RouterPluginDeployment deployment = refusing(snapshots, asked, true);
+
+        deliver(deployment, false);
+        deliver(deployment, true);
+        deliver(deployment, true);
+        assertEquals("a poll asked again", Collections.singletonList(true), asked);
+
+        when(snapshots.current(refused)).thenReturn(false);
+        deliver(deployment, true);
+        deliver(deployment, true);
+        assertEquals("another set is offered once", Arrays.asList(true, false), asked);
+
+        deliver(deployment, false);
+        deliver(deployment, true);
+        assertEquals("a reconnect asks again, once", Arrays.asList(true, false, true), asked);
+    }
+
+    // An older agent has no runtime yet: a reconnect replaces it, and until then every poll looks for it.
+    @Test
+    public void aRouterWithoutTheRuntimeIsAskedAtEveryPoll() throws Exception {
+        RouterPluginSnapshot snapshots = mock(RouterPluginSnapshot.class);
+        RouterPluginSnapshot.Snapshot snapshot = snapshot(mock(RouterPluginSnapshot.Receipt.class));
+        when(snapshots.prepare(any())).thenReturn(snapshot);
+        when(snapshots.current(any())).thenReturn(true);
+        when(snapshots.finish(any(), any())).thenReturn(true);
+        List<Boolean> asked = new ArrayList<>();
+        RouterPluginDeployment deployment = refusing(snapshots, asked, false);
+
+        deliver(deployment, false);
+        deliver(deployment, true);
+        deliver(deployment, true);
+        assertEquals(Arrays.asList(true, true, true), asked);
+    }
+
+    private static RouterPluginDeployment refusing(RouterPluginSnapshot snapshots, List<Boolean> asked, boolean permanent) {
+        RouterPluginDeployment.Binding binding = new RouterPluginDeployment.Binding(new RouterPluginDeployment.Sender() {
+            @Override
+            public Map<String, Map<String, String>> reconcile(String router, RouterPluginChannel.RouterSet set, boolean l) {
+                asked.add(l);
+                throw new RouterPluginSnapshot.Refused(RouterPluginSnapshot.Delivery.IncompatibleTarget, permanent);
+            }
+
+            @Override
+            public Map<String, Map<String, String>> status(String router) {
+                return Collections.emptyMap();
+            }
+        }, null);
+        return new RouterPluginDeployment(snapshots, router -> binding, router -> {
+        });
+    }
+
+    private static RouterPluginSnapshot.Snapshot snapshot(RouterPluginSnapshot.Receipt receipt) throws Exception {
+        RouterPluginSnapshot.Snapshot snapshot = mock(RouterPluginSnapshot.Snapshot.class);
+        Field field = RouterPluginSnapshot.Snapshot.class.getField("receipt");
+        field.setAccessible(true);
+        field.set(snapshot, receipt);
+        return snapshot;
     }
 
     private static void deliver(RouterPluginDeployment deployment, boolean poll) {
