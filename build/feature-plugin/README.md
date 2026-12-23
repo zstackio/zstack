@@ -239,6 +239,8 @@ what it has sent, and a set lost on the way goes out with the next poll. A set t
 64 KiB, 4 MiB in total; the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
 Server options that two plugins give one listener are joined in the order of the plugin ids; where they contradict each
 other, the last one counts and both plugins show Running.
+Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
+the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
 
 Before a platform goes back to a version without router plugins, uninstall the plugins with a router part. The older
 router agent writes firewall rules again that it cannot read in full, and leaves out the conditions it does not know: a
@@ -255,15 +257,17 @@ refuses `/pluginruntime/` and `/plugin/` paths. A plugin that posts to a router'
 router already has.
 
 `RouterConnectHook.onConnected` runs while the router connects: DHCP, SNAT, virtual IPs, port forwarding, elastic IPs
-and load balancers are set, and lines given here are in what the platform writes after it. Routes, VPC DNS, flow meter,
-OSPF, multicast, IPsec and firewall rules can still follow; the first `onPoll`, which comes with the next ping of the
-connected router (every 15 seconds by default), finds them all. A hook has 30 seconds, and as long as it runs, the
-routes, IPsec and the firewall rules of this router wait: `onConnected` should only write lines and leave everything
-slow to `onPoll`. Keep incremental work in `onPoll` and tolerate skipped and repeated calls.
-`onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll: it runs a second after the
-platform changed a part of a connected router (`loadBalancer`, `firewall`, `eip`, `dns` and others, see the interface).
-A command the router answers with `success: false` is not reported, an answer without that field is. A call can be
-lost, so do the same work in `onPoll`.
+and load balancers are set, and lines given here are in what the platform writes after it. Routes, VPC DNS, flow
+meter, OSPF, multicast, IPsec and firewall rules can still follow; the first `onPoll`, which comes with the next ping
+of the connected router (every 15 seconds by default), finds them all. While a router connects, the delivery of its
+plugins has 10 seconds and then each hook 10 seconds, because the routes, IPsec and the firewall rules of this router
+wait for them; a command the hook sends to its program ends after 7 seconds there. `onConnected` should only write
+lines and leave everything slow to `onPoll`, which has 30 seconds, a command in it 20. A delivery that takes longer
+goes on beside the connect, and the hook gets its event again with the next poll. Keep incremental work in `onPoll`
+and tolerate skipped and repeated calls. `onConfigured(context, part, completion)` (1.8) saves a plugin the wait for
+the next poll: it runs a second after the platform changed a part of a connected router (`loadBalancer`, `firewall`,
+`eip`, `dns` and others, see the interface). A command the router answers with `success: false` is not reported, an
+answer without that field is. A call can be lost, so do the same work in `onPoll`.
 
 For example, this bean has the listeners it chooses speak TLS with their backends. The package declares
 `fillIns: [haproxy]` and needs no program on the router; `premium/feature-plugins/lb-backend-https` is a whole package
@@ -981,11 +985,16 @@ seconds) and then go on without its answer: silence refuses nothing, only a refu
 What must hold in any case does not belong in these hooks alone. A field a plugin adds to the start of a VM stays
 required: without the answer the VM does not start.
 
-The log names each operation that went on this way. While a call hangs, the plugin stays `Loaded` and the plugin list
-marks it as not responding, with the node, the hook and the time. The event `FeaturePluginNotResponding` of `ZStack/MN`
-is sent once for a call that hangs, at most once in ten minutes for a plugin on a node; an alarm for it comes with the
-platform. A hook that hangs for one VM or host is still asked about the others. Only when four calls of it hang, all
-the places it has, is it left out at once, until one of them ends.
+The management node's log names each operation that went on this way: `HostConnectHook <bean> of feature plugin <id> for
+host[uuid:<uuid>] gave no answer, the operation goes on without it: did not finish in 30 s`. While a call hangs, the
+plugin stays `Loaded` and the plugin list marks it as not responding; its `error` reads `<management node>:
+HostConnectHook did not finish in 30 s`. The event `FeaturePluginNotResponding` (namespace `ZStack/MN`, labels
+`ManagementNodeIP` and `PluginIds`) is sent when a call passes its bound, at most once in ten minutes for a plugin on a
+node; the platform brings an alarm for it, "Feature Plugin Not Responding".
+
+A hook that hangs for one VM or host is still called for the others. Only while four of its calls hang, all the places
+it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM and
+a step of an operation fail at once with the cause `an earlier call has not finished`.
 
 ### Host connect check
 
@@ -1032,13 +1041,13 @@ fails as below and the hook is not called for it. A hook that throws or does not
 agent call with `feature plugin[<id>] failed in AgentCommandPayload: <cause>` (the cause `did not finish in 5 s` for
 the bound), and so the operation the call belongs to: a VM start fails and is rolled back as for any failed start; for
 the three secret commands the message asking for the command is answered with that error. A call past the bound is not
-interrupted; its late answer is ignored and logged, and until it ends every further call of that hook fails at once
-with the cause `an earlier call has not finished`. So a hook that hangs holds at most four threads of the platform,
-whatever the number of commands; a plugin whose hook hangs and is then reloaded holds four threads per load of the
-platform's pool until the hung calls end. A hook runs on every call to a path it lists, for every VM and host: keep
-it quick,
-and send no secret (the data travels in the command's body, which the platform may log as it logs its commands). A
-plugin's hooks go with it when it is unloaded; a call that began before still runs, and its data is still sent.
+interrupted; its late answer is ignored and logged. The hook is still called for other commands; while four of its
+calls hang, every further call fails at once with the cause `an earlier call has not finished`. So a hook that hangs
+holds at most four threads of the platform, whatever the number of commands; a plugin whose hook hangs and is then
+reloaded holds four threads per load of the platform's pool until the hung calls end. A hook runs on every call to a
+path it lists, for every VM and host: keep it quick, and send no secret (the data travels in the command's body, which
+the platform may log as it logs its commands). A plugin's hooks go with it when it is unloaded; a call that began
+before still runs, and its data is still sent.
 
 In contract 1.5 the agent part can call `sdk.report('disk-stats', '/plugin/disk-stats/io/change', {'count': 3})`
 directly from its own loaded module. Supply the full path under your id, using letters, numbers, underscores and
@@ -1387,9 +1396,9 @@ called for a step that was skipped, nor for a call whose bound passed while it w
 run). A rollback that throws or runs past its bound is logged and the operation's rollback goes on. A step and its
 rollback each run on a thread of the platform: at most four calls of one step run at a time (the operations of several
 VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails as above
-and the step is not called for it. A call past the bound is not interrupted; its later answer is ignored and logged, and
-until it comes every further operation fails at once at that step with the cause `an earlier call has not finished` (the
-rollbacks are counted apart from the runs).
+and the step is not called for it. A call past the bound is not interrupted; its later answer is ignored and logged. The
+step is still called for other VMs; while four of its calls hang, every further operation fails at once at that step with
+the cause `an earlier call has not finished` (the rollbacks are counted apart from the runs).
 
 An operation keeps the steps it took when it was built. A step whose plugin was unloaded or upgraded before the step
 began is skipped, with a log line; a step already running ends or reaches its bound, and its rollback is still called
@@ -4141,9 +4150,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   is replaced at each upgrade: a plugin keeps no data there.
 - An install, upgrade or uninstall answers once the connected hosts it pushed to have answered, or after at most 15
   seconds per management node: each node waits for its own hosts, and the other nodes are asked one after another,
-  so the answer can come up to 15 seconds later for each of them. After an install or upgrade, a host that has not
-  answered by then is listed as `Waiting` until its answer or its next connection; after an uninstall no host is
-  listed as waiting, and a host the push did not reach is reconnected.
+  so the answer can come up to 15 seconds later for each of them. A push itself has 90 seconds and is repeated once when
+  the host gives no answer at all; a host gets one push at a time. After an install or upgrade, a host that has not
+  answered by then is listed as `Waiting` until its answer or its next connection; after an uninstall only a host that
+  could not remove the plugin, or gave no answer to both tries, until it is reconnected.
 - A host refuses the plugin (`Refused`) when its plugin contract or SDK version does not satisfy the plugin
   (`requires.contract` / `requires.sdk`), and fails it (`Failed`) when the plugin cannot start there. In both
   cases the host keeps the version it ran before: loaded, on disk and in its package record, so a kvmagent restart
@@ -4151,7 +4161,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   accepts upgrades it as usual. Such a host is not reconnected: a connected host runs the platform's kvmagent, so
   a reconnect would not change its answer.
 - A host the push did not reach (no answer, or it could not take the archive, e.g. dependency packages not
-  installed at upload) is reconnected once and gets the plugin from the kvm playbook (`Waiting` until then).
+  installed at upload), or that could not stop or remove a plugin, is reconnected and gets its plugins from the kvm
+  playbook (`Waiting` until then). A reconnect restarts the agent and would end the work that runs through it, so the
+  management node waits until no task runs on the host and looks again every 30 seconds. A host that is always busy
+  stays `Waiting` until somebody reconnects it. A late answer alone never reconnects a host.
 - A host part has 6 seconds to load, for its imports and the `start()` of all its agents together, when the agent
   starts and when a plugin is pushed. A part that needs longer is `Failed` on that host with the reason
   `TimeoutError('the agent part did not load in 6 s')`: the host runs the version before again, or nothing of the
