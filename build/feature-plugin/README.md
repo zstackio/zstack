@@ -69,7 +69,7 @@ release the reserved interfaces older than contract 1.8 have only been compiled 
 | --- | --- | --- |
 | open an API to the members of a project | [Project access in contract 1.5](#project-access-in-contract-15) | `RBACInfo` |
 | let users query the plugin's rows | [Query APIs of a plugin](#query-apis-of-a-plugin), [Validating a plugin's query filters](#validating-a-plugins-query-filters-contract-16) | `@Inventory`, `APIQueryMessage` |
-| give a row an owner, a type and tags of its own | [Plugin resource types](#plugin-resource-types-contract-15-m7-admin-scope) | `ResourceVO`, `ResourceTagWriter` (both reserved) |
+| give a row an owner, a type and tags of its own | [Plugin resource types](#plugin-resource-types-contract-15) | `ResourceVO`, `ResourceTagWriter` (both reserved) |
 | limit what an account can use | [Limits per account](#limits-per-account-contract-15-m8) | `ResourceQuota` (reserved) |
 | have settings, for the cloud or for one resource | [Per-resource settings](#per-resource-settings) | `@GlobalConfigDefinition`, `@BindResourceConfig` |
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
@@ -132,6 +132,9 @@ release the reserved interfaces older than contract 1.8 have only been compiled 
 | keep a package that is in use, clean up when it goes | [Uninstall, upgrade and the plugin's data](#uninstall-upgrade-and-the-plugins-data) | `lifecycle`, `PluginUsageChecker` |
 | know when an installation takes effect | [Plugins taking effect with a restart](#plugins-taking-effect-with-a-restart) | `activation` |
 | deliver a change to a module of the platform | [Module packages](#module-packages), [Plugins building on a module package](#plugins-building-on-a-module-package) | `type: module` |
+
+The packer also knows `replace.block`, `drivers/` and `adopts`. Each serves one kind of package that is made together
+with the platform. Ask the developers of the platform before you use one.
 
 ## Limit a plugin to tested KVM hosts
 
@@ -601,14 +604,16 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    checks the loaded class, license status and role source. Use `GetIAM2VirtualIDAPIPermission` for the
    current project user. Legacy account permission checks keep the admin restriction.
 
-2. **Which records can they see?** For an `@AutoQuery` operation, map the inventory to a plugin entity
-   that implements `OwnedByAccount` with primary key `uuid`. Set the account from the authenticated session
-   before `DatabaseFacade.persist`. Use the platform query path with the session so list and count receive
+2. **Which records can they see?** For an `@AutoQuery` operation, map the inventory to a resource of the plugin with
+   an owner, from contract 1.8 ("Plugin resource types", "Open to projects"). Set the account from the authenticated
+   session before `DatabaseFacade.persist`. Use the platform query path with the session so list and count receive
    the same owner filter. For direct references declare the entity on each UUID field, for example
    `@APIParam(resourceType = TrialRecordVO.class, checkAccount = true)`. The checker requires a reference
    matching the current owner, exact entity type and UUID, including on synchronous reads. Use the platform
-   deletion APIs to remove ownership rows. Custom SQL, untyped parameters and calls to other services still
-   require explicit resource authorization. This contract provides no tenant sharing of plugin rows.
+   deletion APIs to remove ownership rows. Rows in a plain table have no owner that the platform knows: a query API over
+   them stays with administrators, and any other API that is open checks the account itself. Custom SQL, untyped
+   parameters and calls to other services still require explicit resource authorization. This contract provides no
+   tenant sharing of plugin rows.
 
 3. **Which page may open?** Add `requiredApis` to each project route or slot. For example, an entry in
    `ui/routes.json` for a remote exposing `./Records` could be
@@ -1555,23 +1560,67 @@ the body); a message field that carries system tags under another name: `rootVol
 `APICreateObservabilityServerMsg`, the items' `systemTags` of `APICreatePriceTableMsg`; and whatever the plugin logs
 itself.
 
-### Plugin resource types (contract 1.5, M7 admin scope)
+### Plugin resource types (contract 1.5)
 
 *Reserved, see [Contents](#contents).*
 
 A resource with a platform UUID, name and owner can be a plugin `@Entity` extending `ResourceVO` directly.
 List just the plugin subclass in `mn.entities`. Give it a unique simple class name and use the platform's
-joined inheritance schema. The plugin's table shares its UUID with the base row. Keep the base table
-and platform tag and owner tables out of the plugin schema and entity list. The API permissions for
-the package must be admin-only in this scope.
+joined inheritance schema. The plugin's table shares its UUID with the base row, by exactly one foreign key: an
+uninstall with data deletion follows it to the base rows and refuses a table without one. Keep the base table
+and platform tag and owner tables out of the plugin schema and entity list.
+
+```sql
+CREATE TABLE IF NOT EXISTS `zstack`.`ProbeThingVO` (
+    `uuid` varchar(32) NOT NULL,
+    `name` varchar(255) NOT NULL,
+    `size` bigint unsigned NOT NULL,
+    PRIMARY KEY (`uuid`),
+    CONSTRAINT `fkProbeThingVOResourceVO` FOREIGN KEY (`uuid`) REFERENCES `zstack`.`ResourceVO` (`uuid`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+```
+
+```java
+@Entity
+@Table
+@PrimaryKeyJoinColumn(name = "uuid", referencedColumnName = "uuid")
+public class ProbeThingVO extends ResourceVO implements OwnedByAccount {
+    @Column
+    private String name;
+    @Column
+    private long size;
+    @Transient
+    private String accountUuid;
+```
 
 Implement `OwnedByAccount` for an owned resource. Supply the validated account before persisting
 the entity in the transaction. The standard resource callback writes the simple resource type,
 fully qualified concrete type and display name. The account lookup uses the plugin's registered
 persistence unit. During unload the platform drops the resource type and tag registration after
 draining the plugin. Unloading keeps stored rows for reinstall. A rollback that keeps data and a
-permanent uninstall with data deletion need separate verification. This scope does not establish
-tenant visibility, sharing or support for arbitrary cross-unit joins.
+permanent uninstall with data deletion need separate verification. Neither sharing nor arbitrary cross-unit
+joins are supported. Only a resource can implement `OwnedByAccount`: the load refuses any other entity that does.
+
+**Open to projects (contract 1.8).** A package with resources can open APIs to the members of a project ("Project
+access in contract 1.5") when each of its resources implements `OwnedByAccount`. If one does not, or if the package
+requires an earlier contract, all its APIs stay in `adminOnlyAPIs`. The packer and the load refuse it otherwise, and say
+both ways out.
+
+```java
+permissionBuilder().name("contract-probe.things")
+        .normalAPIs(APICreateProbeThingMsg.class, APIDeleteProbeThingMsg.class, APIQueryProbeThingMsg.class).build();
+```
+
+The platform then goes by the owner of a row, and the plugin has nothing to filter:
+
+- A query lists and counts the rows of the caller's own account, for a member of a project those of the project. An
+  administrator gets all.
+- An API whose UUID has `@APIParam(resourceType = ProbeThingVO.class, checkAccount = true)` is refused for the row of
+  another owner, in the same words as for a UUID that does not exist. An administrator is not checked.
+- A limit by number counts the rows ("Limits per account").
+- `ChangeResourceOwner` moves a row to another account, with all of this.
+- When an account or a project is deleted, its rows go to the administrator, as the platform's own resources do. A row
+  of a package that is not loaded at that moment has no owner afterwards: administrators alone find it.
 
 An API that creates such a resource extends `APICreateMessage` and has `@TagResourceType(PlanVO.class)`. It then takes
 `systemTags` and `userTags`. `ResourceTagWriter` gives them to the resource, once it is stored:
@@ -1623,11 +1672,8 @@ Unloading withdraws the checks and usage entry. The stored override survives a r
 
 Quota declarations grant no API permissions.
 
-**A counter does not hold a tenant back.** It counts a `ResourceVO` of the package, and a package with one keeps all its
-APIs to administrators ("Plugin resource types"), whom no quota limits. It counts only when an administrator gives such a
-resource to another owner: then the receiving account is checked. To limit what the users of an account or a project
-create themselves, keep the rows in a plain table with an owner and open the API to them ("Project access in contract
-1.5"), and declare the quota by amount, below. With an amount of one for each call it is a counter too.
+No quota limits an administrator. To limit what the members of a project create, open the creation APIs to them
+("Plugin resource types", "Open to projects").
 
 **By amount (contract 1.8).** A limit on gigabytes, or on a request that takes several units at once, needs two numbers
 from the plugin: what an account uses now, and what a call asks for on top. A call passes when both together stay
@@ -1655,6 +1701,18 @@ The name, the default and the administrator's own value work as for a counter. T
   the database only. One that throws or takes longer refuses the call with an error that names the plugin, and the list
   of an account's quotas leaves the quota out.
 - A change of ownership is not checked: the platform does not know what the resource amounts to.
+- What an account owns stands in `AccountResourceRefVO`, how much each row amounts to in the plugin's own table. One
+  query cannot join the two, so read the UUIDs first and add up in a second one:
+
+```java
+private static long sizeOf(String account) {
+    List<String> uuids = Q.New(AccountResourceRefVO.class).select(AccountResourceRefVO_.resourceUuid)
+            .eq(AccountResourceRefVO_.accountUuid, account)
+            .eq(AccountResourceRefVO_.concreteResourceType, ProbeThingVO.class.getName()).listValues();
+    return uuids.isEmpty() ? 0 : SQL.New("select sum(t.size) from ProbeThingVO t where t.uuid in (:uuids)", Long.class)
+            .param("uuids", uuids).<Long>find();
+}
+```
 
 Two calls at the same moment can both pass a quota of either kind. A limit that must hold exactly is checked once more
 where the plugin stores the row. The quota pages of the Cloud UI show the platform's quotas only; an administrator reads
@@ -1665,7 +1723,7 @@ a plugin's with `GetAccountQuotaUsage` and sets it with `UpdateQuota`.
 A plugin's query API is a platform query over its own entity: an `@Entity` of the plugin (in `mn.entities`), an
 inventory class annotated `@Inventory(mappingVOClass = <the entity>.class)`, and an `APIQuery<X>Msg` extending
 `APIQueryMessage`, annotated `@AutoQuery(replyClass = ..., inventoryClass = ...)` and `@RestRequest(path = "/<plugin
-id>/<things>", method = HttpMethod.GET, responseClass = ...)`, admin-only by default, its reply extending
+id>/<things>", method = HttpMethod.GET, responseClass = ...)`, admin-only unless opened to projects, its reply extending
 `APIQueryReply` with `setInventories(List)`. When the plugin loads, the platform adds the query metadata of its
 `@Inventory` classes (those of its own class loader), as it does at start for its own; while it is loaded, `GET
 /<plugin id>/<things>?q=<field>=<value>&limit=&start=&sort=+<field>&count=` answers as a platform query does, on
@@ -1927,22 +1985,20 @@ The plugin calls `ClearHostGC.later(hostUuid)` where it finds that the work cann
   node takes the job over.
 - A class of the list is public, not nested, below `org.zstack.plugin.<id without hyphens>`, and has a constructor
   without arguments. Build it with the `pom.xml` of the template: the weaving there fills `dbf`, `bus` and `evtf`.
-- **A waiting job survives an upgrade of the package and a restart of the management nodes.** Within a minute the
+- **A waiting job survives an update of the package and a restart of the management nodes.** Within a minute the
   platform starts it again, with the class that is loaded then. A new version therefore keeps the name of the class and
   reads the fields that the old one stored.
-- A job that is just running when the package is unloaded may finish with the old class and then run once more with
-  the new one. `triggerNow` must be safe to run twice.
-- An uninstall that deletes the data of the plugin deletes its jobs too. If they must be done first, a check keeps the
-  package installed until then ("Uninstall, upgrade and the plugin's data"):
-
-  ```yaml
-  lifecycle:
-    inUseQueries:
-      - sql: "SELECT name FROM GarbageCollectorVO WHERE runnerClass LIKE 'org.zstack.plugin.sample.%' AND status <> 'Done'"
-        message: {zh-CN: "清理任务尚未完成：{rows}", en-US: "clean-up jobs are not done: {rows}"}
-  ```
-- An administrator lists the jobs with `QueryGCJob`, runs one at once with `TriggerGCJob` and drops one with
-  `DeleteGCJob`.
+- A run that is in progress during the update may end with the old class, and the job then runs once more with the new
+  one. `triggerNow` must be safe to run twice.
+- Submit no job in the `stop()` of a component. The open jobs are handed over before it is called, so this one would go
+  on with the old class until it is done or the management node restarts.
+- Keep a class in the list, also when nothing submits it any more. A version that takes a class out, or puts one back,
+  is refused while the cloud has jobs of that class, finished ones too. A finished job is deleted after 14 days, unless
+  the administrator set another time.
+- The package cannot be uninstalled while one of its jobs is not finished. An uninstall that deletes the data of the
+  plugin deletes the finished ones.
+- An administrator lists the jobs with `QueryGCJob`, runs one at once with `TriggerGCJob` and deletes one with
+  `DeleteGCJob`, for example one that can never succeed.
 
 ### Operation records
 
@@ -2779,7 +2835,7 @@ public class SampleStorage implements ExternalPrimaryStorageSvcBuilder {
 creates, resizes and deletes volumes and snapshots, the node service prepares a host for them; one class can do both.
 The storages in `plugin/zbs`, `plugin/xinfini` and `plugin/expon` of this repository show what the two interfaces ask
 for. A storage that was added with the package belongs to it: the uninstall is refused while there is one, and an
-upgrade hands it to the builder of the new version.
+update hands it to the builder of the new version, which must keep the identity.
 
 An external storage package may register `ExternalPrimaryStorageVolumeTOExtensionPoint`
 for its own primary storage. Use local data in `handles` and `convert` and return a platform

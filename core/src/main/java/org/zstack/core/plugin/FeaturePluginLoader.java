@@ -38,6 +38,7 @@ import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.Component;
 import org.zstack.header.Service;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.rbac.RBACDescription;
 import org.zstack.core.gc.GarbageCollector;
@@ -495,6 +496,11 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                         || entity.getClassLoader() != p.classLoader || entity.getSuperclass() != ResourceVO.class)) {
                     throw new CloudRuntimeException("a plugin resource must extend ResourceVO directly (contract >=1.5): " + name);
                 }
+                // the row of the owner refers to the row in ResourceVO, so without one persist would fail each time
+                if (OwnedByAccount.class.isAssignableFrom(entity) && !ResourceVO.class.isAssignableFrom(entity)) {
+                    throw new CloudRuntimeException("a plugin entity that implements OwnedByAccount must extend ResourceVO,"
+                            + " the platform keeps an owner for resources only: " + name);
+                }
                 p.entities.add(entity);
             }
 
@@ -609,11 +615,19 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             p.rbac = RBAC.addContractDescriptions(p.id, p.classes, p.classLoader, p.adoption.role);
             List<String> open = RBAC.apisNotAdminOnly(p.classes, p.classLoader);
             if (p.contractMinor >= 5) {
-                if (!open.isEmpty() && p.entities.stream().anyMatch(ResourceVO.class::isAssignableFrom)) {
+                Set<Class<?>> resources = p.entities.stream().filter(ResourceVO.class::isAssignableFrom)
+                        .collect(Collectors.toSet());
+                if (!open.isEmpty() && !resources.isEmpty() && p.view.getAdoptedModule() == null) {
+                    // The platform lists, checks and counts the rows of an account by their owner.
+                    if (p.contractMinor < 8 || !resources.stream().allMatch(FeaturePluginPersistenceUnits::isAccountResource)) {
+                        throw new CloudRuntimeException(String.format("feature plugin %s opens APIs to projects and stores"
+                                        + " resources (%s): declare all its APIs in adminOnlyAPIs, or require contract >=1.8"
+                                        + " and let every one of these resources implement OwnedByAccount", p.id,
+                                resources.stream().map(Class::getSimpleName).sorted().collect(Collectors.joining(", "))));
+                    }
+                } else if (!open.isEmpty() && !resources.isEmpty()) {
                     // Only a signed transfer can preserve tenant operations on resources. Every operation must
                     // belong to its original role and target exactly the registered, account-owned resource types.
-                    Set<Class<?>> resources = p.entities.stream().filter(ResourceVO.class::isAssignableFrom)
-                            .collect(Collectors.toSet());
                     Set<String> covered = p.classes.stream().filter(RBAC::isAdoptedAPI)
                             .filter(api -> resources.equals(new HashSet<>(RBAC.contractTenantPermission(api).getTargetResources())))
                             .map(Class::getName).collect(Collectors.toSet());

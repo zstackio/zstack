@@ -73,7 +73,7 @@ UI_TOOLKIT_18 = '1.8.0'
 # The creation forms contract 1.8 opened to the fields of plugins.
 UI_CREATE_FORMS_18 = (
     'CreateVolume', 'CreateImage', 'CreateHost', 'CreateCluster', 'CreateFlatNetwork', 'CreateVpcNetwork', 'CreateVip',
-    'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateVpcVrouter', 'CreateBackupJob',
+    'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateBackupJob',
     'CreateInstanceOffering', 'CreateDiskOffering')
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'),
@@ -126,6 +126,7 @@ REST_REQUEST = 'Lorg/zstack/header/rest/RestRequest;'
 INVENTORY = 'Lorg/zstack/header/search/Inventory;'
 LONG_JOB_FOR = 'Lorg/zstack/header/longjob/LongJobFor;'
 RESOURCE_VO = 'org.zstack.header.vo.ResourceVO'
+OWNED_BY_ACCOUNT = 'org.zstack.header.identity.OwnedByAccount'
 PROGRESS_SERVICE = 'org.zstack.core.progress.ProgressReportService'
 # the collections of java.util a collection valueOf of an inventory takes and gives
 COLLECTION_TYPES = frozenset('Ljava/util/%s;' % t for t in (
@@ -1498,6 +1499,17 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     resources = {name for name, strings, supers, _ in classes
                  if ENTITY in strings and supers and supers[0] == RESOURCE_VO and name in mn_supers
                  and name in (mn.get('entities') or [])}
+    if contract_15:
+        # what the load refuses too, in its words
+        owned, stored = [{name for name in mn.get('entities') or [] if _unsupported_kind(name, mn_supers, {kind: kind})}
+                         for kind in (OWNED_BY_ACCOUNT, RESOURCE_VO)]
+        problems += ['a plugin entity that implements OwnedByAccount must extend ResourceVO, the platform keeps an owner'
+                     ' for resources only: %s' % name for name in sorted(owned - stored)]
+        opens = any('normalAPIs' in strings and RBAC_PERMISSION_BUILDER_DESC in strings for _, strings, _, _ in classes)
+        if resources and opens and not adoption and (contract_version < (1, 8) or resources - owned):
+            problems.append('the package opens APIs to projects and stores resources (%s): declare all its APIs in'
+                            ' adminOnlyAPIs, or require contract >=1.8 and let every one of these resources implement'
+                            ' OwnedByAccount' % ', '.join(sorted(name.rsplit('.', 1)[-1] for name in resources)))
     if contract_15 and ('longJobs' in mn or jobs):
         names = mn.get('longJobs')
         prefix = 'APIPlugin_' + desc['id'].replace('-', '_') + '_'

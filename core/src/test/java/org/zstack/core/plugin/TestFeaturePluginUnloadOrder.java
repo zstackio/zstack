@@ -8,14 +8,22 @@ import org.springframework.http.HttpEntity;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.componentloader.PluginRegistryImpl;
+import org.zstack.core.db.FeaturePluginPersistenceUnits;
 import org.zstack.core.rest.RESTFacadeImpl;
 import org.zstack.core.thread.SyncTaskStatistic;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.Component;
 import org.zstack.header.Service;
+import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.identity.Action;
+import org.zstack.header.identity.OwnedByAccount;
+import org.zstack.header.identity.rbac.RBACDescription;
+import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.rest.SyncHttpCallHandler;
+import org.zstack.header.vo.ResourceVO;
 
+import javax.persistence.EntityManagerFactory;
 import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
@@ -483,5 +491,117 @@ public class TestFeaturePluginUnloadOrder {
                 "second drained, handling 0",
                 "first drained, handling 0",
                 "components stopped"), events);
+    }
+
+    @Action(category = "probe")
+    public static class APIOpenThingMsg extends APIMessage {
+    }
+
+    public static class OpenToProjects implements RBACDescription {
+        @Override
+        public void permissions() {
+            permissionBuilder().name("probe.things").normalAPIs(APIOpenThingMsg.class).build();
+        }
+
+        @Override
+        public void roles() {
+            roleBuilder().uuid("12345678901234567890123456789012").name("probe.things")
+                    .permissionsByName("probe.things").build();
+        }
+
+        @Override
+        public void contributeToRoles() {
+        }
+
+        @Override
+        public void globalReadableResources() {
+        }
+    }
+
+    static class PlainVO {
+    }
+
+    static class ThingVO extends ResourceVO {
+    }
+
+    static class OwnedThingVO extends ResourceVO implements OwnedByAccount {
+        @Override
+        public String getAccountUuid() {
+            return null;
+        }
+
+        @Override
+        public void setAccountUuid(String accountUuid) {
+        }
+    }
+
+    abstract static class OwnedPlainVO implements OwnedByAccount {
+    }
+
+    private static void call(String step, FeaturePluginLoader loader, Object plugin) throws Exception {
+        Method m = FeaturePluginLoader.class.getDeclaredMethod(step, plugin.getClass());
+        m.setAccessible(true);
+        try {
+            m.invoke(loader, plugin);
+        } catch (InvocationTargetException e) {
+            throw (Exception) e.getCause();
+        }
+    }
+
+    // why a package with an API open to projects and these entities is refused, null when it is activated
+    @SuppressWarnings("unchecked")
+    private String refusal(String contract, String adoptedModule, Class<?>... entities) throws Exception {
+        FeaturePluginLoader loader = loader(Collections.emptyList());
+        set(loader, "pluginRgty", new PluginRegistryImpl());
+        Method prepare = FeaturePluginLoader.class.getDeclaredMethod("prepare", String.class, File.class);
+        prepare.setAccessible(true);
+        File dir = pluginDir("", "requires: {contract: '" + contract + "'}\n");
+        Object p = prepare.invoke(loader, "probe", dir);
+        ClassLoader cl = getClass().getClassLoader();
+        set(p, "classLoader", cl);
+        set(p, "view", new LoadedFeaturePlugin("probe", cl, Collections.emptyList(), Collections.emptyMap(),
+                Collections.emptyList(), null, adoptedModule));
+        ((List<Class<?>>) get(p, "classes")).addAll(Arrays.asList(APIOpenThingMsg.class, OpenToProjects.class));
+        ((List<Class<?>>) get(p, "entities")).addAll(Arrays.asList(entities));
+        FeaturePluginPersistenceUnits.register("probe", (EntityManagerFactory) Proxy.newProxyInstance(cl,
+                new Class[]{EntityManagerFactory.class}, (proxy, method, args) -> null), null, Arrays.asList(entities));
+        try {
+            call("activate", loader, p);
+            return null;
+        } catch (CloudRuntimeException e) {
+            return e.getMessage();
+        } finally {
+            call("deactivate", loader, p);
+            FeaturePluginPersistenceUnits.unregister("probe");
+            FileUtils.deleteQuietly(dir);
+        }
+    }
+
+    @Test
+    public void projectsReachAPackageWithResourcesOnlyWhenEachOfThemHasAnOwner() throws Exception {
+        String refused = "feature plugin probe opens APIs to projects and stores resources (%s): declare all its APIs in"
+                + " adminOnlyAPIs, or require contract >=1.8 and let every one of these resources implement OwnedByAccount";
+        assertNull(refusal(">=1.8", null, OwnedThingVO.class));
+        assertNull(refusal(">=1.8", null, OwnedThingVO.class, PlainVO.class));
+        assertNull(refusal(">=1.5", null, PlainVO.class));
+        // the same answer on every platform for a package that does not ask for the new rule
+        assertEquals(String.format(refused, "OwnedThingVO"), refusal(">=1.7", null, OwnedThingVO.class));
+        assertEquals(String.format(refused, "OwnedThingVO, ThingVO"),
+                refusal(">=1.8", null, ThingVO.class, OwnedThingVO.class));
+        // the module's own role says who may use what a package takes over
+        assertEquals("plugin resource APIs currently require an admin-only declaration",
+                refusal(">=1.8", "probe-module", OwnedThingVO.class));
+    }
+
+    @Test
+    public void onlyAResourceCanHaveAnOwner() throws Exception {
+        Method prepare = FeaturePluginLoader.class.getDeclaredMethod("prepare", String.class, File.class);
+        prepare.setAccessible(true);
+        InvocationTargetException e = org.junit.Assert.assertThrows(InvocationTargetException.class,
+                () -> prepare.invoke(loader(Collections.emptyList()), "probe",
+                        pluginDir("", "mn: {entities: ['" + OwnedPlainVO.class.getName() + "']}\n")));
+        assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("a plugin entity that implements"
+                + " OwnedByAccount must extend ResourceVO, the platform keeps an owner for resources only: "
+                + OwnedPlainVO.class.getName()));
     }
 }
