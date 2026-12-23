@@ -304,7 +304,13 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 mkdirs(fileDirPath);
             }
         }.execute();
-        scanAndLoadPlugins(fileDirPath);
+        File dir = new File(fileDirPath);
+        if (dir.isDirectory() && dir.canRead()) {
+            scanAndLoadPlugins(fileDirPath, true);
+        } else {
+            logger.warn(String.format("plugin driver directory[%s] is not readable, this management node starts without" +
+                    " plugin drivers", fileDirPath));
+        }
         return true;
     }
 
@@ -564,16 +570,25 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
         }
     }
 
-    protected synchronized void scanAndLoadPlugins(String directoryPath) {
+    protected void scanAndLoadPlugins(String directoryPath) {
+        scanAndLoadPlugins(directoryPath, false);
+    }
+
+    // starting: what is wrong with the drivers of feature plugins is only logged, the management node starts without them
+    private synchronized void scanAndLoadPlugins(String directoryPath, boolean starting) {
         List<Throwable> loadFailures = new ArrayList<>();
         List<File> jarFiles = getJarFiles(directoryPath);
         Set<String> denied = new HashSet<>();
         Set<String> featurePluginDriverJars;
         try {
             featurePluginDriverJars = featurePluginDriverJars(directoryPath, denied);
-        } catch (IOException e) {
+        } catch (IOException | CloudRuntimeException e) {
             // Do not execute jars while ownership and the required add-ons are unknown.
-            throw new CloudRuntimeException(e);
+            if (starting) {
+                logger.warn("cannot tell which plugin drivers belong to feature plugins, none is loaded", e);
+                return;
+            }
+            throw e instanceof CloudRuntimeException ? (CloudRuntimeException) e : new CloudRuntimeException(e);
         }
         boolean complete = true;
         Map<String, String> jarKeys = new HashMap<>();
@@ -624,7 +639,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 }
             } catch (Throwable t) {
                 logger.error(String.format("failed to load plugin jar[%s]", jarFile.getAbsolutePath()), t);
-                loadFailures.add(t);
+                if (!starting || !scan.featurePluginOwned) {
+                    loadFailures.add(t);
+                }
                 scan.complete = false;
             } finally {
                 currentFeaturePluginDriverScan = null;

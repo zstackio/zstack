@@ -197,6 +197,44 @@ public class TestFeaturePluginDriverRemoval {
         assertNotNull(manager.driver("legacy-sms-driver"));
     }
 
+    @Test
+    public void aNodeWhoseDriverFolderCannotBeReadStartsWithoutDrivers() throws Exception {
+        File file = new File(tempDir, "a-file");
+        assertTrue(file.createNewFile());
+        manager.setFileDirPath(new File(file, "plugins").getAbsolutePath());
+
+        assertTrue(manager.start());
+
+        assertNotNull(manager.driver("legacy-sms-driver"));
+    }
+
+    @Test
+    public void aBrokenDriverOfAFeaturePluginDoesNotKeepTheNodeFromStarting() throws Exception {
+        File broken = new File(driverDir, "broken.jar");
+        writeDriverJar(broken, "InvalidProbeDriver", "1.0.0", true);
+        writeFeaturePluginRecord("feature-probe", broken);
+        writeDriverJar(new File(driverDir, "manual.jar"), "ProbeDriverV1", "1.0.0", false);
+
+        assertTrue(manager.start());
+        assertNotNull(manager.driver("feature-plugin-probe-driver"));
+
+        // a refresh reports it, and so does the start for a driver somebody put there by hand
+        assertThrows(RuntimeException.class, () -> manager.scan(driverDir));
+        removeFeaturePluginRecord("feature-probe");
+        assertThrows(RuntimeException.class, manager::start);
+    }
+
+    @Test
+    public void aNodeThatCannotReadWhoOwnsTheDriversStartsWithoutLoadingThem() throws Exception {
+        File jar = new File(driverDir, "probe.jar");
+        writeDriverJar(jar, "ProbeDriverV1", "1.0.0", false);
+        assertTrue(new File(FeaturePlugins.recordDir(), "feature-probe.files").mkdirs());
+
+        assertTrue(manager.start());
+        assertNull(manager.optionalDriver("feature-plugin-probe-driver"));
+        assertThrows(RuntimeException.class, () -> manager.scan(driverDir));
+    }
+
     private void writeFeaturePluginRecord(String pluginId, File driverJar) throws Exception {
         File recordDir = FeaturePlugins.recordDir();
         assertTrue(recordDir.isDirectory() || recordDir.mkdirs());

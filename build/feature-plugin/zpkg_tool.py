@@ -2159,16 +2159,16 @@ def ui_text_reasons(texts, platform):
 
 def setting_reason(pid, module, own, version):
     """Why a globalConfig.field entry cannot show this setting, None when it can. own: the fields of the settings the
-    package declares itself, by name."""
+    package declares itself, by name. No colon behind the name: the page server hides what follows "password:"."""
     if not isinstance(module, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*\.[A-Za-z0-9_][A-Za-z0-9._-]*', module):
         return 'globalConfig.field takes <category>.<name> of a setting, not %s' % module
     category, name = module.split('.', 1)
     if category != pid:
-        return ('globalConfig.field %s: a plugin cannot show a secret setting of the platform' % module
+        return ('globalConfig.field %s is a secret setting of the platform, which a plugin cannot show' % module
                 if SECRET_SETTING.search(name) else None)
     fields = own.get(name, {})
     if fields.get('type') not in SETTING_TYPES:
-        return ('globalConfig.field %s: this package declares no such setting of type Boolean, Integer, Long or String'
+        return ('globalConfig.field %s is no setting of type Boolean, Integer, Long or String that this package declares'
                 % module)
     if version < (1, 8) and (fields['type'] != 'java.lang.Boolean' or fields.get('secret', 'false') not in ('false', '0')):
         return ('globalConfig.field %s needs requires.contract >=1.8: before it a page shows only the true/false '
