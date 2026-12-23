@@ -116,7 +116,9 @@ refuses `/pluginruntime/` and `/plugin/` paths. A plugin that posts to a router'
 router already has.
 
 `RouterConnectHook.onConnected` runs after native synchronization. Keep incremental work in `onPoll` and tolerate
-skipped and repeated calls.
+skipped and repeated calls. `onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll:
+it runs a second after the platform changed a part of a connected router (`loadBalancer`, `firewall`, `eip`, `dns` and
+others, see the interface). A call can be lost, so do the same work in `onPoll`.
 
 Use a fresh staging directory containing only `plugin.yaml` and the built payloads. For the Go
 example in `premium/feature-plugins/firewall-hit-log`, run the following in that project directory

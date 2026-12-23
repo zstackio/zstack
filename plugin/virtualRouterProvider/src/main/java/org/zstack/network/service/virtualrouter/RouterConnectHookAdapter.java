@@ -35,13 +35,16 @@ import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExtensionPoint,
         VirtualRouterPostStartFlowExtensionPoint, VirtualRouterPostRebootFlowExtensionPoint,
@@ -134,6 +137,63 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     // The last event of a router as long as a hook misses it: the delivery failed, took too long or was not current any
     // more at the hook's turn, or an earlier call of the hook had not finished. That hook gets it again at a later poll.
     private final Map<String, Event> undelivered = new ConcurrentHashMap<>();
+
+    /** One call of a hook: for a changed part of the router, or with null for a poll or an event. */
+    private static class Call {
+        final RouterConnectHook hook;
+        final String part;
+
+        Call(RouterConnectHook hook, String part) {
+            this.hook = hook;
+            this.part = part;
+        }
+    }
+
+    // The part of a router each native command changes, as RouterConnectHook.onConfigured names it.
+    private static final Map<String, String> PARTS = new HashMap<>();
+
+    private static void part(String name, String... paths) {
+        for (String path : paths) {
+            PARTS.put(path, name);
+        }
+    }
+
+    static {
+        part("loadBalancer", "/lb/refresh", "/lb/delete", "/lb/log/level", "/certificate/create", "/certificate/delete",
+                "/certificates/create");
+        part("firewall", "/configurenicdefaultaction");
+        part("nic", "/configurenic", "/removenic");
+        part("snat", "/setsnat", "/syncsnat", "/removesnat", "/setsnatservicestate", "/snat/log/config");
+        part("eip", "/createeip", "/removeeip", "/synceip");
+        part("portForwarding", "/createportforwarding", "/revokeportforwarding", "/syncportforwarding");
+        part("vip", "/createvip", "/removevip", "/setvipqos", "/deletevipqos", "/deletevipallqos", "/flushvipqos");
+        part("dns", "/setdns", "/removedns", "/setvpcdns", "/dns/forward/set", "/dns/forward/remove");
+        part("dhcp", "/adddhcp", "/removedhcp", "/refreshDhcpServer", "/startDhcpServer", "/stopDhcpServer");
+        part("route", "/syncroutes", "/changeDefaultNic", "/policyroute/sync", "/zsn/dr");
+        part("ospf", "/routerprotocol/ospf/refresh");
+        part("multicast", "/pimd/enable", "/pimd/disable");
+        part("ha", "/enableVyosha", "/syncVpcRouterHa", "/restartKeepalived", "/keepalived/demote");
+        part("flowMeter", "/flowmeter/refresh");
+    }
+
+    /** Null for a command that only reads or sets up a service of the platform. */
+    static String partOf(String path) {
+        if (path.startsWith("/fw/")) {
+            return "/fw/getConfig".equals(path) ? null : "firewall";
+        }
+        if (path.startsWith("/vyos/") && path.contains("ipsec")) {
+            return "/vyos/getipseclog".equals(path) ? null : "ipsec";
+        }
+        return PARTS.get(path);
+    }
+
+    // Several commands for a part make one call: a second after the last one, at the latest five after the first.
+    private static final long QUIET = TimeUnit.SECONDS.toNanos(1);
+    private static final long LONGEST = TimeUnit.SECONDS.toNanos(5);
+    private static final long BUSY = TimeUnit.MILLISECONDS.toNanos(200);
+    // Guarded by pending: router uuid to changed part to the times of its first and last command. A router is in it as
+    // long as a timer runs for it.
+    private final Map<String, Map<String, long[]>> configured = new HashMap<>();
 
     private static final int MAX_PENDING = 128;
     private final Map<String, Long> pending = new HashMap<>();
@@ -295,6 +355,82 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         schedulePoll(uuid, subscription, false);
     }
 
+    long now() {
+        return System.nanoTime();
+    }
+
+    /** A router has answered a native command; the reply is already on its way. */
+    void commandDone(String uuid, String path, Map<?, ?> answer) {
+        String part = partOf(path);
+        // a command the router refused is answered like one it has carried out, only without success
+        if (part == null || deployment == null || answer == null || !Boolean.TRUE.equals(answer.get("success"))
+                || pluginRgty.getExtensionList(RouterConnectHook.class).isEmpty()) {
+            return;
+        }
+        synchronized (pending) {
+            long now = now();
+            Map<String, long[]> parts = configured.get(uuid);
+            if (parts != null) {
+                parts.computeIfAbsent(part, p -> new long[]{now, now})[1] = now;
+                return;
+            }
+            parts = new TreeMap<>();
+            parts.put(part, new long[]{now, now});
+            configured.put(uuid, parts);
+        }
+        callLater(uuid, QUIET);
+    }
+
+    private void callLater(String uuid, long nanos) {
+        try {
+            thdf.submitTimeoutTask(() -> callDue(uuid), TimeUnit.NANOSECONDS, nanos);
+        } catch (RuntimeException rejected) {
+            synchronized (pending) {
+                configured.remove(uuid);
+            }
+            logger.warn("Could not schedule the calls for the changed parts of router " + uuid);
+        }
+    }
+
+    // The parts that are not due yet wait for the next timer, and all of them while a poll of the router runs.
+    private void callDue(String uuid) {
+        List<String> due = new ArrayList<>();
+        long wait = BUSY;
+        EventSubscriberReceipt source;
+        synchronized (pending) {
+            source = subscription;
+            Map<String, long[]> parts = configured.get(uuid);
+            if (stopped) {
+                parts.clear();
+            } else if (!pending.containsKey(uuid) && pending.size() < MAX_PENDING) {
+                long now = now();
+                wait = LONGEST;
+                for (Map.Entry<String, long[]> part : parts.entrySet()) {
+                    long left = Math.min(part.getValue()[0] + LONGEST, part.getValue()[1] + QUIET) - now;
+                    if (left <= 0) {
+                        due.add(part.getKey());
+                    } else {
+                        wait = Math.min(wait, left);
+                    }
+                }
+                parts.keySet().removeAll(due);
+                if (!due.isEmpty()) {
+                    pending.put(uuid, System.nanoTime());
+                }
+            }
+            if (parts.isEmpty()) {
+                configured.remove(uuid);
+                wait = 0;
+            }
+        }
+        if (wait > 0) {
+            callLater(uuid, wait);
+        }
+        if (!due.isEmpty()) {
+            submit(uuid, () -> source == subscription, due);
+        }
+    }
+
     private void schedulePoll(String uuid, EventSubscriberReceipt source, boolean inventory) {
         synchronized (pending) {
             if (stopped || source != subscription) {
@@ -312,6 +448,18 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
             }
             pending.put(uuid, System.nanoTime());
         }
+        submit(uuid, () -> {
+            Long lastSeen;
+            synchronized (pending) {
+                lastSeen = pending.get(uuid);
+            }
+            return source == subscription && lastSeen != null
+                    && (inventory || System.nanoTime() - lastSeen < TimeUnit.SECONDS.toNanos(boundSeconds));
+        }, Collections.singletonList(null));
+    }
+
+    // One task per router at a time, which its entry in pending stands for: a poll, or the calls for changed parts.
+    private void submit(String uuid, BooleanSupplier current, List<String> parts) {
         try {
             thdf.syncSubmit(new SyncTask<Void>() {
                 @Override public String getName() { return "poll router plugins " + uuid; }
@@ -322,16 +470,10 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                 public Void call() {
                     boolean dispatched = false;
                     try {
-                        Long lastSeen;
-                        synchronized (pending) {
-                            lastSeen = pending.get(uuid);
-                        }
-                        if (!stopped && source == subscription && lastSeen != null
-                                && (inventory || System.nanoTime() - lastSeen < TimeUnit.SECONDS.toNanos(boundSeconds))
-                                && online(uuid)) {
+                        if (!stopped && current.getAsBoolean() && online(uuid)) {
                             RouterPluginChannel.Provider channels = deployment.poll(uuid);
                             if (channels != null) {
-                                invokeHooks(uuid, RouterConnectContext.Scenario.POLL, null, channels);
+                                invokeHooks(uuid, RouterConnectContext.Scenario.POLL, null, channels, parts);
                                 dispatched = true;
                             }
                         }
@@ -353,12 +495,16 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     }
 
     private void invokeHooks(String uuid, RouterConnectContext.Scenario scenario, FlowTrigger trigger,
-                             RouterPluginChannel.Provider channels) {
+                             RouterPluginChannel.Provider channels, List<String> parts) {
         List<RouterConnectHook> hooks = new ArrayList<>(pluginRgty.getExtensionList(RouterConnectHook.class));
         hooks.sort(Comparator.comparing(h -> h.getClass().getName()));
-        String forWhat = String.format("for router[uuid:%s] after %s", uuid, scenario);
+        List<Call> all = new ArrayList<>();
+        parts.forEach(part -> hooks.forEach(hook -> all.add(new Call(hook, part))));
         Event event = undelivered.get(uuid);
-        new While<>(hooks).each((hook, completion) ->
+        new While<>(all).each((call, completion) -> {
+                RouterConnectHook hook = call.hook;
+                String forWhat = String.format("for router[uuid:%s] after %s", uuid,
+                        call.part == null ? scenario : "a change of " + call.part);
                 calls.call(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
                         () -> pluginRgty.getExtensionList(RouterConnectHook.class).stream()
                                 .anyMatch(current -> current == hook),
@@ -372,10 +518,12 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                             }
                             if (trigger == null && !context.hasPluginChannel()) {
                                 c.success();
-                            } else if (now == RouterConnectContext.Scenario.POLL) {
+                            } else if (now != RouterConnectContext.Scenario.POLL) {
+                                hook.onConnected(context, c);
+                            } else if (call.part == null) {
                                 hook.onPoll(context, c);
                             } else {
-                                hook.onConnected(context, c);
+                                hook.onConfigured(context, call.part, c);
                             }
                         },
                         new Completion(completion) {
@@ -393,7 +541,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                                         errorCode == null ? "no error details" : errorCode.getDetails()));
                                 completion.done();
                             }
-                        })).run(new WhileDoneCompletion(trigger) {
+                        });
+        }).run(new WhileDoneCompletion(trigger) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
                 if (event != null && channels != null && hooks.stream().allMatch(hook ->
@@ -429,12 +578,15 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                     directory.pluginStepBegins(router.getUuid());
                 }
                 if (deployment == null) {
-                    invokeHooks(router.getUuid(), scenario, trigger, null);
+                    invokeHooks(router.getUuid(), scenario, trigger, null, Collections.singletonList(null));
                     return;
                 }
                 String uuid = router.getUuid();
                 Event event = new Event(scenario);
                 undelivered.put(uuid, event);
+                synchronized (pending) {
+                    configured.getOrDefault(uuid, new HashMap<>()).clear(); // the hooks get the event instead
+                }
                 java.util.concurrent.atomic.AtomicReference<RouterPluginChannel.Provider> ready =
                         new java.util.concurrent.atomic.AtomicReference<>();
                 calls.call(thdf, "router-runtime", "router-plugin-sync-" + uuid, "for router " + uuid,
@@ -452,12 +604,12 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                         }, new Completion(trigger) {
                             @Override
                             public void success() {
-                                invokeHooks(router.getUuid(), scenario, trigger, ready.get());
+                                invokeHooks(router.getUuid(), scenario, trigger, ready.get(), Collections.singletonList(null));
                             }
 
                             @Override
                             public void fail(ErrorCode errorCode) {
-                                invokeHooks(router.getUuid(), scenario, trigger, null);
+                                invokeHooks(router.getUuid(), scenario, trigger, null, Collections.singletonList(null));
                             }
                         });
             }

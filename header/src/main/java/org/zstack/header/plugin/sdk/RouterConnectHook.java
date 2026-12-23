@@ -18,4 +18,17 @@ public interface RouterConnectHook {
     default void onPoll(RouterConnectContext context, Completion completion) {
         completion.success();
     }
+
+    /**
+     * The platform has just changed a part of a connected router's configuration, so work that depends on it need not
+     * wait for the next onPoll. part is loadBalancer, firewall, nic, snat, eip, portForwarding, vip, dns, dhcp, route,
+     * ospf, multicast, ipsec, ha or flowMeter; ignore what you do not know. Changes of one part within a second come as
+     * one call. The context is the one of onPoll, and the two never run at the same time for a router. After a create,
+     * start, reboot or reconnect comes onConnected instead. Each router of an HA pair gets its own call, and the first
+     * one can come before the platform has recorded the pair. A call can be lost, for example when a management node
+     * restarts, so do the same work in onPoll too. Complete at once. Since contract 1.8.
+     */
+    default void onConfigured(RouterConnectContext context, String part, Completion completion) {
+        completion.success();
+    }
 }

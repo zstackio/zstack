@@ -304,9 +304,6 @@ org.zstack.header.plugin.contract.AddonResourceUsage
 org.zstack.header.plugin.contract.RouterPluginCommands
 org.zstack.header.plugin.contract.RouterFillIns
 org.zstack.header.plugin.contract.RouterFillInSet*
-# called after the platform refreshed a VPC router's load balancer listeners (VirtualRouterLoadBalancerBackend, a
-# listener or load balancer attached, changed or removed): a plugin keyed to listeners sends its fill-ins again
-org.zstack.header.network.service.VirtualRouterLoadBalancerExtensionPoint
 # callbacks on the plugin's own settings, as GlobalConfigUpdateExtensionPoint above: a check refuses a new value with a
 # GlobalConfigException, and a per-resource setting (ResourceConfigFacade.getResourceConfig) also tells its updates and
 # deletes. No registry reads them: they are kept by the setting's object, which GlobalConfigFacadeImpl.removePluginConfigs

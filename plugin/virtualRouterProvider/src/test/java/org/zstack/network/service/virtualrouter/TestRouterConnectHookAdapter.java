@@ -20,17 +20,26 @@ import org.zstack.header.plugin.sdk.RouterConnectContext;
 import org.zstack.header.plugin.sdk.RouterConnectHook;
 import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmNicVO;
+import org.zstack.network.service.virtualrouter.dns.VirtualRouterCentralizedDnsBackend;
+import org.zstack.network.service.virtualrouter.lb.VirtualRouterLoadBalancerBackend;
+import org.zstack.network.service.virtualrouter.vyos.VyosKeepalivedCommands;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -42,9 +51,18 @@ public class TestRouterConnectHookAdapter {
     private final RouterConnectHookAdapter adapter = new RouterConnectHookAdapter() {
         @Override
         boolean online(String uuid) {
-            return true; // no database
+            return connected; // no database
+        }
+
+        @Override
+        long now() {
+            return clock;
         }
     };
+    private boolean connected = true;
+    // the time of the adapter's own timers, and when each of them ends
+    private long clock;
+    private final Map<Runnable, Long> timers = new LinkedHashMap<>();
 
     // what ends the wait for the last call
     private Runnable bound;
@@ -66,7 +84,12 @@ public class TestRouterConnectHookAdapter {
                         return ((Callable<?>) args[0]).call();
                     }
                     if (method.getName().equals("submitTimeoutTask")) {
-                        bound = (Runnable) args[0];
+                        long delay = ((TimeUnit) args[1]).toNanos((Long) args[2]);
+                        if (delay < TimeUnit.SECONDS.toNanos(RouterConnectHookAdapter.HOOK_BOUND_SECONDS)) {
+                            timers.put((Runnable) args[0], clock + delay);
+                        } else {
+                            bound = (Runnable) args[0];
+                        }
                         return (ThreadFacadeImpl.TimeoutTaskReceipt) () -> true;
                     }
                     return null;
@@ -269,6 +292,12 @@ public class TestRouterConnectHookAdapter {
             }
             completion.success();
         }
+
+        @Override
+        public void onConfigured(RouterConnectContext context, String part, Completion completion) {
+            calls.add(context.routerUuid() + " " + part + " " + context.hasPluginChannel());
+            completion.success();
+        }
     }
 
     private final Map<String, ClassLoader> loaders = new HashMap<>();
@@ -393,6 +422,147 @@ public class TestRouterConnectHookAdapter {
         hooks.set(1, hookOf("other", upgraded, null));
         ping("router-1");
         assertEquals("the event is over", Collections.singletonList("poll"), upgraded);
+    }
+
+    private void pass(long millis) {
+        long end = clock + TimeUnit.MILLISECONDS.toNanos(millis);
+        while (true) {
+            Runnable next = timers.keySet().stream().filter(t -> timers.get(t) <= end).min(Comparator.comparing(timers::get)).orElse(null);
+            if (next == null) {
+                clock = end;
+                return;
+            }
+            clock = timers.remove(next);
+            next.run();
+        }
+    }
+
+    private void command(String router, String path) {
+        adapter.commandDone(router, path, Collections.singletonMap("success", true));
+    }
+
+    @Test
+    public void aHookHearsOfAChangedPartWhenItHasBeenQuietForASecond() throws Exception {
+        List<String> calls = new ArrayList<>(), elsewhere = new ArrayList<>();
+        hooks.add(hookOf("router-probe", calls, null));
+        hooks.add(hookOf("not-on-routers", elsewhere, null));
+        deliverTo("router-probe");
+        command("router-1", "/certificate/create");
+        pass(700);
+        command("router-1", "/lb/refresh");
+        command("router-2", "/lb/refresh");
+        pass(100);
+        command("router-1", "/fw/apply/ruleSet/changes");
+        pass(850);
+        assertEquals("no second of quiet yet", Collections.emptyList(), calls);
+        pass(100);
+        Collections.sort(calls); // both at the same moment
+        assertEquals(Arrays.asList("router-1 loadBalancer true", "router-2 loadBalancer true"), calls);
+        pass(100);
+        assertEquals(Collections.singletonList("router-1 firewall true"), calls.subList(2, calls.size()));
+        pass(60_000);
+        assertEquals(3, calls.size());
+        assertEquals("a plugin that is not on the router", Collections.emptyList(), elsewhere);
+        assertEquals("no timer is left", Collections.emptyMap(), timers);
+    }
+
+    @Test
+    public void aStreamOfCommandsPutsTheCallOffForFiveSecondsAtMost() throws Exception {
+        List<String> calls = new ArrayList<>();
+        hooks.add(hookOf("router-probe", calls, null));
+        deliverTo("router-probe");
+        List<Integer> seen = new ArrayList<>();
+        for (int i = 0; i < 24; i++) { // every half second for 12 seconds
+            command("router-1", "/createeip");
+            pass(500);
+            seen.add(calls.size());
+        }
+        assertEquals("after 4.5, 5, 9.5, 10 and 12 s", Arrays.asList(0, 1, 1, 2, 2),
+                Arrays.asList(seen.get(8), seen.get(9), seen.get(18), seen.get(20), seen.get(23)));
+        pass(1000);
+        assertEquals(Collections.nCopies(3, "router-1 eip true"), calls);
+    }
+
+    @Test
+    public void onlyACommandThatChangedAConnectedRouterIsReported() throws Exception {
+        List<String> calls = new ArrayList<>();
+        hooks.add(hookOf("router-probe", calls, null));
+        deliverTo("router-probe");
+        adapter.commandDone("router-1", "/lb/refresh", Collections.singletonMap("success", false));
+        adapter.commandDone("router-1", "/lb/refresh", Collections.emptyMap());
+        command("router-1", "/fw/getConfig");
+        command("router-1", "/vyos/getipseclog");
+        command("router-1", "/a/command/of/a/later/version");
+        assertEquals(Collections.emptyMap(), timers);
+
+        connected = false; // a create, start, reboot or reconnect, which ends with onConnected
+        command("router-1", "/vyos/syncipsecconnection");
+        pass(3000);
+        connected = true;
+        pass(3000);
+        assertEquals(Collections.emptyList(), calls);
+        command("router-1", "/vyos/syncipsecconnection");
+        run(adapter.vyosPostReconnectFlow(), new ArrayList<>());
+        pass(3000);
+        assertEquals(Collections.singletonList("RECONNECT true"), calls);
+        assertEquals(Collections.emptyMap(), timers);
+
+        hooks.clear();
+        command("router-1", "/lb/refresh");
+        assertEquals("no plugin asks for it", Collections.emptyMap(), timers);
+    }
+
+    @Test
+    public void aPollAndTheCallForAPartNeverRunAtTheSameTimeForARouter() throws Exception {
+        List<String> calls = new ArrayList<>();
+        List<Completion> hanging = new ArrayList<>();
+        hooks.add(hookOf("router-probe", calls, hanging));
+        deliverTo("router-probe");
+        command("router-1", "/lb/refresh");
+        ping("router-1");
+        pass(3000);
+        assertEquals("the poll has not ended", Collections.singletonList("poll"), calls);
+        hanging.get(0).success();
+        pass(200);
+        assertEquals(Arrays.asList("poll", "router-1 loadBalancer true"), calls);
+    }
+
+    // a plugin that asks for contract 1.8 may rely on it: onConnected comes before every other call
+    @Test
+    public void aHookThatMissedAnEventGetsItBeforeTheCallForAPart() throws Exception {
+        List<String> calls = new ArrayList<>();
+        hooks.add(hookOf("router-probe", calls, null));
+        deliverTo("router-probe");
+        delivery = "another operation is running";
+        run(adapter.vyosPostReconnectFlow(), new ArrayList<>());
+        delivery = null;
+        command("router-1", "/lb/refresh");
+        command("router-1", "/setdns");
+        pass(1000);
+        assertEquals(Arrays.asList("RECONNECT false", "RECONNECT true", "router-1 loadBalancer true"), calls);
+    }
+
+    // a command added later belongs into the table of RouterConnectHookAdapter, or here when it changes nothing
+    @Test
+    public void everyRouterCommandHasAPartOrIsKnownToChangeNothing() throws Exception {
+        Set<String> without = new TreeSet<>(), known = new TreeSet<>(Arrays.asList("/echo", "/init", "/ping", "/type",
+                "/configurentp", "/promtail/config", "/virtualrouter/createbootstrapiso", "/virtualrouter/deletebootstrapiso"));
+        for (Class<?> commands : new Class<?>[]{VirtualRouterConstant.class, VirtualRouterLoadBalancerBackend.class,
+                VirtualRouterCentralizedDnsBackend.class, VyosKeepalivedCommands.class}) {
+            for (Field f : commands.getDeclaredFields()) {
+                if (f.getType() == String.class && Modifier.isStatic(f.getModifiers())) {
+                    f.setAccessible(true);
+                    String path = (String) f.get(null);
+                    if (path != null && path.startsWith("/") && RouterConnectHookAdapter.partOf(path) == null) {
+                        without.add(path);
+                    }
+                }
+            }
+        }
+        assertEquals(known, without);
+        assertEquals("firewall", RouterConnectHookAdapter.partOf("/fw/create/rule"));
+        assertEquals("ipsec", RouterConnectHookAdapter.partOf("/vyos/createipsecconnection"));
+        assertEquals("route", RouterConnectHookAdapter.partOf("/syncroutes"));
     }
 
     @Test

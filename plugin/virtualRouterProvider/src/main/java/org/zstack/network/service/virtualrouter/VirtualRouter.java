@@ -97,6 +97,8 @@ public class VirtualRouter extends ApplianceVmBase {
     protected VirutalRouterDefaultL3ConfigProxy defaultL3ConfigProxy;
     @Autowired
     protected UpgradeChecker upgradeChecker;
+    @Autowired
+    private RouterConnectHookAdapter connectHooks;
 
     protected VirtualRouterVmInventory vr;
 
@@ -768,6 +770,7 @@ public class VirtualRouter extends ApplianceVmBase {
                         reply.setResponse(ret);
                         bus.reply(msg, reply);
                         chain.next();
+                        connectHooks.commandDone(self.getUuid(), msg.getPath(), ret);
                     }
 
                     @Override
