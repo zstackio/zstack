@@ -3,18 +3,28 @@ package org.zstack.test.integration.networkservice.provider.flat.eip
 import org.zstack.core.db.Q
 import org.zstack.header.identity.AccountResourceRefVO
 import org.zstack.header.identity.AccountResourceRefVO_
+import org.zstack.header.tag.SystemTagVO
+import org.zstack.header.tag.SystemTagVO_
+import org.zstack.header.tag.TagDefinition
 import org.zstack.network.service.eip.EipVO
 import org.zstack.network.service.vip.VipVO
 import org.zstack.sdk.EipInventory
 import org.zstack.sdk.IpRangeInventory
 import org.zstack.sdk.L3NetworkInventory
 import org.zstack.sdk.VipInventory
+import org.zstack.tag.SystemTag
 import org.zstack.test.integration.networkservice.provider.NetworkServiceProviderTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 
 class DeleteEipAndVipCase extends SubCase {
+    // tags the platform does not have, as a feature plugin declares them
+    @TagDefinition
+    static class PluginTags {
+        static SystemTag VIP = new SystemTag("deleteEipAndVipCase::vip", VipVO.class)
+        static SystemTag EIP = new SystemTag("deleteEipAndVipCase::eip", EipVO.class)
+    }
 
     EnvSpec env
 
@@ -106,13 +116,19 @@ class DeleteEipAndVipCase extends SubCase {
         def vip = createVip {
             name = "vip"
             l3NetworkUuid = pubL3.uuid
+            systemTags = [PluginTags.VIP.tagFormat]
         } as VipInventory
         assert vip.prefixLen == 24
+        assert Q.New(SystemTagVO.class).select(SystemTagVO_.tag).eq(SystemTagVO_.resourceUuid, vip.uuid)
+                .eq(SystemTagVO_.resourceType, VipVO.class.simpleName).listValues() == [PluginTags.VIP.tagFormat]
 
         def eip = createEip {
             name = "eip"
             vipUuid = vip.uuid
+            systemTags = [PluginTags.EIP.tagFormat]
         } as EipInventory
+        assert Q.New(SystemTagVO.class).select(SystemTagVO_.tag).eq(SystemTagVO_.resourceUuid, eip.uuid)
+                .eq(SystemTagVO_.resourceType, EipVO.class.simpleName).listValues() == [PluginTags.EIP.tagFormat]
 
         def thread1 = Thread.start {
             deleteEip { uuid = eip.uuid }

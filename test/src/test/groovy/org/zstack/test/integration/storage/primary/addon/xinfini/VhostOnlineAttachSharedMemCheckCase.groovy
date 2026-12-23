@@ -3,6 +3,10 @@ package org.zstack.test.integration.storage.primary.addon.xinfini
 import org.springframework.http.HttpEntity
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
+import org.zstack.header.storage.primary.PrimaryStorageVO
+import org.zstack.header.tag.SystemTagVO
+import org.zstack.header.tag.SystemTagVO_
+import org.zstack.header.tag.TagDefinition
 import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.header.vm.VmInstanceVO_
@@ -15,6 +19,7 @@ import org.zstack.header.storage.backup.UploadImageToRemoteTargetReply
 import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMConstant
 import org.zstack.storage.backup.BackupStorageSystemTags
+import org.zstack.tag.SystemTag
 import org.zstack.tag.SystemTagCreator
 import org.zstack.sdk.*
 import org.zstack.test.integration.storage.StorageTest
@@ -26,6 +31,11 @@ import org.zstack.utils.gson.JSONObjectUtil
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_VHOST_KVM_10002
 
 class VhostOnlineAttachSharedMemCheckCase extends SubCase {
+    // a tag the platform does not have, as a feature plugin declares it
+    @TagDefinition
+    static class PluginTags {
+        static SystemTag PRIMARY_STORAGE = new SystemTag("vhostOnlineAttachSharedMemCheckCase::primaryStorage", PrimaryStorageVO.class)
+    }
 
     EnvSpec env
 
@@ -202,7 +212,11 @@ class VhostOnlineAttachSharedMemCheckCase extends SubCase {
             identity = "xinfini"
             config = xinfiniConfig
             defaultOutputProtocol = "Vhost"
+            systemTags = [PluginTags.PRIMARY_STORAGE.tagFormat]
         } as ExternalPrimaryStorageInventory
+        assert Q.New(SystemTagVO.class).eq(SystemTagVO_.resourceUuid, vhostPs.uuid)
+                .eq(SystemTagVO_.tag, PluginTags.PRIMARY_STORAGE.tagFormat)
+                .eq(SystemTagVO_.resourceType, PrimaryStorageVO.class.simpleName).count() == 1
 
         attachPrimaryStorageToCluster {
             primaryStorageUuid = vhostPs.uuid

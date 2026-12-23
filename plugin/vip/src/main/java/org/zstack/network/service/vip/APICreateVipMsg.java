@@ -9,6 +9,7 @@ import org.zstack.header.message.APIParam;
 import org.zstack.header.network.l3.*;
 import org.zstack.header.other.APIAuditor;
 import org.zstack.header.rest.RestRequest;
+import org.zstack.header.tag.TagResourceType;
 
 /**
  * @api
@@ -49,6 +50,7 @@ import org.zstack.header.rest.RestRequest;
  *
  * see :ref:`APICreateVipEvent`
  */
+@TagResourceType(VipVO.class)
 @Action(category = VipConstant.ACTION_CATEGORY)
 @RestRequest(
         path = "/vips",
