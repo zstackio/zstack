@@ -1112,6 +1112,15 @@ plugin checks its own option, its value and who may give it, in a `GlobalApiMess
 given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
 them.
 
+A plugin's own code writes such a tag through its field, with `org.zstack.tag.SystemTagCreator` (contract 1.8):
+
+```java
+SystemTagCreator creator = REMINDER.newSystemTagCreator(vmUuid);
+creator.setTagByTokens(Collections.singletonMap("time", time));
+creator.recreate = true; // the new value takes the place of the earlier one
+creator.create();
+```
+
 A tag carrying a secret is marked `@SensitiveTag(tokens = {"<token>"})` (`org.zstack.tag.SensitiveTag`, contract
 1.3) on its `PatternedSystemTag` field. While the plugin is loaded, the values of those tokens are printed `*****`
 (`probeSecret::*****`) wherever the management node prints or records the `systemTags` or `userTags` of a message:

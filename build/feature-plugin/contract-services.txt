@@ -337,6 +337,8 @@ org.zstack.zwatch.prometheus.HostMetricSubscription$Target
 # requests of one kind that arrive while a batch of them runs, handed over as the next batch
 org.zstack.core.thread.CoalesceQueue
 org.zstack.core.thread.ReturnValueCoalesceQueue
+# what SystemTag.newSystemTagCreator() returns: a plugin writes a tag of its own with it
+org.zstack.tag.SystemTagCreator
 # What the services above take and return, until 1.8 a gap: each belongs to one call or to an object of the plugin.
 # Joined queries (Q.New of several entities), a query in pages, messages sent so many at a time, tasks, HTTP calls
 org.zstack.core.db.QueryMore

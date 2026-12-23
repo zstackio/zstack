@@ -1805,7 +1805,11 @@ class TestAgentCheck(CheckCase):
                      'org.zstack.header.plugin.contract.VmHealthCheck',
                      'org.zstack.header.plugin.contract.PluginDeploymentQuery',
                      'org.zstack.core.thread.CoalesceQueue',
-                     'org.zstack.core.thread.ReturnValueCoalesceQueue'):
+                     'org.zstack.core.thread.ReturnValueCoalesceQueue',
+                     'org.zstack.tag.SystemTagCreator',
+                     'org.zstack.core.db.QueryMore',
+                     'org.zstack.header.host.HostNUMANode',
+                     'org.zstack.header.vm.VmInstanceDeletionPolicyManager$VmInstanceDeletionPolicy'):
             self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
 
