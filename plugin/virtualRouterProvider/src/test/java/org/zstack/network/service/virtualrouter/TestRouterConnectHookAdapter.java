@@ -484,12 +484,22 @@ public class TestRouterConnectHookAdapter {
     }
 
     @Test
+    public void anAnswerWithoutTheWordSuccessIsNoRefusal() throws Exception {
+        List<String> calls = new ArrayList<>();
+        hooks.add(hookOf("router-probe", calls, null));
+        deliverTo("router-probe");
+        // the answer of a router whose source NAT was switched off
+        adapter.commandDone("router-1", "/setsnatservicestate", Collections.singletonMap("serviceStatus", "disable"));
+        pass(1000);
+        assertEquals(Collections.singletonList("router-1 snat true"), calls);
+    }
+
+    @Test
     public void onlyACommandThatChangedAConnectedRouterIsReported() throws Exception {
         List<String> calls = new ArrayList<>();
         hooks.add(hookOf("router-probe", calls, null));
         deliverTo("router-probe");
         adapter.commandDone("router-1", "/lb/refresh", Collections.singletonMap("success", false));
-        adapter.commandDone("router-1", "/lb/refresh", Collections.emptyMap());
         command("router-1", "/fw/getConfig");
         command("router-1", "/vyos/getipseclog");
         command("router-1", "/a/command/of/a/later/version");

@@ -369,8 +369,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     /** A router has answered a native command; the reply is already on its way. */
     void commandDone(String uuid, String path, Map<?, ?> answer) {
         String part = partOf(path);
-        // a command the router refused is answered like one it has carried out, only without success
-        if (part == null || deployment == null || answer == null || !Boolean.TRUE.equals(answer.get("success"))
+        // a router that refuses a command answers success: false; not every answer has the field, see AgentResponse
+        if (part == null || deployment == null || answer == null || Boolean.FALSE.equals(answer.get("success"))
                 || pluginRgty.getExtensionList(RouterConnectHook.class).isEmpty()) {
             return;
         }

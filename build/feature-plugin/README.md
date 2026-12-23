@@ -250,7 +250,8 @@ router already has.
 `RouterConnectHook.onConnected` runs after native synchronization. Keep incremental work in `onPoll` and tolerate
 skipped and repeated calls. `onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll:
 it runs a second after the platform changed a part of a connected router (`loadBalancer`, `firewall`, `eip`, `dns` and
-others, see the interface). A call can be lost, so do the same work in `onPoll`.
+others, see the interface). A command the router answers with `success: false` is not reported, an answer without that
+field is. A call can be lost, so do the same work in `onPoll`.
 
 For example, this bean has the listeners it chooses speak TLS with their backends. The package declares
 `fillIns: [haproxy]` and needs no program on the router; `premium/feature-plugins/lb-backend-https` is a whole package
