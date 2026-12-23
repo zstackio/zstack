@@ -1,12 +1,20 @@
 # Feature plugins
 
 A feature plugin is a signed `.zpkg` that installs, upgrades and uninstalls on a running cloud from the
-License page. It carries up to three parts, each optional: a management node part (Java), a kvmagent part
-(Python) and a UI part (Module Federation). It takes effect in one of two ways, which `zpkg_tool.py` decides
-when it builds the package and writes to `plugin.yaml` as `activation`:
+License page. It has up to five parts, each optional:
 
-- `H`, hot loaded: within seconds, without restarting the management nodes. Only for plugins that use nothing
-  but the platform classes in `hotload-v2.txt`.
+- a management node part (Java);
+- a part in the agent of the KVM hosts, the kvmagent (Python);
+- a program on the cloud routers, one static executable for each CPU type;
+- a part in the console proxy of the management nodes (Python);
+- a UI part: pages, parts of pages and texts of the Cloud UI (React, Module Federation).
+
+It takes effect in one of two ways, which `zpkg_tool.py` decides when it builds the package and writes to
+`plugin.yaml` as `activation`:
+
+- `H`, hot loaded: within seconds, without restarting the management nodes. A new plugin is written like this: it
+  requires the plugin contract ("Contract mode"). One that requires the SDK instead is hot loaded only when it uses
+  nothing but the platform classes in `hotload-v2.txt`.
 - `R`, with a restart: the management node part is laid into the war while the management nodes are stopped and
   starts with the platform like a built-in module, so it may use any platform class, including what the platform
   registers only when it starts (query APIs, zwatch namespaces, scheduler job types, hooks it reads at start).
@@ -18,8 +26,112 @@ when it builds the package and writes to `plugin.yaml` as `activation`:
 | `hotload-v2.txt` | the platform classes hot loading is verified with |
 | `contract-services.txt` | the platform services and extension interfaces of the plugin contract, kept by hand |
 | `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules and, from 1.8, the names of its lists and pages, generated |
-| `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
+| `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` for contract 1.8 |
 | `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
+
+## Contents
+
+*Reserved* marks an interface that no package uses yet. It is open, and the packer and the platform accept it, but it
+may still change until the first package uses it: tell the developers of the platform before you build on one. For this
+release the reserved interfaces older than contract 1.8 have only been compiled and packed, not run.
+
+**Begin**
+
+| You want to | Read |
+| --- | --- |
+| begin a project and declare its beans | [Start a plugin](#start-a-plugin) |
+| build, check, pack and sign a package | [Build](#build), [Test](#test) |
+| know what the contract is, what it opens and what each version added | [Contract mode](#contract-mode) |
+| move a package to contract 1.8 | [What contract 1.8 changes for earlier packages](#what-contract-18-changes-for-earlier-packages) |
+| name the hosts a package is for | [Limit a plugin to tested KVM hosts](#limit-a-plugin-to-tested-kvm-hosts) |
+
+**Take part in what the platform does (management node)**
+
+| You want to | Read | With |
+| --- | --- | --- |
+| know that an API is done | [Told when an API is done](#told-when-an-api-is-done) | `MessageDoneHook` |
+| know of logins and other saved audit records, or that a management node joins or leaves | [Peer changes and saved audits](#peer-changes-and-saved-audits-contract-14) | `AuditRecordHook`, `ManagementNodeChangeHook` |
+| know that a resource was created, changed or deleted | [Committed resource changes](#committed-resource-changes-contract-14) | `ResourceChangeHook` (reserved) |
+| hear the events of the platform | [Platform events](#platform-events) | `EventFacade` |
+| decide one of the platform's own checks | [Contract mode](#contract-mode) | `CheckDecider` |
+| refuse an operation on a VM, a volume or a snapshot | [Operation checks](#operation-checks-contract-18) | `OperationCheck` |
+| keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference-contract-18) | `HostCandidateFilter`, `HostCandidatePreference` |
+| do something while a VM is created or started | [Steps in VM operations](#steps-in-vm-operations) | `VmOperationStep` (reserved) |
+| have ill VMs moved to another host | [Ill VMs](#ill-vms-contract-18) | `VmHealthCheck`, `VmHealthReview` |
+| check a host when it connects | [Host connect check](#host-connect-check) | `HostConnectHook` |
+| give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
+| give texts and built-in events of the platform other words | [Contract mode](#contract-mode), "Texts of the platform" | `ui/terms.json` |
+| run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
+
+**Data, settings and jobs of the plugin (management node)**
+
+| You want to | Read | With |
+| --- | --- | --- |
+| open an API to the members of a project | [Project access in contract 1.5](#project-access-in-contract-15) | `RBACInfo` |
+| let users query the plugin's rows | [Query APIs of a plugin](#query-apis-of-a-plugin), [Validating a plugin's query filters](#validating-a-plugins-query-filters-contract-16) | `@Inventory`, `APIQueryMessage` |
+| give a row an owner, a type and tags of its own | [Plugin resource types](#plugin-resource-types-contract-15-m7-admin-scope) | `ResourceVO`, `ResourceTagWriter` (both reserved) |
+| limit what an account can use | [Limits per account](#limits-per-account-contract-15-m8) | `ResourceQuota` (reserved) |
+| have settings, for the cloud or for one resource | [Per-resource settings](#per-resource-settings) | `@GlobalConfigDefinition`, `@BindResourceConfig` |
+| take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
+| do something at fixed times | [Running an action on the platform scheduler](#running-an-action-on-the-platform-scheduler-contract-15-m11) | `ScheduledAction` (reserved) |
+| run a long task with progress | [Plugin long jobs](#plugin-long-jobs-contract-15-m12) | `@LongJobFor` (reserved) |
+| repeat a clean-up until it works | [Jobs that clean up later](#jobs-that-clean-up-later-contract-15) | `mn.gc` (reserved) |
+| send many small changes in a few commands | [Requests that can go together](#requests-that-can-go-together-contract-18) | `CoalesceQueue` (reserved) |
+| name an operation and its resource in the audit | [Operation records](#operation-records) | `APIAuditor` |
+| keep a password or a key | [Secrets](#secrets) | `@EncryptColumn`, `@NoLogging` |
+| bring a storage of a kind of its own | [Page slots](#page-slots) | `ExternalPrimaryStorageSvcBuilder`, `form.variant` (both reserved) |
+| hand log records to a log server | [Plugin pages call the management node](#plugin-pages-call-the-management-node), "Plugin log categories" | `LogCategoryDriver` |
+
+**On the KVM hosts**
+
+| You want to | Read | With |
+| --- | --- | --- |
+| send data to the agent part and back | [Data for the agent part](#data-for-the-agent-part) | `AgentCommandPayload`, `RESTFacade`; `sdk.report`, `sdk.mask_reply_fields` (both reserved) |
+| run something before or after a command of the agent | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command` |
+| change the definition of a VM, a disk or a NIC | [VM definition and host facts](#vm-definition-and-host-facts) | `sdk.register_vm_xml_contributor`, for a NIC of a running VM reserved |
+| report facts of the host, read its bonds and NUMA nodes | [VM definition and host facts](#vm-definition-and-host-facts), [Reading Linux bond members](#reading-linux-bond-members) | `sdk.register_host_fact_provider`, `sdk.get_bond_members`, `sdk.get_numa_topology` |
+| hear the events of libvirt | [Libvirt events](#libvirt-events) | `sdk.register_libvirt_event` (reserved) |
+| know that the packet filter was written anew, or that VMs were fenced | [Data for the agent part](#data-for-the-agent-part) | `sdk.register_firewall_refresh_event`; `sdk.register_ha_cleanup_handler` (reserved) |
+| write a log, clean up before the uninstall, keep state, say whether the part is well | [State and health of the agent part](#state-and-health-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`; `sdk.data_dir`, `sdk.register_health_check` (both reserved) |
+| read a running guest, change the packet filter | [Reading a running guest and taking the packet-filter lock](#reading-a-running-guest-and-taking-the-packet-filter-lock-contract-15) | `sdk.domain_xml`, `sdk.query_guest_agent`, `sdk.xtables_lock` (all reserved) |
+| measure hosts and VMs, for charts and alarms too | [Plugin pages call the management node](#plugin-pages-call-the-management-node), "KVM host gauge snapshots" and "Publishing gauges in ZWatch" | `sdk.register_metric_collector`, `HostMetricSubscription` (for VMs reserved) |
+| know where the plugin does not run | [A plugin asks where it does not run](#a-plugin-asks-where-it-does-not-run-contract-18), [Hosts that refuse or fail a plugin's kvmagent part](#hosts-that-refuse-or-fail-a-plugins-kvmagent-part) | `PluginDeploymentQuery` |
+
+**On the cloud routers and in the console proxy**
+
+| You want to | Read | With |
+| --- | --- | --- |
+| run a program on the routers, add lines to their haproxy, firewall and dnsmasq | [Router plugins](#router-plugins-contract-17) | `RouterConnectHook`, `RouterPluginCommands`, `RouterFillIns` |
+| look into the console connections | [A part in the console proxy](#a-part-in-the-console-proxy-contract-15) | `consoleproxy` (reserved) |
+
+**On the pages**
+
+| You want to | Read | With |
+| --- | --- | --- |
+| build a page like the platform's own | [Cloud page components](#cloud-page-components), [Public page toolkit v1](#public-page-toolkit-v1-contract-16), [Page addresses](#page-addresses) | `ui/routes.json`, `ui/menus.json`, `@zstack/design-biz-cloud/feature-plugin-v1` |
+| add a tab, a field, a column, a tool or a card to a page of the platform | [Page slots](#page-slots) | `detail.tab`, `detail.field`, `list.column`, `list.toolbar`, `dashboard.card`; `list.action` (reserved) |
+| add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in, and `wizard.step`, are reserved |
+| have a column exported, or filter by it | [Page slots](#page-slots), "Columns of a list"; [Filtering a list by a plugin's column](#filtering-a-list-by-a-plugins-column-contract-16) | `"export": true`; `"filter": true` with `ListColumnFilter` (reserved) |
+| show how many resources there are | [Selecting native controls](#selecting-native-controls-contract-15), "Cards that count" | `dashboard.card` with `count` |
+| add a button to the console of a VM | [Page slots](#page-slots) | `console.action` |
+| search a list by one more field, hide a button of the platform | [Selecting native controls](#selecting-native-controls-contract-15) | `list.filter`, `action.hide` |
+| show a setting on 全局设置 | [Settings on the global settings page](#settings-on-the-global-settings-page-contract-18) | `globalConfig.field` |
+| have the plugin's objects found in the header | [Find plugin objects in the Cloud header](#find-plugin-objects-in-the-cloud-header-contract-16) | `search.resource` |
+| read and write from a page, run operations of the platform | [Plugin pages call the management node](#plugin-pages-call-the-management-node) | `useFeaturePluginQuery`, `useFeaturePluginAction`, `platformActions` |
+| read what the pages of the platform show | [Public page toolkit v1](#public-page-toolkit-v1-contract-16) | `gql`, `useFeaturePluginListQuery`, `useFeaturePluginAccount` |
+| send a file as an image | [Sending a file as an image](#sending-a-file-as-an-image-contract-18) | `useFeaturePluginImageUpload` |
+| choose the order in which the VM list opens | [Contract mode](#contract-mode) | `list.defaultOrder.VmInstance` |
+| let a user enter the only project or zone at once | [Entry into the only project or zone](#entry-into-the-only-project-or-zone-contract-16) | `ui/defaults.json` |
+
+**License, installation and removal**
+
+| You want to | Read | With |
+| --- | --- | --- |
+| bind the package to a module of the license | [Require an add-on for a package](#require-an-add-on-for-a-package), [Report which resources use an add-on](#report-which-resources-use-an-add-on) | `license.addon`, `AddonResourceUsage` (both reserved) |
+| ask what the license allows | [Licensed platform capabilities](#licensed-platform-capabilities) | `PlatformLicenseQuery` |
+| keep a package that is in use, clean up when it goes | [Uninstall, upgrade and the plugin's data](#uninstall-upgrade-and-the-plugins-data) | `lifecycle`, `PluginUsageChecker` |
+| know when an installation takes effect | [Plugins taking effect with a restart](#plugins-taking-effect-with-a-restart) | `activation` |
+| deliver a change to a module of the platform | [Module packages](#module-packages), [Plugins building on a module package](#plugins-building-on-a-module-package) | `type: module` |
 
 ## Limit a plugin to tested KVM hosts
 
@@ -51,15 +163,30 @@ Changing the declaration changes the package and requires a new signature and ve
 
 ## Start a plugin
 
-1. Copy `template/` and rename the artifact and the `id` in `plugin.yaml`.
+1. Copy `template/` and rename the artifact and the `id` in `plugin.yaml`. `requires.contract` names the lowest
+   contract that has all the plugin uses; each section below says since when a thing is there.
 2. A kvmagent part goes to `src/main/zpkg/agent/kvmagent/` and is declared as `kvmagent.plugins`; copy
    `examples/net-probe/src/main/zpkg/agent/` to start.
 3. For a new Cloud page, create `packages/products/cloud/feature-plugins/<id>` in zstack-ui-next.
-   Follow the [public page toolkit v1 example](#public-page-toolkit-v1-contract-16). Replace the template's
-   `requires.sdk` with `requires.contract: ">=1.6"` in `plugin.yaml` and use `featurePluginShared` in the UI build.
-   Choose an `iconKey` in `menus.json`. Use `FeaturePluginTable` for rows and `FeaturePluginFileInput` for file selection.
-   Run `pnpm install` to update the workspace lockfile. The net-probe sample uses the public v1 toolkit
-   for its list, task details and create dialog. It also declares a global search result type in `slots.json`.
+   Follow the [public page toolkit v1 example](#public-page-toolkit-v1-contract-16) and use `featurePluginShared` in
+   the UI build. Choose an `iconKey` in `menus.json`. Use `FeaturePluginTable` for rows and `FeaturePluginFileInput`
+   for file selection. Run `pnpm install` to update the workspace lockfile. The net-probe sample uses the public v1
+   toolkit for its list, task details and create dialog. It also declares a global search result type in `slots.json`.
+
+The platform finds a bean that implements an interface of `org.zstack.header.plugin.contract` by itself. Any other
+interface of the platform is declared at the bean in the Spring XML of the plugin: `Component` and `Service` (package
+`org.zstack.header`), `GlobalApiMessageInterceptor`, `HostConnectHook`, `RouterConnectHook`, `PluginUsageChecker` (why
+the plugin is still in use, the template has one) and `ExternalPrimaryStorageSvcBuilder`:
+
+```xml
+<bean id="BackendTls" class="org.zstack.plugin.sample.BackendTls">
+    <zstack:plugin>
+        <zstack:extension interface="org.zstack.header.plugin.sdk.RouterConnectHook"/>
+    </zstack:plugin>
+</bean>
+```
+
+Most examples below belong to a plugin `sample`. They leave out the imports and the plugin's own methods.
 
 ### Router plugins (contract 1.7)
 
@@ -119,6 +246,47 @@ router already has.
 skipped and repeated calls. `onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll:
 it runs a second after the platform changed a part of a connected router (`loadBalancer`, `firewall`, `eip`, `dns` and
 others, see the interface). A call can be lost, so do the same work in `onPoll`.
+
+For example, this bean has the listeners it chooses speak TLS with their backends. The package declares
+`fillIns: [haproxy]` and needs no program on the router; `premium/feature-plugins/lb-backend-https` is a whole package
+of this kind.
+
+```java
+public class BackendTls implements RouterConnectHook {
+    @Autowired
+    private RouterFillIns fillIns;
+
+    private void send(String routerUuid, Completion completion) {
+        RouterFillInSet set = new RouterFillInSet();
+        for (String listenerUuid : listenersOf(routerUuid)) {
+            set.haproxyServer(listenerUuid, "*", "ssl verify none check-ssl");
+        }
+        fillIns.set(routerUuid, set, completion);
+    }
+
+    @Override
+    public void onConnected(RouterConnectContext context, Completion completion) {
+        if (context.hasPluginChannel()) {
+            send(context.routerUuid(), completion);
+        } else {
+            completion.success(); // the plugin's part is not on this router
+        }
+    }
+
+    @Override
+    public void onPoll(RouterConnectContext context, Completion completion) {
+        send(context.routerUuid(), completion);
+    }
+
+    @Override
+    public void onConfigured(RouterConnectContext context, String part, Completion completion) {
+        completion.success(); // at once: the next poll repeats what fails here
+        if ("loadBalancer".equals(part)) {
+            send(context.routerUuid(), new NopeCompletion());
+        }
+    }
+}
+```
 
 Use a fresh staging directory containing only `plugin.yaml` and the built payloads. For the Go
 example in `premium/feature-plugins/firewall-hit-log`, run the following in that project directory
@@ -340,9 +508,9 @@ the check cannot see.
 Contract 1.8 closes the gaps between an open class and the types in its methods: a plugin can read the data every open
 message and inventory carries (`HostNUMANode` in `GetHostNumaTopologyReply`), set it (`VmInstanceDeletionPolicy` in
 `DestroyVmInstanceMsg`) and use what the services take and return (`Q.New` of several entities, `CloudBus.send` with a
-limit of messages at a time, `ThreadFacade.singleFlightSubmit`). What stays closed is closed on purpose: interceptors
-and hooks that would outlive the plugin, registries of types, `VmInstanceSpec`, and the quota classes, for which
-`ResourceQuota` stands.
+limit of messages at a time, `ThreadFacade.singleFlightSubmit`, which is reserved). What stays closed is closed on
+purpose: interceptors and hooks that would outlive the plugin, registries of types, `VmInstanceSpec`, and the quota
+classes, for which `ResourceQuota` stands.
 
 Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
 (`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
@@ -536,7 +704,21 @@ or repeated events.
   or error text of anything but a login. Reliable forwarding needs a separate recovery mechanism and recipient
   authorization.
 
+For example, this bean notices the failed logins:
+
+```java
+public class FailedLogins implements AuditRecordHook {
+    public void saved(Record record) {
+        if (record.loginType != null && !record.success) { // null for everything but a login
+            remember(record.operatorName, record.loginType, record.failureReason);
+        }
+    }
+}
+```
+
 ### Committed resource changes (contract 1.4)
+
+*Reserved, see [Contents](#contents).*
 
 Register a Spring bean implementing `org.zstack.header.plugin.contract.ResourceChangeHook` and return the exact
 platform resource class names from `resourceTypes()`, for example `Collections.singletonList("IAM2VirtualIDVO")`.
@@ -660,10 +842,38 @@ keep device identities, storage references and addresses consistent with the man
 disk bus in the XML alone does not update the management node's device records. Libvirt and the target host
 still determine which definition changes can be used during live migration.
 
-For `attach_nic` and `update_nic` the record of the NIC in the command is `elements['nic']`, to be read only. A
-NIC with two VFs is attached one VF after the other, each with a callback of its own. The start of a VM is not
-an `attach_nic`: a contributor without `operation` finds its NICs in the definition from the stage `nics` on, by
-their MAC addresses. Detaching a NIC has no callback.
+For `attach_nic` and `update_nic` (both reserved) the record of the NIC in the command is `elements['nic']`, to be
+read only. A NIC with two VFs is attached one VF after the other, each with a callback of its own. The start of a VM
+is not an `attach_nic`: a contributor without `operation` finds its NICs in the definition from the stage `nics` on,
+by their MAC addresses. Detaching a NIC has no callback.
+
+For example, a plugin that keeps chosen NICs of a bridge apart names them with both commands on the management node
+("Data for the agent part"):
+
+```java
+public class IsolatedNics implements AgentCommandPayload {
+    public List<String> paths() {
+        return Arrays.asList(KVMConstant.KVM_ATTACH_NIC_PATH, KVMConstant.KVM_UPDATE_NIC_PATH);
+    }
+
+    public Map<String, Object> payload(String path, String hostUuid, Map<String, Object> command) {
+        return Collections.singletonMap("isolated", isolatedNics());
+    }
+}
+```
+
+and adds the element on the host:
+
+```python
+def isolate(stage, elements, cmd):
+    chosen = (sdk.get_payload(cmd, 'sample') or {}).get('isolated', [])
+    interface = elements['root']
+    if elements['nic'].uuid in chosen and interface.find('port') is None:
+        ElementTree.SubElement(interface, 'port', {'isolated': 'yes'})
+
+for operation in ('attach_nic', 'update_nic'):
+    sdk.register_vm_xml_contributor('sample', isolate, operation=operation)
+```
 
 `sdk.register_host_fact_provider(plugin_id, fn, timeout=10)` reports `fn()`, a dict, at each connect of the host;
 the management node's connect check reads it as `HostConnectContext.pluginFacts(plugin_id)` ("Host connect check"). A
@@ -687,7 +897,13 @@ An individual unreadable bond maps to null. Failure to enumerate bonds raises an
 Treat a missing method on an older agent as unavailable. The package decides how to display
 aggregation from these observations. Reading this snapshot does not start a monitor or alter links.
 
+`sdk.get_numa_topology(plugin_id)` returns the host's NUMA nodes in the same way: each node's `cpus`, `onlineCpus` and
+`coreGroups` with its memory `size` and `free` in bytes. A node that disappears meanwhile raises an OS error. The
+example is `premium/feature-plugins/numa-advisor`.
+
 ### Libvirt events
+
+*Reserved, see [Contents](#contents).*
 
 A plugin's kvmagent part hears a host's libvirt events with `sdk.register_libvirt_event(plugin_id, event_id, fn,
 timeout=10)`: `fn` is called with libvirt's callback arguments for `event_id` on a worker thread that the agent's
@@ -705,6 +921,8 @@ either optional event leaves the other registrations intact. Registering a callb
 event does not make the host emit it.
 
 ### State and health of the agent part (contract 1.5)
+
+*Reserved, see [Contents](#contents): `sdk.data_dir` and `sdk.register_health_check`.*
 
 Call `sdk.data_dir('disk-stats')` from the loaded module for a private directory on that host,
 `/var/lib/zstack/kvm/feature-plugin-data/disk-stats/`. Keep disposable state such as collection offsets here.
@@ -731,6 +949,8 @@ It uses the agent's task identifier, format and rotation settings (30 MiB, 30 ba
 disabled and closed. Never log credentials or raw command bodies.
 
 ### Reading a running guest and taking the packet-filter lock (contract 1.5)
+
+*Reserved, see [Contents](#contents).*
 
 - `sdk.domain_xml(vm_uuid, timeout=3)` returns the live XML read with libvirt flags 0. Do not log the XML.
 - `sdk.query_guest_agent(vm_uuid, 'guest-get-osinfo', timeout=3)` returns the QEMU guest agent's result.
@@ -761,6 +981,8 @@ within its own bound, and one whose bound passes while it waits fails the same w
 in the host's queue, so a hook delays every operation on the host while it runs: answer quickly.
 
 ### Data for the agent part
+
+*Reserved, see [Contents](#contents): `sdk.report`, `sdk.register_ha_cleanup_handler` and `sdk.mask_reply_fields`.*
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.AgentCommandPayload` (contract 1.2; no
 extension declaration is needed, the plugin's beans are read when it loads) sends the plugin's data to its kvmagent
@@ -866,6 +1088,57 @@ in the error's details, can quote a value; the bus lines of the carrier replies 
 appliance VMs), while the `RESTFacadeImpl` lines above mask any agent's marked reply; and the plugin's own lines.
 An older agent or management node does not mask: both sides need contract 1.3.
 
+### A part in the console proxy (contract 1.5)
+
+*Reserved, see [Contents](#contents).*
+
+The console proxy is the agent on each management node that carries the consoles of the VMs to the browsers. A plugin
+can have Python code in it, for example to count the open consoles of a VM:
+
+```yaml
+consoleproxy:
+  plugins: agent/consoleproxy/
+```
+
+```python
+from zstacklib.utils import jsonobject, plugin
+
+
+class SampleSessions(plugin.Plugin):
+    def start(self):
+        self.config['register_sync_uri']('/plugin/sample/sessions', self.sessions)
+
+    def stop(self):
+        pass
+
+    def sessions(self, req):
+        cmd = jsonobject.loads(req['body'])
+        return jsonobject.dumps({'success': True, 'count': count_sessions(cmd.vmUuid)})
+```
+
+The plugin supplies `count_sessions`. Its management node part asks the console proxy of its own node:
+
+```java
+Answer answer = restf.syncJsonPost("http://127.0.0.1:7758/plugin/sample/sessions",
+        Collections.singletonMap("vmUuid", vmUuid), Answer.class);
+```
+
+- Only a hot loaded package can have this part, and it must be signed, also where unsigned packages are allowed. The
+  part has at most 10 MiB.
+- The code runs as root in the process that carries all consoles of the node: keep it small. It imports the standard
+  library, its own modules and the two modules above. It has no logger of its own.
+- `start` registers at least one path, each below `/plugin/<id>/`. A handler gets the body as text in `req['body']`, the
+  header in `req['header']`, and returns a text.
+- `start`, `stop` and each call have 5 seconds, and a path takes one call at a time. A call that is late, fails or finds
+  the path busy is answered `{"success": false, "error": "console plugin unavailable"}`. Why a call failed or a part did
+  not start is in `/var/log/zstack/zstack-console-proxy.log` of the node.
+- The node's firewall keeps the port to the node itself, and the console proxy asks for no login. Check in the API of
+  the plugin who may ask.
+- Each management node has a console proxy of its own, which knows the consoles it carries.
+- The part follows an installation, an upgrade and an uninstall with the next ping of the console proxy, up to a minute
+  later. A new version starts beside the old one and takes its place once it has started; otherwise the old one goes
+  on. The page 插件和模块 says nothing about this part.
+
 ### Host candidates
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.HostCandidateFilter` (contract 1.8; no
@@ -905,14 +1178,44 @@ with that error, a list of candidate hosts comes back empty, and with pagination
 next page of hosts. A plugin's filters go with it when it is unloaded; a call that began before still runs, and its
 answer is still used.
 
+For example, a filter that keeps some hosts free holds their uuids in memory:
+
+```java
+public class ReservedHosts implements HostCandidateFilter {
+    private volatile Set<String> reserved = Collections.emptySet();
+
+    public Map<String, ErrorCode> refuse(VmInstanceInventory vm, String vmOperation, List<String> candidateHostUuids) {
+        Map<String, ErrorCode> refused = new HashMap<>();
+        for (String hostUuid : candidateHostUuids) {
+            if (reserved.contains(hostUuid)) {
+                refused.put(hostUuid, Platform.operr("ORG_ZSTACK_PLUGIN_SAMPLE_10001", "the host is reserved"));
+            }
+        }
+        return refused;
+    }
+}
+```
+
 ### Soft host preference (contract 1.8)
 
 A plugin Spring bean implementing `org.zstack.header.plugin.contract.HostCandidatePreference` can prefer some
 of the hosts left at the platform's soft avoidance step. The callback receives the VM UUID and cluster UUID (which can
 be absent), operation, allocation purpose, requested memory in bytes, the requested vCPU count (zero if unknown) and a
-read-only, ordered host UUID to cluster UUID map. For example, to suggest the same cluster only during HA recovery,
-return the matching host UUIDs for `HA_START` and an empty set for `ALLOCATE`. The check is skipped for lists, HA
-prechecks, missing VM context and groups with fewer than two hosts.
+read-only, ordered host UUID to cluster UUID map. The check is skipped for lists, HA prechecks, missing VM context and
+groups with fewer than two hosts. For example, this bean suggests the VM's own cluster, but only during HA recovery:
+
+```java
+public class HomeCluster implements HostCandidatePreference {
+    public Set<String> prefer(String vmUuid, String vmClusterUuid, String vmOperation, String purpose, long memoryBytes,
+                              int cpuNum, Map<String, String> hostClusters) {
+        if (vmClusterUuid == null || !"HA_START".equals(purpose)) { // the other purpose is ALLOCATE
+            return Collections.emptySet();
+        }
+        return hostClusters.keySet().stream().filter(host -> vmClusterUuid.equals(hostClusters.get(host)))
+                .collect(Collectors.toSet());
+    }
+}
+```
 
 All hosts remain available for fallback. Storage and scheduling tiers, explicit avoidance and hard filters are
 preserved. A preference puts a subset first in stable order. Each later bean (plugin ID order) can break ties within
@@ -1021,6 +1324,8 @@ have findings.
 
 ### Steps in VM operations
 
+*Reserved, see [Contents](#contents).*
+
 A bean of the plugin that implements `org.zstack.header.plugin.contract.VmOperationStep` (contract 1.2; no extension
 declaration is needed, the plugin's beans are read when it loads) adds a step to the VM operations it lists in
 `operations()`: `NewCreate` (the first start of a new VM) and `Start`. The step runs after the VM runs on its host and
@@ -1070,6 +1375,36 @@ definition contribution (`sdk.register_vm_xml_contributor`, "VM definition and h
 host candidate filter (`HostCandidateFilter`, "Host candidates") keeps the VM off hosts it must not use.
 
 ### Per-resource settings
+
+A plugin defines a setting in Java and in `classes/globalConfig/<id>.xml`, where it has its default:
+
+```java
+@GlobalConfigDefinition
+public class SampleConfig {
+    public static final String CATEGORY = "sample";
+
+    @GlobalConfigValidation(inNumberRange = {1, 365})
+    @BindResourceConfig({VmInstanceVO.class}) // a VM can have a value of its own
+    public static GlobalConfig KEEP_DAYS = new GlobalConfig(CATEGORY, "keepDays");
+}
+```
+
+```xml
+<globalConfig xmlns="http://zstack.org/schema/zstack">
+    <config>
+        <category>sample</category>
+        <name>keepDays</name>
+        <description>How many days a snapshot is kept</description>
+        <defaultValue>30</defaultValue>
+        <type>java.lang.Integer</type>
+    </config>
+</globalConfig>
+```
+
+`SampleConfig.KEEP_DAYS.value(Integer.class)` reads the value of the cloud,
+`rcf.getResourceConfigValue(SampleConfig.KEEP_DAYS, vmUuid, Integer.class)` the one of a VM (`rcf` is the autowired
+`ResourceConfigFacade`). The row on the settings page is a line in `ui/slots.json` ("Settings on the global settings
+page").
 
 A static `GlobalConfig` field of a plugin class annotated `@BindResourceConfig({VmInstanceVO.class, ...})`, its
 config declared in the plugin's `classes/globalConfig/*.xml` in the category of its id, is bound when the plugin
@@ -1164,6 +1499,8 @@ changes.
 
 ### System tags on existing operations
 
+*Reserved, see [Contents](#contents): `@AdminOnlyTag` and `@SensitiveTag`.*
+
 A plugin class annotated `@TagDefinition` declares system tags as the platform's do: static `SystemTag` or
 `PatternedSystemTag` fields with a format and a resource class (`new PatternedSystemTag("tpm::option::{value}",
 VmInstanceVO.class)`), `@AdminOnlyTag` on a field for a tag only an admin may give. Only the fields the plugin's own
@@ -1220,6 +1557,8 @@ itself.
 
 ### Plugin resource types (contract 1.5, M7 admin scope)
 
+*Reserved, see [Contents](#contents).*
+
 A resource with a platform UUID, name and owner can be a plugin `@Entity` extending `ResourceVO` directly.
 List just the plugin subclass in `mn.entities`. Give it a unique simple class name and use the platform's
 joined inheritance schema. The plugin's table shares its UUID with the base row. Keep the base table
@@ -1234,7 +1573,30 @@ draining the plugin. Unloading keeps stored rows for reinstall. A rollback that 
 permanent uninstall with data deletion need separate verification. This scope does not establish
 tenant visibility, sharing or support for arbitrary cross-unit joins.
 
+An API that creates such a resource extends `APICreateMessage` and has `@TagResourceType(PlanVO.class)`. It then takes
+`systemTags` and `userTags`. `ResourceTagWriter` gives them to the resource, once it is stored:
+
+```java
+@Autowired
+private ResourceTagWriter tags;
+
+private void create(APICreatePlanMsg msg) {
+    PlanVO plan = new PlanVO();
+    plan.setUuid(msg.getResourceUuid() == null ? Platform.getUuid() : msg.getResourceUuid());
+    plan.setName(msg.getName());
+    plan.setAccountUuid(msg.getSession().getAccountUuid());
+    dbf.persist(plan);
+    tags.createResourceTags(msg, plan);
+    bus.publish(new APICreatePlanEvent(msg.getId()));
+}
+```
+
+It throws for a message that is no create API of the package, for one with another resource type, and for a resource
+that is not stored or has another owner than the caller.
+
 ### Limits per account (contract 1.5, M8)
+
+*Reserved, see [Contents](#contents).*
 
 For a package named `quota-probe`, declare the following bean in its Spring XML. The bean id is
 the platform quota name. Replace hyphens in the package id with underscores and append a dot and
@@ -1374,6 +1736,8 @@ An older package using the query API without referencing this type keeps its con
 
 #### Filtering a list by a plugin's column (contract 1.6)
 
+*Reserved, see [Contents](#contents).*
+
 One bean of type `ListColumnFilter` answers which rows of a list match the option a user chose in the filter of the
 package's own column. The platform puts the answer into the list's query, before it sorts and pages.
 `match(resource, column, optionUuid)` gets the name of the list as the package declares it: `FlatNetwork` for the list
@@ -1382,7 +1746,28 @@ page. Refuse a list, a column or an option you do not know with an exception. Re
 once, and an empty list when nothing matches. An answer has 10 seconds and at most 10000 UUIDs: with more, the list
 shows an error that asks for a narrower filter.
 
+```java
+public class ByDepartment implements ListColumnFilter {
+    public List<String> match(String resource, String column, String optionUuid) {
+        if (!"VmInstance".equals(resource) || !"department".equals(column)) {
+            throw new IllegalArgumentException("no such column: " + resource + " " + column);
+        }
+        return vmsOf(optionUuid);
+    }
+}
+```
+
+The options come from a synchronous GET of the plugin at `/<plugin-id>/column-options` with the query parameters
+`resource` and `column`. It answers with the label of each option under a UUID of 32 lowercase hexadecimal digits, and
+the UUID of the one that the user chooses is the `optionUuid` above:
+
+```json
+{"options": {"0123456789abcdef0123456789abcdef": "Finance", "11111111111111111111111111111111": "Sales"}}
+```
+
 ### Running an action on the platform scheduler (contract 1.5, M11)
+
+*Reserved, see [Contents](#contents).*
 
 This requires the scheduler module. Implement `ScheduledAction` in a Spring bean in the package's
 own context. For example, package `schedule-probe` could register `schedule-probe.reclaim`. Start
@@ -1411,6 +1796,8 @@ a package with the same action name lets enabled schedules use the new bean.
 
 ### Requests that can go together (contract 1.8)
 
+*Reserved, see [Contents](#contents).*
+
 `org.zstack.core.thread.CoalesceQueue` hands requests of one kind over in batches: while a batch of a signature runs,
 further requests with that signature wait, and all of them make up the next batch. Use it for what a host or a router
 takes one at a time, so that ten quick changes become two commands and not ten:
@@ -1437,6 +1824,8 @@ name, so begin it with the plugin's id. A batch that never completes its complet
 signature. The queue is one of the management node's: the other node has its own.
 
 ### Plugin long jobs (contract 1.5, M12)
+
+*Reserved, see [Contents](#contents).*
 
 For an export in plugin `job-probe`, declare the plugin's own API message in the descriptor.
 
@@ -1470,6 +1859,90 @@ and support reading existing job data on upgrade.
    A permanent uninstall must pass the control tool's in-use check. Use a controller, runtime and packer
    from the same build supporting M12. Early development snapshots of 1.5 did not include this extension.
    Custom audit handlers and custom API timeout overrides are outside M12.
+
+### Jobs that clean up later (contract 1.5)
+
+*Reserved, see [Contents](#contents).*
+
+Some work has to be done although it cannot be done now: a host is not connected, a storage does not answer. The
+platform keeps such work as a job and runs it again until it succeeds. The package names the classes of its jobs:
+
+```yaml
+mn:
+  gc: [org.zstack.plugin.sample.ClearHostGC]
+```
+
+```java
+public class ClearHostGC extends TimeBasedGarbageCollector {
+    @GC
+    public String hostUuid; // the host to clean, kept with the job
+
+    static void later(String hostUuid) {
+        ClearHostGC gc = new ClearHostGC();
+        gc.NAME = "sample-clear-" + hostUuid;
+        gc.hostUuid = hostUuid;
+        gc.deduplicateSubmit(10L, TimeUnit.MINUTES);
+    }
+
+    @Override
+    protected void triggerNow(GCCompletion completion) {
+        if (!dbf.isExist(hostUuid, HostVO.class)) {
+            completion.cancel(); // the host is gone, nothing is left to clean
+            return;
+        }
+        KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
+        msg.setHostUuid(hostUuid);
+        msg.setPath("/plugin/sample/clear");
+        msg.setCommand(Collections.emptyMap());
+        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
+        bus.send(msg, new CloudBusCallBack(completion) {
+            @Override
+            public void run(MessageReply reply) {
+                if (!reply.isSuccess()) {
+                    completion.fail(reply.getError()); // again in 10 minutes
+                    return;
+                }
+                AgentResponse answer = ((KVMHostAsyncHttpCallReply) reply).toResponse(AgentResponse.class);
+                if (answer.isSuccess()) {
+                    completion.success();
+                } else {
+                    completion.fail(Platform.operr("ORG_ZSTACK_PLUGIN_SAMPLE_10003", "%s", answer.getError()));
+                }
+            }
+        });
+    }
+}
+```
+
+The plugin calls `ClearHostGC.later(hostUuid)` where it finds that the work cannot be done now.
+
+- `NAME` is the name of the job in the list of all jobs of the cloud: begin it with the id of the plugin.
+  `deduplicateSubmit` keeps no second job while one of this name waits, `submit` always keeps one more.
+- Only the fields with `@GC` are kept with the job. Every other field is empty when the job runs after a restart. They
+  are stored as plain text: put no secret into them.
+- `triggerNow` ends with exactly one call: `success()`, `cancel()` when nothing is left to do, or `fail(error)`.
+- The class it extends says when the job runs. `TimeBasedGarbageCollector`: after the time given, and again after the
+  same time as long as it fails. `CycleBasedGarbageCollector`: again after a success too. `EventBasedGarbageCollector`:
+  when an event comes that its `setup()` names with `onEvent(path, (tokens, data) -> ...)`, and once when a management
+  node takes the job over.
+- A class of the list is public, not nested, below `org.zstack.plugin.<id without hyphens>`, and has a constructor
+  without arguments. Build it with the `pom.xml` of the template: the weaving there fills `dbf`, `bus` and `evtf`.
+- **A waiting job survives an upgrade of the package and a restart of the management nodes.** Within a minute the
+  platform starts it again, with the class that is loaded then. A new version therefore keeps the name of the class and
+  reads the fields that the old one stored.
+- A job that is just running when the package is unloaded may finish with the old class and then run once more with
+  the new one. `triggerNow` must be safe to run twice.
+- An uninstall that deletes the data of the plugin deletes its jobs too. If they must be done first, a check keeps the
+  package installed until then ("Uninstall, upgrade and the plugin's data"):
+
+  ```yaml
+  lifecycle:
+    inUseQueries:
+      - sql: "SELECT name FROM GarbageCollectorVO WHERE runnerClass LIKE 'org.zstack.plugin.sample.%' AND status <> 'Done'"
+        message: {zh-CN: "清理任务尚未完成：{rows}", en-US: "clean-up jobs are not done: {rows}"}
+  ```
+- An administrator lists the jobs with `QueryGCJob`, runs one at once with `TriggerGCJob` and drops one with
+  `DeleteGCJob`.
 
 ### Operation records
 
@@ -1516,6 +1989,28 @@ answer has the form it has with a file. What differs:
   takes no answer above 4 MiB, and the command has run all the same.
 - It has ended when its output is closed. Redirect the output of a process it leaves running, or the answer comes at
   the timeout, as a failure.
+
+```java
+GuestToolsExecuteCommandMsg msg = new GuestToolsExecuteCommandMsg();
+msg.setVmInstanceUuid(vmUuid);
+msg.setPlatform(GuestToolsConstant.VmOsPlatform.Linux.name());
+msg.setCommand("df -P / | tail -1");
+msg.setWithoutGuestFile(true);
+msg.setCommandTimeout(30); // seconds
+bus.makeTargetServiceIdByResourceUuid(msg, GuestToolsConstant.SERVICE_ID, vmUuid);
+bus.send(msg, new CloudBusCallBack(completion) {
+    @Override
+    public void run(MessageReply reply) {
+        if (reply.isSuccess()) {
+            completion.success(((GuestToolsExecuteCommandReply) reply).getResult());
+        } else {
+            completion.fail(reply.getError());
+        }
+    }
+});
+```
+
+The platform does not check the license for this message ("Licensed platform capabilities").
 
 ### Secrets
 
@@ -1813,6 +2308,17 @@ the manifest generation to mf-hub. When adding a public component, bump the tool
 version there and verify the new export in the built shell. Remotes without a
 version requirement continue to use their original behavior.
 
+A page that uses a name of contract 1.8 asks for the toolkit that has it, in `rsbuild.config.ts`:
+
+```ts
+const TOOLKIT = "@zstack/design-biz-cloud/feature-plugin-v1";
+
+shared: {
+  ...featurePluginShared,
+  [TOOLKIT]: { ...featurePluginShared[TOOLKIT], requiredVersion: ">=1.8.0 <2.0.0" },
+},
+```
+
 Roll out the compatible management code, zstack-ctl and Cloud UI to **all** nodes
 before installing a package built against the new components. The control tool
 checks the local shell before installing. During API installation each running
@@ -1909,10 +2415,38 @@ function useMachines() {
 }
 ```
 
-The page exposes `data`, `loading`, `error` and `refetch()`. Supply `pollInterval` in milliseconds
-for periodic refresh. Neither read is answered from a cache; the function rejects with `FeaturePluginApiError`
-on failure. Validate page completeness before exporting. Keep the platform's existing permission
-declarations and visibility checks. Never share a whole Apollo client with the plugin.
+A list of what the user's own account has needs the account. Read once there is one:
+
+```tsx
+const query = gql`
+  query ownImages($extraConditions: [Condition!], $limit: Int) {
+    imageList(type: MINE_RESOURCE, extraConditions: $extraConditions, limit: $limit, replyWithCount: true) {
+      total
+      list { uuid name }
+    }
+  }
+`;
+type Images = { imageList: { total: number; list: { uuid: string; name: string }[] } };
+
+export function useOwnImages() {
+  const { accountUuid } = useFeaturePluginAccount();
+  const read = useFeaturePluginListRead();
+  const [images, setImages] = useState<Images["imageList"]>();
+  useEffect(() => {
+    if (!accountUuid) return;
+    let current = true;
+    read<Images>(query, { extraConditions: [{ key: "accountUuid", op: "eq", value: accountUuid }], limit: 100 })
+      .then((data) => { if (current) setImages(data?.imageList); }, () => { if (current) setImages(undefined); });
+    return () => { current = false; };
+  }, [accountUuid, read]);
+  return images;
+}
+```
+
+A page of `useFeaturePluginListQuery` exposes `data`, `loading`, `error` and `refetch()`. Supply `pollInterval` in
+milliseconds for periodic refresh. Neither read is answered from a cache; the function rejects with
+`FeaturePluginApiError` on failure. Validate page completeness before exporting. Keep the platform's existing
+permission declarations and visibility checks. Never share a whole Apollo client with the plugin.
 
 The queries of the platform's own pages are no interface. A remote that binds `@apollo/client` or `@zstack/gql-cloud` at
 run time is refused by the packer, whatever contract the package asks for; the message names the functions of the
@@ -1978,6 +2512,18 @@ ordinary table. Test a narrow viewport, a zero value and missing samples as sepa
 Use `FeaturePluginToolbar` for wrapping controls, `FeaturePluginStack` for vertical spacing and
 `FeaturePluginText` for status text. File selection alone sends no bytes. Validate the file in
 the package, cancel stale reads on replacement and reset the preview when cleared (`undefined`).
+
+`FeaturePluginMultiFileInput` hands over the files of one choice, the page adds them to its list:
+
+```tsx
+const [files, setFiles] = useState<File[]>([]);
+return (
+  <>
+    <FeaturePluginMultiFileInput label={label} accept=".iso" onChange={(chosen) => setFiles((all) => [...all, ...chosen])} />
+    {files.map((file, index) => <FeaturePluginText key={index}>{file.name}</FeaturePluginText>)}
+  </>
+);
+```
 
 Use the shared `Button` with `variant="subtle"` for secondary actions such as adding a filter
 or expanding details. Set `type="button"` inside a form and bind `aria-expanded` to the open
@@ -2046,17 +2592,21 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `form.field` | `CreatePrimaryStorage` | standard primary storage creation | `{resourceUuids: [], resources: [], values: {type, zoneUuid}, onChange(systemTags)}` | adds options to the form |
 | `form.field` | `CreateL2Network` | new L2 network creation page | `{resourceUuids: [], resources: [], values: {zoneUuid, type, vSwitchType, clusterUuids}, onChange(systemTags), onSubmitted}` | appends optional tags after native tags |
 | `form.field` | `CloneVmInstance` | clone VM dialog | `{resourceUuids, resources, onChange(systemTags), onSubmitted}` | source VM context, optional VM tags |
-| `form.field` with `"required": true` | every resource of `form.field` (1.8) | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
-| `form.variant` | `CreatePrimaryStorage` | standard primary storage creation, provider selector (1.6) | `{zoneUuid, value, onChange}` | offers an external storage provider |
-| `wizard.step` | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
-| `wizard.step` | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
-| `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance` | snapshots or main lists of local backup servers, hosts, VIPs, public networks VM backup jobs and VMs | `{ query, loading }` | adds a control alongside the native tools |
-| `list.action` | `VmInstance` | main VM list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
+| `form.field` with `"required": true` (reserved) | every resource of `form.field` (1.8) | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
+| `form.variant` (reserved) | `CreatePrimaryStorage` | standard primary storage creation, provider selector (1.6) | `{zoneUuid, value, onChange}` | offers an external storage provider |
+| `wizard.step` (reserved) | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
+| `wizard.step` (reserved) | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
+| `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance` | snapshots or main lists of local backup servers, hosts, VIPs, public networks, VM backup jobs and VMs | `{ query, loading }` | adds a control alongside the native tools |
+| `list.action` (reserved) | `VmInstance` | main VM list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
-| `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
+| `dashboard.card` (reserved) | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
+
+Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
+`cluster-batch-l2` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
+`guest-partition-grow` (`form.field`), `mn-health` (`dashboard.card`) and `console-send-file` (`console.action`).
 
 **Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
@@ -2111,6 +2661,48 @@ export default function SendDisc({ uuid, title, trigger }: {
 of the package is still installed and opens nothing otherwise. Unlike a native action, which needs its page right and a
 suitable guest, the button stands in the console of every VM; the window says when it cannot work on this one.
 
+A `list.action` whose module has no page brings its dialog in the same way. It gets the rows that were chosen at the
+click. An entry `{"slot":"list.action","resource":"Volume","module":"./CheckVolumes","title":"sample.check"}` has the
+component:
+
+```tsx
+export default function CheckVolumes({ selectedUuids, close, refresh }: {
+  selectedUuids: string[];
+  close: () => void;
+  refresh?: () => Promise<void>;
+}) {
+  const intl = useIntl();
+  const run = useFeaturePluginAction();
+  const [sending, setSending] = useState(false);
+  const start = async () => {
+    setSending(true);
+    try {
+      await run({
+        pluginId: "sample", method: "POST", path: "/sample/checks",
+        body: { params: { volumeUuids: selectedUuids } }, name: intl.formatMessage({ id: "sample.check" }),
+      });
+      close();
+      await refresh?.();
+    } catch {
+      setSending(false); // the platform has told the user why; the dialog stays open
+    }
+  };
+  return (
+    <Dialog open>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeaderLarge title={intl.formatMessage({ id: "sample.check" })} setVisible={close} />
+        <DialogBody>{intl.formatMessage({ id: "sample.check.text" }, { count: selectedUuids.length })}</DialogBody>
+        <DialogFooter>
+          <Button type="button" disabled={sending} onClick={start}>
+            {intl.formatMessage({ id: "sample.check.start" })}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+```
+
 Add `"required": true` to a `form.field` for an input the user must complete (contract 1.8). The field component owns
 the input and explains validation errors.
 For example, a resize confirmation can report the current checkbox state.
@@ -2155,6 +2747,39 @@ Cloud checks that the session can see the selected package and module before sub
 The management node resolves the registered builder by identity and checks the expected
 package owner when supplied. Existing clients can omit that optional field. Changing zones,
 switching providers or removing a package must not submit stale values.
+
+On the management node the storage is a bean of the interface `ExternalPrimaryStorageSvcBuilder` (reserved, as the
+form), which it declares as its extension ("Start a plugin"):
+
+```java
+public class SampleStorage implements ExternalPrimaryStorageSvcBuilder {
+    @Override
+    public String getIdentity() {
+        return "sample"; // what the form reports as identity
+    }
+
+    @Override
+    public void discover(String url, String config, ReturnValueCompletion<AddonInfo> completion) {
+        SampleController.of(url, config).describe(completion);
+    }
+
+    @Override
+    public PrimaryStorageControllerSvc buildControllerSvc(ExternalPrimaryStorageVO storage) {
+        return SampleController.of(storage.getUrl(), storage.getConfig());
+    }
+
+    @Override
+    public PrimaryStorageNodeSvc buildNodeSvc(ExternalPrimaryStorageVO storage) {
+        return new SampleNode(storage.getUrl(), storage.getConfig());
+    }
+}
+```
+
+`discover` looks at the storage when it is added; what it answers is stored with the storage, as JSON. The controller
+creates, resizes and deletes volumes and snapshots, the node service prepares a host for them; one class can do both.
+The storages in `plugin/zbs`, `plugin/xinfini` and `plugin/expon` of this repository show what the two interfaces ask
+for. A storage that was added with the package belongs to it: the uninstall is refused while there is one, and an
+upgrade hands it to the builder of the new version.
 
 An external storage package may register `ExternalPrimaryStorageVolumeTOExtensionPoint`
 for its own primary storage. Use local data in `handles` and `convert` and return a platform
@@ -2297,6 +2922,26 @@ platform does not check the UUIDs of this call: answer them only for resources t
 column stays the administrator's.
 An unavailable provider, failed lookup, changed package or incomplete reply fails the export.
 The built-in list and exports without the plugin field make no requests to that provider.
+
+The handler of that GET, whose message extends `APISyncCallMessage` and has the three query parameters as fields:
+
+```java
+private void export(APIExportSampleColumnsMsg msg) {
+    if (!"VmInstance".equals(msg.getResource()) || !"department".equals(msg.getColumn())) {
+        bus.replyErrorByMessageType(msg, "no such column");
+        return;
+    }
+    Map<String, String> values = new HashMap<>();
+    for (String vmUuid : msg.getResourceUuids().split(",")) {
+        values.put(vmUuid, departmentOf(vmUuid)); // "" when it has none
+    }
+    APIExportSampleColumnsReply reply = new APIExportSampleColumnsReply();
+    reply.setValues(values);
+    bus.reply(msg, reply);
+}
+```
+
+A `filter` also needs the options and the answer of "Filtering a list by a plugin's column".
 
 A `list.column` is appended after the list's own columns and is always shown: in contract 1.1 it is not part of the
 user's column chooser nor of an export of the list. A cell's module gets its own row only, not the page nor the other
@@ -2617,6 +3262,39 @@ Discard missing, ambiguous or stale data. Check the timestamp gauge's value in s
 Without usable observations, the example leaves the platform's host order unchanged. Online logical CPUs
 are a topology hint only. The plugin does not bind vCPUs, reserve memory or change running VMs.
 
+The agent part measures. The exporter calls `collect` at each scrape:
+
+```python
+GAUGE = 'zstack_feature_plugin_sample__'
+
+
+def collect():
+    sampled = GaugeMetricFamily(GAUGE + 'sample_time', 'Time of the sample in seconds')
+    sampled.add_metric([], int(time.time()))
+    latency = GaugeMetricFamily(GAUGE + 'latency_ms', 'Latency to the gateway in milliseconds')
+    latency.add_metric([], measure())
+    return [sampled, latency]
+
+sdk.register_metric_collector('sample', collect)  # in start()
+```
+
+`GaugeMetricFamily` comes from `prometheus_client.core`. The management node part reads the last value from the bean
+`subscription`, a `HostMetricSubscription`:
+
+```java
+/** The latency of a host in milliseconds, null when there is no fresh sample. */
+public Double latencyOf(String hostUuid) {
+    Map<String, List<Datapoint>> gauges = subscription.snapshot().getOrDefault(hostUuid, Collections.emptyMap());
+    List<Datapoint> time = gauges.get("sample_time");
+    List<Datapoint> latency = gauges.get("latency_ms");
+    if (time == null || time.size() != 1 || latency == null || latency.size() != 1
+            || System.currentTimeMillis() / 1000 - time.get(0).getValue() > 90) {
+        return null;
+    }
+    return latency.get(0).getValue();
+}
+```
+
 **Publishing gauges in ZWatch (contract 1.5, M10; labels and gauges of VMs since 1.8).** A snapshot stays private by default.
 To make a subscribed gauge available in the administrator's host metric list, charts and threshold
 rules, pass a second argument mapping its suffix to a platform unit. The following declaration belongs to `gauge-probe`.
@@ -2639,7 +3317,8 @@ The pages show a gauge only when the package names it in both languages, with th
 `ZStack/Host/zstack_feature_plugin_gauge_probe__latency_ms: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
 `classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone.
 
-Gauges of VMs (1.8) take a subscription of their own, next to the one for hosts; a package has at most one of each.
+Gauges of VMs (1.8, reserved) take a subscription of their own, next to the one for hosts; a package has at most one
+of each.
 
 ```xml
 <bean id="vmSubscription" class="org.zstack.zwatch.prometheus.HostMetricSubscription">
@@ -2733,11 +3412,23 @@ route that is answered by an event. Name their classes in `platformActions` of t
 }]
 ```
 
-Call them with `useFeaturePluginAction`: the plugin id, method and path of the platform's own REST API and its body. The
-operation runs in the session of the user, with the platform's rights, checks, quota and audit; the operation record is
-that of the plugin call. The declaration grants no right, it only says what the package's pages may ask for: the page
-server sends the call with the header `X-Plugin-Platform-Apis` and the declared classes, and the management node refuses
-any other API. Without a declaration the page server refuses the call.
+Call them with `useFeaturePluginAction`: the plugin id, method and path of the platform's own REST API and its body.
+
+```ts
+await run({
+  pluginId: "cluster-batch-l2",
+  method: "POST",
+  path: `/l2-networks/${l2Uuid}/clusters/${clusterUuid}`,
+  body: {},
+  name: t("attach"),
+  resourceName: clusterName,
+});
+```
+
+The operation runs in the session of the user, with the platform's rights, checks, quota and audit; the operation
+record is that of the plugin call. The declaration grants no right, it only says what the package's pages may ask for:
+the page server sends the call with the header `X-Plugin-Platform-Apis` and the declared classes, and the management
+node refuses any other API. Without a declaration the page server refuses the call.
 
 An operation may also run as a long job, with `POST /longjobs` and the simple name of the declared class as `jobName`. The
 operation record follows that job to its end. The packer and `zstack-ctl` refuse `APISubmitLongJobMsg` and
@@ -2834,6 +3525,8 @@ error named `AbortError` when the task was cancelled, by `cancel()` or in the ta
 
 ### Require an add-on for a package
 
+*Reserved, see [Contents](#contents).*
+
 If the package itself requires a licensed module, put its exact module identifier in `plugin.yaml`
 before signing. Replace `<module-id>` with the identifier used by the license service.
 
@@ -2857,6 +3550,8 @@ node. It cannot load a pending replacement or remove classes from the running se
 uses a separately licensed platform capability must still check it when invoked.
 
 ### Report which resources use an add-on
+
+*Reserved, see [Contents](#contents).*
 
 A hot management-node plugin on contract 1.6 can provide one Spring bean implementing
 `org.zstack.header.plugin.contract.AddonResourceUsage`. Declare the exact `license.addon`
@@ -2892,6 +3587,12 @@ license is given to a plugin (`LicenseManager` is not in the
 contract). A plugin gets it by autowiring the interface (`@Autowired PlatformLicenseQuery`): the platform's license
 module provides the bean `PlatformLicenseQuery`. A platform without that module has none, and a plugin autowiring it
 then fails to load unless it declares the field optional (`@Autowired(required = false)`).
+
+```java
+if (!license.isAuthorized("<module-id>")) {
+    throw new OperationFailureException(Platform.operr("ORG_ZSTACK_PLUGIN_SAMPLE_10002", "the license lacks the module"));
+}
+```
 
 ### Plugins building on a module package
 
@@ -3281,6 +3982,27 @@ plugin's part is not known to run. All of them, while the plugin list shows at m
 | `Failed` | did not load it | its program ended, or the router did not confirm the set |
 | `Waiting` | not connected, or did not answer yet | did not acknowledge the set yet, or its management node has not reported |
 | `Unbound` | no KVM host, or unknown | not reached since the plugin was installed, or unknown |
+
+```java
+@Autowired
+private PluginDeploymentQuery deployment;
+
+void missing(List<String> hostUuids, ReturnValueCompletion<List<String>> completion) {
+    deployment.notRunning(PluginDeploymentQuery.HOST, hostUuids,
+            new ReturnValueCompletion<List<Map<String, String>>>(completion) {
+        @Override
+        public void success(List<Map<String, String>> hosts) {
+            completion.success(hosts.stream().map(host -> host.get("name") + ": " + host.get("reason"))
+                    .collect(Collectors.toList()));
+        }
+
+        @Override
+        public void fail(ErrorCode error) {
+            completion.fail(error);
+        }
+    });
+}
+```
 
 No row means that the part runs there. That includes one that refused an update and keeps running the version before, an
 HA backup whose program is stopped on purpose, and a router that ran the plugin before it was switched off. Decide by

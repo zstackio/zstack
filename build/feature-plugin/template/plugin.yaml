@@ -1,17 +1,15 @@
-# Descriptor of the feature plugin, see docs/2026-11-01-plugin-sdk-v1-spec.md section 8.
+# Descriptor of the feature plugin, see README.md in build/feature-plugin.
 id: example                      # lowercase letters, digits and hyphens; error codes start with ORG_ZSTACK_PLUGIN_EXAMPLE_
 name: Example
 version: 1.0.0
 category: compute
 vendor: zstack
 requires:
-  sdk: ">=1.0 <2"
+  contract: ">=1.8"              # the lowest contract that has all the plugin uses
   plugins: []
-applicability:
-  # Legacy SDK example, checks architecture only. For an exact KVM target set
-  # requires.contract to ">=1.6", replace arch with hosts and list tested pairs.
-  # hosts: [ky10sp3.2403-x86_64]
-  arch: [x86_64, aarch64]
+# The KVM hosts the package was tested on, one entry for each release and architecture:
+# applicability:
+#   hosts: [ky10sp3.2403-x86_64]
 lifecycle:
   uninstall: whenUnused          # whenUnused | forbidden
   inUseQueries: []               # queries that find data of the plugin in use, see README.md
