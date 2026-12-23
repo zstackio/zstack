@@ -1464,6 +1464,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         if not contract_16:
             problems.append('AddonResourceUsage requires contract >=1.6')
     mn = desc.get('mn') or {}
+    problems += ['%s in mn.%s is not in the package' % (name, key) for key in ('jars', 'config')
+                 for name in mn.get(key) or [] if not os.path.isfile(os.path.join(stage, name))]
     if 'longJobs' in mn and not contract_15:
         problems.append('mn.longJobs requires contract >=1.5')
     if 'gc' in mn and not contract_15:

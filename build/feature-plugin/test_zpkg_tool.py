@@ -452,6 +452,12 @@ DROP PROCEDURE IF EXISTS addTpm;
         self.assertEqual(['lifecycle.inUse is no longer supported, declare lifecycle.inUseQueries'],
                          self.run_check(desc={'lifecycle': {'inUse': ['TpmVO']}}))
 
+    def test_the_files_plugin_yaml_names_are_in_the_package(self):
+        jar, config = 'lib/tpm-1.0.0.jar', 'classes/pluginSpringConfigXml/tpm.xml'
+        self.assertEqual([], self.run_check(desc={'mn': {'jars': [jar]}}))
+        self.assertEqual(['lib/gone.jar in mn.jars is not in the package', config + ' in mn.config is not in the package'],
+                         self.run_check(desc={'mn': {'jars': [jar, 'lib/gone.jar'], 'config': [config]}}))
+
     def test_error_code_prefix_of_hyphenated_id(self):
         classes = {'org.zstack.fm.Errors': ('ORG_ZSTACK_PLUGIN_FLOW_METER_10000',)}
         self.assertEqual([], self.run_check(classes=classes, desc={'id': 'flow-meter'}))
