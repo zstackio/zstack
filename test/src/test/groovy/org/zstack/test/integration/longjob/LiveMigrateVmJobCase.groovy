@@ -1,6 +1,7 @@
 package org.zstack.test.integration.longjob
 
 import com.google.gson.Gson
+import org.springframework.context.support.StaticApplicationContext
 import org.springframework.http.HttpEntity
 import org.zstack.core.Platform
 import org.zstack.core.agent.AgentConstant
@@ -8,10 +9,14 @@ import org.zstack.core.cloudbus.CloudBus
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
+import org.zstack.core.errorcode.GlobalErrorCodeI18nService
+import org.zstack.core.plugin.LoadedFeaturePlugin
+import org.zstack.core.plugin.OperationChecks
 import org.zstack.header.allocator.AllocateHostMsg
 import org.zstack.header.allocator.AllocateHostReply
 import org.zstack.header.allocator.HostCapacityVO
 import org.zstack.header.allocator.HostCapacityVO_
+import org.zstack.header.errorcode.JobResultError
 import org.zstack.header.host.CheckVmStateOnHypervisorMsg
 import org.zstack.header.host.CheckVmStateOnHypervisorReply
 import org.zstack.header.host.HostVO
@@ -20,6 +25,7 @@ import org.zstack.header.longjob.LongJobConstants
 import org.zstack.header.longjob.LongJobVO
 import org.zstack.header.longjob.LongJobVO_
 import org.zstack.header.network.service.NetworkServiceType
+import org.zstack.header.plugin.contract.OperationCheck
 import org.zstack.header.vm.APIMigrateVmMsg
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.kvm.KVMAgentCommands
@@ -32,6 +38,7 @@ import org.zstack.test.integration.ZStackTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
+import org.zstack.utils.gson.JSONObjectUtil
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -193,6 +200,7 @@ class LiveMigrateVmJobCase extends SubCase {
         env.create {
             instance = env.inventoryByName("instanceOffering") as InstanceOfferingInventory
             testLiveMigrateVmLongJobFailure()
+            testLiveMigrateVmLongJobRefusedByPlugin()
             testLiveMigrateVmLongJobSuccess()
             testLiveMigrateVmLongJobCancel()
             testLiveMigrateVmLongJobCancelFail()
@@ -298,6 +306,40 @@ class LiveMigrateVmJobCase extends SubCase {
                 jobName = msg.getClass().getSimpleName()
                 jobData = gson.toJson(msg)
             }
+        }
+    }
+
+    void testLiveMigrateVmLongJobRefusedByPlugin() {
+        String code = "ORG_ZSTACK_PLUGIN_SAMPLE_10001"
+        File folder = File.createTempDir()
+        def files = ["en_US": "host %1\$s takes no more VMs", "zh_CN": "物理机 %1\$s 不再接收云主机"].collectEntries { locale, text ->
+            File f = new File(folder, "global-error-${locale}.sample.json")
+            f.setText(JSONObjectUtil.toJsonString([(code): text]), "UTF-8")
+            return ["i18n/globalErrorCodeMapping/" + f.name, f]
+        }
+        def context = new StaticApplicationContext()
+        context.beanFactory.registerSingleton(OperationCheck.VM_MIGRATE, { Map facts ->
+            return Platform.operr(code, "host %s takes no more VMs", facts.destHostUuid)
+        } as OperationCheck)
+        def plugin = new LoadedFeaturePlugin("sample", getClass().classLoader, [], files, [], context)
+        def registries = [bean(GlobalErrorCodeI18nService.class), bean(OperationChecks.class)]
+        registries.each { it.featurePluginLoaded(plugin) }
+
+        try {
+            LongJobInventory job = submitLongJob {
+                jobName = APIMigrateVmMsg.class.simpleName
+                jobData = gson.toJson(new APIMigrateVmMsg(vmInstanceUuid: vm1.uuid, hostUuid: host2.uuid))
+            } as LongJobInventory
+            retryInSecs {
+                assert dbFindByUuid(job.uuid, LongJobVO.class).state.toString() == LongJobState.Failed.toString()
+            }
+            JobResultError result = JSONObjectUtil.toObject(dbFindByUuid(job.uuid, LongJobVO.class).jobResult, JobResultError.class)
+            assert result.message.message_cn == "物理机 ${host2.uuid} 不再接收云主机"
+            assert result.message.message_en == "host ${host2.uuid} takes no more VMs"
+            assert dbFindByUuid(vm1.uuid, VmInstanceVO.class).hostUuid == host1.uuid
+        } finally {
+            registries.each { it.featurePluginUnloading(plugin) }
+            folder.deleteDir()
         }
     }
 
