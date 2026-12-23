@@ -17,7 +17,7 @@ when it builds the package and writes to `plugin.yaml` as `activation`:
 | `zpkg_tool.py` | builds, checks, packs and signs a plugin; `gen-contract-list` lists a platform's contract classes (`zpkg_tool.py --help`) |
 | `hotload-v2.txt` | the platform classes hot loading is verified with |
 | `contract-services.txt` | the platform services and extension interfaces of the plugin contract, kept by hand |
-| `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules, generated |
+| `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules and, from 1.8, the names of its lists and pages, generated |
 | `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
 | `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
 
@@ -981,6 +981,19 @@ next ping, after an event of one of its links and after a reconnect. Answer with
 knows. A call that throws or is late counts as no finding, and the findings of the other plugins stand. As long as a
 late call still runs, the plugin is not asked again. Calls for several hosts can overlap.
 
+A plugin that learns of a fault in between need not wait for that: `VmHealthReview` of the same package, which it gets
+by `@Autowired`, has the host read, and the plugins asked, at once:
+
+```java
+review.checkHost(vm.getHostUuid());
+```
+
+It can be called on any management node. The copy of the plugin on the node that has the host is the one asked, so a
+fault that another node found must be where that copy sees it, in a table of the plugin, before the call. A host is read
+like this at most once in 30 seconds: the calls in that time and those made while the host is being read count as one,
+which the host's next ping after it serves (`ping.interval` of category `host`, 60 seconds by default). A host that is
+not connected is left alone, without an error; its reconnect brings a check anyway.
+
 A plugin is asked only while the administrator has its id in the global config `vm.health.providers` of category `ha`
 (ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the license is
 an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
@@ -1396,6 +1409,23 @@ much. An auditor reads its message and event only: it must not wait on anything 
 auditor class needs a public no-argument constructor, else the load fails. `APIMultiAuditor` and `APILongJobAuditor`
 are not in the contract.
 
+### A guest command without a guest file (contract 1.8)
+
+`GuestToolsExecuteCommandMsg` runs a command in a VM through its guest agent. The platform writes the command into a
+script file in the guest first, so it cannot run while the disk of the guest is full or read-only. With
+`setWithoutGuestFile(true)` it becomes an argument of the guest's bash and nothing is written into the guest. The
+answer has the form it has with a file. What differs:
+
+- Before anything is sent it is refused for a Windows guest (`ORG_ZSTACK_GUESTTOOLS_10035`), for more than 131,071
+  bytes in UTF-8 (`ORG_ZSTACK_GUESTTOOLS_10036`) and when the agent of the VM's host is too old for it
+  (`ORG_ZSTACK_GUESTTOOLS_10034`; reconnecting the host upgrades its agent).
+- It is always bash that runs it: a first line such as `#!/usr/bin/python3` is a comment.
+- While it runs, the process list of the guest shows its text, a `secretCommand` too.
+- The guest agent keeps what it prints in memory and answers with all of it at the end. Keep it below 1 MiB: libvirt
+  takes no answer above 4 MiB, and the command has run all the same.
+- It has ended when its output is closed. Redirect the output of a process it leaves running, or the answer comes at
+  the timeout, as a failure.
+
 ### Secrets
 
 A plugin that keeps a secret a user gives it (a password, a key) keeps it in four ways (the first three from
@@ -1476,11 +1506,13 @@ contract 1.2, the fourth from contract 1.3):
    transcription when the guest's policy enables them, a shell's history if the script starts one, the qemu guest
    agent's own log at a verbose level); what the command prints, which returns to the plugin in clear (below); a
    crash between the upload and the deletion (the next marked command of the VM
-   overwrites the same file and deletes it). The platform's own API `APIExecuteGuestVmCommandMsg` is not changed: its
-   command text is still in the REST request log and its bus log (ZSTAC-93560). For a secret the guest must keep, or
-   that must not be on its disk even for the run, use the key exchange: the guest creates a key pair and returns its
-   public key (the private key never leaves the guest), the plugin encrypts the secret on the management node with
-   it and sends only the ciphertext, and the guest decrypts it where it is used, then destroys the key.
+   overwrites the same file and deletes it). With `withoutGuestFile` ("A guest command without a guest file") the
+   script is on no disk of the guest, but in its process list. The platform's own API `APIExecuteGuestVmCommandMsg`
+   is not changed: its command text is still in the REST request log and its bus log (ZSTAC-93560). For a secret the
+   guest must keep, or that must not be on its disk even for the run, use the key exchange: the guest creates a key
+   pair and returns its public key (the private key never leaves the guest), the plugin encrypts the secret on the
+   management node with it and sends only the ciphertext, and the guest decrypts it where it is used, then destroys
+   the key.
 
    The management node's TRACE line of a call to a KVM host's agent (`json POST [<url>], <body>`, logger
    `RESTFacadeImpl`, whose package ships at TRACE in `conf/log4j2.xml`, so the line is written by default) and the
@@ -1890,7 +1922,8 @@ python3 build/feature-plugin/zpkg_tool.py gen-ui-exports --contract 1.6 \
   --ui <850 release>/zstack_ui.tgz <880 release>/zstack_ui.tgz
 ```
 
-The command replaces the lines of that contract. A removed name in the diff breaks installed plugins.
+The command replaces the lines of that contract, with those of the names of lists and pages. A removed name in the diff
+breaks installed plugins.
 
 Check that every serving shell provides these exports before upgrading the package. A management
 node contract check alone does not establish UI compatibility. On rollback restore dependent packages
@@ -1930,6 +1963,15 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
+
+**Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
+`detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
+`resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
+that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, the lines `1.8 export` and
+`1.8 filter` which lists put a plugin's column into their export or their filters. A name keeps its meaning; a later
+contract may add names. The build refuses a name that the UI of the lowest declared contract does not have,
+`ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
+does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
 
 A `BackupJob` detail field receives only `uuid`, `name`, `state` and `status` on its resource.
 The platform keeps the underlying job configuration private. Apply the usual permission checks in any plugin API.
@@ -2437,8 +2479,8 @@ rules, pass a second argument mapping its suffix to a platform unit. The followi
 
 ```xml
 <bean id="subscription" class="org.zstack.zwatch.prometheus.HostMetricSubscription">
-    <constructor-arg><list><value>sample_time</value><value>latency_us</value></list></constructor-arg>
-    <constructor-arg><map><entry key="latency_us" value="TimeDuration"/></map></constructor-arg>
+    <constructor-arg><list><value>sample_time</value><value>latency_ms</value></list></constructor-arg>
+    <constructor-arg><map><entry key="latency_ms" value="TimeDuration"/></map></constructor-arg>
 </bean>
 ```
 
@@ -2446,11 +2488,11 @@ Charts and alarms tell the hosts apart by the label `HostUuid`. A third argument
 labels of the exporter that the published gauges keep, for example `disk`: queries, charts and alarm rules choose by
 them. Every gauge of a subscription carries them, the timestamp too.
 The chart and alarm use namespace `ZStack/Host` and metric
-`zstack_feature_plugin_gauge_probe__latency_us`. Supported units are `TimeDuration` (microseconds),
+`zstack_feature_plugin_gauge_probe__latency_ms`. Supported units are `TimeDuration` (milliseconds),
 `Bytes`, `Count` and `Percent`. The timestamp in this example stays private.
 
 The pages show a gauge only when the package names it in both languages, with the line
-`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_us: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
+`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_ms: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
 `classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone.
 
 Gauges of VMs (1.8) take a subscription of their own, next to the one for hosts; a package has at most one of each.

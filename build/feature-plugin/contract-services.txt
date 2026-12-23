@@ -330,6 +330,8 @@ org.zstack.header.plugin.contract.DeclaredDefault
 # findings about the VMs of a host, which the platform's high availability acts on
 org.zstack.header.plugin.contract.VmHealthCheck
 org.zstack.header.plugin.contract.VmHealthContext
+# asks for such findings before the host's next sync
+org.zstack.header.plugin.contract.VmHealthReview
 # where the plugin itself runs
 org.zstack.header.plugin.contract.PluginDeploymentQuery
 # metrics about VMs
