@@ -2426,6 +2426,15 @@ synchronous API whose handler waits for the agent's answer (the REST thread wait
 GET API answered by an event (`APIGetBlockDevicesMsg` is the platform's example), whose parameters fit a query
 string (values, lists, `k.v` maps), called without the header.
 
+A call to an operation of the platform carries the request header `X-Plugin-Platform-Apis` (contract 1.8) with the full
+class names of the operations the package declares, separated by commas. The management node runs the call only if its
+API is one of them. It refuses any other with HTTP 400 and the error `ORG_ZSTACK_REST_10001` ("the feature plugin does
+not declare the operation <name> of the platform", in the caller's language) before the session check, the message, the
+job and any record. For a long job the operation counts, not the API that submits it: the `jobName` of the call has to
+be the simple name of a declared class. A package that declares `org.zstack.header.image.APIAddImageMsg` may therefore
+add an image directly or as a long job. The header can only forbid: permissions, parameters, quota and records are those
+of the platform in the user's session, and a call without the header is handled as before.
+
 `useFeaturePluginRead()` (contract 1.3) returns a function `read(request)` that reads without leaving an operation
 record or a toast, never answered from a cache. `read({pluginId, method: "GET", path, params?})` reads any REST
 path of the management node, as `useFeaturePluginQuery` does, with `params` as the query string.

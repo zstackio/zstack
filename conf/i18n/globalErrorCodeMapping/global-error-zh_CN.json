@@ -4340,6 +4340,7 @@
   "ORG_ZSTACK_CORE_REST_10014": "处理 REST API 失败：%s",
   "ORG_ZSTACK_CORE_REST_10015": "REST API 请求失败：%s",
   "ORG_ZSTACK_REST_10000": "API %s 不是读操作：只有同步 API 可以作为读操作调用",
+  "ORG_ZSTACK_REST_10001": "插件没有声明平台操作 %s，不能调用",
   "ORG_ZSTACK_QUERY_10021": "字段[%s]不是库存%s中的原始类型；你无法在参数\u0027fields\u0027中指定它；有效的字段是%s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCP服务器IP [%s] 已存在于L3网络 [%s] 中",
   "ORG_ZSTACK_QUERY_10020": "实体元类[%s]不存在字段[%s]",

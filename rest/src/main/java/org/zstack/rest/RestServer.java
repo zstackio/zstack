@@ -1302,6 +1302,15 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
             body = new HashMap();
         }
 
+        String undeclared = PluginPlatformCall.undeclared(requestInfo.get().headers, api.apiClass, body.get(parameterName));
+        if (undeclared != null) {
+            ApiResponse response = new ApiResponse();
+            response.setError(Platform.err(org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_REST_10001,
+                    org.zstack.header.errorcode.SysErrors.INVALID_ARGUMENT_ERROR, PluginPlatformCall.REFUSAL, undeclared));
+            sendResponse(HttpStatus.BAD_REQUEST.value(), response, rsp);
+            return;
+        }
+
         SessionInventory session = api.apiClass.isAnnotationPresent(SuppressCredentialCheck.class)
                 ? null : authenticate(entity, req);
 

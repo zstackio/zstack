@@ -17,6 +17,8 @@ public interface RestConstants {
     String HEADER_JOB_BATCH = "X-Job-Batch";
     // "true": the call is a read, the management node runs it only if its API is a synchronous one
     String HEADER_READ_ONLY = "X-Read-Only";
+    // the operations of the platform a feature plugin declares: a call with this header runs only one of them
+    String HEADER_PLUGIN_PLATFORM_APIS = "X-Plugin-Platform-Apis";
 
     enum Batch {
         SUCCESS,

@@ -4339,6 +4339,7 @@
   "ORG_ZSTACK_CORE_REST_10014": "Failed to handle REST API: %s",
   "ORG_ZSTACK_CORE_REST_10015": "REST API request failed: %s",
   "ORG_ZSTACK_REST_10000": "the API %s is not a read: only a synchronous API is called as a read",
+  "ORG_ZSTACK_REST_10001": "the feature plugin does not declare the operation %s of the platform",
   "ORG_ZSTACK_QUERY_10021": "field[%s] is not a primitive of the inventory %s; you cannot specify it in the parameter \u0027fields\u0027; valid fields are %s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCP server IP [%s] already exists within L3 network [%s]",
   "ORG_ZSTACK_QUERY_10020": "entity metadata class[%s] lacks field[%s]",
