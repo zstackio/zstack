@@ -1340,6 +1340,11 @@ A caller without `Accept-Language` gets the `en_US` text, which an error made by
 error without a code gets its `details` as its `message`. `APIKvmRunShellEvent`'s `ShellResult` errors sit in a map
 and keep their text.
 
+A failed task keeps a plugin's error for its reader too (platforms with contract 1.8). It can be a task of the platform,
+a live migration that a check or a host filter of the plugin refuses, or one of the plugin's own. The task's `message` has
+the plugin's text in Chinese and in English, also when the platform names the error only as the cause of its own. Its
+`detail` stays the English text, and a page in another language shows that.
+
 #### Validating a plugin's query filters (contract 1.6)
 
 In a package declaring `requires.contract: ">=1.6"`, a `GlobalApiMessageInterceptor` can

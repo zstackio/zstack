@@ -16,6 +16,7 @@ import org.zstack.core.db.EntityEvent;
 import org.zstack.core.db.Q;
 import org.zstack.core.defer.Defer;
 import org.zstack.core.defer.Deferred;
+import org.zstack.core.errorcode.GlobalErrorCodeI18nService;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.progress.ProgressReportService;
@@ -80,6 +81,8 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
     private TagManager tagMgr;
     @Autowired
     private ProgressReportService progRpt;
+    @Autowired
+    private GlobalErrorCodeI18nService i18nService;
     @Autowired
     protected ApiTimeoutManager timeoutMgr;
     @Autowired
@@ -837,7 +840,7 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
             public void fail(ErrorCode errorCode) {
                 Consumer<LongJobVO> saveFailureResult = it -> {
                     if (Strings.isEmpty(it.getJobResult())) {
-                        it.setJobResult(ErrorCode.getJobResult(wrapDefaultError(it, errorCode)));
+                        it.setJobResult(failureResult(it, errorCode, i18nService));
                     }
                 };
                 LongJobVO vo = pluginJob ? changeStateIfOwned(longJobUuid, callbackOwner, getEventOnError(errorCode), saveFailureResult)
