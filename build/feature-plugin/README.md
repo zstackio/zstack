@@ -238,7 +238,8 @@ the router already has is sent again only after a reconnect and every five minut
 what it has sent, and a set lost on the way goes out with the next poll. A set takes at most 128 files of up to
 64 KiB, 4 MiB in total; the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
 Server options that two plugins give one listener are joined in the order of the plugin ids; where they contradict each
-other, the last one counts and both plugins show Running.
+other, the last one counts and both plugins show Running. A router whose networks have no DNS service of the router runs
+no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
 
@@ -961,7 +962,7 @@ callbacks accept timeouts of 1 to 60 seconds.
 Use `sdk.get_logger('disk-stats')` to write to `zstack-kvmagent-disk-stats.log` in the host agent's log
 directory. This returns the same private logger for this load. Its `setLevel` affects only that logger.
 It uses the agent's task identifier, format and rotation settings (30 MiB, 30 backups). On unload the logger is
-disabled and closed. Never log credentials or raw command bodies.
+disabled and closed. Never log credentials or raw command bodies. `zstack-ctl configured_collect_log` collects the file.
 
 ### Reading a running guest and taking the packet-filter lock (contract 1.5)
 
@@ -2385,7 +2386,8 @@ An open page stays mounted, with what the user typed, while another plugin is in
 1.7; an earlier Cloud UI mounts it anew). A new package of its own plugin mounts the page anew, and the page goes away
 with its package or its route. A change of the license, of the user's rights or of the session takes every plugin
 page away until the new state is known. A timer or listener that a part started ends only when the part ends it: do so
-when the component unmounts, or it runs on in the browser until the page is loaded again.
+when the component unmounts, or it runs on in the browser until the page is loaded again. While the file of a part is
+loading, a sign stands in its place and the rest of the page can be used.
 
 ### Cloud page components
 
@@ -2835,7 +2837,7 @@ Report `onChange({valid: false, systemTags: []})` when an input becomes invalid.
 valid for a confirmation without tags. A declared required field that is still loading or
 fails to load keeps submission disabled. A failed catalog request without any known
 field leaves the native form available. Only valid reports contribute tags. A `form.field` without
-`"required": true` calls `onChange(tags)`.
+`"required": true` calls `onChange(tags)` with a list of texts; anything else counts as no tags.
 
 An answer belongs to the values it was given for. When `values` or `resources` change, the component of a required
 field stays on the page and gets the new ones with a new `onChange`. Until it calls that one, the field counts as
@@ -4050,6 +4052,8 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   restore puts them back — meant for after the same package is installed again (each appended dump turns foreign
   key checks off, so the rows go back in any order and existing ones are skipped). A config value is skipped
   by the import when its row exists again or its row id was reused.
+- After a dump of an older platform version was restored, run `zstack-ctl upgrade_db` before the start; the start says
+  so.
 - An upgrade keeps tables, schema history and values. A reinstall after an uninstall is a first install: its
   migrations run from the first file.
 - A schema file may create only the plugin's own tables. Install and upgrade read the schema files exactly
@@ -4060,7 +4064,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   `schema_version`) or of another installed plugin, or a table that exists and is not left by an earlier install
   of the same plugin (its schema history marks those). A schema file may change only tables the package itself
   creates: the packer (`foreign-table`) and the install refuse a statement that changes any other table or its rows.
-  Reading a platform table is allowed.
+  Reading a platform table is allowed. Write each `UPDATE` and `DELETE` on one table without an alias.
+- A script that was stopped half way runs again from its start, and the database keeps what it did before. Use statements
+  that can run twice (`CREATE TABLE IF NOT EXISTS`, `CALL ADD_COLUMN`, `CALL CREATE_INDEX`); the packer names the
+  others. A script that was delivered never changes: every platform keeps its checksum.
 - A version has only letters, digits, dots and hyphens; the packer and the install refuse any other.
 - A plugin's table may carry a foreign key only onto the primary key of a platform resource table whose entity the
   contract lists, with `ON DELETE CASCADE`, the platform's own way to remove dependent rows (as `security-group-hits`
@@ -4308,9 +4315,22 @@ question whose states cannot be read.
   takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on a table of the plugin, and
   without SELECT, USING, JOIN, ORDER BY, LIMIT, # ; " ` $ \: <statement>``; a `cleanup` that is not a list is a
   problem of `zpkg_tool.py` (`lifecycle.cleanup must be a list: …`).
-- A management node that starts gives a hot loaded plugin 120 seconds to load, and 30 seconds to stop when it fails.
-  A plugin that does not come back within that is left `Failed` with the reason, the node starts without it, and the
-  alarm "Feature Plugin Load Failed" names every plugin that did not load.
+- A management node gives a hot loaded plugin 120 seconds for each step of its load (the construction of its beans, each
+  `Component.start()`, each `managementNodeReady()`), at an install as at a start, and 30 seconds for each
+  `Component.stop()` and for closing its beans. The steps run on a thread of the platform. What the platform reads from
+  the plugin while it loads (paths, message classes, event namespaces, positions) has no limit: return constants.
+- A step that throws or does not come back within its limit fails the plugin. At the start of a node the plugin is left
+  `Failed` with the reason, the node starts without it, and the alarm "Feature Plugin Load Failed" names every plugin
+  that did not load. An install fails and is undone. While the step still hangs, the same package is refused at once; a
+  corrected package loads without a restart of the node. What the step registers later is taken off when it ends.
+- The `managementNodeReady()` of the plugins run after those of the platform, once at each start of a node; of a plugin
+  loaded into a running node, at the end of its load.
+- An install changes nothing when another running management node does not answer within ten seconds, and a change waits
+  at most five minutes for the other node. A node that missed a change catches up when a management node joins or
+  leaves; while the version it should run cannot be had, it keeps the one it runs until the next operation on any
+  package.
+- When an install was killed and the same package is refused because its files are not on this node, `zstack-ctl plugin
+  reconcile` lays them out.
 - Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
   by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
   page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
