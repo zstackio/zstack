@@ -444,9 +444,11 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    authorize requests. Recheck API access on each request even if a previously opened page is visible.
 
    From contract 1.7 a slot of the kinds `detail.tab`, `detail.field`, `list.column`, `dashboard.card` and
-   `form.field`, from contract 1.8 also of `console.action`, may declare `"requiredApis": []`: the part calls no
-   interface of the plugin, and every signed-in user who can open the page sees it. A place that the table of slots
-   limits to administrators keeps that limit. From contract 1.8 the part may take input, in a form report it like any
+   `form.field`, from contract 1.8 also of `list.toolbar`, `list.action`, `list.filter` and `console.action`, may
+   declare `"requiredApis": []`: the part calls no interface of the plugin, and every signed-in user who can open the
+   page sees it. Two entries cannot: a `list.action` that opens a page of the plugin, because a page opens through a
+   role, and a `list.column` with texts of the plugin's server part, because the platform reads them through the
+   plugin's interface. From contract 1.8 the part may take input, in a form report it like any
    other field, and read the platform in the session of the user (`useFeaturePluginListQuery`,
    `useFeaturePluginListRead`, `useFeaturePluginAccount`). The packer refuses the package if its remote takes
    `useFeaturePluginQuery`, `useFeaturePluginRead` or `FeaturePluginResourceFilter`, which can call the plugin's own interface;
@@ -2014,8 +2016,8 @@ load-failed text. The platform's slots (a module package adds those its module d
 | --- | --- | --- | --- | --- |
 | `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
-| `list.column` | `Host.VmInstance` | host detail, related virtual machines (administrators only) | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
-| `list.column` | `VmInstance` | main VM list (administrators only, excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
+| `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
+| `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | `Volume` | main volume list (1.8) | the same | the same |
 | `list.column` with the name of a column as `module` | `VmInstance`, `Volume` (1.8) | the same lists, their export and their filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
 | `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
@@ -2032,6 +2034,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `wizard.step` | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
 | `wizard.step` | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
 | `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance` | snapshots or main lists of local backup servers, hosts, VIPs, public networks VM backup jobs and VMs | `{ query, loading }` | adds a control alongside the native tools |
+| `list.action` | `VmInstance` | main VM list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
@@ -2041,9 +2044,11 @@ load-failed text. The platform's slots (a module package adds those its module d
 **Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
 `resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
-that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, the lines `1.8 export` and
+that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, with `<name>/<key>` for the
+buttons and search fields of the platform `action.hide` and `list.filter` choose from, the lines `1.8 export` and
 `1.8 filter` which lists put a plugin's column into their export or their filters, the line `1.8 count` which lists a
-card can count. A name keeps its meaning; a later contract may add names. The build refuses a name that the UI of the lowest declared contract does not have,
+card can count. A name keeps its meaning; a later contract may add names. The build refuses a name that the UI of the
+lowest declared contract does not have,
 `ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
 does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
 
@@ -2254,10 +2259,14 @@ The names are lower camel case. The field of a column is `plugin.export.<id>.<co
 `plugin.export.metrics.rate`. The platform supplies the translated CSV header and handles the existing list filters,
 pagination, and user selection.
 
-Provide an administrator-only synchronous GET at `/<plugin-id>/export-columns`. The query parameters
+Provide a synchronous GET at `/<plugin-id>/export-columns`. The query parameters
 are `resource`, `column` (the module identifier), and `resourceUuids` (up to 50 comma-separated UUIDs).
 Return `values` as an object keyed by exactly these UUIDs. Each value is plain text. Use an empty string
 when the resource has no related data. Validate the resource, field and identifiers in the plugin.
+The page and the export call it in the session of the user. The column is the administrator's unless its entry names the
+message of this GET in `requiredApis`; members of a project whose role allows the message then have the column too. The
+platform does not check the UUIDs of this call: answer them only for resources the caller may read. The filter by a
+column stays the administrator's.
 An unavailable provider, failed lookup, changed package or incomplete reply fails the export.
 The built-in list and exports without the plugin field make no requests to that provider.
 
@@ -2349,13 +2358,13 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 
 | Slot on `VmInstance` | What the package selects | What Cloud checks |
 | --- | --- | --- |
-| `list.filter` | A searchable key such as `description` | The administrator's main VM list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. |
+| `list.filter` | A searchable key such as `description` | The list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. From contract 1.8 `"requiredApis": []` gives the field to every user who has the column in the list; without it the field is the administrator's. |
 | `globalConfig.field` | `<category>.<name>` of a setting: one of the platform such as `vm.uniqueVmName`, or one the package declares in its global config XML | The admin UI shows the setting with the control for its kind, see "Settings on the global settings page". Supply both the title and `<title>.description`. The platform updates the setting through its existing API. |
 | `console.action` | An action registered in `guestActions`, such as `send.file` (a window of one's own: "Page slots") | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
 The main VM list's `list.filter` allowlist (contract 1.6, UI95 host) names native columns and how each is
-searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host
-ignores a key that its list does not have yet, so one package can serve hosts of different age.
+searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host of
+before contract 1.8 ignores a key that its list does not have yet; from 1.8 on the build and the installation refuse it.
 
 | Key | Column | Search |
 | --- | --- | --- |
@@ -2407,20 +2416,26 @@ without page code. The platform counts in the session of the user, with one requ
   shown as numbers without a rest.
 - Cards of several packages stand in the order of their ids, then of their files.
 
-For a resource that publishes hideable actions, use the same file layout with an `action.hide` slot.
-The `l3-sharing-visibility` package selects `set.share.mode` and `cancel.share` on `L3Network` lists
-and `share` and `revoke` on the corresponding sharing detail panel.
-For example, one entry is
+**Hiding native buttons.** Use the same file layout with an `action.hide` slot. `resource` is the name of a list or
+detail page, `module` the key of one of its buttons:
 
 ```json
-{"slot":"action.hide","resource":"L3Network","module":"set.share.mode","title":"l3-sharing-visibility.setMode"}
+{"slot":"action.hide","resource":"PublicNetwork","module":"set.share.mode","title":"l3-sharing-visibility.setMode"}
 ```
 
-The packer and installer check the resource and native key against `UI_HIDEABLE_ACTIONS`.
-Cloud reads only the keys for the requested resource. The page omits the selected buttons and
-retains native permission checks for every other action. Removing the package restores the native
-buttons that the user could otherwise see. This presentation setting leaves sharing APIs, grants
-and existing shares unchanged. Install it only where this presentation is desired.
+A name stands for the toolbar and the menus of its list and for the menu in the header of its detail page. The same
+objects listed inside another page have a name of their own: `L2Network.PublicNetwork` are the public networks of an L2
+network, `PublicNetwork.Owner` those a public network is shared with. Declare one entry for each place. The line
+`1.8 action.hide` of `ui-exports.txt` has every name and `<name>/<key>` for each of its buttons, the entries of a sub menu
+among them; a sub menu goes when none of its entries is left. The build and the installation refuse a key that the place
+does not have. The headers of the detail pages `AccountThirdPartyAuth` and `SmsGatewayServer` have no such menu.
+
+The button goes for every signed-in user, and only from the page: native permission checks, the API behind the button,
+grants and existing shares stay as they are, and so do other pages that start the same operation. Removing the package
+restores the native buttons that the user could otherwise see. Install it only where this presentation is desired.
+
+A package of contract 1.5 to 1.7 names `L3Network` and `set.share.mode`, `cancel.share`, `share` or `revoke`, for the
+networks of all kinds. A later platform still follows such a package that is installed, a new one names each list.
 
 Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
 working examples. An unknown key grants no capability. To support a new action, first determine

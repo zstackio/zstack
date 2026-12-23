@@ -92,7 +92,7 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
-UI_OPEN_KINDS = SLOT_KINDS + ('console.action',)
+UI_OPEN_KINDS = SLOT_KINDS + ('console.action', 'list.toolbar', 'list.action', 'list.filter')
 UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
 # When a slot calls no interface of its plugin, its remote takes all of the toolkit but what calls that interface, and
 # what runs operations of the platform only beside platformActions. A remote of contract 1.7 takes nothing but what
@@ -1885,6 +1885,8 @@ REPLACED_TYPES = dict(('org.zstack.header.plugin.contract.' + former, now) for f
 UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
 UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
                   'globalConfig.field', 'action.hide')
+# The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
+UI_PLACE_KEYS = {'action.hide': 'actions', 'list.filter': 'searchKeys'}
 # What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card.
 UI_LIST_FEATURES = ('export', 'filter', 'count')
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
@@ -1906,6 +1908,11 @@ def ui_own_code(entry):
 def ui_platform_drawn(entry):
     return entry.get('slot') in ('globalConfig.field', 'list.filter', 'action.hide') or \
         entry.get('slot') in ('console.action', 'list.column', 'dashboard.card') and not ui_own_code(entry)
+
+
+def ui_server_column(entry):
+    """The column of the plugin's server part a list.column shows, None when it is all page code of the package."""
+    return entry.get('column') if ui_own_code(entry) else entry.get('module')
 
 
 def ui_form_of_18(entry):
@@ -1949,7 +1956,7 @@ def ui_form_reasons(entry, version):
     if version < (1, 8):
         return ['ui slot %s %s in this form requires contract >=1.8' % (kind, entry['resource'])]
     if kind == 'list.column':
-        layout, named = entry.get('columnLayout', {'size': 80}), entry.get('column') if own else entry.get('module')
+        layout, named = entry.get('columnLayout', {'size': 80}), ui_server_column(entry)
         right = (all(type(entry.get(k, False)) is bool for k in ('export', 'filter'))
                  and isinstance(layout, dict) and set(layout) == {'size'} and type(layout['size']) is int
                  and 80 <= layout['size'] <= 480 and (own or 'column' not in entry)
@@ -2002,14 +2009,25 @@ def ui_entry_places(entry):
 
 
 def ui_named_places(places):
-    """What the file UI_PLACES offers: (kind, name), and (feature, name) for what a list can do beside."""
-    return {(kind, name) for name, place in places.items()
-            for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+    """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
+    for the native buttons a package may hide and the fields it may add to the search."""
+    return ({(kind, name) for name, place in places.items()
+             for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+            | {(kind, name, key) for name, place in places.items()
+               for kind, field in UI_PLACE_KEYS.items() if kind in place['slots'] for key in place.get(field, ())})
 
 
 def ui_places(named):
     """The places of a page with these names; None as named: a page of before contract 1.8, which has none."""
     return {slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
+
+
+def ui_places_lacking(places, named, available):
+    """Which of these places, see ui_entry_places(), a page does not have: (kind, name), or with the key when the name is
+    there without it. named: what the page calls its places; one of before contract 1.8 has no list of the keys."""
+    named = named or ()
+    return list(dict.fromkeys(place if place[:2] in named else place[:2] for place in places if place[:2] not in available
+                              or place[0] in UI_PLACE_KEYS and place[:2] in named and place not in named))
 
 
 def ui_platform_action_reason(name):
@@ -2101,8 +2119,10 @@ def _required_api_problems(entry, where, contract, api_classes, slot=False):
         return ['ui-required-apis: %s requires contract >=1.5' % where]
     names = entry['requiredApis']
     # Contract 1.7: the part calls no interface, every signed-in user who can open the page sees it.
-    # From 1.8 it may call operations of the platform, in the rights of that user.
+    # From 1.8 it may call operations of the platform, in the rights of that user. The texts of a column of the server
+    # part come through the plugin's own interface.
     if (names == [] and slot and version[1] >= 7 and entry.get('slot') in (UI_OPEN_KINDS if version[1] >= 8 else SLOT_KINDS)
+            and not (entry['slot'] == 'list.column' and ui_server_column(entry))
             and 'resourceConfigs' not in entry and ('platformActions' not in entry or version[1] >= 8)):
         return []
     if not isinstance(names, list) or not names or any(not isinstance(n, str) or not re.fullmatch(
@@ -2191,10 +2211,13 @@ def _platform_action_problems(entry, where, contract, unusable):
     return problems
 
 
-def _static_action_route(slot, routes, pid):
-    # A list action or search result may only navigate to its own, unambiguous page.
+def _static_action_route(slot, routes, pid, version):
+    # A list action or search result may only navigate to its own, unambiguous page. From contract 1.8 a list action
+    # whose module has no page opens in place. A page opens through a role, so its button cannot do without one.
     matches = [r for r in routes if isinstance(r, dict) and r.get('module') == slot['module']]
-    if len(matches) != 1:
+    if not matches and slot['slot'] == 'list.action' and version >= (1, 8):
+        return True
+    if len(matches) != 1 or slot.get('requiredApis') == []:
         return False
     route = matches[0]
     path = route.get('path')
@@ -2465,15 +2488,15 @@ def shell_exports(releases):
                         break
         if not found:
             raise ValueError('no shared @zstack module found in the shell')
-        for kind, name in ui_named_places(places):
-            found.setdefault(kind, set()).add(name)
+        for kind, *name in ui_named_places(places):
+            found.setdefault(kind, set()).add('/'.join(name))
         result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
     return result
 
 
 def ui_contract_places():
     """{contract: what its page calls its lists, pages and headings, and what the lists can do}, from contract 1.8 on."""
-    places = {contract: {(kind, name) for kind in UI_NAMED_KINDS + UI_LIST_FEATURES for name in lists.get(kind, ())}
+    places = {contract: {(kind, *name.split('/')) for kind in UI_NAMED_KINDS + UI_LIST_FEATURES for name in lists.get(kind, ())}
               for contract, lists in load_ui_exports(UI_EXPORTS).items()}
     return {contract: named for contract, named in places.items() if named}
 
@@ -2484,12 +2507,12 @@ def ui_place_problems(entries, module_slots, version):
     contracts = ui_contract_places()
     named = contracts.get(max((c for c in contracts if c <= version), default=None))
     available, problems = ui_places(named) | set(module_slots), []
-    for place in dict.fromkeys(place[:2] for entry in entries for place in ui_entry_places(entry)):
-        if place not in available:
-            later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
-            problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
-                                           else '%s %s' % place)
-                            + (' requires contract >=%d.%d' % later[0] if later else ''))
+    for place in ui_places_lacking([p for entry in entries for p in ui_entry_places(entry)], named, available):
+        later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
+        problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
+                                       else ' '.join(place))
+                        + (' requires contract >=%d.%d' % later[0] if later else
+                           ': there is no such key at this place' if len(place) == 3 else ''))
     return problems
 
 
@@ -2645,7 +2668,8 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
         problems += ['ui/terms.json: invalid ' + problem] if problem else []
     routes = load('ui/routes.json', [])
     slot_entries = load('ui/slots.json', [])
-    silent = [s for s in slot_entries if isinstance(s, dict) and s.get('requiredApis') == []] \
+    # a part the platform draws has no code in the remote
+    silent = [s for s in slot_entries if isinstance(s, dict) and s.get('requiredApis') == [] and not ui_platform_drawn(s)] \
         if isinstance(slot_entries, list) else []
     problems += ui_export_problems(version, shared, remote_files(), bool(silent),
                                    any(s.get('platformActions') for s in silent))
@@ -2701,7 +2725,8 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
             kind, resource = entry.get('slot'), entry.get('resource')
             if not native and not ui_platform_drawn(entry):
                 continue  # the remote module slots are checked below
-            binding = (kind, action)
+            # a button or a search field is the one of its list, all others are there once
+            binding = (kind, resource, action) if kind in UI_PLACE_KEYS else (kind, action)
             fields, optional = {'slot', 'resource', 'module', 'title'}, set()
             if ui_platform_drawn(entry) and ui_form_of_18(entry):
                 form = ui_form_reasons(entry, version)
@@ -2710,6 +2735,8 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                 # columns are compared below with those of the drawn cells, every card has the same module
                 binding = (kind, resource, title if kind == 'dashboard.card' else action)
                 optional = {'columnLayout', 'export', 'filter', 'requiredApis', 'iam2Identities'} if kind == 'list.column' else {'count'}
+            elif kind == 'list.filter' and version >= (1, 8):
+                optional = {'requiredApis'}
             if (not fields <= set(entry) <= fields | optional
                     or not ui_platform_drawn(entry) or not isinstance(action, str) or binding in actions
                     or not isinstance(title, str)
@@ -2724,7 +2751,8 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                     return problems + ['invalid native UI declaration']
                 titles.update(ui_entry_titles(entry))
             elif kind == 'action.hide':
-                if action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
+                # the page has a list of them from contract 1.8 on
+                if version < (1, 8) and action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
                     return problems + ['unpublished action.hide binding']
             elif kind == 'list.filter':
                 if not re.fullmatch(UI_KEY, action):
@@ -2745,7 +2773,7 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
     replacements = set()
     scoped_modules = set()
     # a column of the server part is one column on the page, drawn by the platform or by the package
-    columns = [(s['resource'], s.get('column') if ui_own_code(s) else s.get('module')) for s in slot_entries
+    columns = [(s['resource'], ui_server_column(s)) for s in slot_entries
                if s['slot'] == 'list.column' and ('column' in s or not ui_own_code(s))]
     problems += ['invalid or duplicate list.column: %s' % resource for n, (resource, column) in enumerate(columns)
                  if (resource, column) in columns[:n]]
@@ -2772,7 +2800,7 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                     or not isinstance(title, str) or not title.startswith(pid + '.')
                     or any(not isinstance(m, dict) or not isinstance(m.get(title), str)
                            or not m[title].strip() for m in messages)
-                    or (kind in ('list.action', 'search.resource') and not _static_action_route(slot, routes, pid))
+                    or (kind in ('list.action', 'search.resource') and not _static_action_route(slot, routes, pid, version))
                     or (kind == 'search.resource' and any(key[0] == kind for key in scoped_modules))
                     or (kind, resource, module) in scoped_modules):
                 problems.append('invalid or duplicate %s: %s' % (kind, resource))
