@@ -1348,8 +1348,18 @@ class TestContractList(CheckCase):
         self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
         desc['requires']['contract'] = '>=1.8'
         self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
-        former = 'org.zstack.header.plugin.contract.NetworkLinkHealthPolicy'
-        self.assertEqual(['contract-reference: ' + former], self.run_check(refs=[former], desc=desc))
+
+    def test_types_the_contract_no_longer_has_are_refused_with_what_took_their_place(self):
+        package = 'org.zstack.header.plugin.contract.'
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.8'})
+        self.assertEqual(['contract-reference: %sNetworkLinkHealthPolicy is no longer supported, declare VmHealthCheck' % package],
+                         self.run_check(refs=[package + 'NetworkLinkHealthPolicy'], desc=desc))
+        self.assertEqual(['contract-reference: %sNeverThere' % package], self.run_check(refs=[package + 'NeverThere'], desc=desc))
+        with open(zpkg_tool.CONTRACT_SERVICES, encoding='utf-8') as f:
+            contract = set(line.strip() for line in f)
+        for former, now in zpkg_tool.REPLACED_TYPES.items():
+            self.assertNotIn(former, contract)
+            self.assertIn(package + now.split()[0], contract)
 
     def test_addon_resource_usage_requires_addon_and_contract_16(self):
         usage = 'org.zstack.header.plugin.contract.AddonResourceUsage'
@@ -2522,8 +2532,9 @@ class TestUiCheck(CheckCase):
         field = required[0]
         for invalid in ([field, field], [dict(field, resource='CreateCluster')], [dict(field, required='true')],
                         [dict(field, module='../Setup')], [dict(field, title='tpm.missing')],
-                        [dict(field, requiredApis=[])], [dict(field, slot='list.toolbar', resource='Host', required='x', module='x')]):
+                        [dict(field, slot='list.toolbar', resource='Host', required='x', module='x')]):
             self.assertTrue(check(invalid, '>=1.8'))
+        self.assertEqual([], check([dict(field, requiredApis=[])], '>=1.8'))
         variant = dict(other, slot='form.variant')
         self.assertEqual([], check([variant, other], '>=1.6'))
         self.assertTrue(check([variant]))
@@ -2696,11 +2707,19 @@ class TestUiCheck(CheckCase):
 
         silent = dict(note, requiredApis=[])
         self.assertEqual([], check(['Alert', 'HelperDoc', '__esModule'], silent))
-        self.assertEqual([], check(['Alert', 'useFeaturePluginAction'], dict(silent, platformActions=[self.ATTACH]), '>=1.8'))
         refused = 'ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)'
-        for name in ('useFeaturePluginQuery', 'gql', 'Input', 'NotYetThere'):
+        for name in ('useFeaturePluginQuery', 'useFeaturePluginListRead', 'gql', 'Input', 'NotYetThere'):
             self.assertEqual([refused % (name, chunk)], check(['Alert', name], silent))
             self.assertEqual([], check(['Alert', name], note))
+        # from 1.8 it takes input and reads the platform as its user; the interface of the plugin stays closed
+        self.assertEqual([], check(['Input', 'gql', 'useFeaturePluginListQuery', 'useFeaturePluginAccount'], silent, '>=1.8'))
+        operations = dict(silent, platformActions=[self.ATTACH])
+        for name in ('useFeaturePluginQuery', 'useFeaturePluginRead', 'FeaturePluginResourceFilter'):
+            for slot in (silent, operations):
+                self.assertEqual([refused % (name, chunk)], check(['Input', name], slot, '>=1.8'))
+        for name in ('useFeaturePluginAction', 'useFeaturePluginImageUpload'):
+            self.assertEqual([refused % (name, chunk)], check(['Input', name], silent, '>=1.8'))
+            self.assertEqual([], check(['Input', name], operations, '>=1.8'))
 
     def test_menu_cannot_declare_required_apis_separately(self):
         files = {'ui/menus.json': '[{"key":"tpm.x","parent":"network.service",'
@@ -2747,8 +2766,10 @@ class TestUiCheck(CheckCase):
             self.assertIn('ui-platform-actions: detail.tab Host requires contract >=1.5', check(slot, contract))
         for name, reason in (('org.zstack.header.vm.APINotThereMsg', ' is not a class of the platform'),
                              ('org.zstack.header.longjob.APISubmitLongJobMsg', ': name the operation itself, it may also run as a long job'),
-                             ('org.zstack.core.config.APIUpdateGlobalConfigMsg',
-                              ': use resourceConfigs for one resource, globalConfig.field for the global value'),
+                             *((setting, ': use resourceConfigs for one resource, globalConfig.field for the global value')
+                               for setting in ('org.zstack.core.config.APIUpdateGlobalConfigMsg',
+                                               'org.zstack.core.config.APIResetGlobalConfigMsg',
+                                               'org.zstack.resourceconfig.APIDeleteResourceConfigMsg')),
                              (own, ': it is not an operation of the platform for plugins')):
             self.assertEqual(['ui-platform-actions: ' + name + reason], check(dict(slot, platformActions=[name])))
         for name in ('vm.APIQueryVmInstanceMsg', 'vm.APIInternalMsg', 'vm.VmInstanceVO'):
@@ -3289,11 +3310,20 @@ class TestOneListOfPageSlots(unittest.TestCase):
                      'UI_TOOLKIT_SLOTS', 'UI_TOOLKIT_18', 'UI_SLOTS', 'SLOT_KINDS', 'UI_OPEN_KINDS'):
             self.assertEqual(getattr(installer, name), getattr(zpkg_tool, name), name)
 
-    def test_the_page_has_the_same_slots(self):
+    def toolkit(self, name):
         path = os.path.join(self.beside('ZPKG_TEST_UI_REPO', 'zstack-ui-next', 'ui-next'), 'packages', 'products', 'cloud',
-                            'shared', 'design-biz', 'src', 'feature-plugin', 'slots.ts')
+                            'shared', 'design-biz', 'src', 'feature-plugin', name)
         with open(path, encoding='utf-8') as f:
-            table = re.search(r'FEATURE_PLUGIN_SLOTS = (\{.*?\n\}) as const;', f.read(), re.S).group(1)
+            return f.read()
+
+    def test_every_call_of_the_toolkit_is_sorted(self):
+        """What a part that calls no interface of its plugin may take: a new hook of the toolkit needs a decision."""
+        reads_the_platform = {'useFeaturePluginListQuery', 'useFeaturePluginListRead', 'useFeaturePluginAccount'}
+        calls = set(re.findall(r'\buseFeaturePlugin\w+|\bFeaturePluginResourceFilter\b', self.toolkit('toolkit-v1.ts')))
+        self.assertEqual(sorted(calls), sorted(reads_the_platform | zpkg_tool.UI_OWN_API_EXPORTS | zpkg_tool.UI_OPERATION_EXPORTS))
+
+    def test_the_page_has_the_same_slots(self):
+        table = re.search(r'FEATURE_PLUGIN_SLOTS = (\{.*?\n\}) as const;', self.toolkit('slots.ts'), re.S).group(1)
         page = json.loads(re.sub(r',(\s*[\]}])', r'\1', table))
         self.assertEqual(sorted(zpkg_tool.UI_SLOTS), sorted((kind, name) for kind in page for name in page[kind]))
 
