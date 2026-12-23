@@ -1516,6 +1516,11 @@ plugin checks its own option, its value and who may give it, in a `GlobalApiMess
 given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
 them.
 
+A new VM gets a copy of the tags on its image and its instance offering, those of a plugin too. The copy has the UUID of
+the VM and the `resourceType` `VmInstanceVO`, also when the tag is declared for `ImageVO` or `InstanceOfferingVO`. Where
+only the image or the offering counts, compare `resourceType` as well. Tags made with `creator.inherent = true` are not
+copied.
+
 A plugin's own code writes such a tag through its field, with `org.zstack.tag.SystemTagCreator` (contract 1.8):
 
 ```java
