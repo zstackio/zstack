@@ -2450,8 +2450,8 @@ rules, pass a second argument mapping its suffix to a platform unit. The followi
 
 ```xml
 <bean id="subscription" class="org.zstack.zwatch.prometheus.HostMetricSubscription">
-    <constructor-arg><list><value>sample_time</value><value>latency_us</value></list></constructor-arg>
-    <constructor-arg><map><entry key="latency_us" value="TimeDuration"/></map></constructor-arg>
+    <constructor-arg><list><value>sample_time</value><value>latency_ms</value></list></constructor-arg>
+    <constructor-arg><map><entry key="latency_ms" value="TimeDuration"/></map></constructor-arg>
 </bean>
 ```
 
@@ -2459,11 +2459,11 @@ Charts and alarms tell the hosts apart by the label `HostUuid`. A third argument
 labels of the exporter that the published gauges keep, for example `disk`: queries, charts and alarm rules choose by
 them. Every gauge of a subscription carries them, the timestamp too.
 The chart and alarm use namespace `ZStack/Host` and metric
-`zstack_feature_plugin_gauge_probe__latency_us`. Supported units are `TimeDuration` (microseconds),
+`zstack_feature_plugin_gauge_probe__latency_ms`. Supported units are `TimeDuration` (milliseconds),
 `Bytes`, `Count` and `Percent`. The timestamp in this example stays private.
 
 The pages show a gauge only when the package names it in both languages, with the line
-`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_us: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
+`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_ms: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
 `classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone.
 
 Gauges of VMs (1.8) take a subscription of their own, next to the one for hosts; a package has at most one of each.
