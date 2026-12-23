@@ -1816,7 +1816,11 @@ class TestAgentCheck(CheckCase):
                      'org.zstack.header.plugin.contract.VmHealthCheck',
                      'org.zstack.header.plugin.contract.PluginDeploymentQuery',
                      'org.zstack.core.thread.CoalesceQueue',
-                     'org.zstack.core.thread.ReturnValueCoalesceQueue'):
+                     'org.zstack.core.thread.ReturnValueCoalesceQueue',
+                     'org.zstack.tag.SystemTagCreator',
+                     'org.zstack.core.db.QueryMore',
+                     'org.zstack.header.host.HostNUMANode',
+                     'org.zstack.header.vm.VmInstanceDeletionPolicyManager$VmInstanceDeletionPolicy'):
             self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
 
@@ -2573,8 +2577,15 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], check(required, '>=1.8'))
         self.assertEqual([], check([dict(required[0], required=False), dict(required[0], module='./Other')], '>=1.8'))
         self.assertIn('ui slot form.field ResizeRootVolume in this form requires contract >=1.8', check(required, '>=1.7'))
+        # the creation forms contract 1.8 opened, with and without "required"
+        opened = [dict(item, slot='form.field', resource=r, module='./Field') for r in zpkg_tool.UI_CREATE_FORMS_18]
+        self.assertEqual(15, len(opened))
+        self.assertEqual([], check(opened, '>=1.8'))
+        self.assertEqual([], check([dict(field, required=True) for field in opened], '>=1.8'))
+        self.assertEqual(['ui slot form.field %s in this form requires contract >=1.8' % r
+                          for r in zpkg_tool.UI_CREATE_FORMS_18], check(opened, '>=1.7'))
         field = required[0]
-        for invalid in ([field, field], [dict(field, resource='CreateCluster')], [dict(field, required='true')],
+        for invalid in ([field, field], [dict(field, resource='CreateOtherNetwork')], [dict(field, required='true')],
                         [dict(field, module='../Setup')], [dict(field, title='tpm.missing')],
                         [dict(field, slot='list.toolbar', resource='Host', required='x', module='x')]):
             self.assertTrue(check(invalid, '>=1.8'))
@@ -2919,8 +2930,8 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.ui_stage(files={'ui/slots.json': '[%s]' % ', '.join(
             '{"slot": "%s", "resource": "%s", "module": "./T", "title": "tpm.tab"}' % s for s in slots)}))
         # another resource of these kinds is still refused
-        self.assertEqual(['ui-slot: form.field CreateCluster'], self.ui_stage(files={
-            'ui/slots.json': '[{"slot": "form.field", "resource": "CreateCluster", "module": "./T", "title": "tpm.tab"}]'}))
+        self.assertEqual(['ui-slot: form.field CreateOtherNetwork'], self.ui_stage(files={
+            'ui/slots.json': '[{"slot": "form.field", "resource": "CreateOtherNetwork", "module": "./T", "title": "tpm.tab"}]'}))
 
     def test_optional_form_fields_requiring_toolkit_161(self):
         for resource in ('CreateL2Network', 'CloneVmInstance'):
