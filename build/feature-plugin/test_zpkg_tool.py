@@ -268,13 +268,17 @@ SET FOREIGN_KEY_CHECKS = 1;
                'DROP TABLE IF EXISTS TpmVO, HostEO', 'TRUNCATE HostEO', 'CREATE UNIQUE INDEX i ON HostEO (x)',
                'CREATE TRIGGER t BEFORE INSERT ON HostEO FOR EACH ROW SET NEW.x = 1',
                "CALL ADD_COLUMN('HostEO', 'x', 'varchar(32)', 1, NULL)", 'call `zstack`.`CREATE_INDEX` ("zstack.HostEO", "i", "x")',
-               'UPDATE TpmVO t LEFT JOIN `zstack`.`HostEO` h ON t.uuid = h.uuid SET h.x = 1', 'UPDATE TpmVO AS t, HostEO AS h SET h.x = 1',
                "CREATE PROCEDURE q() BEGIN CALL DROP_COLUMN('HostEO', 'x')", 'END',
                'DELIMITER $$ CREATE TRIGGER t AFTER UPDATE ON HostEO FOR EACH ROW BEGIN SET @x = 1', 'END',
                "DELIMITER // CALL ADD_COLUMN('HostEO', 'x', 'int', 1, NULL)// DELIMITER",
                'CREATE PROCEDURE p() BEGIN ALTER TABLE HostEO ADD x int']
         problems, _, _ = self.run_full(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\nEND;\n'})
         self.assertEqual(['foreign-table: V2__tpm.sql: %s' % s for s in bad if s != 'END'], problems)
+        # the join may only read the table, which a subquery can do as well
+        bad = ['UPDATE TpmVO t LEFT JOIN `zstack`.`HostEO` h ON t.uuid = h.uuid SET t.x = h.x', 'UPDATE TpmVO AS t, HostEO AS h SET h.x = 1']
+        problems, _, _ = self.run_full(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
+        self.assertEqual(['foreign-table: V2__tpm.sql: an UPDATE may read it only in a subquery in brackets: %s' % s for s in bad],
+                         problems)
         # what a procedure of the platform changes cannot be read, but for those that get the table first
         bad = ['CALL cleanupUsedIpVO()', 'CALL other.fill()', "CALL RENAME_TABLE('TpmVO', 'TpmKeyVO')",
                "CALL ADD_COLUMN(@t, 'x', 'int', 1, NULL)"]
