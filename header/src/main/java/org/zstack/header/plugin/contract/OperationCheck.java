@@ -1,5 +1,6 @@
 package org.zstack.header.plugin.contract;
 
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.plugin.sdk.PluginSdk;
 
 import java.util.Map;
@@ -22,7 +23,20 @@ public interface OperationCheck {
     String VOLUME_DELETE = "volume.delete";
     String SNAPSHOT_CREATE = "snapshot.create";
     String SNAPSHOT_REVERT = "snapshot.revert";
+    /**
+     * Since contract 1.8. A live migration, alone or together with the storage of the VM, after its destination host is
+     * chosen and before anything moves. Facts: vmUuid, vmName, vmState, hostUuid, destHostUuid.
+     */
+    String VM_MIGRATE = "vm.migrate";
 
-    /** Return a user-visible refusal reason or null. The platform supplies read-only facts. */
-    String refuse(Map<String, String> context);
+    /**
+     * Since contract 1.8 the refusal is an ErrorCode; before it was a text.
+     *
+     * @param context read-only facts about the operation
+     * @return the error the user reads, as the plugin made it (its texts come from the plugin's
+     * global-error-&lt;locale&gt; files), or null for no objection. An OperationFailureException thrown is the same as
+     * its error returned; any other throw, or no answer within 30 seconds, refuses the operation with an error that
+     * names the plugin.
+     */
+    ErrorCode refuse(Map<String, String> context);
 }

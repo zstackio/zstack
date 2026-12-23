@@ -4,7 +4,6 @@ import java.util.List;
 
 /**
  * Implemented by a feature plugin to tell whether it is still in use. A plugin in use cannot be uninstalled.
- * Without an implementation, the tables listed in lifecycle.inUse of plugin.yaml decide.
  */
 @PluginSdk(since = "1.0")
 public interface PluginUsageChecker {

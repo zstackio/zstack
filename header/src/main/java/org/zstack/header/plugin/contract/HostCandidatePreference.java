@@ -12,21 +12,15 @@ import java.util.Set;
 @PluginSdk(since = "1.4")
 public interface HostCandidatePreference {
     /**
+     * Since contract 1.8 the only form; the one without cpuNum is gone.
+     *
      * @param purpose ALLOCATE or HA_START
+     * @param cpuNum the requested vCPU count, zero when unavailable
      * @param hostClusters read-only candidate host UUID to cluster UUID map in the current order
      * @return UUIDs to prefer within this tier, or null or empty for no preference
      */
     Set<String> prefer(String vmUuid, String vmClusterUuid, String vmOperation, String purpose,
-                       long memoryBytes, Map<String, String> hostClusters);
-
-    /**
-     * Since 1.5. The requested vCPU count is zero when unavailable. Existing preferences
-     * continue to receive the original callback.
-     */
-    default Set<String> prefer(String vmUuid, String vmClusterUuid, String vmOperation, String purpose,
-                               long memoryBytes, int cpuNum, Map<String, String> hostClusters) {
-        return prefer(vmUuid, vmClusterUuid, vmOperation, purpose, memoryBytes, hostClusters);
-    }
+                       long memoryBytes, int cpuNum, Map<String, String> hostClusters);
 
     /**
      * Since 1.6. Opt in to a separate first tier for subsequent platform sort steps.

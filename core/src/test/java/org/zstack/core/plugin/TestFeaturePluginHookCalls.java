@@ -7,17 +7,13 @@ import org.junit.Test;
 import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.context.annotation.AnnotationConfigUtils;
 import org.springframework.context.support.GenericApplicationContext;
-import org.zstack.core.config.GlobalConfig;
-import org.zstack.core.config.GlobalConfigFacade;
-import org.zstack.core.config.GlobalConfigVO;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.plugin.contract.ListColumnFilter;
 import org.zstack.header.plugin.contract.CheckDecider;
 import org.zstack.header.plugin.contract.OperationCheck;
-import org.zstack.header.plugin.contract.DeclaredDefault.ByteThresholds;
-import org.zstack.header.plugin.contract.DeclaredDefault.KvmAgentMemory;
+import org.zstack.header.plugin.contract.DeclaredDefault;
 import java.util.Collections;
 import org.zstack.core.thread.SyncTask;
 import org.zstack.core.thread.ThreadFacade;
@@ -179,142 +175,18 @@ public class TestFeaturePluginHookCalls {
                 Collections.emptyMap(), Collections.emptyList(), context);
     }
 
-    private DeclaredDefaults platformDefaults(Map<String, GlobalConfig> settings) {
-        DeclaredDefaults defaults = new DeclaredDefaults();
-        String alarm = "kvm.kvmagent.physicalmemory.usage.alarm.threshold";
-        String hard = "kvm.kvmagent.physicalmemory.usage.hardlimit";
-        defaults.setPoints(Arrays.asList(new DeclaredDefaults.Point("kvmAgentMemory", alarm, hard),
-                new DeclaredDefaults.Point("second", "other.alarm", "other.limit")));
-        GlobalConfigVO setting = new GlobalConfigVO();
-        setting.setDefaultValue("2");
-        setting.setValue("2");
-        settings.put(alarm, GlobalConfig.valueOf(setting));
-        settings.put("other.alarm", GlobalConfig.valueOf(setting));
-        setting.setDefaultValue("10");
-        setting.setValue("10");
-        settings.put(hard, GlobalConfig.valueOf(setting));
-        settings.put("other.limit", GlobalConfig.valueOf(setting));
-        defaults.configs = (GlobalConfigFacade) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class[]{GlobalConfigFacade.class}, (proxy, method, args) -> settings);
-        return defaults;
-    }
-
     @Test
-    public void namedThresholdsShareLegacyOwnershipButNotOtherSettings() {
-        Map<String, GlobalConfig> settings = new LinkedHashMap<>();
-        DeclaredDefaults defaults = platformDefaults(settings);
-        ByteThresholds pair = new ByteThresholds(2, 5, true);
-        LoadedFeaturePlugin other = provider("other", "second", pair);
-        LoadedFeaturePlugin first = provider("memory", "kvmAgentMemory", new ByteThresholds(3, 7, false));
-        defaults.featurePluginLoaded(other);
-        assertNull(defaults.kvmAgentMemory());
-        defaults.featurePluginLoaded(first);
-        assertEquals(7, defaults.kvmAgentMemory().hardLimitBytes);
-        assertFalse(defaults.kvmAgentMemory().warnBeforeHardLimit);
-        try {
-            defaults.featurePluginLoaded(provider("old", "second", new KvmAgentMemory(4, 9, true)));
-            org.junit.Assert.fail("legacy and named providers cannot occupy the same point");
-        } catch (IllegalStateException conflict) {
-            assertTrue(conflict.getMessage().contains("memory"));
+    public void aDeclaredDefaultNamesSettingsAndValues() {
+        Map<String, String> none = new LinkedHashMap<>();
+        for (Map<String, String> bad : Arrays.asList(null, none, Collections.singletonMap("memory", "1"),
+                Collections.singletonMap("kvm. memory", "1"), Collections.singletonMap("kvm.memory", (String) null),
+                Collections.singletonMap((String) null, "1"))) {
+            org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> new DeclaredDefault(bad));
         }
-        assertEquals(pair, defaults.thresholds("second"));
-        GlobalConfig original = settings.remove("other.limit");
-        assertNull(defaults.thresholds("second"));
-        assertEquals(3, defaults.thresholds("kvmAgentMemory").alarmBytes);
-        settings.put("other.limit", original);
-        defaults.featurePluginUnloading(first);
-        assertNull(defaults.kvmAgentMemory());
-        assertEquals(pair, defaults.thresholds("second"));
-        defaults.featurePluginUnloading(other);
-        assertNull(defaults.thresholds("second"));
-    }
-
-    @Test
-    public void pluginCannotPublishItsOwnThresholdOrPartiallyLoadDefaults() {
-        DeclaredDefaults defaults = platformDefaults(new LinkedHashMap<>());
-        LoadedFeaturePlugin plugin = provider("p", "second", new ByteThresholds(2, 5, false));
-        GenericApplicationContext child = (GenericApplicationContext) plugin.getApplicationContext();
-        child.getBeanFactory().registerSingleton("fake", new DeclaredDefaults.Point("invented", "a", "b"));
-        child.getBeanFactory().registerSingleton("invented", new ByteThresholds(2, 4, false));
-        try {
-            defaults.featurePluginLoaded(plugin);
-            org.junit.Assert.fail("unknown threshold");
-        } catch (IllegalArgumentException expected) {
-            assertTrue(expected.getMessage().contains("invented"));
-        }
-        assertNull(defaults.thresholds("second"));
-        assertNull(defaults.thresholds("invented"));
-    }
-
-    @Test
-    public void typedDefaultsHaveOneOwnerAndAreRemovedWithThePlugin() {
-        DeclaredDefaults defaults = platformDefaults(new LinkedHashMap<>());
-        assertNull(defaults.kvmAgentMemory());
-        KvmAgentMemory first = new KvmAgentMemory(2L << 30, 5L << 30, true);
-        LoadedFeaturePlugin p1 = provider("p1", "limits", first);
-        LoadedFeaturePlugin p2 = provider("p2", "otherName", new KvmAgentMemory(3L << 30, 6L << 30, false));
-        defaults.featurePluginLoaded(p1);
-        assertEquals(first, defaults.kvmAgentMemory());
-        try {
-            defaults.featurePluginLoaded(p2);
-            org.junit.Assert.fail("conflicting defaults");
-        } catch (IllegalStateException conflict) {
-            assertTrue(conflict.getMessage().contains("p1"));
-            defaults.featurePluginUnloading(p2);
-        }
-        assertEquals(first, defaults.kvmAgentMemory());
-        defaults.featurePluginUnloading(p1);
-        assertNull(defaults.kvmAgentMemory());
-        defaults.featurePluginLoaded(p2);
-        assertEquals(6L << 30, defaults.kvmAgentMemory().hardLimitBytes);
-        assertFalse(defaults.kvmAgentMemory().warnBeforeHardLimit);
-    }
-
-    @Test
-    public void editedMemorySettingsTakePrecedenceUntilReset() {
-        Map<String, GlobalConfig> settings = new LinkedHashMap<>();
-        DeclaredDefaults defaults = platformDefaults(settings);
-        settings.clear();
-        KvmAgentMemory policy = new KvmAgentMemory(2L << 30, 5L << 30, true);
-        LoadedFeaturePlugin plugin = provider("memory", "limits", policy);
-        defaults.featurePluginLoaded(plugin);
-        assertNull(defaults.kvmAgentMemory());
-        GlobalConfigVO alarm = new GlobalConfigVO();
-        alarm.setDefaultValue("2147483648");
-        GlobalConfigVO hard = new GlobalConfigVO();
-        hard.setDefaultValue("10737418240");
-        for (GlobalConfigVO setting : new GlobalConfigVO[]{alarm, hard}) {
-            boolean custom = setting == alarm;
-            alarm.setValue(custom ? "3221225472" : alarm.getDefaultValue());
-            hard.setValue(custom ? hard.getDefaultValue() : "8589934592");
-            settings.put("kvm.kvmagent.physicalmemory.usage.alarm.threshold", GlobalConfig.valueOf(alarm));
-            settings.put("kvm.kvmagent.physicalmemory.usage.hardlimit", GlobalConfig.valueOf(hard));
-            assertNull(defaults.kvmAgentMemory());
-        }
-        hard.setValue(hard.getDefaultValue());
-        settings.put("kvm.kvmagent.physicalmemory.usage.hardlimit", GlobalConfig.valueOf(hard));
-        assertEquals(policy, defaults.kvmAgentMemory());
-        defaults.featurePluginUnloading(plugin);
-        assertNull(defaults.kvmAgentMemory());
-        assertEquals("10737418240", settings.get("kvm.kvmagent.physicalmemory.usage.hardlimit").value());
-    }
-
-    @Test
-    public void invalidMemoryDefaultsAreRefusedBeforePublication() {
-        for (long[] pair : new long[][]{{0, 5}, {-1, 5}, {5, 5}, {6, 5}}) {
-            try {
-                new ByteThresholds(pair[0], pair[1], true);
-                org.junit.Assert.fail("invalid named thresholds");
-            } catch (IllegalArgumentException expected) {
-                assertTrue(expected.getMessage().contains("hard limit"));
-            }
-            try {
-                new KvmAgentMemory(pair[0], pair[1], true);
-                org.junit.Assert.fail("invalid thresholds");
-            } catch (IllegalArgumentException expected) {
-                assertTrue(expected.getMessage().contains("hard limit"));
-            }
-        }
+        Map<String, String> given = new LinkedHashMap<>(Collections.singletonMap("kvm.agent.memory.limit", "5"));
+        DeclaredDefault group = new DeclaredDefault(given);
+        given.clear();
+        assertEquals(Collections.singletonMap("kvm.agent.memory.limit", "5"), group.values);
     }
 
     @Test
@@ -360,27 +232,85 @@ public class TestFeaturePluginHookCalls {
         checks.thdf = thdf;
         String name = OperationCheck.SNAPSHOT_REVERT;
         List<String> seen = new ArrayList<>();
+        ErrorCode protectedVolume = pluginError("ORG_ZSTACK_PLUGIN_B_10001", "the volume v is protected", "v");
         LoadedFeaturePlugin b = provider("b", name, (OperationCheck) context -> {
             seen.add("b");
-            return "protected";
+            return protectedVolume;
         });
         LoadedFeaturePlugin a = provider("a", name, (OperationCheck) context -> {
             seen.add("a");
-            return context.containsKey("volumeUuid") ? null : "missing volume";
+            return context.containsKey("volumeUuid") ? null : pluginError("ORG_ZSTACK_PLUGIN_A_10001", "missing volume");
         });
         checks.featurePluginLoaded(b);
         checks.featurePluginLoaded(a);
         assertNull(checks.check(OperationCheck.VM_STOP, () -> { throw new AssertionError(); }));
-        assertTrue(checks.check(name, Collections::emptyMap).getDetails().contains("missing volume"));
+        assertEquals("missing volume", checks.check(name, Collections::emptyMap).getDetails());
         assertEquals(Collections.singletonList("a"), seen);
         seen.clear();
-        assertTrue(checks.check(name, () -> Collections.singletonMap("volumeUuid", "v"))
-                .getDetails().contains("protected"));
+        ErrorCode denied = checks.check(name, () -> Collections.singletonMap("volumeUuid", "v"));
+        // as the plugin wrote it, so its own texts apply; the caller may change what it is given
+        assertEquals("the volume v is protected", denied.getDetails());
+        assertEquals("ORG_ZSTACK_PLUGIN_B_10001", denied.getGlobalErrorCode());
+        org.junit.Assert.assertArrayEquals(new String[]{"v"}, denied.getFormatArgs());
+        org.junit.Assert.assertNotSame(protectedVolume, denied);
+        assertTrue("no failure of the platform's making", made.isEmpty());
         assertEquals(java.util.Arrays.asList("a", "b"), seen);
         checks.featurePluginUnloading(b);
         assertNull(checks.check(name, () -> Collections.singletonMap("volumeUuid", "v")));
         checks.featurePluginUnloading(a);
         assertNull(checks.check(name, () -> { throw new AssertionError(); }));
+    }
+
+    private static ErrorCode pluginError(String code, String details, String... args) {
+        ErrorCode error = new ErrorCode("SYS.1006", "operation error", details);
+        error.setGlobalErrorCode(code);
+        error.setFormatArgs(args);
+        return error;
+    }
+
+    private static class ErrorOfAPlugin extends ErrorCode {
+        ErrorOfAPlugin(ErrorCode other) {
+            super(other);
+        }
+    }
+
+    @Test
+    public void aThrownRefusalIsThePluginsOwnErrorAndAnotherThrowAFailureNamingThePlugin() {
+        OperationChecks checks = new OperationChecks();
+        checks.calls = calls;
+        checks.thdf = thdf;
+        String name = OperationCheck.VM_MIGRATE;
+        ErrorCode own = new ErrorOfAPlugin(pluginError("ORG_ZSTACK_PLUGIN_P_10001", "not on this host"));
+        for (ErrorCode thrown : new ErrorCode[]{own, null, new ErrorCode()}) {
+            LoadedFeaturePlugin plugin = provider("p", name, (OperationCheck) facts -> {
+                throw new OperationFailureException(thrown);
+            });
+            checks.featurePluginLoaded(plugin);
+            ErrorCode denied = checks.check(name, Collections::emptyMap);
+            assertEquals("no class of the plugin leaves it", ErrorCode.class, denied.getClass());
+            assertEquals(thrown == own ? "not on this host"
+                    : "feature plugin[p] failed in AgentCommandPayload: refused without a reason", denied.getDetails());
+            assertEquals(thrown == own ? "ORG_ZSTACK_PLUGIN_P_10001" : null, denied.getGlobalErrorCode());
+            checks.featurePluginUnloading(plugin);
+        }
+        LoadedFeaturePlugin broken = provider("p", name, (OperationCheck) facts -> {
+            throw new IllegalStateException("no data");
+        });
+        checks.featurePluginLoaded(broken);
+        assertEquals("feature plugin[p] failed in AgentCommandPayload: java.lang.IllegalStateException: no data",
+                checks.check(name, Collections::emptyMap).getDetails());
+    }
+
+    @Test
+    public void aCheckOfBeforeTheErrorCodeFormIsRefusedAtTheLoad() {
+        LoadedFeaturePlugin now = provider("p", OperationCheck.VM_START, (OperationCheck) facts -> null);
+        LoadedFeaturePlugin before = new LoadedFeaturePlugin("p", getClass().getClassLoader(), Collections.emptyList(),
+                Collections.emptyMap(), Collections.emptyList(), now.getApplicationContext(), null, 7);
+        OperationChecks checks = new OperationChecks();
+        IllegalArgumentException refused = org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                () -> checks.featurePluginLoaded(before));
+        assertEquals("org.zstack.header.plugin.contract.OperationCheck requires contract >=1.8", refused.getMessage());
+        assertFalse(checks.hasChecks(OperationCheck.VM_START));
     }
 
     @Test
@@ -389,7 +319,10 @@ public class TestFeaturePluginHookCalls {
         checks.calls = calls;
         checks.thdf = thdf;
         String name = OperationCheck.VOLUME_DELETE;
-        OperationCheck invalid = facts -> facts.put("volumeUuid", "other");
+        OperationCheck invalid = facts -> {
+            facts.put("volumeUuid", "other");
+            return null;
+        };
         try {
             checks.featurePluginLoaded(provider("p", "volume.typo", invalid));
             org.junit.Assert.fail("unknown operation");
@@ -473,21 +406,6 @@ public class TestFeaturePluginHookCalls {
         assertTrue(checks.allows(id, Collections.emptyMap()));
         checks.featurePluginUnloading(after);
         assertFalse(checks.hasProvider(id));
-    }
-
-    @Test
-    public void staleUnloadDoesNotRemoveNewDefaultsWithTheSameId() {
-        DeclaredDefaults defaults = platformDefaults(new LinkedHashMap<>());
-        KvmAgentMemory newer = new KvmAgentMemory(3L << 30, 6L << 30, false);
-        LoadedFeaturePlugin before = provider("same", "limits", new KvmAgentMemory(2L << 30, 5L << 30, true));
-        LoadedFeaturePlugin after = provider("same", "limits", newer);
-        defaults.featurePluginLoaded(before);
-        defaults.featurePluginUnloading(before);
-        defaults.featurePluginLoaded(after);
-        defaults.featurePluginUnloading(before);
-        assertEquals(newer, defaults.kvmAgentMemory());
-        defaults.featurePluginUnloading(after);
-        assertNull(defaults.kvmAgentMemory());
     }
 
     @Test

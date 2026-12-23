@@ -18,7 +18,7 @@ public class TestRouterPluginContract {
     public void theRouterRuntimeIsContractOneSeven() {
         assertEquals(7, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.7")));
         try {
-            ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.8"));
+            ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.9"));
             fail("a contract this platform does not provide was accepted");
         } catch (IllegalArgumentException expected) {
         }

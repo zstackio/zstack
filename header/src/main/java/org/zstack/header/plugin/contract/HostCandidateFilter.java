@@ -1,5 +1,6 @@
 package org.zstack.header.plugin.contract;
 
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.plugin.sdk.PluginSdk;
 import org.zstack.header.vm.VmInstanceInventory;
 
@@ -14,9 +15,11 @@ import java.util.Map;
  * earlier ones left. By default a management node runs its allocations one after another, so a filter's time is added
  * to every allocation waiting behind it: a filter must answer in milliseconds from what the plugin already holds. A
  * filter runs on a thread of the platform for at most 5 seconds per call; one that throws or does not return within
- * that bound fails the allocation with an error naming the plugin, and so does a filter that refuses every candidate
- * left, with its reasons. A call past the bound is not interrupted, its late answer is ignored, and until it ends the
- * filter's further calls fail at once.
+ * that bound fails the allocation with an error naming the plugin. A filter that refuses every candidate left fails it
+ * too: the user reads the reason of a refused host as the plugin wrote it, the details name the plugin and the hosts. A
+ * call past the bound is not interrupted, its late answer is ignored, and until it ends the filter's further calls fail
+ * at once.
+ * Since contract 1.8 a reason is an ErrorCode; before it was a text. A plugin with such a filter requires >=1.8.
  */
 @PluginSdk(since = "1.2")
 public interface HostCandidateFilter {
@@ -25,7 +28,8 @@ public interface HostCandidateFilter {
      * of a VM not yet created, a stand-in carrying the requested offering, image and default network
      * @param vmOperation the operation, a VmInstanceConstant.VmOperation name: NewCreate, Start, Migrate, ...
      * @param candidateHostUuids the uuids of the candidates left, to be read only
-     * @return host uuid -> reason, for the candidates this VM must not use; empty (or null) for none
+     * @return host uuid -> reason, for the candidates this VM must not use; empty (or null) for none. An
+     * OperationFailureException thrown fails the allocation with its own error
      */
-    Map<String, String> refuse(VmInstanceInventory vm, String vmOperation, List<String> candidateHostUuids);
+    Map<String, ErrorCode> refuse(VmInstanceInventory vm, String vmOperation, List<String> candidateHostUuids);
 }

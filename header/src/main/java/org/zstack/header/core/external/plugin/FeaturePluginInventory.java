@@ -56,6 +56,9 @@ public class FeaturePluginInventory {
     private List<String> appliedNodes;
     // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
     private List<Map<String, String>> requires;
+    // the settings of the platform the plugin gives another default, null for none: [{category, name, value, inEffect}];
+    // inEffect is "true" while every setting of its group still has the platform's default, else "false"
+    private List<Map<String, String>> declaredDefaults;
 
     /**
      * Whether zstack-ctl could not lay the plugin's files out on this node (status Failed or Incompatible).
@@ -214,5 +217,13 @@ public class FeaturePluginInventory {
 
     public void setRequires(List<Map<String, String>> requires) {
         this.requires = requires;
+    }
+
+    public List<Map<String, String>> getDeclaredDefaults() {
+        return declaredDefaults;
+    }
+
+    public void setDeclaredDefaults(List<Map<String, String>> declaredDefaults) {
+        this.declaredDefaults = declaredDefaults;
     }
 }

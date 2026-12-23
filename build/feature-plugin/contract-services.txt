@@ -5,8 +5,16 @@
 # A pattern with '*' does not admit an interface named *ExtensionPoint: only a line naming it does.
 # A "# @since MAJOR.MINOR" line sets the minimum contract for subsequent additions until the next such line.
 
-# plugin SDK and driver SDK
-org.zstack.header.plugin.sdk.*
+# plugin SDK, by name: the licence checkers and what they are asked about belong to the platform
+org.zstack.header.plugin.sdk.HostConnectContext
+org.zstack.header.plugin.sdk.HostConnectHook
+org.zstack.header.plugin.sdk.PlatformEncryptionQuery
+org.zstack.header.plugin.sdk.PlatformLicenseQuery
+org.zstack.header.plugin.sdk.PluginSdk
+org.zstack.header.plugin.sdk.PluginUsageChecker
+org.zstack.header.plugin.sdk.RouterConnectContext
+org.zstack.header.plugin.sdk.RouterConnectHook
+# driver SDK
 org.zstack.abstraction.*
 
 # API interceptors: ApiMessageProcessorImpl compares the registered interceptors with its chains on each call and
@@ -155,23 +163,8 @@ org.zstack.header.plugin.contract.MessageDoneHook
 # Http.runBeforeAsyncJsonPostExts reads from the registry before each agent command it posts, it looks the table up
 # by the command's path
 org.zstack.header.plugin.contract.AgentCommandPayload
-# HostCandidateFilterAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
-# beans of the plugin's own context that implement HostCandidateFilter into its table, featurePluginUnloading drops
-# them; as the platform's HostAllocatorFilterExtensionPoint, which FilterFlow reads from the registry at each host
-# allocation (FilterFlow.java:26), it asks the table's filters at each allocation, after every platform filter (its
-# order -10000 is below all of theirs; PluginRegistryImpl sorts by order, the greatest first)
-org.zstack.header.plugin.contract.HostCandidateFilter
-# Contract 1.4, HostCandidateFilterAdapter also handles preferences at SoftAvoidHostSortFlow.
-org.zstack.header.plugin.contract.HostCandidatePreference
-# VmMigrationCheckAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
-# beans of the plugin's own context that implement VmMigrationCheck into its table, featurePluginUnloading drops
-# them; as the platform's VmInstanceMigrateExtensionPoint, whose preMigrateVm VmMigrateCallExtensionFlow calls through
-# VmInstanceExtensionPointEmitter.preMigrateVm at each live migration, it calls the table's checks
-org.zstack.header.plugin.contract.VmMigrationCheck
 # Read-only option matching for admin ZQL queries, scoped to the loaded provider.
 org.zstack.header.plugin.contract.ListColumnFilter
-# Operation checks may refuse a named VM or storage operation.
-org.zstack.header.plugin.contract.OperationCheck
 # Declared count limits for local, account-owned ResourceVO entities.
 org.zstack.header.plugin.contract.ResourceQuota
 # Preserve create-message validators and owner checks without exposing arbitrary TagManager operations.
@@ -182,7 +175,6 @@ org.zstack.header.plugin.contract.ScheduledAction
 org.zstack.header.longjob.LongJob
 org.zstack.header.longjob.LongJobFor
 org.zstack.core.progress.ProgressReportService
-org.zstack.header.plugin.contract.LoginResultHook
 # The audit writer notifies local hooks with a snapshot of the committed row.
 org.zstack.header.plugin.contract.AuditRecordHook
 org.zstack.header.plugin.contract.AuditRecordHook$Record
@@ -197,10 +189,6 @@ org.zstack.header.plugin.contract.ResourceChangeHook$Change
 # Declared checks are registered and removed with the plugin by DeclaredCheck (plugin.xml).
 org.zstack.header.plugin.contract.CheckDecider
 org.zstack.header.plugin.contract.CheckDecider$Decision
-# Typed defaults are validated at construction and registered for the lifetime of the plugin.
-org.zstack.header.plugin.contract.DeclaredDefault
-org.zstack.header.plugin.contract.DeclaredDefault$KvmAgentMemory
-org.zstack.header.plugin.contract.DeclaredDefault$ByteThresholds
 # VmOperationStepAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
 # beans of the plugin's own context that implement VmOperationStep, their operations() and timeoutSeconds() into its
 # table, featurePluginUnloading drops them; as the platform's VmOperationAdditionalFlowExtensionPoint, which
@@ -309,10 +297,6 @@ org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo
 org.zstack.header.plugin.contract.NetworkLinkHealthPolicy
 # Conditions exposed by APIQueryMessage.getConditions().
 org.zstack.header.query.QueryCondition
-
-# Backend policy for router-owned HTTPS listeners, contract 1.6.
-org.zstack.header.plugin.contract.ListenerBackendPolicy
-# @since 1.6
 # Site-wide resource UUIDs for add-on license usage.
 org.zstack.header.plugin.contract.AddonResourceUsage
 # @since 1.7
@@ -333,3 +317,25 @@ org.zstack.resourceconfig.ResourceConfig
 org.zstack.resourceconfig.ResourceConfigValidatorExtensionPoint
 org.zstack.resourceconfig.ResourceConfigUpdateExtensionPoint
 org.zstack.resourceconfig.ResourceConfigDeleteExtensionPoint
+# @since 1.8
+# Four types of earlier contracts in the form they have since 1.8; the management node refuses a package made for the
+# earlier form when it loads.
+# HostCandidateFilterAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
+# beans of the plugin's own context that implement HostCandidateFilter into its table, featurePluginUnloading drops
+# them; as the platform's HostAllocatorFilterExtensionPoint, which FilterFlow reads from the registry at each host
+# allocation (FilterFlow.java:26), it asks the table's filters at each allocation, after every platform filter (its
+# order -10000 is below all of theirs; PluginRegistryImpl sorts by order, the greatest first)
+org.zstack.header.plugin.contract.HostCandidateFilter
+# the same adapter handles preferences at SoftAvoidHostSortFlow
+org.zstack.header.plugin.contract.HostCandidatePreference
+# a check refuses a named operation of a VM, a volume or a snapshot, a live migration among them
+org.zstack.header.plugin.contract.OperationCheck
+# defaults a plugin gives to global settings of the platform, in effect while it is loaded
+org.zstack.header.plugin.contract.DeclaredDefault
+# findings about the VMs of a host, which the platform's high availability acts on
+org.zstack.header.plugin.contract.VmHealthCheck
+org.zstack.header.plugin.contract.VmHealthContext
+# where the plugin itself runs
+org.zstack.header.plugin.contract.PluginDeploymentQuery
+# metrics about VMs
+org.zstack.zwatch.prometheus.HostMetricSubscription$Target

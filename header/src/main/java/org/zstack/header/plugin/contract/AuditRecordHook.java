@@ -35,6 +35,13 @@ public interface AuditRecordHook {
         /** Why a login failed. Null for every other request. */
         public final String failureReason;
 
+        // Since contract 1.8.
+        /**
+         * The way of a login, for example account or ldap. Null for every other request. For a failed login it is
+         * what the client sent, so it need not name a way that exists.
+         */
+        public final String loginType;
+
         public Record(long id, long createTime, String requestUuid, String apiName, boolean success,
                       String sessionAccountUuid, String operatorUuid, String resourceType, String resourceUuid) {
             this(id, createTime, requestUuid, apiName, success, sessionAccountUuid, operatorUuid, resourceType,
@@ -46,6 +53,15 @@ public interface AuditRecordHook {
                       String sessionAccountUuid, String operatorUuid, String resourceType, String resourceUuid,
                       String operatorName, String clientIp, String clientBrowser, Long startTime,
                       String resourceName, String failureReason) {
+            this(id, createTime, requestUuid, apiName, success, sessionAccountUuid, operatorUuid, resourceType,
+                    resourceUuid, operatorName, clientIp, clientBrowser, startTime, resourceName, failureReason, null);
+        }
+
+        /** Since contract 1.8. */
+        public Record(long id, long createTime, String requestUuid, String apiName, boolean success,
+                      String sessionAccountUuid, String operatorUuid, String resourceType, String resourceUuid,
+                      String operatorName, String clientIp, String clientBrowser, Long startTime,
+                      String resourceName, String failureReason, String loginType) {
             boolean session = "SessionVO".equals(resourceType);
             this.id = id;
             this.createTime = createTime;
@@ -66,6 +82,7 @@ public interface AuditRecordHook {
             // a failed renewal or logout has one.
             this.failureReason = session && !success && (resourceUuid == null || resourceUuid.isEmpty())
                     ? failureReason : null;
+            this.loginType = loginType;
         }
     }
 }

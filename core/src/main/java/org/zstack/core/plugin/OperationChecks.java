@@ -5,6 +5,8 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.plugin.contract.OperationCheck;
+import org.zstack.utils.Utils;
+import org.zstack.utils.logging.CLogger;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -20,9 +22,10 @@ import static org.zstack.header.plugin.contract.OperationCheck.*;
 
 /** Several plugins can independently refuse a platform operation. No extension can waive it. */
 public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
+    private static final CLogger logger = Utils.getLogger(OperationChecks.class);
     private static final List<String> OPERATIONS = Arrays.asList(VM_CREATE, VM_START, VM_STOP, VM_REBOOT,
             VM_DESTROY, VM_ATTACH_VOLUME, VM_DETACH_VOLUME, VOLUME_CREATE, VOLUME_DELETE,
-            SNAPSHOT_CREATE, SNAPSHOT_REVERT);
+            SNAPSHOT_CREATE, SNAPSHOT_REVERT, VM_MIGRATE);
 
     @Autowired
     ThreadFacade thdf;
@@ -57,6 +60,7 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
         if (beans.isEmpty()) {
             return;
         }
+        plugin.requireContractMinor(8, OperationCheck.class);
         Map<String, Map<String, Hook>> next = new HashMap<>(hooks);
         beans.forEach((operation, bean) -> {
             if (!OPERATIONS.contains(operation)) {
@@ -103,10 +107,18 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
             String id = hook.owner.getId();
             BooleanSupplier current = () -> hooks.getOrDefault(operation, Collections.emptyMap()).get(id) == hook;
             try {
-                String reason = calls.call(thdf, id, hook.key, operation, current, boundMillis,
-                        () -> hook.bean.refuse(context));
-                if (reason != null && current.getAsBoolean()) {
-                    return calls.failure(id, reason);
+                ErrorCode refusal = calls.call(thdf, id, hook.key, operation, current, boundMillis, () -> {
+                    try {
+                        ErrorCode error = hook.bean.refuse(context);
+                        return error == null ? null : calls.refusal(id, error);
+                    } catch (OperationFailureException e) {
+                        return calls.refusal(id, e.getErrorCode());
+                    }
+                });
+                if (refusal != null && current.getAsBoolean()) {
+                    logger.info(String.format("feature plugin[%s] refuses %s of %s: %s", id, operation, context,
+                            refusal.getReadableDetails()));
+                    return refusal;
                 }
             } catch (OperationFailureException denied) {
                 if (current.getAsBoolean()) {

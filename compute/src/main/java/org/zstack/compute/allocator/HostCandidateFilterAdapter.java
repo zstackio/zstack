@@ -8,6 +8,7 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.allocator.HostAllocationPurpose;
 import org.zstack.header.allocator.HostAllocatorFilterExtensionPoint;
 import org.zstack.header.allocator.HostAllocatorSpec;
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.host.HostInventory;
 import org.zstack.header.host.HostVO;
@@ -36,7 +37,8 @@ import java.util.stream.Collectors;
  * for at most the bound; one that throws or runs past it fails the allocation with an error naming the plugin
  * (FeaturePluginHookCalls), and so does one that refuses every candidate left: the adapter throws with the plugin's
  * reasons, and those of the plugins that refused other hosts before it, rather than return an empty list, which
- * FilterFlow would answer with a generic error naming no plugin.
+ * FilterFlow would answer with a generic error naming no plugin. The reasons are also the causes of that error, whose
+ * details name the plugins and the hosts; it has no text of its own, so a user reads the first cause's.
  */
 public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     static final long HOOK_BOUND_SECONDS = 5;
@@ -112,10 +114,19 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         preferences.remove(pluginId);
     }
 
+    // both interfaces changed with contract 1.8; the JVM would only notice it at a call, or not at all
+    private static <T> Collection<T> beans(LoadedFeaturePlugin plugin, Class<T> type) {
+        Collection<T> beans = plugin.getApplicationContext().getBeansOfType(type).values();
+        if (!beans.isEmpty()) {
+            plugin.requireContractMinor(8, type);
+        }
+        return beans;
+    }
+
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
-        add(plugin.getId(), plugin.getApplicationContext().getBeansOfType(HostCandidateFilter.class).values());
-        preferences.add(plugin.getId(), plugin.getApplicationContext().getBeansOfType(HostCandidatePreference.class).values());
+        add(plugin.getId(), beans(plugin, HostCandidateFilter.class));
+        preferences.add(plugin.getId(), beans(plugin, HostCandidatePreference.class));
     }
 
     @Override
@@ -128,25 +139,48 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         List<Hook<HostCandidateFilter>> current = filters.hooks;
         List<HostVO> left = candidates;
         StringBuilder before = new StringBuilder();
+        List<ErrorCode> causesBefore = new ArrayList<>();
         for (Hook<HostCandidateFilter> hook : current) {
             List<String> uuids = Collections.unmodifiableList(left.stream().map(HostVO::getUuid).collect(Collectors.toList()));
             String vmUuid = spec.getVmInstance() == null ? null : spec.getVmInstance().getUuid();
-            Map<String, String> refused = calls.call(thdf, hook.pluginId, hook.key,
+            // the error of a filter that threw its own
+            ErrorCode[] own = new ErrorCode[1];
+            Map<String, ErrorCode> refused = calls.call(thdf, hook.pluginId, hook.key,
                     String.format("for vm[uuid:%s] (%s)", vmUuid, spec.getVmOperation()),
                     // unloaded while the call waited for its turn
                     () -> filters.hooks.contains(hook),
-                    boundMillis, () -> hook.bean.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids));
+                    boundMillis, () -> {
+                        try {
+                            return hook.bean.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids);
+                        } catch (OperationFailureException e) {
+                            own[0] = calls.refusal(hook.pluginId, e.getErrorCode());
+                            return null;
+                        }
+                    });
+            if (own[0] != null) {
+                logger.info(String.format("feature plugin[%s] refuses the allocation of a host for vm[uuid:%s] (%s): %s",
+                        hook.pluginId, vmUuid, spec.getVmOperation(), own[0].getDetails()));
+                throw new OperationFailureException(own[0]);
+            }
             if (refused == null || refused.isEmpty()) {
                 continue;
             }
             List<HostVO> kept = left.stream().filter(h -> !refused.containsKey(h.getUuid())).collect(Collectors.toList());
+            if (kept.size() == left.size()) {
+                continue;
+            }
+            Map<String, ErrorCode> listed = new LinkedHashMap<>();
+            uuids.stream().filter(refused::containsKey).limit(LISTED_HOSTS)
+                    .forEach(uuid -> listed.put(uuid, calls.refusal(hook.pluginId, refused.get(uuid))));
+            String reasons = reasons(listed, left.size() - kept.size());
             if (kept.isEmpty()) {
-                throw new OperationFailureException(calls.failure(hook.pluginId,
-                        "left no host: " + reasons(uuids, refused) + before));
+                List<ErrorCode> causes = new ArrayList<>(listed.values());
+                causes.addAll(causesBefore);
+                throw new OperationFailureException(calls.failure(hook.pluginId, "left no host: " + reasons + before,
+                        causes.subList(0, Math.min(causes.size(), LISTED_HOSTS))));
             }
-            if (kept.size() < left.size()) {
-                before.append(String.format("; refused before by feature plugin[%s]: %s", hook.pluginId, reasons(uuids, refused)));
-            }
+            before.append(String.format("; refused before by feature plugin[%s]: %s", hook.pluginId, reasons));
+            causesBefore.addAll(listed.values());
             left = kept;
         }
         return left;
@@ -217,12 +251,13 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         return end < tier.size() ? nextTier : 0;
     }
 
-    private static String reasons(List<String> uuids, Map<String, String> refused) {
-        List<String> hosts = uuids.stream().filter(refused::containsKey).collect(Collectors.toList());
-        List<String> reasons = hosts.stream().limit(LISTED_HOSTS)
-                .map(u -> String.format("%s: %s", u, refused.get(u))).collect(Collectors.toList());
-        if (hosts.size() > LISTED_HOSTS) {
-            reasons.add(String.format("and %d more", hosts.size() - LISTED_HOSTS));
+    // the hosts a plugin refused, by name of the first of them, with the English text of each reason
+    private static String reasons(Map<String, ErrorCode> listed, int refused) {
+        List<String> reasons = listed.entrySet().stream().map(e -> String.format("%s: %s", e.getKey(),
+                e.getValue().getDetails() == null ? e.getValue().getDescription() : e.getValue().getDetails()))
+                .collect(Collectors.toList());
+        if (refused > listed.size()) {
+            reasons.add(String.format("and %d more", refused - listed.size()));
         }
         return String.join("; ", reasons);
     }

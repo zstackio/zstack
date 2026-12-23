@@ -1,8 +1,12 @@
 package org.zstack.compute.allocator;
 
+import org.apache.commons.io.FileUtils;
 import org.junit.After;
 import org.junit.Test;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
+import org.zstack.compute.vm.TestVmMigrationCheckAdapter;
+import org.zstack.core.errorcode.GlobalErrorCodeI18nServiceImpl;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.header.allocator.HostAllocationPurpose;
 import org.zstack.header.host.HostInventory;
@@ -12,6 +16,7 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.allocator.HostAllocatorFilterExtensionPoint;
 import org.zstack.header.allocator.HostAllocatorSpec;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.plugin.contract.HostCandidateFilter;
@@ -21,6 +26,7 @@ import org.w3c.dom.NodeList;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.File;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -53,7 +59,19 @@ public class TestHostCandidateFilterAdapter {
         adapter.calls = new FeaturePluginHookCalls("HostCandidateFilter") {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
-                return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
+                return codedError("ORG_ZSTACK_PLUGIN_SDK_10002", fmt, args);
+            }
+
+            @Override
+            protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+                // as Platform.operr makes it
+                ErrorCode error = new ErrorCodeList();
+                error.setCode("SYS.1006");
+                error.setDescription("operation error");
+                error.setDetails(String.format(fmt, args));
+                error.setGlobalErrorCode(globalErrorCode);
+                error.setFormatArgs(Arrays.stream(args).map(String::valueOf).toArray(String[]::new));
+                return error;
             }
         };
         adapter.preferenceCalls = adapter.calls;
@@ -100,10 +118,20 @@ public class TestHostCandidateFilterAdapter {
         return b.toString();
     }
 
+    // a reason as a plugin makes it: a code with texts of its own, the arguments, the English text
+    private static ErrorCode reason(String details, String... args) {
+        ErrorCode error = new ErrorCode("SYS.1006", "operation error", details);
+        error.setGlobalErrorCode("ORG_ZSTACK_PLUGIN_TEST_10001");
+        error.setFormatArgs(args);
+        return error;
+    }
+
     private static HostCandidateFilter refusing(Map<String, String> refused, List<Object[]> calls) {
+        Map<String, ErrorCode> errors = new LinkedHashMap<>();
+        refused.forEach((host, text) -> errors.put(host, reason(text)));
         return (vm, op, candidates) -> {
             calls.add(new Object[]{vm, op, new ArrayList<>(candidates)});
-            return refused;
+            return errors;
         };
     }
 
@@ -142,7 +170,7 @@ public class TestHostCandidateFilterAdapter {
         assertEquals(normal, sorted(adapter, spec));
         List<String> observations = new ArrayList<>();
         try (GenericApplicationContext ctx = new GenericApplicationContext()) {
-            ctx.getBeanFactory().registerSingleton("prefer", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) -> {
+            ctx.getBeanFactory().registerSingleton("prefer", (HostCandidatePreference) (vm, cluster, op, purpose, memory, cpuNum, hosts) -> {
                 observations.add(vm + " " + op + " " + purpose + " " + memory + " " + hosts);
                 return "HA_START".equals(purpose) ? Collections.singleton("d") : null;
             });
@@ -173,7 +201,7 @@ public class TestHostCandidateFilterAdapter {
             ctx.getBeanFactory().registerSingleton("preference", new HostCandidatePreference() {
                 @Override
                 public Set<String> prefer(String vm, String cluster, String op, String purpose,
-                                          long memory, Map<String, String> hosts) {
+                                          long memory, int cpuNum, Map<String, String> hosts) {
                     return "HA_START".equals(purpose) ? Collections.singleton("d") : Collections.emptySet();
                 }
 
@@ -204,12 +232,6 @@ public class TestHostCandidateFilterAdapter {
             ctx.getBeanFactory().registerSingleton("prefer", new HostCandidatePreference() {
                 @Override
                 public Set<String> prefer(String vm, String cluster, String op, String purpose,
-                                          long memory, Map<String, String> hosts) {
-                    return Collections.emptySet();
-                }
-
-                @Override
-                public Set<String> prefer(String vm, String cluster, String op, String purpose,
                                           long memory, int cpuNum, Map<String, String> hosts) {
                     return cpuNum == 8 ? Collections.singleton("c") : Collections.emptySet();
                 }
@@ -237,13 +259,13 @@ public class TestHostCandidateFilterAdapter {
         spec.setSoftAvoidHostUuids(Collections.emptyList());
         CountDownLatch release = new CountDownLatch(1);
         try (GenericApplicationContext ctx = new GenericApplicationContext()) {
-            ctx.getBeanFactory().registerSingleton("unknown", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) ->
+            ctx.getBeanFactory().registerSingleton("unknown", (HostCandidatePreference) (vm, cluster, op, purpose, memory, cpuNum, hosts) ->
                     new java.util.HashSet<>(Arrays.asList("c", "unknown")));
-            ctx.getBeanFactory().registerSingleton("broken", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) -> {
+            ctx.getBeanFactory().registerSingleton("broken", (HostCandidatePreference) (vm, cluster, op, purpose, memory, cpuNum, hosts) -> {
                 hosts.clear();
                 return Collections.singleton("d");
             });
-            ctx.getBeanFactory().registerSingleton("slow", (HostCandidatePreference) (vm, cluster, op, purpose, memory, hosts) -> {
+            ctx.getBeanFactory().registerSingleton("slow", (HostCandidatePreference) (vm, cluster, op, purpose, memory, cpuNum, hosts) -> {
                 try {
                     release.await();
                 } catch (InterruptedException e) {
@@ -315,6 +337,107 @@ public class TestHostCandidateFilterAdapter {
             assertEquals("feature plugin[p4] failed in HostCandidateFilter: left no host: h9: no card; "
                     + "refused before by feature plugin[p1]: h1: no baseline; refused before by feature plugin[p3]: h2: full; "
                     + "h3: full; h4: full; h5: full; h6: full; and 2 more; ", text(e));
+        }
+    }
+
+    private static ErrorCodeList refusalOf(HostCandidateFilterAdapter adapter, String... hosts) {
+        try {
+            adapter.filterHostCandidates(hosts(hosts), spec());
+            throw new AssertionError("the allocation goes on");
+        } catch (OperationFailureException e) {
+            return (ErrorCodeList) e.getErrorCode();
+        }
+    }
+
+    @Test
+    public void aUserReadsTheFirstReasonInTheirLanguageAndTheDetailsStayEnglish() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        // refused by an earlier plugin, without texts in any language
+        ErrorCode plain = new ErrorCode("SYS.1006", "operation error", "no baseline");
+        adapter.add("p1", Collections.singletonList((vm, op, candidates) -> Collections.singletonMap("h1", plain)));
+        Map<String, ErrorCode> full = new LinkedHashMap<>();
+        for (int i = 2; i <= 7; i++) {
+            full.put("h" + i, reason("host h" + i + " allows at most 4 vCPUs", "h" + i, "4"));
+        }
+        adapter.add("p2", Collections.singletonList((vm, op, candidates) -> full));
+        ErrorCodeList error = refusalOf(adapter, "h1", "h2", "h3", "h4", "h5", "h6", "h7");
+        String details = "feature plugin[p2] failed in HostCandidateFilter: left no host: h2: host h2 allows at most 4 vCPUs; "
+                + "h3: host h3 allows at most 4 vCPUs; h4: host h4 allows at most 4 vCPUs; h5: host h5 allows at most 4 vCPUs; "
+                + "h6: host h6 allows at most 4 vCPUs; and 1 more; refused before by feature plugin[p1]: h1: no baseline";
+        assertEquals(details, error.getDetails());
+        assertEquals(5, error.getCauses().size());
+        assertEquals(null, error.getGlobalErrorCode());
+
+        GlobalErrorCodeI18nServiceImpl i18n = TestVmMigrationCheckAdapter.platformTexts("../conf");
+        File texts = File.createTempFile("global-error-zh_CN.p2", ".json");
+        try {
+            FileUtils.writeStringToFile(texts, "{\"ORG_ZSTACK_PLUGIN_TEST_10001\":\"物理机 %1$s 最多可分配 %2$s 个 vCPU\"}", "UTF-8");
+            i18n.featurePluginLoaded(new LoadedFeaturePlugin("p2", getClass().getClassLoader(), Collections.emptyList(),
+                    Collections.singletonMap("i18n/globalErrorCodeMapping/global-error-zh_CN.p2.json", texts),
+                    Collections.emptyList(), null));
+            i18n.localizeErrorCode(error, "zh_CN");
+        } finally {
+            texts.delete();
+        }
+        assertEquals("物理机 h2 最多可分配 4 个 vCPU", error.getMessage());
+        assertEquals(details, error.getDetails());
+        // the plugin's own objects are not touched
+        assertEquals(null, full.get("h2").getMessage());
+    }
+
+    @Test
+    public void theReasonsOfAnEarlierPluginCount() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        adapter.add("p1", Collections.singletonList(refusing(Collections.singletonMap("h1", "one"), new ArrayList<>())));
+        adapter.add("p2", Collections.singletonList(refusing(Collections.singletonMap("h2", "two"), new ArrayList<>())));
+        assertEquals(Arrays.asList("two", "one"), refusalOf(adapter, "h1", "h2").getCauses().stream()
+                .map(ErrorCode::getDetails).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void aFilterThatThrowsItsOwnErrorFailsTheAllocationWithIt() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        ErrorCode[] own = {reason("the baseline is being changed")};
+        adapter.add("p1", Collections.singletonList((vm, op, candidates) -> {
+            throw new OperationFailureException(own[0]);
+        }));
+        for (String expected : Arrays.asList("the baseline is being changed",
+                "feature plugin[p1] failed in HostCandidateFilter: refused without a reason")) {
+            try {
+                adapter.filterHostCandidates(hosts("h1", "h2"), spec());
+                fail("the allocation goes on");
+            } catch (OperationFailureException e) {
+                assertEquals(expected, e.getErrorCode().getDetails());
+            }
+            own[0] = null;
+        }
+    }
+
+    private static LoadedFeaturePlugin requiringContract(int minor, ApplicationContext ctx) throws Exception {
+        Constructor<LoadedFeaturePlugin> c = LoadedFeaturePlugin.class.getDeclaredConstructor(String.class,
+                ClassLoader.class, List.class, Map.class, List.class, ApplicationContext.class, String.class, int.class);
+        c.setAccessible(true);
+        return c.newInstance("p", TestHostCandidateFilterAdapter.class.getClassLoader(), Collections.emptyList(),
+                Collections.emptyMap(), Collections.emptyList(), ctx, null, minor);
+    }
+
+    @Test
+    public void beansOfBeforeContract18AreRefusedAtTheLoad() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        for (Object bean : new Object[]{(HostCandidateFilter) (vm, op, candidates) -> null,
+                (HostCandidatePreference) (vm, cluster, op, purpose, memory, cpuNum, hosts) -> null}) {
+            try (GenericApplicationContext ctx = new GenericApplicationContext()) {
+                ctx.getBeanFactory().registerSingleton("bean", bean);
+                ctx.refresh();
+                adapter.featurePluginLoaded(requiringContract(8, ctx));
+                try {
+                    adapter.featurePluginLoaded(requiringContract(7, ctx));
+                    fail("loaded");
+                } catch (IllegalArgumentException e) {
+                    assertTrue(e.getMessage(), e.getMessage().matches(
+                            "org\\.zstack\\.header\\.plugin\\.contract\\.HostCandidate(Filter|Preference) requires contract >=1\\.8"));
+                }
+            }
         }
     }
 

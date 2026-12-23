@@ -35,8 +35,7 @@ applicability:
 ```
 
 Each entry names one release and one architecture. Add an entry only for a supported pair.
-For one target, `hostOs: [ky10sp3.2403]` and `arch: [x86_64]` together are equivalent.
-Do not combine those keys with `hosts`. Wildcards, empty lists and duplicates are rejected.
+Wildcards, empty lists, duplicates and another key beside `hosts` are rejected.
 An architecture alone keeps the older check. Missing declarations carry no claim of compatibility.
 
 The management tool checks all registered KVM hosts before installation or upgrade and again
@@ -105,8 +104,7 @@ configuration), and the plugin is Failed on that router with the reason. Send th
 also declares `VirtualRouterLoadBalancerExtensionPoint` (1.7): `afterRefreshLoadBalancerListener(vrUuid, completion)`
 runs after the platform refreshed a router's listeners (a listener or load balancer attached or changed); complete at
 once and send the set from there only when it changed. A set takes at most 128 files of up to 64 KiB, 4 MiB in total;
-the files of all plugins on a router stay within 16 MiB, past which the router refuses the set. `ListenerBackendPolicy` (1.6) is
-superseded by the haproxy server fill-in and has no effect.
+the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
 
 Autowire `RouterPluginCommands` and `RouterFillIns` into the plugin's own beans (`@Autowired`): each injection gets
 an instance bound to the plugin that defined the bean's class, so no call names a plugin and a plugin reaches only its
@@ -193,8 +191,7 @@ Contract 1.2 adds hooks on VM and host operations, each with a time bound, and w
 more page slots: the agent's VM definition contribution and host facts, now bounded
 (`sdk.register_vm_xml_contributor`, `sdk.register_host_fact_provider`, "VM definition and host facts"); data for the
 agent part with an agent command (`AgentCommandPayload`, "Data for the agent part"); the host connect check, now
-bounded (`HostConnectHook`, "Host connect check"); host candidates (`HostCandidateFilter`, "Host candidates"); the
-migration check (`VmMigrationCheck`, "Migration check"); steps in VM operations (`VmOperationStep`, "Steps in VM
+bounded (`HostConnectHook`, "Host connect check"); steps in VM operations (`VmOperationStep`, "Steps in VM
 operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
 `@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
 `detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes nested
@@ -242,43 +239,6 @@ The target gains no new right to list, edit or reuse those groups. No grant or b
 Missing groups and inaccessible groups owned by other tenants still block the transfer. Internal
 transfers without a verified administrator session use the original checks. Unloading restores the
 checks for future requests and does not reverse completed transfers.
-
-Contract 1.4 also accepts typed defaults. Declare one Spring bean per supported type under
-`classes/pluginSpringConfigXml/`. A second provider of the same type fails to load, even with another
-bean name. The platform reads immutable data, without calling plugin code on each heartbeat.
-
-The unpacked example `premium/feature-plugins/kvm-agent-memory` needs no plugin jar. Check that the
-result is `H` before packing it, then use the usual signing procedure for installation.
-
-```
-P=premium/feature-plugins/kvm-agent-memory
-python3 build/feature-plugin/zpkg_tool.py check --plugin-dir "$P" --platform-war <war>
-python3 build/feature-plugin/zpkg_tool.py pack --plugin-dir "$P" --out <dir>
-```
-
-The constructor of `org.zstack.header.plugin.contract.DeclaredDefault$ByteThresholds` takes the
-alarm threshold and hard limit in bytes (0 < alarm < hard limit), then a boolean for lowering soft
-alarms. The example uses 2 and 5 GiB. Both current KVM settings must equal their stored defaults.
-An administrator override of either value selects the whole platform pair, as does unloading.
-An explicit setting equal to its default is indistinguishable from a reset. Stored settings and
-subscriptions stay unchanged. Hosts receive the effective limits at their next heartbeat.
-
-The 1.1.0 package uses named byte thresholds (contract 1.5). Its Spring bean id must be a
-published point such as `kvmAgentMemory`. The 1.4 KvmAgentMemory bean still selects that
-point regardless of its bean id. Both forms compete for the same single provider. Keep the original
-form for packages targeting older platforms.
-
-The owning platform module declares a `DeclaredDefaults$Point` with its name and the two native
-configuration identities in its platform Spring XML (see Kvm.xml). It reads `thresholds(name)`
-where it applies the pair. A missing provider or either missing or customized setting means
-the native pair applies. A package cannot publish points or pick configuration keys. Only use this
-shape for byte limits with the same units, ordering and warning semantics.
-
-The existing agent sampling and 30-minute report throttle still apply. A report strictly above the
-effective hard limit requests the existing guarded agent restart. The flag lowers only the built-in
-Important subscription for zstack-kvmagent to Normal below the hard limit. KVM reports whole MiB,
-so the bucket containing the hard limit keeps the original level. Other processes, unrecognized
-usage labels, custom subscriptions and higher configured levels retain their original handling.
 
 A contract 1.4 UI part can contain just translations. Declare only `ui.i18n` with the value
 `ui/locale/` and ship locale files such as `zh-CN.json` and `en-US.json` in that folder.
@@ -380,6 +340,24 @@ does not), for a moment after a policy is first set, and on a platform built bef
 platforms of that time do not write it: a plugin then has no retire time to show). The constant is a compile-time
 constant, so a plugin's package carries the name itself and the packer's reference check does not see this
 dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted at rest.
+
+### What contract 1.8 changes for earlier packages
+
+A package that uses one of these is built again and declares `requires.contract: ">=1.8"`. The packer and the management
+node refuse it otherwise, naming the interface.
+
+| Earlier form | Contract 1.8 |
+| --- | --- |
+| `HostCandidateFilter`: a reason is a text | a reason is an `ErrorCode` ("Host candidates") |
+| `HostCandidatePreference.prefer` without `cpuNum` | the form with `cpuNum` alone ("Soft host preference") |
+| `OperationCheck`: the refusal is a text | the refusal is an `ErrorCode` ("Operation checks") |
+| `VmMigrationCheck` | `OperationCheck` under the name `vm.migrate` ("Operation checks") |
+| `DeclaredDefault$KvmAgentMemory`, `$ByteThresholds` | `DeclaredDefault` for settings of any kind ("Another default for settings of the platform") |
+| `LoginResultHook` | `AuditRecordHook`, whose record has the `loginType` ("Peer changes and saved audits") |
+| `ListenerBackendPolicy` | `RouterFillIns` ("Router plugins") |
+| `applicability.hostOs` with `arch` | `applicability.hosts` ("Limit a plugin to tested KVM hosts") |
+
+A package that uses none of them stays as it is.
 
 ### SSO project selection in contract 1.5
 
@@ -511,24 +489,18 @@ or repeated events.
 * `ManagementNodeChangeHook.nodeJoin(uuid)` and `nodeLeft(uuid)` report changes to peers in the local management
   node ring. Local startup and shutdown still use the component lifecycle. Check current ownership and peer
   liveness again before claiming work. A later change may already have superseded the event.
-* `LoginResultHook.completed(backend, success, accountUuid, userUuid)` (contract 1.5) reports the final
-  outcome of a LoginManager flow, including failures after additional authentication. Only a successful
-  login can supply account and user identifiers. No username, request, session ID or error text is sent.
-  Validation-only calls, requests rejected before the flow, logout and other login paths are outside this
-  callback. It cannot change the outcome. Use trusted plugins only. A persisted login may also produce
-  an audit record, so use the audit stream alone when counting committed audit rows.
 * `AuditRecordHook.saved(record)` reports one committed AuditsVO row on the writing management node. The current
-  database driver calls it after the independent persist transaction returns. The outer operation can itself
-  fail. A request may have several rows, so use the row ID to distinguish them. Only persisted audits are
-  eligible. The record includes time, API, request UUID, outcome, acting session account and operator UUIDs,
-  resource type and UUID. Contract 1.7 adds the operator's name, client address, kind of browser, start time,
-  resource name and, for a failed login only, the reason. Identity fields may be absent, for example on failed
-  login, where the operator's name is what was typed. A deleted resource often has no name left. Do not take the
-  client address as proof: a direct API client can state any. The session account can be a project backing
-  account or a placeholder. It does not establish project identity, resource ownership or permission to forward
-  data. This hook sees metadata across accounts. Use only in trusted plugins. It supplies no request or response
-  body, session ID or error text of anything but a login. Reliable forwarding needs a separate recovery
-  mechanism and recipient authorization.
+  database driver calls it after the independent persist transaction returns. The outer operation can itself fail. A
+  request may have several rows, so use the row ID to distinguish them. Only persisted audits are eligible. The record
+  includes time, API, request UUID, outcome, acting session account and operator UUIDs, resource type and UUID.
+  Contract 1.7 adds the operator's name, client address, kind of browser, start time, resource name and, for a failed
+  login only, the reason. Contract 1.8 adds the `loginType` of a login. Identity fields may be absent, for example on
+  failed login, where the operator's name is what was typed. A deleted resource often has no name left. Do not take
+  the client address as proof: a direct API client can state any. The session account can be a project backing account
+  or a placeholder. It does not establish project identity, resource ownership or permission to forward data. This
+  hook sees metadata across accounts. Use only in trusted plugins. It supplies no request or response body, session ID
+  or error text of anything but a login. Reliable forwarding needs a separate recovery mechanism and recipient
+  authorization.
 
 ### Committed resource changes (contract 1.4)
 
@@ -861,17 +833,18 @@ An older agent or management node does not mask: both sides need contract 1.3.
 
 ### Host candidates
 
-A bean of the plugin that implements `org.zstack.header.plugin.contract.HostCandidateFilter` (contract 1.2; no
+A bean of the plugin that implements `org.zstack.header.plugin.contract.HostCandidateFilter` (contract 1.8; no
 extension declaration is needed, the plugin's beans are read when it loads) removes hosts from the candidates when the
 platform picks a host for a VM: at a create, a start, a migration, and for the lists of candidate hosts (the
 candidates for a new VM, for a migration). It runs after every filter of the platform (its adapter is declared with
 the order -10000, below all of them): `refuse(vm, vmOperation, candidateHostUuids)` gets the VM as the allocation sees
 it, the operation (`VmInstanceConstant.VmOperation` names: `NewCreate`, `Start`, `Migrate`, ...) and the uuids of the
 candidates the platform left, all to be read only, and returns host uuid -> reason for the hosts this VM must not use
-(empty or null for none). For a create the VM's record exists, without a host; for the list of candidates for a VM not
-yet created, `vm` is a stand-in with the uuid `Platform.FAKE_UUID` carrying the requested offering, image and default
-network. The filters of several plugins run one after another in plugin id order, each seeing the candidates the
-earlier ones left.
+(empty or null for none). A reason is an `ErrorCode` with a code and the texts of the plugin, as `Platform.operr`
+makes it from the plugin's `ORG_ZSTACK_PLUGIN_<ID>_` codes: users read it in their language. For a create the VM's
+record exists, without a host; for the list of candidates for a VM not yet created, `vm` is a stand-in with the uuid
+`Platform.FAKE_UUID` carrying the requested offering, image and default network. The filters of several plugins run
+one after another in plugin id order, each seeing the candidates the earlier ones left.
 
 What a filter costs: it must answer in milliseconds from what the plugin already holds, with no call to a host and no
 long query. By default (the global config `hostAllocator.concurrent` of category `hostAllocator` is false) a
@@ -889,36 +862,33 @@ filter is not called for it.
 
 A filter that refuses every candidate left fails the allocation with `feature plugin[<id>] failed in
 HostCandidateFilter: left no host: <host uuid>: <reason>; ...`, at most five hosts listed and the rest counted (`and
-<n> more`). The allocation treats these failures as it treats a platform filter that leaves no host: a VM operation
-fails with that error, a list of candidate hosts comes back empty, and with pagination on, the allocation goes on with
-the next page of hosts. A plugin's filters go with it when it is unloaded; a call that began before still runs, and
-its answer is still used.
+<n> more`), the reasons of plugins that refused other hosts before it after them. That text, in English, is the
+error's `details`; its message is the first host's reason in the user's language, and the listed reasons are the
+error's `causes`. A filter that cannot decide throws an `OperationFailureException`: its error fails the allocation as
+it is. The allocation treats these failures as it treats a platform filter that leaves no host: a VM operation fails
+with that error, a list of candidate hosts comes back empty, and with pagination on, the allocation goes on with the
+next page of hosts. A plugin's filters go with it when it is unloaded; a call that began before still runs, and its
+answer is still used.
 
-### Soft host preference (contract 1.4)
+### Soft host preference (contract 1.8)
 
 A plugin Spring bean implementing `org.zstack.header.plugin.contract.HostCandidatePreference` can prefer some
-of the hosts left at the platform's soft avoidance step. The callback receives the VM UUID and cluster UUID
-(which can be absent), operation, allocation purpose, requested memory in bytes and a read-only, ordered
-host UUID to cluster UUID map. From contract 1.5, a plugin can also override the overload with an
-`int cpuNum` before the map. It reports the requested vCPU count (zero if unknown). Existing implementations
-keep receiving the original callback. For example, to suggest the same cluster only during HA recovery, return
-the matching host UUIDs for `HA_START` and an empty set for `ALLOCATE`. The check is skipped for lists,
-HA prechecks, missing VM context and groups with fewer than two hosts.
+of the hosts left at the platform's soft avoidance step. The callback receives the VM UUID and cluster UUID (which can
+be absent), operation, allocation purpose, requested memory in bytes, the requested vCPU count (zero if unknown) and a
+read-only, ordered host UUID to cluster UUID map. For example, to suggest the same cluster only during HA recovery,
+return the matching host UUIDs for `HA_START` and an empty set for `ALLOCATE`. The check is skipped for lists, HA
+prechecks, missing VM context and groups with fewer than two hosts.
 
 All hosts remain available for fallback. Storage and scheduling tiers, explicit avoidance and hard filters are
-preserved. A preference puts a subset first in stable order. Each later bean (plugin ID order) can break ties
-within the best remaining subset. The next platform sort still sees the full non-avoided group and can apply
-its own rules, such as GPU or VM load. From contract 1.6, overriding `preferAsTier()` to return
-`true` puts a strict subset into its own first group. Subsequent sorts then rank only that group. If reservation
-fails for the entire group the other candidates are still tried. The method defaults to `false`. Packages that depend on this
-ordering must declare `requires.contract: ">=1.6"`. A 1.5 adapter can load an implementation with the
-extra method but will ignore it. Keep the earlier contract floor for tie-breaking alone.
-Allocators without this step do not call the hook. No preference is
-applied for a null or empty set, a set including an unknown host, a failure or a timeout. Answer from local
-data. The same five-second limit and late-call handling as for host filters apply. A filter may reject a host.
-A preference cannot.
+preserved. A preference puts a subset first in stable order. Each later bean (plugin ID order) can break ties within
+the best remaining subset. The next platform sort still sees the full non-avoided group and can apply its own rules,
+such as GPU or VM load. Overriding `preferAsTier()` to return `true` puts a strict subset into its own first group.
+Subsequent sorts then rank only that group. If reservation fails for the entire group the other candidates are still
+tried. The method defaults to `false`. Allocators without this step do not call the hook. No preference is applied for
+a null or empty set, a set including an unknown host, a failure or a timeout. Answer from local data. The same
+five-second limit and late-call handling as for host filters apply. A filter may reject a host. A preference cannot.
 
-### Operation checks (contract 1.5)
+### Operation checks (contract 1.8)
 
 Implement `OperationCheck.refuse(Map<String, String> facts)` and register the bean under the operation
 name in the plugin's Spring XML. For example:
@@ -928,21 +898,25 @@ name in the plugin's Spring XML. For example:
 ```
 
 ```java
-public String refuse(Map<String, String> facts) {
-    return protection.isProtected(facts.get("volumeUuid")) ? "The volume is protected" : null;
+public ErrorCode refuse(Map<String, String> facts) {
+    return protection.isProtected(facts.get("volumeUuid"))
+            ? Platform.operr("ORG_ZSTACK_PLUGIN_VOLUME_GUARD_10001", "the volume is protected") : null;
 }
 ```
 
-The plugin owns the protection data and the reason. A null answer continues the native path with all
-its checks. Several plugins can refuse the same operation. Each has at most one bean for that name.
-An unknown operation fails registration. Checks run in plugin ID order until the first refusal.
-Exceptions and timeouts (30 seconds per check, four concurrent calls per bean) refuse the operation.
-A timeout does not interrupt a running check. An unloaded check cannot refuse through a late reply.
-Use local reads, avoid side effects and do not assume a session or a single call per request.
+The plugin owns the protection data and the reason. The operation fails with the plugin's own error, so a user reads
+the text the plugin ships for its code, in their language; the log names the plugin. A null answer continues the
+native path with all its checks. Several plugins can refuse the same operation. Each has at most one bean for that
+name. An unknown operation fails registration. Checks run in plugin ID order until the first refusal. A thrown
+`OperationFailureException` refuses the operation with its error. Any other exception and a timeout (30 seconds per
+check, four concurrent calls per bean) refuse it with `feature plugin[<id>] failed in OperationCheck: <cause>`. A
+timeout does not interrupt a running check. An unloaded check cannot refuse through a late reply. Use local reads,
+avoid side effects and do not assume a session or a single call per request.
 
 | Bean name | Read-only string fields | Platform call site |
 | --- | --- | --- |
 | `vm.create`, `vm.start`, `vm.stop`, `vm.reboot`, `vm.destroy` | `vmUuid`, `vmState`, `hostUuid` | VM pre-checks including start of a newly created VM, and before forced destruction dispatch |
+| `vm.migrate` | VM fields plus `vmName`, `destHostUuid` | A live migration, once its destination is chosen and before anything moves |
 | `vm.attachVolume`, `vm.detachVolume` | VM fields plus `volumeUuid`, `shareable` | After native pre-checks succeed |
 | `volume.create` | `volumeUuid`, `volumeType`, `size` in bytes, `shareable`, `vmUuid`, `primaryStorageUuid` | Before the regular and data-volume creation extension callbacks and persistence |
 | `volume.delete` | `volumeUuid` | Cascade preflight and direct volume deletion, before native deletion callbacks |
@@ -954,29 +928,10 @@ handlers. They do not make a multi-resource operation atomic. A group or cascade
 up front and check them again at execution, possibly on another management node. Keep policy consistent
 across nodes. Expunge, storage-driver-specific operations and direct database cleanup are separate paths.
 
-### Migration check
-
-A bean of the plugin that implements `org.zstack.header.plugin.contract.VmMigrationCheck` (contract 1.2; no extension
-declaration is needed, the plugin's beans are read when it loads) checks a live migration before it starts:
-`check(vm, destHostUuid, completion)` is called after the destination host is chosen and before anything moves, with
-the VM on its source host (to be read only) and the destination's uuid. `completion.success()` lets the migration go
-on; `completion.fail(error)` refuses it with `feature plugin[<id>] failed in VmMigrationCheck: <reason>`, the reason
-being the error's details. The checks of several plugins run one after another in plugin id order and stop at the
-first refusal. The check runs on both kinds of live migration: the platform's migrate call (`MigrateVm`) and a
-migration together with its storage. A refusal, a throw or a bound passed stops either before it starts, as a
-migration the platform refuses at that point: nothing has moved (no volume is created on the destination storage),
-the destination's reserved CPU and memory are returned, the platform's migrate extensions are told the migration
-failed (`failedToMigrateVm`), and the VM keeps running on its source host.
-
-A check is called on a thread of the platform: at most four calls of one check run at a time (the migrations of
-several VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails
-as below and the check is not called for it. A check that throws or has not answered after 30 seconds refuses the
-migration the same way, the cause being the exception as its `toString()` reads (`java.lang.RuntimeException:
-<message>`; an `OperationFailureException` gives its error, as a refusal does) or `did not finish in 30 s`. A call
-past the bound is not
-interrupted; its later answer is ignored and logged, and until it comes every further migration is refused at once at
-that check with the cause `an earlier call has not finished`. A plugin's checks go with it when it is unloaded; a call
-that began before still runs, and its answer is still used.
+`vm.migrate` is asked for both kinds of live migration, the platform's migrate call and a migration together with its
+storage. A refusal stops either as a migration the platform refuses at that point: nothing has moved (no volume is
+created on the destination storage), the destination's reserved CPU and memory are returned, the platform's migrate
+extensions are told the migration failed (`failedToMigrateVm`), and the VM keeps running on its source host.
 
 ### Steps in VM operations
 
@@ -1058,6 +1013,27 @@ per-resource setting: `installValidatorExtension` checks a value of a resource, 
 `installLocalDeleteExtension` run on the management node that took the API, `installUpdateExtension` and
 `installDeleteExtension` on every node. Install them in `Component.start()`, only on settings the plugin declares itself:
 they go with the setting when the plugin is unloaded.
+
+### Another default for settings of the platform (contract 1.8)
+
+A package can give global settings of the platform another default for as long as it is loaded. It declares a group of
+them as a bean under `classes/pluginSpringConfigXml/`, which needs no plugin jar:
+
+```xml
+<bean id="agentMemory" class="org.zstack.header.plugin.contract.DeclaredDefault">
+    <constructor-arg>
+        <map>
+            <entry key="kvm.kvmagent.physicalmemory.usage.alarm.threshold" value="2147483648"/>
+            <entry key="kvm.kvmagent.physicalmemory.usage.hardlimit" value="5368709120"/>
+        </map>
+    </constructor-arg>
+</bean>
+```
+
+A key is the setting's category, a dot and its name. The values are in effect while every setting of the group still has
+the platform's default: an administrator who changes one of them selects the platform's values for the whole group, and
+resetting it brings the plugin's back. What is stored in the database is never touched, and unloading the plugin ends
+the effect. One setting takes a default from one plugin only; a second plugin that names it fails to load.
 
 ### System tags on existing operations
 
@@ -2459,7 +2435,10 @@ command or script in a guest, or uploading a file to it, through the guest tools
 license; the internal guest command message does not). A plugin that uses such a capability asks first and does not
 use it when the answer is no: `org.zstack.header.plugin.sdk.PlatformLicenseQuery.isEnterprise()`, contract 1.1,
 answers whether the platform's license is an enterprise license at that moment; the answer can change while the
-platform runs, so ask each time. Nothing else of the license is given to a plugin (`LicenseManager` is not in the
+platform runs, so ask each time. `isAuthorized(module)`, contract 1.8, answers the same way whether the license
+authorizes one licensed module, named as in `license.addon` ("Require an add-on for a package"); a trial license
+authorizes every module here, while a package with that `license.addon` needs the module itself. Nothing else of the
+license is given to a plugin (`LicenseManager` is not in the
 contract). A plugin gets it by autowiring the interface (`@Autowired PlatformLicenseQuery`): the platform's license
 module provides the bean `PlatformLicenseQuery`. A platform without that module has none, and a plugin autowiring it
 then fails to load unless it declares the field optional (`@Autowired(required = false)`).

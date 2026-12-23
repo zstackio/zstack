@@ -160,7 +160,7 @@ class TestCheck(CheckCase):
         self.assertEqual([], self.run_check(desc=dict(d, applicability=pair)))
         self.assertIn('host applicability requires contract >=1.6', self.run_check(desc={'applicability': pair}))
         for bad in ({'hosts': []}, {'hosts': 'h84r-x86_64'}, {'hosts': ['h84r-*']},
-                    dict(pair, arch=['x86_64']), {'hostOs': ['h84r', 'ky10sp3'], 'arch': ['aarch64', 'x86_64']}):
+                    dict(pair, arch=['x86_64']), {'hostOs': ['h84r'], 'arch': ['aarch64']}):
             self.assertTrue(any('applicability' in e for e in self.run_check(desc=dict(d, applicability=bad))))
 
     def test_declared_plugin_gc_must_be_a_concrete_owned_gc_class(self):

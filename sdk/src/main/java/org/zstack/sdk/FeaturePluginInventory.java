@@ -157,4 +157,12 @@ public class FeaturePluginInventory  {
         return this.requires;
     }
 
+    public java.util.List declaredDefaults;
+    public void setDeclaredDefaults(java.util.List declaredDefaults) {
+        this.declaredDefaults = declaredDefaults;
+    }
+    public java.util.List getDeclaredDefaults() {
+        return this.declaredDefaults;
+    }
+
 }

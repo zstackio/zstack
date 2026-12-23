@@ -2,47 +2,42 @@ package org.zstack.header.plugin.contract;
 
 import org.zstack.header.plugin.sdk.PluginSdk;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.regex.Pattern;
+
 /**
- * An immutable default supplied as a Spring bean in a plugin. Only platform-defined types can be
- * registered. Each platform point has one atomic set of values and at most one loaded provider.
+ * Other defaults for settings of the platform, given as a Spring bean of the plugin. While the plugin runs and every
+ * setting of the bean still has the platform's default, they have these values; one bean is one group, all or none. As
+ * soon as an administrator changes one of them, all of them have the values the global settings show. The stored rows
+ * stay as they are, so nothing is left behind when the plugin goes.
+ * Every global setting of the platform can be named except secret ones, list.defaultOrder.*, the category quota (an
+ * account copies the stored row) and settings whose change is carried out by one management node only. Each value passes
+ * the setting's own check when the plugin loads. A setting has at most one declared default: a second plugin that names
+ * it does not load. The listeners of a setting are called on every node when its value in effect changes; a setting
+ * that the platform reads once at its start needs a restart to show the new value.
+ * Before contract 1.8 only the memory limits of the KVM agent had such a default, in a form of their own.
  */
 @PluginSdk(since = "1.4")
-public abstract class DeclaredDefault {
-    private DeclaredDefault() {
-    }
+public final class DeclaredDefault {
+    private static final Pattern SETTING = Pattern.compile("[^.\\s]+\\.\\S+");
 
-    private static void validate(String kind, long alarmBytes, long hardLimitBytes) {
-        if (alarmBytes <= 0 || hardLimitBytes <= alarmBytes) {
-            throw new IllegalArgumentException(kind + " defaults require 0 < alarm < hard limit");
+    /** "category.name" -> value. */
+    public final Map<String, String> values;
+
+    /**
+     * @param values "category.name", the identity of a global setting, -> its default while the plugin runs
+     */
+    public DeclaredDefault(Map<String, String> values) {
+        if (values == null || values.isEmpty()) {
+            throw new IllegalArgumentException("a declared default names at least one setting");
         }
-    }
-
-    /** A byte-based alarm and hard limit. The bean id selects a published platform point. */
-    @PluginSdk(since = "1.5")
-    public static final class ByteThresholds extends DeclaredDefault {
-        public final long alarmBytes;
-        public final long hardLimitBytes;
-        public final boolean warnBeforeHardLimit;
-
-        public ByteThresholds(long alarmBytes, long hardLimitBytes, boolean warnBeforeHardLimit) {
-            validate("byte threshold", alarmBytes, hardLimitBytes);
-            this.alarmBytes = alarmBytes;
-            this.hardLimitBytes = hardLimitBytes;
-            this.warnBeforeHardLimit = warnBeforeHardLimit;
-        }
-    }
-
-    /** Byte thresholds for kvmagent RSS. The soft alarm must precede automatic remediation. */
-    public static final class KvmAgentMemory extends DeclaredDefault {
-        public final long alarmBytes;
-        public final long hardLimitBytes;
-        public final boolean warnBeforeHardLimit;
-
-        public KvmAgentMemory(long alarmBytes, long hardLimitBytes, boolean warnBeforeHardLimit) {
-            validate("kvmagent memory", alarmBytes, hardLimitBytes);
-            this.alarmBytes = alarmBytes;
-            this.hardLimitBytes = hardLimitBytes;
-            this.warnBeforeHardLimit = warnBeforeHardLimit;
-        }
+        values.forEach((setting, value) -> {
+            if (setting == null || !SETTING.matcher(setting).matches() || value == null) {
+                throw new IllegalArgumentException("a declared default needs category.name and a value: " + setting);
+            }
+        });
+        this.values = Collections.unmodifiableMap(new LinkedHashMap<>(values));
     }
 }

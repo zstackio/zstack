@@ -15,4 +15,13 @@ public interface PlatformLicenseQuery {
      * the platform runs, as its license changes, so ask each time before using the capability
      */
     boolean isEnterprise();
+
+    /**
+     * Since contract 1.8.
+     *
+     * @param module a module of the platform's license, named as in license.addon of a plugin.yaml
+     * @return whether the platform's license lets the module run at this moment, as the platform asks it for its own
+     * functions: a trial license lets every module run
+     */
+    boolean isAuthorized(String module);
 }

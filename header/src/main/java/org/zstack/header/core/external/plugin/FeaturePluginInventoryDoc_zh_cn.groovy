@@ -120,4 +120,10 @@ doc {
 		type "List"
 		since "5.5.48"
 	}
+	field {
+		name "declaredDefaults"
+		desc "插件为平台全局设置声明的默认值：每项含 category、name、value、inEffect（是否生效：同一组设置都未修改过时为 true，否则为 false）；没有时为空"
+		type "List"
+		since "5.7.0"
+	}
 }

@@ -46,6 +46,7 @@ sshKeyPair:
     - org.zstack.header.PassMaskWords
     - org.zstack.header.PassMaskWordsAspect
     - org.zstack.header.aspect.OwnedByAccountAspect
+    - org.zstack.header.plugin.sdk.SshKeyPairProvider
   role:
     targetResources: [org.zstack.header.sshkeypair.SshKeyPairVO]
     name: sshKeyPair

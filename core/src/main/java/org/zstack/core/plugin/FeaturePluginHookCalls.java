@@ -5,12 +5,15 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.core.Completion;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -105,6 +108,28 @@ public class FeaturePluginHookCalls {
         ErrorCode err = failure(pluginId, cause == null ? "null" : cause.getReadableDetails());
         err.setCause(cause);
         return err;
+    }
+
+    /**
+     * @return failure(pluginId, cause) made of the errors causes. It has no text of its own in any language, so a user
+     * reads the first of them, while its details name the plugin
+     */
+    public ErrorCode failure(String pluginId, String cause, List<ErrorCode> causes) {
+        return codedError(null, "feature plugin[%s] failed in %s: %s", pluginId, hookInterface, cause)
+                .causedBy(new ArrayList<>(causes));
+    }
+
+    /**
+     * @return the error of a hook of the plugin that refused, as the plugin wrote it, in an object of the platform: the
+     * plugin may give the same object each time, and a class of the plugin's would hold its class loader. For an error
+     * without a text the failure naming the plugin
+     */
+    public ErrorCode refusal(String pluginId, ErrorCode error) {
+        if (error == null || error.getDetails() == null && error.getDescription() == null
+                && error.getGlobalErrorCode() == null) {
+            return failure(pluginId, "refused without a reason");
+        }
+        return error.getClass() == ErrorCodeList.class ? error.copy() : new ErrorCode(error);
     }
 
     public ErrorCode failure(String pluginId, String cause) {

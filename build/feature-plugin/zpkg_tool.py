@@ -1119,13 +1119,9 @@ def host_targets(desc):
     spec = contract_spec((desc.get('requires') or {}).get('contract'))
     if not spec or spec.group(1) != '1' or int(spec.group(2)) < 6:
         raise ValueError('host applicability requires contract >=1.6')
-    if set(scope) == {'hosts'}:
-        targets = scope['hosts']
-    elif set(scope) == {'hostOs', 'arch'} and all(
-            isinstance(v, list) and len(v) == 1 and isinstance(v[0], str) for v in scope.values()):
-        targets = [scope['hostOs'][0] + '-' + scope['arch'][0]]
-    else:
-        raise ValueError('use applicability.hosts or one hostOs and one arch')
+    if set(scope) != {'hosts'}:
+        raise ValueError('use applicability.hosts alone, one entry such as ky10sp3.2403-x86_64 for each target')
+    targets = scope['hosts']
     if (not isinstance(targets, list) or not targets or
             any(not isinstance(t, str) or not re.fullmatch(r'[a-z0-9][a-z0-9._]*-[a-z0-9][a-z0-9_]*', t)
                 for t in targets) or len(set(targets)) != len(targets)):
