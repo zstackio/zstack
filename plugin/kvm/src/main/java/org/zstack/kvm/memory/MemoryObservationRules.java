@@ -53,7 +53,7 @@ public final class MemoryObservationRules {
         // This sample replaces an unreadable one, so the next comparison is exact again.
         Map<?, ?> previous = previousSample == null ? null : readJson(previousSample, java.util.LinkedHashMap.class,
                 String.format("Host[%s] previous memory sample is unreadable; this sample is compared with none", host));
-        boolean swapBackend = "swap".equals(field(desired.get("reclaim"), "backend"));
+        boolean swapBackend = MemoryRepository.usesSwapDisk(desired, state);
         Map<?, ?> ksm = map(state.get("ksm"));
         Map<?, ?> previousKsm = previous == null ? null : map(previous.get("ksm"));
         if (Boolean.TRUE.equals(field(desired.get("ksm"), "enabled")) && ksm != null) {

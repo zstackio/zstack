@@ -432,6 +432,31 @@ public class MemoryRepositoryRulesTest {
         assertFalse(capability.containsKey("reasonCode"));
     }
 
+    @Test public void aHostUsingItsSwapDiskIsNotShownDrainedWhileTheLicenseIsMissing() {
+        // A configuration made without a license names no reclaim backend.
+        stored.setDesired("{\"control\":\"active\",\"ksm\":{\"enabled\":false},\"zram\":{\"enabled\":false}}");
+        stored.setLastSampleTime(System.currentTimeMillis());
+        String sample = "{\"control\":\"drained\",\"ksm\":{\"enabled\":false},\"reclaim\":%s,"
+                + "\"zram\":{\"serviceState\":\"inactive\",\"poolGeneration\":\"none\"}}";
+        stored.setState(String.format(sample, "{\"backend\":\"swap\",\"generation\":\"disk-1\"}"));
+
+        assertTrue(repository.refreshHostState(em, stored, null));
+
+        assertEquals("Active", publicState.getFeatureState());
+        assertEquals("Disabled", publicState.getZramState());
+        assertEquals(Collections.singletonList("query"), publicState.getAllowedActions());
+
+        stored.setState(String.format(sample, "{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}"));
+        assertTrue(repository.refreshHostState(em, stored, publicState));
+        assertEquals("a faulty disk does not make the Host a drained one", "Disabled", publicState.getFeatureState());
+
+        // The same Host without a swap disk was drained.
+        stored.setState(String.format(sample, "{\"backend\":\"zram\"}"));
+        assertTrue(repository.refreshHostState(em, stored, publicState));
+        assertEquals("Drained", publicState.getFeatureState());
+        assertEquals(Arrays.asList("query", "resume"), publicState.getAllowedActions());
+    }
+
     @Test public void onlyAPausedOrDrainedHostWhoseKsmTheAgentManagesHasItsKsmHeldStopped() {
         stored.setCapabilities("{\"supported\":true,\"ksm\":true}");
         assertFalse("an active Host runs the KSM its configuration asks for", MemoryRepository.ksmHeldStopped(stored));
