@@ -127,7 +127,7 @@ org.zstack.utils.DebugUtils
 org.zstack.utils.CollectionUtils
 org.zstack.utils.function.*
 
-# M4: what the SUG plugins (trusted-ip, project-retire-notice, vm-lifetime-retire) use, verified hot loaded
+# M4: what the first feature plugins use, verified hot loaded
 # reading the platform's VM, nic, IP range and project tables and a foreign key to the VM table; plugins write only
 # their own tables
 org.zstack.header.vm.VmInstanceVO
