@@ -2374,6 +2374,23 @@ class TestUiCheck(CheckCase):
         self.assertEqual(['ui/terms.json: invalid texts project.login zh-CN, not a plain label of up to 48 characters'],
                          check({'texts': {'project.login': dict(words, **{'zh-CN': '登录！'})}}))
 
+    def test_a_script_that_cannot_run_again_is_named_not_refused(self):
+        def run(**scripts):
+            shutil.rmtree(os.path.join(self.tmp, 'ui-stage'), ignore_errors=True)
+            self.ui_stage(files=dict(('db/%s.sql' % n, sql) for n, sql in scripts.items()))
+            with mock.patch.object(sys, 'argv', ['zpkg_tool.py', 'check', '--plugin-dir', os.path.join(self.tmp, 'ui-stage'),
+                                                 '--platform-war', self.tmp]), \
+                    mock.patch.object(zpkg_tool, 'platform_build_id', return_value=BUILD), \
+                    mock.patch.object(zpkg_tool, 'check', return_value=([], 'H', [])), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as end:
+                zpkg_tool.main()
+            return end.exception.code, out.getvalue().split('\n')[1:-1]
+        table = 'CREATE TABLE IF NOT EXISTS `zstack`.`NetTaskVO` (`uuid` varchar(32) NOT NULL);'
+        self.assertEqual((0, []), run(V1__a=table, V2__b="CALL ADD_COLUMN('NetTaskVO', 'extra', 'varchar(8)', 1, NULL);"))
+        alter = 'ALTER TABLE `zstack`.`NetTaskVO` ADD COLUMN `extra` varchar(8)'
+        self.assertEqual((0, ['db/V2__b.sql: may fail when it runs again after a stop half way (a script that was delivered '
+                              'must stay as it is): %s' % alter]), run(V1__a=table, V2__b=alter + ';'))
+
     def test_words_are_for_texts_every_named_release_has(self):
         def release(name, **texts):
             path = os.path.join(self.tmp, name)

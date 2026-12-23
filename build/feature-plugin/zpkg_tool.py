@@ -1823,6 +1823,18 @@ def schema_tables(stage):
     return names
 
 
+def non_idempotent_statements(sql):
+    """Statements that fail when run again: a migration that stopped half way does, and a module's migration when the
+    next platform release brings the same statements in its upgrade script. Tables are created with IF NOT
+    EXISTS, columns and indexes added with CALL ADD_COLUMN / CALL CREATE_INDEX (conf/db/upgrade/beforeMigrate.sql)."""
+    bad = []
+    for text, plain in sql_statements(sql):
+        if re.match(r'CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)', plain) or re.match(r'ALTER\s+TABLE\b', plain) \
+                or re.match(r'CREATE\s+(UNIQUE\s+)?INDEX\b', plain):
+            bad.append(text)
+    return bad
+
+
 # what changes a table or its rows, at the start of a statement or of one in the body of a procedure, one space between
 # two words: the last group is the table, or the list of tables. zstack-ctl has the same two patterns.
 TABLE_CHANGE = re.compile(
@@ -3226,6 +3238,11 @@ def main():
             print('activation: %s' % activation)
             if texts and not args.ui:
                 print('ui/terms.json: text keys not checked, --ui names the zstack_ui.tgz they are for')
+            for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
+                with open(path) as f:
+                    for text in non_idempotent_statements(f.read()):
+                        print('db/%s: may fail when it runs again after a stop half way (a script that was delivered must '
+                              'stay as it is): %s' % (os.path.basename(path), text))
             for reason in reasons:
                 print('  %s' % reason)
             for problem in problems:
