@@ -2033,7 +2033,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `wizard.step` | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
 | `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance` | snapshots or main lists of local backup servers, hosts, VIPs, public networks VM backup jobs and VMs | `{ query, loading }` | adds a control alongside the native tools |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
-| `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds a card with the title |
+| `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
@@ -2042,8 +2042,8 @@ load-failed text. The platform's slots (a module package adds those its module d
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
 `resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
 that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, the lines `1.8 export` and
-`1.8 filter` which lists put a plugin's column into their export or their filters. A name keeps its meaning; a later
-contract may add names. The build refuses a name that the UI of the lowest declared contract does not have,
+`1.8 filter` which lists put a plugin's column into their export or their filters, the line `1.8 count` which lists a
+card can count. A name keeps its meaning; a later contract may add names. The build refuses a name that the UI of the lowest declared contract does not have,
 `ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
 does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
 
@@ -2391,14 +2391,17 @@ without page code. The platform counts in the session of the user, with one requ
            "groups": [{"title": "metrics.enabled", "conditions": [{"key": "state", "op": "=", "value": "Enabled"}]}]}}
 ```
 
-- `lists`: one to three lists, whose numbers are added: `VmInstance`, `Volume`, `Image`, `FlatNetwork`, `VpcNetwork`,
-  `Vip`, `Eip`, `SecurityGroup`, `LoadBalancer`, `VpcVrouter`. A user without the right to see a list gets no number of
-  it, and no card when none is left.
+- `lists`: one to three lists, whose numbers are added. The line `1.8 count` of `ui-exports.txt` has the lists that can
+  be counted, those whose rows are one kind of resource. A user without the right to see a list gets no number of it,
+  and no card when none is left.
 - `conditions` limit the total. `groups`, up to four, are further counts of the same rows, each with a title.
 - A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
-  `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50.
+  `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50,
+  `like` finds the value anywhere in the field.
 - `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user's own list shows.
   `Tenant` keeps the licence and the right the monitor screen has. A number that cannot be read leaves its card out.
+- The monitor screen draws the groups as parts of the total, with the rest as 其它. Groups that count a row twice are
+  shown as numbers without a rest.
 - Cards of several packages stand in the order of their ids, then of their files.
 
 For a resource that publishes hideable actions, use the same file layout with an `action.hide` slot.

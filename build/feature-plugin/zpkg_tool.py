@@ -1887,8 +1887,6 @@ UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', '
                   'globalConfig.field', 'action.hide')
 # What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card.
 UI_LIST_FEATURES = ('export', 'filter', 'count')
-UI_COUNTED_LISTS = ('VmInstance', 'Volume', 'Image', 'FlatNetwork', 'VpcNetwork', 'Vip', 'Eip', 'SecurityGroup',
-                    'LoadBalancer', 'VpcVrouter')
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
 UI_KEY = r'[a-z][A-Za-z0-9]*'
 UI_LANGUAGES = ('zh-CN', 'en-US', 'de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
@@ -2011,8 +2009,7 @@ def ui_named_places(places):
 
 def ui_places(named):
     """The places of a page with these names; None as named: a page of before contract 1.8, which has none."""
-    return ({slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
-            | {('count', name) for name in UI_COUNTED_LISTS})
+    return {slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
 
 
 def ui_platform_action_reason(name):
