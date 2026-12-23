@@ -69,6 +69,11 @@ UI_TOOLKIT_SLOTS = {
 }
 # The toolkit that knows the entry forms of contract 1.8; an older page leaves out what it does not know.
 UI_TOOLKIT_18 = '1.8.0'
+# The creation forms contract 1.8 opened to the fields of plugins.
+UI_CREATE_FORMS_18 = (
+    'CreateVolume', 'CreateImage', 'CreateHost', 'CreateCluster', 'CreateFlatNetwork', 'CreateVpcNetwork', 'CreateVip',
+    'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateVpcVrouter', 'CreateBackupJob',
+    'CreateInstanceOffering', 'CreateDiskOffering')
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'),
             ('list.column', 'Volume'), ('detail.field', 'VmInstance'),
@@ -83,12 +88,17 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             ('console.action', 'VmInstance'), ('globalConfig.field', 'VmInstance'), ('list.filter', 'VmInstance'),
             ('action.hide', 'L3Network'),
             *UI_TOOLKIT_SLOTS,
+            *(('form.field', name) for name in UI_CREATE_FORMS_18),
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
 UI_OPEN_KINDS = SLOT_KINDS + ('console.action',)
 UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
-# The toolkit's names that only show something: all a remote takes when one of its slots calls no interface.
+# When a slot calls no interface of its plugin, its remote takes all of the toolkit but what calls that interface, and
+# what runs operations of the platform only beside platformActions. A remote of contract 1.7 takes nothing but what
+# only shows something.
+UI_OWN_API_EXPORTS = frozenset(('FeaturePluginResourceFilter', 'useFeaturePluginQuery', 'useFeaturePluginRead'))
+UI_OPERATION_EXPORTS = frozenset(('useFeaturePluginAction', 'useFeaturePluginImageUpload'))
 UI_DISPLAY_EXPORTS = frozenset(('Alert', 'DetailLink', 'FeaturePluginStack', 'FeaturePluginText', 'HelperDoc', 'InlineStatus',
                                 'Label', 'Link', 'Loader', 'Progress', 'Spin', 'Text'))
 # where a module package carries the jars it puts in place of the platform's
@@ -1536,7 +1546,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     reasons = sorted(reasons)
     if contract_mode(desc):
         # no contract plugin takes effect with a restart: what would make it R is refused
-        problems += ['%s: %s' % (CONTRACT_REASONS[k], rest) for k, rest in (r.split(': ', 1) for r in reasons)]
+        problems += ['%s: %s' % (CONTRACT_REASONS[k], no_longer_supported(rest, REPLACED_TYPES[rest])
+                                 if rest in REPLACED_TYPES else rest) for k, rest in (r.split(': ', 1) for r in reasons)]
         reasons = []
     activation = 'R' if reasons else 'H'
     # drivers are loaded by the running management node only
@@ -1640,7 +1651,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     size = agent_archive_size(stage)
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
-    slots = set(UI_SLOTS)
+    slots = set()
     for m in modules:
         slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
     return problems + ui_problems(stage, desc, slots, api_platform_libs, mn_supers), activation, reasons
@@ -1864,13 +1875,20 @@ UI_REPLACED_SLOTS = {
     'form.requiredField': 'form.field with "required": true',
     'monitor.widget': 'dashboard.card on Tenant with the module count',
 }
+# The types contract 1.8 no longer has.
+REPLACED_TYPES = dict(('org.zstack.header.plugin.contract.' + former, now) for former, now in (
+    ('DeclaredDefault$ByteThresholds', 'DeclaredDefault'), ('DeclaredDefault$KvmAgentMemory', 'DeclaredDefault'),
+    ('ListenerBackendPolicy', 'RouterFillIns'), ('LoginResultHook', 'AuditRecordHook'),
+    ('NetworkLinkHealthPolicy', 'VmHealthCheck'), ('VmMigrationCheck', 'OperationCheck under the name vm.migrate')))
+# From contract 1.8 every list, detail page and heading of settings has a name; this file of the page server says what
+# each one takes. UI_SLOTS has the places of these kinds that earlier contracts knew, and all of the other kinds.
+UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
+UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
+                  'globalConfig.field', 'action.hide')
 # What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card.
-UI_LIST_FEATURES = {
-    'export': ('VmInstance', 'Volume'),
-    'filter': ('VmInstance', 'Volume'),
-    'count': ('VmInstance', 'Volume', 'Image', 'FlatNetwork', 'VpcNetwork', 'Vip', 'Eip', 'SecurityGroup', 'LoadBalancer',
-              'VpcVrouter'),
-}
+UI_LIST_FEATURES = ('export', 'filter', 'count')
+UI_COUNTED_LISTS = ('VmInstance', 'Volume', 'Image', 'FlatNetwork', 'VpcNetwork', 'Vip', 'Eip', 'SecurityGroup',
+                    'LoadBalancer', 'VpcVrouter')
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
 UI_KEY = r'[a-z][A-Za-z0-9]*'
 UI_LANGUAGES = ('zh-CN', 'en-US', 'de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
@@ -1896,7 +1914,7 @@ def ui_form_of_18(entry):
     """Whether an entry of ui/slots.json has a form that contract 1.8 brought."""
     kind, own = entry.get('slot'), ui_own_code(entry)
     return (kind == 'list.column' and (not own or any(k in entry for k in ('column', 'export', 'filter')))
-            or kind == 'form.field' and 'required' in entry
+            or kind == 'form.field' and ('required' in entry or entry.get('resource') in UI_CREATE_FORMS_18)
             or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') == 'Tenant')
             or kind == 'console.action' and own)
 
@@ -1940,8 +1958,7 @@ def ui_form_reasons(entry, version):
                  and (isinstance(named, str) and bool(re.fullmatch(UI_KEY, named))
                       or own and 'column' not in entry and not entry.get('export') and not entry.get('filter')))
     elif kind == 'form.field':
-        # a part that calls no interface reports nothing, the form would wait for it for ever
-        right = type(entry['required']) is bool and not (entry['required'] and entry.get('requiredApis') == [])
+        right = type(entry.get('required', False)) is bool
     elif kind == 'dashboard.card':
         right = 'count' not in entry if own else entry.get('module') == 'count' and _ui_count(entry.get('count'))
     else:
@@ -1957,7 +1974,11 @@ def ui_replaced_forms(plugin_id, slots, texts, defaults):
         forms.append(('ui texts %s.term.*' % plugin_id, 'ui/terms.json'))
     if isinstance(defaults, dict) and 'sso.landingProject' in defaults:
         forms.append(('ui default sso.landingProject', 'iam2.uniqueContext'))
-    return ['%s is no longer supported, declare %s' % form for form in forms]
+    return [no_longer_supported(*form) for form in forms]
+
+
+def no_longer_supported(former, now):
+    return '%s is no longer supported, declare %s' % (former, now)
 
 
 def ui_entry_titles(entry):
@@ -1982,12 +2003,25 @@ def ui_entry_places(entry):
     return places
 
 
+def ui_named_places(places):
+    """What the file UI_PLACES offers: (kind, name), and (feature, name) for what a list can do beside."""
+    return {(kind, name) for name, place in places.items()
+            for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+
+
+def ui_places(named):
+    """The places of a page with these names; None as named: a page of before contract 1.8, which has none."""
+    return ({slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
+            | {('count', name) for name in UI_COUNTED_LISTS})
+
+
 def ui_platform_action_reason(name):
     """Why a page of a plugin may not name this API of the platform, None when it may."""
     simple = name.rsplit('.', 1)[-1]
     if simple in ('APISubmitLongJobMsg', 'APIRerunLongJobMsg'):
         return 'name the operation itself, it may also run as a long job'
-    if simple in ('APIUpdateGlobalConfigMsg', 'APIUpdateResourceConfigMsg', 'APIUpdateResourceConfigsMsg'):
+    if simple in ('APIUpdateGlobalConfigMsg', 'APIResetGlobalConfigMsg', 'APIUpdateResourceConfigMsg',
+                  'APIUpdateResourceConfigsMsg', 'APIDeleteResourceConfigMsg'):
         return 'use resourceConfigs for one resource, globalConfig.field for the global value'
     if (not name.startswith('org.zstack.') or name.startswith(('org.zstack.plugin.', 'org.zstack.header.core.external.plugin.'))
             or re.fullmatch(r'API(?:LogIn|Login|LogOut|RenewSession|ValidateSession)\w*Msg', simple)):
@@ -2406,13 +2440,17 @@ def write_ui_exports(path, contract, modules):
 
 
 def shell_exports(releases):
-    """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares. A module that
-    re-exports a computed list is left out."""
+    """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares, and {kind: names}
+    of the places its page server has. A module that re-exports a computed list is left out."""
     result = None
     for release in releases:
+        texts, places = [], {}
         with tarfile.open(release, 'r:gz') as tar:
-            texts = [tar.extractfile(m).read().decode('utf-8', 'replace') for m in tar
-                     if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name)]
+            for m in tar:
+                if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name):
+                    texts.append(tar.extractfile(m).read().decode('utf-8', 'replace'))
+                elif re.fullmatch(r'(\./)?' + re.escape(UI_PLACES), m.name):
+                    places = json.loads(tar.extractfile(m).read().decode('utf-8'))
         ids = {}
         for text in texts:
             for name, module_id in re.findall(r'\{name:"(@zstack/[^"]+)",version:"[^"]*",factory:\(\)=>'
@@ -2428,17 +2466,40 @@ def shell_exports(releases):
                     if names:
                         found[name] = names
                         break
+        if not found:
+            raise ValueError('no shared @zstack module found in the shell')
+        for kind, name in ui_named_places(places):
+            found.setdefault(kind, set()).add(name)
         result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
-    if not result:
-        raise ValueError('no shared @zstack module found in the shell')
     return result
 
 
-def ui_export_problems(version, manifest, files, display_only=False, operations=False):
+def ui_contract_places():
+    """{contract: what its page calls its lists, pages and headings, and what the lists can do}, from contract 1.8 on."""
+    places = {contract: {(kind, name) for kind in UI_NAMED_KINDS + UI_LIST_FEATURES for name in lists.get(kind, ())}
+              for contract, lists in load_ui_exports(UI_EXPORTS).items()}
+    return {contract: named for contract, named in places.items() if named}
+
+
+def ui_place_problems(entries, module_slots, version):
+    """What the entries ask of the page and the page of their lowest contract does not have. A contract without names of
+    its own is held to those of the newest one before it."""
+    contracts = ui_contract_places()
+    named = contracts.get(max((c for c in contracts if c <= version), default=None))
+    available, problems = ui_places(named) | set(module_slots), []
+    for place in dict.fromkeys(place[:2] for entry in entries for place in ui_entry_places(entry)):
+        if place not in available:
+            later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
+            problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
+                                           else '%s %s' % place)
+                            + (' requires contract >=%d.%d' % later[0] if later else ''))
+    return problems
+
+
+def ui_export_problems(version, manifest, files, silent=False, operations=False):
     """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
     A contract without a list of its own is held to the newest list before it, or to the oldest one.
-    display_only: a slot calls no interface, so the remote may take only UI_DISPLAY_EXPORTS from the toolkit;
-    operations: and what calls the operations of the platform the slot names."""
+    silent: a slot calls no interface of the plugin; operations: such a slot names operations of the platform."""
     lists = load_ui_exports(UI_EXPORTS)
     contract = max((c for c in lists if c <= version), default=min(lists))
     scripts = [(name, data.decode('utf-8', 'replace')) for name, data in files if name.endswith('.js')]
@@ -2462,8 +2523,9 @@ def ui_export_problems(version, manifest, files, display_only=False, operations=
             module = ids[module_id]
             if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
                 missing.setdefault((module, member), name)
-            if (display_only and module == UI_TOOLKIT and member not in UI_DISPLAY_EXPORTS | {'__esModule'}
-                    and not (operations and member == 'useFeaturePluginAction')):
+            if silent and module == UI_TOOLKIT and (
+                    member not in UI_DISPLAY_EXPORTS | {'__esModule'} if version < (1, 8) else
+                    member in UI_OWN_API_EXPORTS or member in UI_OPERATION_EXPORTS and not operations):
                 calling.setdefault(member, name)
     problems += ['ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)' % taken
                  for taken in sorted(calling.items())]
@@ -2503,9 +2565,9 @@ def _ui_shared_problems(version, manifest):
     return []
 
 
-def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
+def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
     """Format problems of the ui part, the same rules zstack-ctl applies before installing. slots: the page slots
-    the plugin may use, the platform's and those of the module packages it is checked with."""
+    of the module packages it is checked with, which the plugin may use beside those of the platform."""
     ui = desc.get('ui') or {}
     if not ui:
         # zstack-ctl deploys ui/ files by their path, undeclared they would skip every check below
@@ -2652,8 +2714,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 binding = (kind, resource, title if kind == 'dashboard.card' else action)
                 optional = {'columnLayout', 'export', 'filter', 'requiredApis', 'iam2Identities'} if kind == 'list.column' else {'count'}
             if (not fields <= set(entry) <= fields | optional
-                    or not ui_platform_drawn(entry) or (kind, resource) not in UI_SLOTS
-                    or not isinstance(action, str) or binding in actions
+                    or not ui_platform_drawn(entry) or not isinstance(action, str) or binding in actions
                     or not isinstance(title, str)
                     or not re.fullmatch(re.escape(pid) + r'\.[A-Za-z][A-Za-z0-9_-]*', title)):
                 return problems + ['invalid native UI declaration']
@@ -2683,6 +2744,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             not isinstance(m, dict) or any(not isinstance(m.get(t), str) or not m[t].strip() for t in titles)
             for m in messages):
         return problems + ['invalid native UI label']
+    problems += ui_place_problems([s for s in slot_entries if ui_platform_drawn(s) or 'count' not in s], slots, version)
     replacements = set()
     scoped_modules = set()
     # a column of the server part is one column on the page, drawn by the platform or by the package
@@ -2709,7 +2771,6 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             resource, module = slot['resource'], slot['module']
             title = slot.get('title')
             if (version[0] != 1 or version[1] < (5 if kind in ('wizard.step', 'list.toolbar', 'list.action') else 6)
-                    or (kind, resource) not in UI_SLOTS
                     or not isinstance(module, str) or not re.fullmatch(r'[.]/[A-Za-z][A-Za-z0-9_]*', module)
                     or not isinstance(title, str) or not title.startswith(pid + '.')
                     or any(not isinstance(m, dict) or not isinstance(m.get(title), str)
@@ -2720,8 +2781,6 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 problems.append('invalid or duplicate %s: %s' % (kind, resource))
             else:
                 scoped_modules.add((kind, resource, module))
-        elif (slot.get('slot'), slot.get('resource')) not in slots:
-            problems.append('ui-slot: %s' % where)
         problems += _required_api_problems(slot, where, spec, api_classes, slot=True)
         problems += _resource_config_problems(slot, where, spec)
         problems += _platform_action_problems(slot, where, spec, unusable)
