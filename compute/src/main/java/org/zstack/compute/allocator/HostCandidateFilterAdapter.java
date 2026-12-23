@@ -34,9 +34,9 @@ import java.util.stream.Collectors;
  * Asks the HostCandidateFilters of feature plugins, in plugin id order, which of the candidates of a host allocation
  * the VM must not use, and removes them. Declared with an order lower than every platform filter's, it runs after
  * them. The filters are read when a plugin loads and dropped when it unloads. A filter runs on a thread of the platform
- * for at most the bound; one that throws or runs past it fails the allocation with an error naming the plugin
- * (FeaturePluginHookCalls), and so does one that refuses every candidate left: the adapter throws with the plugin's
- * reasons, and those of the plugins that refused other hosts before it, rather than return an empty list, which
+ * for at most the bound; one that runs past it refuses no host, one that throws fails the allocation with an error naming
+ * the plugin (FeaturePluginHookCalls), and so does one that refuses every candidate left: the adapter throws with the
+ * plugin's reasons, and those of the plugins that refused other hosts before it, rather than return an empty list, which
  * FilterFlow would answer with a generic error naming no plugin. The reasons are also the causes of that error, whose
  * details name the plugins and the hosts; it has no text of its own, so a user reads the first cause's.
  */
@@ -50,10 +50,10 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
 
     private final long boundMillis;
     // package-private: the tests make errors without the platform's error facade
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("HostCandidateFilter");
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("HostCandidateFilter", FeaturePluginHookCalls.CONCURRENT_CALLS);
 
     private static final CLogger logger = Utils.getLogger(HostCandidateFilterAdapter.class);
-    FeaturePluginHookCalls preferenceCalls = new FeaturePluginHookCalls("HostCandidatePreference");
+    FeaturePluginHookCalls preferenceCalls = new FeaturePluginHookCalls("HostCandidatePreference", FeaturePluginHookCalls.CONCURRENT_CALLS);
 
     static class Hook<T> {
         final String pluginId;
@@ -145,7 +145,7 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
             String vmUuid = spec.getVmInstance() == null ? null : spec.getVmInstance().getUuid();
             // the error of a filter that threw its own
             ErrorCode[] own = new ErrorCode[1];
-            Map<String, ErrorCode> refused = calls.call(thdf, hook.pluginId, hook.key,
+            Map<String, ErrorCode> refused = calls.callOrPass(thdf, hook.pluginId, hook.key,
                     String.format("for vm[uuid:%s] (%s)", vmUuid, spec.getVmOperation()),
                     // unloaded while the call waited for its turn
                     () -> filters.hooks.contains(hook),

@@ -156,7 +156,7 @@ public class TestKvmHostConnectHookAdapter {
     }
 
     @Test
-    public void aHookThatNeverAnswersFailsTheConnectWithinTheBound() throws Exception {
+    public void theConnectGoesOnWithoutTheAnswerOfAHookThatNeverAnswers() throws Exception {
         adapter.setBoundSeconds(1);
         hooks.add(new Silent());
         long start = System.currentTimeMillis();
@@ -164,8 +164,7 @@ public class TestKvmHostConnectHookAdapter {
         assertTrue(decided.await(3, TimeUnit.SECONDS));
         long took = System.currentTimeMillis() - start;
         assertTrue(String.valueOf(took), took >= 900 && took < 2000);
-        String text = text(outcomes.get(0));
-        assertEquals("feature plugin[p1] failed in HostConnectHook: did not finish in 1 s; ", text);
+        assertEquals("next", outcomes.get(0));
     }
 
     static class ZAnswers extends Silent {
@@ -194,10 +193,9 @@ public class TestKvmHostConnectHookAdapter {
         assertTrue(decided.await(3, TimeUnit.SECONDS));
         silent.completion.success();
         silent.completion.fail(new ErrorCode("X", "late", "late"));
-        assertEquals(1, outcomes.size());
-        assertTrue(outcomes.get(0) instanceof ErrorCode);
-        // the connect stopped at the hook that timed out
-        assertTrue(after.isEmpty());
+        assertEquals(Collections.singletonList("next"), outcomes);
+        // the hooks after it were called
+        assertEquals(1, after.size());
     }
 
     // the platform's async safe aspect, woven into the adapter's call of the hook, turns a throw into a failure of the
@@ -321,30 +319,22 @@ public class TestKvmHostConnectHookAdapter {
     }
 
     @Test
-    public void aHookPastItsBoundFailsItsNextCallAtOnce() throws Exception {
+    public void aHookThatHangsForOneHostIsStillCalledForTheNext() throws Exception {
         adapter.setBoundSeconds(1);
         List<Completion> calls = Collections.synchronizedList(new ArrayList<>());
         hooks.add(new Silent() {
             @Override
             public void onConnecting(HostConnectContext ctx, Completion completion) {
                 calls.add(completion);
-                // the first call never answers in time, a later one answers at once
+                // the first call never answers in time, a later one refuses at once
                 if (calls.size() > 1) {
-                    completion.success();
+                    completion.fail(new ErrorCode("X", "no baseline", "no baseline"));
                 }
             }
         });
-        String text = text(connectAndWait());
-        assertTrue(text, text.contains("did not finish in 1 s"));
-        // the hook is not called again while its first call has not ended
-        long start = System.currentTimeMillis();
-        text = text(connectAndWait());
-        assertTrue(String.valueOf(System.currentTimeMillis() - start), System.currentTimeMillis() - start < 500);
-        assertEquals("feature plugin[p1] failed in HostConnectHook: an earlier call has not finished; ", text);
-        assertEquals(1, calls.size());
-        // the late answer of the first call frees the hook
-        calls.get(0).success();
         assertEquals("next", connectAndWait());
+        String text = text(connectAndWait());
+        assertTrue(text, text.startsWith("feature plugin[p1] failed in HostConnectHook: no baseline"));
         assertEquals(2, calls.size());
     }
 

@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
@@ -34,7 +35,9 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTAC
  * at most that many threads of the platform. A caller's bound counts from its call, its wait in the queue included; a
  * call whose caller has stopped waiting, or whose hook was unloaded meanwhile, does not run the hook when its turn
  * comes. A call that throws, fails or runs past its bound gives the failure naming the plugin; a call past its bound is
- * not interrupted, and until it ends new calls of the same hook fail at once. Its late end is logged once.
+ * not interrupted, its late end is logged once, and with hangingLimit of them new calls of the same hook fail at once
+ * until one ends. In the form callOrPass a call without an answer in time does not fail: what the hook was asked about
+ * goes on without it.
  * Platform internal, not part of the plugin contract.
  */
 public class FeaturePluginHookCalls {
@@ -50,15 +53,26 @@ public class FeaturePluginHookCalls {
     private static final int ABANDONED = 5;
 
     private final String hookInterface;
+    private final int hangingLimit;
     // the key of a hook (one per hook and per load) -> its calls still running past their bound
     private final Map<String, Integer> outstanding = new HashMap<>();
 
+    // for code that is never begun again while a call of it hangs
     public FeaturePluginHookCalls(String hookInterface) {
+        this(hookInterface, 1);
+    }
+
+    /**
+     * @param hangingLimit CONCURRENT_CALLS for a hook asked about one VM, host, volume or the like at a time: a call that
+     * hangs for one of them takes a place, the hook is still called for the others
+     */
+    public FeaturePluginHookCalls(String hookInterface, int hangingLimit) {
         this.hookInterface = hookInterface;
+        this.hangingLimit = hangingLimit;
     }
 
     private synchronized boolean isOutstanding(String key) {
-        return outstanding.containsKey(key);
+        return outstanding.getOrDefault(key, 0) >= hangingLimit;
     }
 
     private synchronized void pastBound(String key) {
@@ -194,14 +208,37 @@ public class FeaturePluginHookCalls {
      * @param forWhat what the call is for, in the log lines (e.g. "for /vm/start on host[uuid:...]")
      * @param loaded whether the hook is still loaded, asked when the call's turn comes
      * @return what fn returns; null when the hook was unloaded before its turn
-     * @throws OperationFailureException with the failure naming the plugin when fn throws, the bound passes, or an
-     * earlier call of the hook has run past its bound and not ended
+     * @throws OperationFailureException with the failure naming the plugin when fn throws, the bound passes, or
+     * hangingLimit earlier calls of the hook have run past their bound and not ended
      */
-    @SuppressWarnings("unchecked")
     public <T> T call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                       long boundMillis, Callable<T> fn) {
+        return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, cause -> {
+            throw new OperationFailureException(failure(pluginId, cause));
+        });
+    }
+
+    /**
+     * call(), for a hook whose silence is no refusal: where call() fails for want of an answer it returns null, with a
+     * line in the log. A throw of fn still fails.
+     */
+    public <T> T callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
+                            long boundMillis, Callable<T> fn) {
+        return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, cause -> {
+            passed(pluginId, key, forWhat, cause);
+            return null;
+        });
+    }
+
+    private void passed(String pluginId, String key, String forWhat, String cause) {
+        logger.warn(String.format("%s gave no answer, the operation goes on without it: %s", what(pluginId, key, forWhat), cause));
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
+                       long boundMillis, Callable<T> fn, Function<String, T> noAnswer) {
         if (isOutstanding(key)) {
-            throw new OperationFailureException(failure(pluginId, EARLIER_CALL));
+            return noAnswer.apply(EARLIER_CALL);
         }
         String what = what(pluginId, key, forWhat);
         AtomicInteger state = new AtomicInteger(QUEUED);
@@ -232,6 +269,7 @@ public class FeaturePluginHookCalls {
             }
         }));
         String gaveUp = null;
+        boolean interrupted = false;
         try {
             if (!finished.await(boundMillis, TimeUnit.MILLISECONDS)) {
                 gaveUp = bound(boundMillis);
@@ -239,16 +277,20 @@ public class FeaturePluginHookCalls {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             gaveUp = e.toString();
+            interrupted = true;
         }
         if (gaveUp != null) {
-            if (state.compareAndSet(QUEUED, ABANDONED)) {
-                logger.warn(String.format("%s did not begin within its bound: %s", what, gaveUp));
-                throw new OperationFailureException(failure(pluginId, gaveUp));
+            boolean waited = state.compareAndSet(QUEUED, ABANDONED);
+            if (!waited) {
+                pastBound(key);
             }
-            pastBound(key);
-            if (state.compareAndSet(STARTED, PAST_BOUND)) {
-                logger.warn(String.format("%s failed: %s", what, gaveUp));
-                throw new OperationFailureException(failure(pluginId, gaveUp));
+            if (waited || state.compareAndSet(STARTED, PAST_BOUND)) {
+                logger.warn(String.format(waited ? "%s did not begin within its bound: %s" : "%s failed: %s", what, gaveUp));
+                if (interrupted) {
+                    // the caller itself is stopped, not the hook
+                    throw new OperationFailureException(failure(pluginId, gaveUp));
+                }
+                return noAnswer.apply(gaveUp);
             }
             // it ended just now
             ended(key);
@@ -263,13 +305,30 @@ public class FeaturePluginHookCalls {
     /**
      * Calls fn with a completion the hook answers, as a call of the hook, and answers done with the first of: the
      * hook's success, its failure, its throw, or the bound passing from now (a timer of thdf). The caller does not wait
-     * for fn to return. done fails with the failure naming the plugin; it fails at once when an earlier call of the hook
-     * has run past its bound and not ended. A hook unloaded before its turn is not called: done succeeds.
+     * for fn to return. done fails with the failure naming the plugin; it fails at once when hangingLimit earlier calls
+     * of the hook have run past their bound and not ended. A hook unloaded before its turn is not called: done succeeds.
      */
     public void call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                      long boundMillis, Consumer<Completion> fn, Completion done) {
+        call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done, cause -> done.fail(failure(pluginId, cause)));
+    }
+
+    /**
+     * call(), for a hook whose silence is no refusal: where call() fails for want of an answer done succeeds, with a line
+     * in the log. A failure or a throw of the hook still fails.
+     */
+    public void callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
+                           long boundMillis, Consumer<Completion> fn, Completion done) {
+        call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done, cause -> {
+            passed(pluginId, key, forWhat, cause);
+            done.success();
+        });
+    }
+
+    private void call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
+                      long boundMillis, Consumer<Completion> fn, Completion done, Consumer<String> noAnswer) {
         if (isOutstanding(key)) {
-            done.fail(failure(pluginId, EARLIER_CALL));
+            noAnswer.accept(EARLIER_CALL);
             return;
         }
         String what = what(pluginId, key, forWhat);
@@ -310,13 +369,13 @@ public class FeaturePluginHookCalls {
             String cause = bound(boundMillis);
             if (state.compareAndSet(QUEUED, ABANDONED)) {
                 logger.warn(String.format("%s did not begin within its bound: %s", what, cause));
-                done.fail(failure(pluginId, cause));
+                noAnswer.accept(cause);
                 return;
             }
             pastBound(key);
             if (state.compareAndSet(STARTED, PAST_BOUND)) {
                 logger.warn(String.format("%s failed: %s", what, cause));
-                done.fail(failure(pluginId, cause));
+                noAnswer.accept(cause);
             } else {
                 ended(key);
             }

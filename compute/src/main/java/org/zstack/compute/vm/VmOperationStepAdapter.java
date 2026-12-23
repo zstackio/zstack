@@ -55,7 +55,7 @@ public class VmOperationStepAdapter implements VmOperationAdditionalFlowExtensio
     private ThreadFacade thdf;
 
     // package-private: the tests make errors without the platform's error facade
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("VmOperationStep");
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("VmOperationStep", FeaturePluginHookCalls.CONCURRENT_CALLS);
 
     static class Hook {
         final String pluginId;

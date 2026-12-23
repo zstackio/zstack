@@ -1,0 +1,348 @@
+package org.zstack.kvm;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.zstack.compute.host.HostGlobalConfig;
+import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.cloudbus.CloudBusCallBack;
+import org.zstack.core.cloudbus.ResourceDestinationMaker;
+import org.zstack.core.config.GlobalConfig;
+import org.zstack.core.thread.ChainTask;
+import org.zstack.core.thread.SyncTaskChain;
+import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.core.NoErrorCompletion;
+import org.zstack.header.core.ReturnValueCompletion;
+import org.zstack.header.core.progress.ChainInfo;
+import org.zstack.header.core.progress.PendingTaskInfo;
+import org.zstack.header.core.progress.RunningTaskInfo;
+import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.host.Host;
+import org.zstack.header.host.HostState;
+import org.zstack.header.host.HostStatus;
+import org.zstack.header.host.HostVO;
+import org.zstack.header.host.ReconnectHostMsg;
+import org.zstack.header.message.MessageReply;
+import org.zstack.header.rest.JsonAsyncRESTCallback;
+import org.zstack.header.rest.RESTFacade;
+import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginCmd;
+import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginRsp;
+
+import java.io.File;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * How a push reaches a host and when a host that did not take one is reconnected. The queues of the management node, the
+ * agent, the bus and the tasks of a host are fakes: an agent answers when the test says so.
+ */
+public class TestKvmFeaturePluginPush {
+    private static final String HOST = "h1";
+
+    private static class Call {
+        ApplyFeaturePluginCmd cmd;
+        JsonAsyncRESTCallback<ApplyFeaturePluginRsp> callback;
+        long timeoutSeconds;
+    }
+
+    private final TestKvmFeaturePluginMarks.TaggingDeployer deployer = new TestKvmFeaturePluginMarks.TaggingDeployer() {
+        @Override
+        List<HostVO> connectedHosts(Collection<String> hostUuids) {
+            return hostUuids.stream().filter(connected::contains).map(TestKvmFeaturePluginPush::host).collect(Collectors.toList());
+        }
+    };
+    private final Map<String, Deque<ChainTask>> queues = new HashMap<>();
+    private final Deque<Call> calls = new ArrayDeque<>();
+    private final Set<String> connected = new HashSet<>(Arrays.asList(HOST, "h2"));
+    private final Set<String> busy = new HashSet<>();
+    private final Set<String> deleted = new HashSet<>();
+    private final Set<String> othersHosts = new HashSet<>();
+    private final Map<String, CloudBusCallBack> reconnects = new TreeMap<>();
+    private final List<String[]> answers = new ArrayList<>();
+    private String oldUrlScheme;
+    private String oldParallelism;
+
+    private static KVMHostVO host(String uuid) {
+        KVMHostVO vo = new KVMHostVO();
+        vo.setUuid(uuid);
+        vo.setManagementIp("127.0.0.1");
+        vo.setState(HostState.Enabled);
+        vo.setStatus(HostStatus.Connected);
+        return vo;
+    }
+
+    @Before
+    public void setUp() throws Exception {
+        oldUrlScheme = KVMGlobalProperty.AGENT_URL_SCHEME;
+        KVMGlobalProperty.AGENT_URL_SCHEME = "http";
+        oldParallelism = HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE.value();
+        parallelism("10");
+        index("p aa\n");
+        set("thdf", fake(ThreadFacade.class, (proxy, method, args) -> {
+            if (method.getName().equals("chainSubmit")) {
+                ChainTask task = (ChainTask) args[0];
+                Deque<ChainTask> queue = queues.computeIfAbsent(task.getSyncSignature(), k -> new ArrayDeque<>());
+                queue.add(task);
+                if (queue.size() == 1) {
+                    runFirst(queue);
+                }
+            } else if (method.getName().equals("getChainTaskInfo")) {
+                ChainInfo info = new ChainInfo();
+                int tasks = queues.getOrDefault((String) args[0], new ArrayDeque<>()).size();
+                for (int i = 0; i < tasks; i++) {
+                    if (i == 0) {
+                        info.addRunningTask(new RunningTaskInfo());
+                    } else {
+                        info.addPendingTask(new PendingTaskInfo());
+                    }
+                }
+                return info;
+            }
+            return null;
+        }));
+        set("restf", fake(RESTFacade.class, (proxy, method, args) -> {
+            assertEquals("asyncJsonPostWithSafeLogging", method.getName());
+            assertTrue((String) args[0], ((String) args[0]).endsWith(KVMConstant.FEATURE_PLUGIN_APPLY_PATH));
+            Call call = new Call();
+            call.cmd = (ApplyFeaturePluginCmd) args[1];
+            call.callback = (JsonAsyncRESTCallback<ApplyFeaturePluginRsp>) args[2];
+            call.timeoutSeconds = ((TimeUnit) args[3]).toSeconds((Long) args[4]);
+            calls.add(call);
+            return null;
+        }));
+        set("bus", fake(CloudBus.class, (proxy, method, args) -> {
+            if (method.getName().equals("send") && args[0] instanceof ReconnectHostMsg) {
+                assertNull(reconnects.put(((ReconnectHostMsg) args[0]).getHostUuid(), (CloudBusCallBack) args[1]));
+            }
+            return null;
+        }));
+        set("destMaker", fake(ResourceDestinationMaker.class, (proxy, method, args) -> !othersHosts.contains((String) args[0])));
+        set("factory", new KVMHostFactory() {
+            @Override
+            public KVMHostContext getHostContext(String hostUuid) {
+                return createHostContext(deleted.contains(hostUuid) ? null : host(hostUuid));
+            }
+
+            @Override
+            public Host getHost(HostVO vo) {
+                return new KVMHost((KVMHostVO) vo, getHostContext(vo.getUuid())) {
+                    @Override
+                    void noRunningTaskOnHost(ReturnValueCompletion<Boolean> completion) {
+                        completion.success(!busy.contains(vo.getUuid()));
+                    }
+                };
+            }
+        });
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        KVMGlobalProperty.AGENT_URL_SCHEME = oldUrlScheme;
+        parallelism(oldParallelism);
+    }
+
+    private static void parallelism(String value) throws Exception {
+        Method m = GlobalConfig.class.getDeclaredMethod("setValue", String.class);
+        m.setAccessible(true);
+        m.invoke(HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE, value);
+    }
+
+    private static Object fake(Class<?> type, InvocationHandler handler) {
+        return Proxy.newProxyInstance(TestKvmFeaturePluginPush.class.getClassLoader(), new Class[]{type}, handler);
+    }
+
+    private void set(String field, Object value) throws Exception {
+        Field f = KvmFeaturePluginAgentDeployer.class.getDeclaredField(field);
+        f.setAccessible(true);
+        f.set(deployer, value);
+    }
+
+    private static void runFirst(Deque<ChainTask> queue) {
+        queue.peek().run(new SyncTaskChain() {
+            @Override
+            public void next() {
+                queue.poll();
+                if (!queue.isEmpty()) {
+                    runFirst(queue);
+                }
+            }
+        });
+    }
+
+    private void index(String lines) throws IOException {
+        if (deployer.index == null) {
+            File index = Files.createTempFile("feature-plugin-index", "").toFile();
+            index.deleteOnExit();
+            deployer.index = index.getAbsolutePath();
+        }
+        Files.write(new File(deployer.index).toPath(), lines.getBytes(StandardCharsets.UTF_8));
+    }
+
+    // the sha256 null removes the plugin
+    private void push(String hostUuid, String sha256) {
+        ApplyFeaturePluginCmd cmd = new ApplyFeaturePluginCmd();
+        cmd.pluginId = "p";
+        cmd.sha256 = sha256;
+        deployer.push(hostUuid, cmd, new NoErrorCompletion() {
+            @Override
+            public void done() {
+            }
+        }, answers::add);
+    }
+
+    private void agentAnswers(boolean success, String status, String error) {
+        ApplyFeaturePluginRsp rsp = new ApplyFeaturePluginRsp();
+        rsp.setError(error);
+        rsp.setSuccess(success);
+        rsp.status = status;
+        calls.poll().callback.success(rsp);
+    }
+
+    private void agentGivesNoAnswer() {
+        ErrorCode err = new ErrorCode();
+        err.setCode("SYS.1004");
+        err.setDetails("timeout");
+        calls.poll().callback.fail(err);
+    }
+
+    private void waiting(String... hosts) {
+        for (String host : hosts) {
+            deployer.writeTag(host, true, "featurePlugin::deploying::p");
+        }
+    }
+
+    @Test
+    public void aPushGoesToTheAgentWhateverRunsOnTheHostAndWaitsLongerThanAnAgentPartMayTake() {
+        busy.add(HOST);
+        push(HOST, "aa");
+        assertEquals(1, calls.size());
+        assertEquals(90, calls.peek().timeoutSeconds);
+        agentAnswers(true, "Loaded", null);
+        assertEquals(1, answers.size());
+        assertNull(answers.get(0)[0]);
+    }
+
+    @Test
+    public void aHostGetsOnePushAtATime() throws IOException {
+        push(HOST, "aa");
+        push("h2", "aa");
+        assertEquals(2, calls.size());
+        index("p bb\n");
+        push(HOST, "bb");
+        assertEquals(2, calls.size());
+
+        agentAnswers(true, "Loaded", null);
+        assertEquals(Arrays.asList("aa", "bb"), calls.stream().map(c -> c.cmd.sha256).collect(Collectors.toList()));
+        assertEquals(1, answers.size());
+    }
+
+    @Test
+    public void aPushThatWaitedWhileThePluginChangedAgainIsLeftToTheLaterOne() throws IOException {
+        push(HOST, "aa");
+        index("p bb\n");
+        push(HOST, "bb");
+        index("");
+        push(HOST, null);
+        agentAnswers(true, "Loaded", null);
+        // bb is never sent
+        assertEquals(2, answers.size());
+        assertNull(answers.get(1));
+        assertEquals(1, calls.size());
+        assertNull(calls.peek().cmd.sha256);
+        agentAnswers(true, null, null);
+        assertEquals(3, answers.size());
+        assertNull(answers.get(2)[0]);
+    }
+
+    @Test
+    public void aPushToAHostDeletedMeanwhileEndsAndLeavesItsQueue() {
+        push(HOST, "aa");
+        push(HOST, "aa");
+        deleted.add(HOST);
+        agentAnswers(true, "Loaded", null);
+        assertEquals(0, calls.size());
+        assertEquals("Waiting", answers.get(1)[0]);
+        assertTrue(queues.values().stream().allMatch(Deque::isEmpty));
+    }
+
+    @Test
+    public void aPushWithoutAnswerIsRepeatedOnceAndAReportedFailureNever() {
+        push(HOST, "aa");
+        agentGivesNoAnswer();
+        assertTrue(answers.isEmpty());
+        assertEquals(1, calls.size());
+        agentGivesNoAnswer();
+        assertEquals(0, calls.size());
+        assertEquals(1, answers.size());
+        assertEquals("Waiting", answers.get(0)[0]);
+
+        push(HOST, "aa");
+        agentAnswers(false, null, "cannot clean up");
+        assertEquals(0, calls.size());
+        assertEquals("Waiting", answers.get(1)[0]);
+        assertEquals("cannot clean up", answers.get(1)[2]);
+    }
+
+    @Test
+    public void aHostIsReconnectedOnlyWhenNoTaskRunsOnIt() {
+        waiting(HOST, "h2");
+        busy.add(HOST);
+        deployer.reconnectWaitingHosts();
+        assertEquals(Collections.singleton("h2"), reconnects.keySet());
+
+        busy.clear();
+        deployer.reconnectWaitingHosts();
+        // h2 is still being reconnected
+        assertEquals(new TreeSet<>(Arrays.asList(HOST, "h2")), reconnects.keySet());
+
+        // one whose reconnection failed is asked for again
+        reconnects.remove(HOST).run(new MessageReply());
+        deployer.reconnectWaitingHosts();
+        assertTrue(reconnects.containsKey(HOST));
+    }
+
+    @Test
+    public void aHostWithAnOpenPushOrOfAnotherNodeOrWithoutConnectionIsNotReconnected() {
+        waiting(HOST, "h2", "h3");
+        othersHosts.add("h2");
+        push(HOST, "aa");
+        deployer.reconnectWaitingHosts();
+        assertTrue(reconnects.isEmpty());
+
+        agentAnswers(false, null, "no archive");
+        deployer.reconnectWaitingHosts();
+        assertEquals(Collections.singleton(HOST), reconnects.keySet());
+    }
+
+    @Test
+    public void aHostThatRefusedOrFailedToLoadIsNotReconnected() {
+        deployer.writeTag(HOST, false, "featurePlugin::deploying::p::Refused::::contract");
+        deployer.writeTag("h2", false, "featurePlugin::deploying::p::Failed::1.0.0::boom");
+        deployer.reconnectWaitingHosts();
+        assertTrue(reconnects.isEmpty());
+    }
+
+    @Test
+    public void aHostThatReportsAFailedRemovalIsReconnectedAfterItsTasks() throws IOException {
+        index("");
+        busy.add(HOST);
+        deployer.pushAndWait(Collections.singletonList(new String[]{HOST, "p"}), Collections.emptyMap(), Collections.emptyMap(), 10, 0);
+        agentAnswers(false, null, "the lock is held");
+        assertTrue(reconnects.isEmpty());
+        busy.clear();
+        deployer.reconnectWaitingHosts();
+        assertEquals(Collections.singleton(HOST), reconnects.keySet());
+    }
+}

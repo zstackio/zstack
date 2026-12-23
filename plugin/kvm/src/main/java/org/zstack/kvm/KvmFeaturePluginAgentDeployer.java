@@ -2,6 +2,7 @@ package org.zstack.kvm;
 
 import org.apache.commons.io.FileUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.web.util.UriComponentsBuilder;
 import org.zstack.compute.host.HostGlobalConfig;
 import org.zstack.core.CoreGlobalProperty;
@@ -9,14 +10,20 @@ import org.zstack.core.ansible.SshFileMd5Checker;
 import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
-import org.zstack.core.cloudbus.CloudBusSteppingCallback;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.db.Q;
 import org.zstack.core.plugin.FeaturePluginAgentExtensionPoint;
+import org.zstack.core.thread.ChainTask;
+import org.zstack.core.thread.PeriodicTask;
+import org.zstack.core.thread.SyncTaskChain;
 import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.core.AsyncBackup;
+import org.zstack.header.core.NoErrorCompletion;
+import org.zstack.header.core.NopeWhileDoneCompletion;
+import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.core.WhileDoneCompletion;
+import org.zstack.header.core.progress.ChainInfo;
 import org.zstack.header.core.workflow.Flow;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.core.workflow.NoRollbackFlow;
@@ -29,12 +36,13 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.host.HostConstant;
+import org.zstack.header.host.HostState;
 import org.zstack.header.host.HostStatus;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.host.HostVO_;
 import org.zstack.header.host.ReconnectHostMsg;
+import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.message.MessageReply;
-import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.header.rest.JsonAsyncRESTCallback;
 import org.zstack.header.rest.RESTFacade;
 import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginCmd;
@@ -59,6 +67,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -69,19 +78,24 @@ import static org.zstack.utils.CollectionDSL.map;
 /**
  * Deploys the kvmagent parts of feature plugins. zstack-ctl keeps them with an index in &lt;dataDir&gt;/feature-plugins/agent;
  * they are copied into the kvm ansible module, whose playbook deploys them to a host with another copy of the index when
- * it connects, and pushed to the connected hosts when they change. A host the push could not reach is reconnected; a
- * host that refused or failed to load the pushed version keeps the version it ran and is marked with the reason, which
- * a reconnect would not cure. The system packages an agent part depends on are installed when its plugin package is
- * uploaded, a host that could not install them gets them from the playbook.
+ * it connects, and pushed to the connected hosts when they change. A host that did not take a push is reconnected once
+ * no task runs on it; a host that refused or failed to load the pushed version keeps the version it ran and is marked
+ * with the reason, which a reconnect would not cure. The system packages an agent part depends on are installed when its
+ * plugin package is uploaded, a host that could not install them gets them from the playbook.
  */
 public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensionPoint, KVMHostAddSshFileMd5CheckerExtensionPoint,
-        KVMHostConnectExtensionPoint {
+        KVMHostConnectExtensionPoint, ManagementNodeReadyExtensionPoint {
     private static final CLogger logger = Utils.getLogger(KvmFeaturePluginAgentDeployer.class);
     // where the kvm playbook keeps the index of the feature plugins it deployed
     private static final String HOST_INDEX = "/var/lib/zstack/kvm/package/feature-plugins/index";
+    // for the answer of a connecting host, whose connection waits for it
     private static final long APPLY_TIMEOUT = TimeUnit.SECONDS.toMillis(8);
+    // for the answer of a connected host: an agent part may take 60 s to clean up and 10 s to stop
+    private static final long PUSH_TIMEOUT = TimeUnit.SECONDS.toMillis(90);
     // how long a change of the agent parts waits for the answers of the hosts it pushed to
     private static final long PUSH_WAIT_SECONDS = 15;
+    // how often the connected hosts still marked waiting are looked at
+    private static final long RECONNECT_INTERVAL_SECONDS = 30;
     private static final String MARK_PREFIX = "featurePlugin::deploying::";
     // what a mark says of a host: it gets the agent part when it connects, it refused it, or it failed to load it
     static final String STATE_WAITING = "Waiting";
@@ -97,7 +111,12 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     private ThreadFacade thdf;
     @Autowired
     private RESTFacade restf;
+    @Autowired
+    @Qualifier("KVMHostFactory")
+    private KVMHostFactory factory;
 
+    // the hosts being asked for running tasks or reconnected because of a push
+    private final Set<String> reconnecting = ConcurrentHashMap.newKeySet();
     // plugin ids whose agent parts changed while a host was connecting, after its playbook may have deployed the old ones
     private final Map<String, Set<String>> missedByConnectingHosts = new ConcurrentHashMap<>();
     // Latest health per host, captured only when its agent reports the package on connect.
@@ -130,6 +149,11 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             throw new CloudRuntimeException(String.format("cannot read %s", index), e);
         }
         return ret;
+    }
+
+    // not while copyAgentParts() replaces it
+    private synchronized Map<String, String> currentIndex() {
+        return readIndex(new File(index()));
     }
 
     /**
@@ -264,101 +288,162 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     }
 
     /**
-     * Pushes the agent parts and returns once every host answered and is marked by its answer, or at waitMillis: a
-     * host that has not answered then is marked waiting, as a connecting host is, until its answer marks it.
+     * Pushes the agent parts, marks each host as soon as it answers, and returns once every host answered or at
+     * waitMillis: a host that has not answered then is marked waiting, as a connecting host is, until its answer marks
+     * it. The hosts still waiting after the last answer are reconnected.
      *
      * @param pushes {host uuid, plugin id}
      */
     void pushAndWait(List<String[]> pushes, Map<String, String> index, Map<String, String> archives, int parallelism,
                      long waitMillis) {
-        List<String[]> answers = Collections.synchronizedList(new ArrayList<>());
-        CountDownLatch marked = new CountDownLatch(1);
-        // a message holds a copy of the archive, only those in flight exist at once
+        // the arrays themselves, each is one push
+        Set<String[]> unanswered = ConcurrentHashMap.newKeySet();
+        unanswered.addAll(pushes);
+        CountDownLatch answered = new CountDownLatch(pushes.size());
         new While<>(pushes).step((push, completion) -> push(push[0], applyCmd(push[1], index, archives), completion, answer -> {
-            if (answer[0] != null) {
-                logger.warn(String.format("host[uuid:%s] does not run the kvmagent part of feature plugin %s pushed to it (%s): %s",
-                        push[0], push[1], answer[0], answer[2]));
+            // after the waiting mark, if the wait wrote it
+            synchronized (push) {
+                unanswered.remove(push);
+                if (answer != null) {
+                    markAnswered(push[0], push[1], answer, index);
+                }
             }
-            answers.add(new String[]{push[0], push[1], answer[0], answer[1], answer[2]});
-            completion.done();
+            answered.countDown();
         }), parallelism).run(new WhileDoneCompletion(null) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
-                // after the waiting marks, if the wait wrote them
-                synchronized (answers) {
-                    markAnswered(answers, index);
-                    marked.countDown();
-                }
+                reconnectWaitingHosts();
             }
         });
 
         try {
-            if (marked.await(waitMillis, TimeUnit.MILLISECONDS)) {
+            if (answered.await(waitMillis, TimeUnit.MILLISECONDS)) {
                 return;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        synchronized (answers) {
-            if (marked.getCount() == 0) {
-                return;
+        for (String[] p : unanswered) {
+            synchronized (p) {
+                // an uninstalled plugin is marked only when a host answers that it could not remove it
+                if (unanswered.contains(p) && index.containsKey(p[1])) {
+                    logger.info(String.format("host[uuid:%s] has not answered the push of feature plugin %s in %s ms, it is"
+                            + " marked waiting until it does", p[0], p[1], waitMillis));
+                    mark(p[0], p[1], STATE_WAITING, null, null);
+                }
             }
-            Set<String> answered = answers.stream().map(a -> a[0] + " " + a[1]).collect(Collectors.toSet());
-            // an uninstalled plugin is marked on no host
-            pushes.stream().filter(p -> index.containsKey(p[1]) && !answered.contains(p[0] + " " + p[1])).forEach(p -> {
-                logger.info(String.format("host[uuid:%s] has not answered the push of feature plugin %s in %s ms, it is"
-                        + " marked waiting until it does", p[0], p[1], waitMillis));
-                mark(p[0], p[1], STATE_WAITING, null, null);
-            });
         }
     }
 
-    // the push of a plugin's agent part to a host, answered with {state, version, reason} as answer() gives them;
-    // package-private, unit tests replace it
-    void push(String hostUuid, ApplyFeaturePluginCmd cmd, AsyncBackup backup, Consumer<String[]> answered) {
-        KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
-        msg.setHostUuid(hostUuid);
-        msg.setPath(KVMConstant.FEATURE_PLUGIN_APPLY_PATH);
-        msg.setCommand(cmd);
-        msg.setTimeout(APPLY_TIMEOUT);
-        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
-        bus.send(msg, new CloudBusCallBack(backup) {
+    private static String pushQueue(String hostUuid) {
+        return String.format("push-feature-plugins-to-host-%s", hostUuid);
+    }
+
+    /**
+     * Pushes a plugin's agent part to a host. The call goes to the agent itself: in the queue of the host it would wait
+     * for the tasks that run there, however long they take. A host gets one push at a time, so that a later change never
+     * overtakes an earlier one, and a push without any answer once more. Package-private, unit tests replace it.
+     *
+     * @param answered gets {state, version, reason} as answer() gives them, null when the part changed again meanwhile:
+     *                 the push of that change follows
+     */
+    void push(String hostUuid, ApplyFeaturePluginCmd cmd, NoErrorCompletion completion, Consumer<String[]> answered) {
+        thdf.chainSubmit(new ChainTask(completion) {
             @Override
-            public void run(MessageReply reply) {
-                answered.accept(answer(reply.isSuccess() ? ((KVMHostAsyncHttpCallReply) reply).toResponse(ApplyFeaturePluginRsp.class) : null,
-                        reply.isSuccess() ? null : reply.getError().toString()));
+            public String getSyncSignature() {
+                return pushQueue(hostUuid);
+            }
+
+            @Override
+            public void run(SyncTaskChain chain) {
+                call(chain, true);
+            }
+
+            private void call(SyncTaskChain chain, boolean again) {
+                if (!Objects.equals(cmd.sha256, currentIndex().get(cmd.pluginId))) {
+                    end(chain, null);
+                    return;
+                }
+                String url;
+                try {
+                    url = factory.getHostContext(hostUuid).buildUrl(KVMConstant.FEATURE_PLUGIN_APPLY_PATH);
+                } catch (Throwable t) {
+                    // the host was deleted meanwhile
+                    end(chain, new String[]{STATE_WAITING, null, t.toString()});
+                    return;
+                }
+                apply(url, cmd, PUSH_TIMEOUT, chain, (rsp, err) -> {
+                    if (rsp == null && again) {
+                        logger.warn(String.format("host[uuid:%s] gave no answer to the push of feature plugin %s, it is pushed once more: %s",
+                                hostUuid, cmd.pluginId, err));
+                        call(chain, false);
+                    } else {
+                        end(chain, answer(rsp, err));
+                    }
+                });
+            }
+
+            private void end(SyncTaskChain chain, String[] answer) {
+                // the next push to the host marks after this one
+                answered.accept(answer);
+                chain.next();
+                completion.done();
+            }
+
+            @Override
+            public String getName() {
+                return String.format("push-feature-plugin-%s-to-host-%s", cmd.pluginId, hostUuid);
             }
         });
     }
 
-    /**
-     * Marks or clears each host by its answer and reconnects the hosts the push did not reach; a mark that cannot be
-     * written is logged and the others go on. A plugin the index no longer lists (uninstalled) is not marked.
-     *
-     * @param answers {host uuid, plugin id, state (null: the host runs the pushed version), version, reason}
-     * @param index the index pushed, plugin id -&gt; sha256
-     */
-    void markAnswered(List<String[]> answers, Map<String, String> index) {
-        Set<String> toReconnect = new LinkedHashSet<>();
-        for (String[] a : answers) {
-            if (a[2] == null || !index.containsKey(a[1])) {
-                // the host runs what the index lists now, or the plugin is gone: a mark from before no longer holds
-                clearDeploying(a[0], a[1]);
-            } else {
-                mark(a[0], a[1], a[2], a[3], a[4]);
+    // answered gets the response or, when there is none, the error; the log leaves out the body, which holds the archive
+    private void apply(String url, ApplyFeaturePluginCmd cmd, long timeout, AsyncBackup backup,
+                       BiConsumer<ApplyFeaturePluginRsp, ErrorCode> answered) {
+        restf.asyncJsonPostWithSafeLogging(url, cmd, new JsonAsyncRESTCallback<ApplyFeaturePluginRsp>(backup) {
+            @Override
+            public void fail(ErrorCode err) {
+                answered.accept(null, err);
             }
-            if (reconnects(a[2])) {
-                toReconnect.add(a[0]);
+
+            @Override
+            public void success(ApplyFeaturePluginRsp rsp) {
+                answered.accept(rsp, null);
             }
-        }
-        reconnect(toReconnect);
+
+            @Override
+            public Class<ApplyFeaturePluginRsp> getReturnClass() {
+                return ApplyFeaturePluginRsp.class;
+            }
+        }, TimeUnit.MILLISECONDS, timeout);
     }
 
     /**
-     * After the agent parts changed: an uninstalled plugin's marks go on every host; a changed plugin's refused or
-     * failed marks go on the Disconnected hosts this node manages, whose reasons were about the version before (they
-     * are not made waiting: they get the plugin when they connect, which marks them again). A Connecting host is left
-     * to its connect flow, which may just have marked it, and another node's host to that node.
+     * Marks or clears a host by its answer; a mark that cannot be written is logged. A plugin the index no longer lists
+     * (uninstalled) is marked only on a host that could not remove it, until that host is reconnected.
+     *
+     * @param answer {state (null: the host runs the pushed version), version, reason}
+     * @param index the index pushed, plugin id -&gt; sha256
+     */
+    void markAnswered(String hostUuid, String pluginId, String[] answer, Map<String, String> index) {
+        if (answer[0] != null) {
+            logger.warn(String.format("host[uuid:%s] does not run the kvmagent part of feature plugin %s pushed to it (%s): %s",
+                    hostUuid, pluginId, answer[0], answer[2]));
+        }
+        if (answer[0] == null || !index.containsKey(pluginId) && !reconnects(answer[0])) {
+            // the host runs what the index lists now, or the plugin is gone: a mark from before no longer holds
+            clearDeploying(hostUuid, pluginId);
+        } else {
+            mark(hostUuid, pluginId, answer[0], answer[1], answer[2]);
+        }
+    }
+
+    /**
+     * After the agent parts changed: an uninstalled plugin's refused or failed marks go on every host; a changed
+     * plugin's go on the Disconnected hosts this node manages, whose reasons were about the version before (they are
+     * not made waiting: they get the plugin when they connect, which marks them again). A Connecting host is left to its
+     * connect flow, which may just have marked it, and another node's host to that node: it may be marked waiting
+     * already because it could not remove the plugin.
      *
      * @param hosts {uuid, status} of KVM hosts
      * @param ours whether this node manages the host
@@ -366,7 +451,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     void clearOnChange(Set<String> changed, Map<String, String> after, List<String[]> hosts, Predicate<String> ours) {
         for (String id : changed) {
             if (!after.containsKey(id)) {
-                clearDeploying(null, id);
+                deleteQuietly(null, id, markTag(id, STATE_WAITING, null, null) + "::%");
                 continue;
             }
             for (String[] host : hosts) {
@@ -408,9 +493,9 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     }
 
     // {state, null if the host runs the pushed version; the version the host still runs; the reason}
-    private static String[] answer(ApplyFeaturePluginRsp rsp, String transportError) {
+    private static String[] answer(ApplyFeaturePluginRsp rsp, ErrorCode transportError) {
         if (rsp == null) {
-            return new String[]{stateOf(false, null), null, transportError};
+            return new String[]{stateOf(false, null), null, transportError.toString()};
         }
         return new String[]{stateOf(rsp.isSuccess(), rsp.status), rsp.runningVersion,
                 rsp.getError() != null ? rsp.getError() : rsp.status};
@@ -512,7 +597,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         }
     }
 
-    // both forms of the plugin's mark, on the host or on every host (null)
+    // both forms of the plugin's mark on the host
     private void clearMarks(String hostUuid, String pluginId) {
         String waiting = markTag(pluginId, STATE_WAITING, null, null);
         deleteTags(hostUuid, waiting);
@@ -524,11 +609,12 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         try {
             clearMarks(hostUuid, pluginId);
         } catch (Throwable t) {
-            logger.warn(String.format("cannot clear the marks of feature plugin %s on host[uuid:%s]: %s", pluginId,
-                    hostUuid == null ? "all" : hostUuid, t.getMessage()), t);
+            logger.warn(String.format("cannot clear the marks of feature plugin %s on host[uuid:%s]: %s", pluginId, hostUuid,
+                    t.getMessage()), t);
         }
     }
 
+    // on the host or on every host (null)
     private void deleteQuietly(String hostUuid, String pluginId, String like) {
         try {
             deleteTags(hostUuid, like);
@@ -566,8 +652,9 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 .in(HostVO_.uuid, tags.stream().map(t -> t.get(0, String.class)).collect(Collectors.toSet()))
                 .listTuple();
         hosts.forEach(t -> names.put(t.get(0, String.class), t.get(1, String.class)));
-        return hostsOf(tags.stream().map(t -> new String[]{t.get(0, String.class), t.get(1, String.class)})
-                .collect(Collectors.toList()), names);
+        // a host deleted while a push to it was open may have been marked after its tags were deleted
+        return hostsOf(tags.stream().filter(t -> names.containsKey(t.get(0, String.class)))
+                .map(t -> new String[]{t.get(0, String.class), t.get(1, String.class)}).collect(Collectors.toList()), names);
     }
 
     /**
@@ -749,25 +836,11 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 }
                 Map<String, String> archives = archives(missed, installed);
                 String url = UriComponentsBuilder.fromHttpUrl(context.getBaseUrl()).path(KVMConstant.FEATURE_PLUGIN_APPLY_PATH).toUriString();
-                new While<>(missed).each((id, completion) -> restf.asyncJsonPost(url, applyCmd(id, installed, archives),
-                        new JsonAsyncRESTCallback<ApplyFeaturePluginRsp>(completion) {
-                            @Override
-                            public void fail(ErrorCode err) {
-                                missedPushAnswered(hostUuid, id, answer(null, err.toString()), installed);
-                                completion.done();
-                            }
-
-                            @Override
-                            public void success(ApplyFeaturePluginRsp rsp) {
-                                missedPushAnswered(hostUuid, id, answer(rsp, null), installed);
-                                completion.done();
-                            }
-
-                            @Override
-                            public Class<ApplyFeaturePluginRsp> getReturnClass() {
-                                return ApplyFeaturePluginRsp.class;
-                            }
-                        }, TimeUnit.MILLISECONDS, APPLY_TIMEOUT)).run(new WhileDoneCompletion(trigger) {
+                // the connection goes on in any case: a host that did not take one is marked and reconnected after it
+                new While<>(missed).each((id, completion) -> apply(url, applyCmd(id, installed, archives), APPLY_TIMEOUT, completion, (rsp, err) -> {
+                    markAnswered(hostUuid, id, answer(rsp, err), installed);
+                    completion.done();
+                })).run(new WhileDoneCompletion(trigger) {
                     @Override
                     public void done(ErrorCodeList errorCodeList) {
                         trigger.next();
@@ -777,40 +850,109 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         };
     }
 
-    // the connection goes on in any case and reconnects nothing: a host not reached gets the agent part when it
-    // connects again
-    private void missedPushAnswered(String hostUuid, String pluginId, String[] answer, Map<String, String> installed) {
-        if (answer[0] == null || !installed.containsKey(pluginId)) {
-            clearDeploying(hostUuid, pluginId);
-            return;
-        }
-        logger.warn(String.format("host[uuid:%s] that was connecting when the kvmagent part of feature plugin %s changed does not run it (%s): %s",
-                hostUuid, pluginId, answer[0], answer[2]));
-        mark(hostUuid, pluginId, answer[0], answer[1], answer[2]);
-    }
-
-    // the kvm playbook deploys what the push could not
-    void reconnect(Collection<String> hostUuids) {
-        List<ReconnectHostMsg> msgs = hostUuids.stream().map(uuid -> {
-            ReconnectHostMsg msg = new ReconnectHostMsg();
-            msg.setHostUuid(uuid);
-            bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, uuid);
-            return msg;
-        }).collect(Collectors.toList());
-        if (msgs.isEmpty()) {
-            return;
-        }
-
-        logger.info(String.format("reconnect %s hosts to deploy the kvmagent parts of feature plugins", msgs.size()));
-        bus.send(msgs, HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE.value(Integer.class), new CloudBusSteppingCallback(null) {
+    @Override
+    public void managementNodeReady() {
+        thdf.submitPeriodicTask(new PeriodicTask() {
             @Override
-            public void run(NeedReplyMessage msg, MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    logger.warn(String.format("failed to reconnect host[uuid:%s] for feature plugins: %s",
-                            ((ReconnectHostMsg) msg).getHostUuid(), reply.getError()));
+            public TimeUnit getTimeUnit() {
+                return TimeUnit.SECONDS;
+            }
+
+            @Override
+            public long getInterval() {
+                return RECONNECT_INTERVAL_SECONDS;
+            }
+
+            @Override
+            public String getName() {
+                return "reconnect-hosts-waiting-for-feature-plugins";
+            }
+
+            @Override
+            public void run() {
+                try {
+                    reconnectWaitingHosts();
+                } catch (Throwable t) {
+                    // thrown on, it would end the periodic task
+                    logger.warn(String.format("cannot look for the hosts that wait for feature plugins: %s", t.getMessage()), t);
                 }
             }
+        }, RECONNECT_INTERVAL_SECONDS);
+    }
+
+    /**
+     * Reconnects the connected hosts marked waiting, the kvm playbook deploys there what a push could not. It restarts
+     * the agent, which ends every task that runs through it: a host with a running task is left as it is until a later
+     * round. So is one whose next push is not answered yet, that may cure it.
+     */
+    void reconnectWaitingHosts() {
+        if (!new File(index()).exists()) {
+            // no agent part ever came to this node
+            return;
+        }
+        Set<String> waiting = deployingHosts().values().stream().flatMap(List::stream)
+                .filter(mark -> reconnects(mark.get("state"))).map(mark -> mark.get("hostUuid")).collect(Collectors.toSet());
+        if (waiting.isEmpty()) {
+            return;
+        }
+        List<HostVO> hosts = connectedHosts(waiting);
+        hosts.removeIf(host -> {
+            ChainInfo pushes = thdf.getChainTaskInfo(pushQueue(host.getUuid()));
+            return !destMaker.isManagedByUs(host.getUuid()) || !pushes.getRunningTask().isEmpty() || !pushes.getPendingTask().isEmpty();
         });
+        new While<>(hosts).step((host, completion) -> {
+            if (!reconnecting.add(host.getUuid())) {
+                completion.done();
+                return;
+            }
+            reconnectWithoutTasks(host, new NoErrorCompletion(completion) {
+                @Override
+                public void done() {
+                    reconnecting.remove(host.getUuid());
+                    completion.done();
+                }
+            });
+        }, HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE.value(Integer.class)).run(new NopeWhileDoneCompletion());
+    }
+
+    private void reconnectWithoutTasks(HostVO host, NoErrorCompletion completion) {
+        ((KVMHost) factory.getHost(host)).noRunningTaskOnHost(new ReturnValueCompletion<Boolean>(completion) {
+            @Override
+            public void success(Boolean noTask) {
+                if (!noTask) {
+                    logger.debug(String.format("host[uuid:%s] is reconnected for feature plugins once its running tasks are through", host.getUuid()));
+                    completion.done();
+                    return;
+                }
+                logger.info(String.format("reconnect host[uuid:%s] to deploy the kvmagent parts of feature plugins", host.getUuid()));
+                ReconnectHostMsg msg = new ReconnectHostMsg();
+                msg.setHostUuid(host.getUuid());
+                bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, host.getUuid());
+                bus.send(msg, new CloudBusCallBack(completion) {
+                    @Override
+                    public void run(MessageReply reply) {
+                        if (!reply.isSuccess()) {
+                            logger.warn(String.format("failed to reconnect host[uuid:%s] for feature plugins: %s", host.getUuid(), reply.getError()));
+                        }
+                        completion.done();
+                    }
+                });
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                logger.warn(String.format("cannot tell whether tasks run on host[uuid:%s], it is not reconnected for feature plugins now: %s",
+                        host.getUuid(), errorCode));
+                completion.done();
+            }
+        });
+    }
+
+    // without those in maintenance, which refuse a reconnect and are reconnected when it ends; package-private, unit
+    // tests replace it
+    List<HostVO> connectedHosts(Collection<String> hostUuids) {
+        return Q.New(HostVO.class).in(HostVO_.uuid, hostUuids).eq(HostVO_.status, HostStatus.Connected)
+                .notIn(HostVO_.state, Arrays.asList(HostState.PreMaintenance, HostState.Maintenance)).list();
     }
 
     @Override

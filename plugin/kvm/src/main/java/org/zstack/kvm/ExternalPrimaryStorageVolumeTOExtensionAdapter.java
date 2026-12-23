@@ -28,7 +28,7 @@ public class ExternalPrimaryStorageVolumeTOExtensionAdapter implements FeaturePl
 
     @Autowired
     private ThreadFacade thdf;
-    private final FeaturePluginHookCalls calls = new FeaturePluginHookCalls("ExternalPrimaryStorageVolumeTOExtensionPoint");
+    private final FeaturePluginHookCalls calls = new FeaturePluginHookCalls("ExternalPrimaryStorageVolumeTOExtensionPoint", FeaturePluginHookCalls.CONCURRENT_CALLS);
     private final Map<String, List<Hook>> byPlugin = new TreeMap<>();
     private volatile List<Hook> hooks = Collections.emptyList();
 

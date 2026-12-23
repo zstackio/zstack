@@ -939,8 +939,9 @@ public class KVMHost extends HostBase implements Host {
         );
     }
 
-    private void noRunningTaskOnHost(ReturnValueCompletion<Boolean> completion) {
-        String syncSignature = Host.buildId(self.getUuid());
+    void noRunningTaskOnHost(ReturnValueCompletion<Boolean> completion) {
+        // snapshots are taken in a queue of their own
+        List<String> syncSignatures = Arrays.asList(Host.buildId(self.getUuid()), String.format("take-snapshot-on-kvm-%s", self.getUuid()));
         List<String> nodeUuids = destMaker.getAllNodeInfo().stream().map(ResourceDestinationMaker.NodeInfo::getNodeUuid)
                 .collect(Collectors.toList());
 
@@ -948,7 +949,7 @@ public class KVMHost extends HostBase implements Host {
         new While<>(nodeUuids).step((mnId, compl) -> {
             GetLocalTaskMsg gmsg = new GetLocalTaskMsg();
             gmsg.setOnlyRunningTask(true);
-            gmsg.setSyncSignatures(Collections.singletonList(syncSignature));
+            gmsg.setSyncSignatures(syncSignatures);
             bus.makeServiceIdByManagementNodeId(gmsg, CoreConstant.SERVICE_ID, mnId);
             bus.send(gmsg, new CloudBusCallBack(compl) {
                 private String buildTaskInfo(List<? extends TaskInfo> tasks) {
@@ -963,10 +964,10 @@ public class KVMHost extends HostBase implements Host {
                         return;
                     }
                     GetLocalTaskReply gr = r.castReply();
-                    ChainInfo chainInfo = gr.getResults().get(syncSignature);
-                    if (!chainInfo.getRunningTask().isEmpty()) {
-                        logger.debug(String.format("%s tasks exist on the running task of host %s, mnNodeId %s: %s...", chainInfo.getRunningTask().size(),
-                                self.getUuid(), mnId, buildTaskInfo(chainInfo.getRunningTask())));
+                    List<TaskInfo> tasks = gr.getResults().values().stream().flatMap(queue -> queue.getRunningTask().stream()).collect(Collectors.toList());
+                    if (!tasks.isEmpty()) {
+                        logger.debug(String.format("%s tasks exist on the running task of host %s, mnNodeId %s: %s...", tasks.size(),
+                                self.getUuid(), mnId, buildTaskInfo(tasks)));
                         queueIsEmpty.set(false);
                         compl.allDone();
                         return;

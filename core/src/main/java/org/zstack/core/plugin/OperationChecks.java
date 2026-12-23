@@ -29,7 +29,7 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
 
     @Autowired
     ThreadFacade thdf;
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("OperationCheck");
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("OperationCheck", FeaturePluginHookCalls.CONCURRENT_CALLS);
     private final long boundMillis;
     private long loads;
     private volatile Map<String, Map<String, Hook>> hooks = Collections.emptyMap();
@@ -107,7 +107,8 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
             String id = hook.owner.getId();
             BooleanSupplier current = () -> hooks.getOrDefault(operation, Collections.emptyMap()).get(id) == hook;
             try {
-                ErrorCode refusal = calls.call(thdf, id, hook.key, operation, current, boundMillis, () -> {
+                // a check that gives no answer in time refuses nothing
+                ErrorCode refusal = calls.callOrPass(thdf, id, hook.key, operation, current, boundMillis, () -> {
                     try {
                         ErrorCode error = hook.bean.refuse(context);
                         return error == null ? null : calls.refusal(id, error);

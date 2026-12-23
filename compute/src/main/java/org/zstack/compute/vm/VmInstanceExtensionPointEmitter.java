@@ -682,7 +682,7 @@ public class VmInstanceExtensionPointEmitter implements Component, FeaturePlugin
 
     @Autowired
     private ThreadFacade thdf;
-    private final FeaturePluginHookCalls sshCalls = new FeaturePluginHookCalls("SshKeyPairProvider");
+    private final FeaturePluginHookCalls sshCalls = new FeaturePluginHookCalls("SshKeyPairProvider", FeaturePluginHookCalls.CONCURRENT_CALLS);
     private volatile SshProvider activeSsh;
     private long sshLoads;
 
