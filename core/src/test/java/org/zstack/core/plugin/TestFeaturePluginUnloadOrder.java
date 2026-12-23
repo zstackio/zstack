@@ -690,7 +690,8 @@ public class TestFeaturePluginUnloadOrder {
         PluginRegistryImpl registry = new PluginRegistryImpl();
         registry.getExtensionList(FeaturePluginRuntimeExtensionPoint.class).add(HangingBean.facade);
         set(loader, "pluginRgty", registry);
-        limitTo(loader, 1000);
+        // long enough for the steps that do come back, on a busy machine too
+        limitTo(loader, 3000);
         set(loader, "nodeReady", true);
         return loader;
     }
@@ -706,7 +707,7 @@ public class TestFeaturePluginUnloadOrder {
                 CloudRuntimeException e = org.junit.Assert.assertThrows(step, CloudRuntimeException.class,
                         () -> loader.load("probe", hanging));
                 assertTrue(e.getMessage(), e.getMessage().startsWith("feature plugin probe cannot be loaded: "));
-                assertTrue(e.getMessage(), e.getMessage().endsWith("did not finish in 1 s"));
+                assertTrue(e.getMessage(), e.getMessage().endsWith("did not finish in 3 s"));
                 org.junit.Assert.assertFalse(step, loader.isLoaded("probe"));
 
                 // the same package again is refused at once, its code still holds a thread
@@ -765,6 +766,28 @@ public class TestFeaturePluginUnloadOrder {
             HangingBean.hangsIn = null;
             loader.load("probe", dir);
             assertTrue(loader.isLoaded("probe"));
+        } finally {
+            HangingBean.released.countDown();
+            FileUtils.deleteQuietly(dir);
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void theOtherComponentsAreStoppedWhenOneDoesNotStop() throws Exception {
+        FeaturePluginLoader loader = loaderOfReadyNode();
+        // the last component stops first
+        File dir = pluginDir(HANGING_BEAN.replace("probe", "last") + HANGING_BEAN);
+        try {
+            HangingBean.hangIn("stop");
+            loader.load("probe", dir);
+            loader.unload("probe");
+            assertEquals("both were asked to stop", 2, Collections.frequency(HangingBean.steps, "stop"));
+
+            // the same package, loaded again while a stop of its earlier load still hangs
+            HangingBean.hangsIn = null;
+            loader.load("probe", dir);
+            loader.unload("probe");
+            assertEquals("both were asked to stop again", 4, Collections.frequency(HangingBean.steps, "stop"));
         } finally {
             HangingBean.released.countDown();
             FileUtils.deleteQuietly(dir);

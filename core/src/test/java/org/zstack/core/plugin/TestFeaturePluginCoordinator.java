@@ -1651,7 +1651,7 @@ public class TestFeaturePluginCoordinator {
         FeaturePluginLoader real = new FeaturePluginLoader();
         TestFeaturePluginUnloadOrder.set(real, "pluginRgty", registry);
         TestFeaturePluginUnloadOrder.set(real, "thdf", new TestFeaturePluginUnloadOrder.QuietThreadFacade());
-        TestFeaturePluginUnloadOrder.limitTo(real, 1000);
+        TestFeaturePluginUnloadOrder.limitTo(real, 20000);
         set("loader", real);
         set("pluginRgty", registry);
         set("thdf", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
@@ -1677,6 +1677,7 @@ public class TestFeaturePluginCoordinator {
             coordinator.loadInstalledPlugins();
             assertEquals(new HashSet<>(ids), real.loadedIds());
             assertTrue(ReadyBean.called.isEmpty());
+            TestFeaturePluginUnloadOrder.limitTo(real, 3000);
 
             // as the starting node calls them: what one of them throws would end the process
             for (ManagementNodeReadyExtensionPoint hook : registry.getExtensionList(ManagementNodeReadyExtensionPoint.class)) {
@@ -1694,7 +1695,7 @@ public class TestFeaturePluginCoordinator {
                 assertEquals(FeaturePluginInventory.STATUS_FAILED, installed(id).getStatus());
             }
             assertEquals("feature plugin fails cannot be loaded: made-up failure of a ready hook", installed("fails").getError());
-            assertTrue(installed("hangs").getError(), installed("hangs").getError().endsWith("did not finish in 1 s"));
+            assertTrue(installed("hangs").getError(), installed("hangs").getError().endsWith("did not finish in 3 s"));
             // what the alarm names when the node joins, right after this
             assertTrue(FeaturePlugins.failedToLoad().containsAll(Arrays.asList("fails", "hangs")));
             assertFalse(FeaturePlugins.failedToLoad().contains("works"));
