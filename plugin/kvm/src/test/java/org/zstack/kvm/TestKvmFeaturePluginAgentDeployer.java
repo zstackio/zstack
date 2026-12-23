@@ -1,7 +1,17 @@
 package org.zstack.kvm;
 
+import org.apache.commons.io.FileUtils;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.zstack.core.CoreGlobalProperty;
+import org.zstack.core.ansible.AnsibleFacadeImpl;
+import org.zstack.utils.path.PathUtil;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
@@ -10,6 +20,62 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class TestKvmFeaturePluginAgentDeployer {
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    private static void write(File f, String text) throws IOException {
+        FileUtils.writeStringToFile(f, text, StandardCharsets.UTF_8);
+    }
+
+    // a start of the management node: whether the platform takes its own kvm agent for changed, which connects all hosts
+    private static boolean agentChangedAtStart(KvmFeaturePluginAgentDeployer d) {
+        AnsibleFacadeImpl asf = new AnsibleFacadeImpl();
+        ReflectionTestUtils.setField(asf, "filesDir", PathUtil.join(PathUtil.getZStackHomeFolder(), "ansible", "files"));
+        d.deployModule(() -> asf.deployModule("platform-module/kvm", null));
+        return asf.isModuleChanged("kvm.py");
+    }
+
+    @Test
+    public void aStartTakesThePlatformsAgentForChangedOnlyWhenItIs() throws Exception {
+        String home = System.getProperty(PathUtil.HOME_DIR_PROPERTY_NAME);
+        String dataDir = CoreGlobalProperty.DATA_DIR;
+        File classpath = new File(getClass().getResource("/").toURI());
+        File module = new File(classpath, "platform-module/kvm");
+        File parts = new File(tmp.getRoot(), "data/feature-plugins/agent");
+        try {
+            System.setProperty(PathUtil.HOME_DIR_PROPERTY_NAME, tmp.getRoot().getAbsolutePath());
+            CoreGlobalProperty.DATA_DIR = new File(tmp.getRoot(), "data").getAbsolutePath();
+            write(new File(module, "kvm.py"), "playbook");
+            write(new File(module, "kvmagent.tar.gz"), "agent 1");
+            write(new File(parts, "index"), "a sha1\n");
+            write(new File(parts, "a.tar.gz"), "part 1");
+
+            assertTrue(agentChangedAtStart(new KvmFeaturePluginAgentDeployer()));
+
+            KvmFeaturePluginAgentDeployer d = new KvmFeaturePluginAgentDeployer();
+            assertFalse(agentChangedAtStart(d));
+            assertFalse(d.changedSinceLastRun());
+            assertEquals("a sha1\n", FileUtils.readFileToString(new File(d.index()), StandardCharsets.UTF_8));
+
+            // a plugin updated while the node was down: its hosts must connect to get it, the platform's agent is the same
+            write(new File(parts, "index"), "a sha2\n");
+            d = new KvmFeaturePluginAgentDeployer();
+            assertFalse(agentChangedAtStart(d));
+            assertTrue(d.changedSinceLastRun());
+            assertEquals("a sha2\n", FileUtils.readFileToString(new File(d.index()), StandardCharsets.UTF_8));
+
+            // a platform upgrade
+            write(new File(module, "kvmagent.tar.gz"), "agent 2");
+            d = new KvmFeaturePluginAgentDeployer();
+            assertTrue(agentChangedAtStart(d));
+            assertFalse(d.changedSinceLastRun());
+        } finally {
+            System.setProperty(PathUtil.HOME_DIR_PROPERTY_NAME, home);
+            CoreGlobalProperty.DATA_DIR = dataDir;
+            FileUtils.deleteDirectory(module.getParentFile());
+        }
+    }
+
     @Test
     public void aPushIsDoneOnlyWhenThePushedVersionRuns() {
         assertNull(KvmFeaturePluginAgentDeployer.stateOf(true, "Loaded"));

@@ -102,6 +102,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     private final Map<String, Set<String>> missedByConnectingHosts = new ConcurrentHashMap<>();
     // Latest health per host, captured only when its agent reports the package on connect.
     private final Map<String, Map<String, Map<String, String>>> hostHealthSnapshots = new ConcurrentHashMap<>();
+    // the index this management node had when it stopped, null before its start deployed the module
+    private volatile Map<String, String> indexOfLastRun;
 
     private File moduleDir() {
         return new File(PathUtil.join(PathUtil.getZStackHomeFolder(), "ansible", "files", "kvm", "feature-plugins"));
@@ -147,6 +149,30 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             throw new CloudRuntimeException(String.format("cannot copy the agent parts of feature plugins from %s", src), e);
         }
         return before;
+    }
+
+    /**
+     * Deploys the kvm ansible module without the agent parts in it and copies them back. With them the module never
+     * equals the platform's own files: the platform takes its agent for changed at every start of the management node
+     * and connects all hosts again.
+     */
+    synchronized void deployModule(Runnable deploy) {
+        indexOfLastRun = readIndex(new File(index()));
+        try {
+            FileUtils.deleteDirectory(moduleDir());
+        } catch (IOException e) {
+            throw new CloudRuntimeException(String.format("cannot take the agent parts of feature plugins out of %s",
+                    moduleDir()), e);
+        }
+        deploy.run();
+        copyAgentParts();
+    }
+
+    /**
+     * @return whether the agent parts changed while this management node was down: its hosts get them when they connect
+     */
+    boolean changedSinceLastRun() {
+        return indexOfLastRun != null && !indexOfLastRun.equals(readIndex(new File(index())));
     }
 
     @Override

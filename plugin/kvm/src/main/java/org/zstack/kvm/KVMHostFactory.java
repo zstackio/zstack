@@ -440,11 +440,11 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
             return;
         }
 
-        asf.deployModule(KVMConstant.ANSIBLE_MODULE_PATH, KVMConstant.ANSIBLE_PLAYBOOK_NAME);
+        featurePluginAgentDeployer.deployModule(() ->
+                asf.deployModule(KVMConstant.ANSIBLE_MODULE_PATH, KVMConstant.ANSIBLE_PLAYBOOK_NAME));
         KVMGlobalConfig.LIBVIRT_TLS_ENABLED.installUpdateExtension((oldConfig, newConfig) ->
                 KVMHostUtils.syncLibvirtListenerTemplate());
         KVMHostUtils.syncLibvirtListenerTemplate();
-        featurePluginAgentDeployer.copyAgentParts();
     }
 
     void physicalCpuStatusAlarmEvent(HostPhysicalDeviceStatusAlarmEventCmd cmd) {
@@ -1329,7 +1329,8 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
             return;
         }
 
-        if (!asf.isModuleChanged(KVMConstant.ANSIBLE_PLAYBOOK_NAME)) {
+        // asked first: it answers true only once
+        if (!asf.isModuleChanged(KVMConstant.ANSIBLE_PLAYBOOK_NAME) && !featurePluginAgentDeployer.changedSinceLastRun()) {
             return;
         }
 
