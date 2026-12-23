@@ -46,7 +46,7 @@ public class TestKvmAgentCommandPayloadAdapter {
 
     // the calls of a hook kind, with errors made without the platform's error facade
     static FeaturePluginHookCalls calls(String hookInterface) {
-        return new FeaturePluginHookCalls(hookInterface) {
+        return new FeaturePluginHookCalls(hookInterface, FeaturePluginHookCalls.CONCURRENT_CALLS) {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
                 return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error", String.format(fmt, args));
@@ -190,7 +190,7 @@ public class TestKvmAgentCommandPayloadAdapter {
     }
 
     @Test
-    public void aHookPastItsBoundFailsItsNextCallAtOnce() throws Exception {
+    public void aHookWithAllItsCallsPastTheBoundFailsItsNextCallAtOnce() throws Exception {
         KvmAgentCommandPayloadAdapter adapter = adapter(200);
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
@@ -198,7 +198,7 @@ public class TestKvmAgentCommandPayloadAdapter {
                 Collections.singletonMap("k", "v")) {
             @Override
             public Map<String, Object> payload(String path, String hostUuid, Map<String, Object> command) {
-                if (calls.incrementAndGet() == 1) {
+                if (calls.incrementAndGet() <= FeaturePluginHookCalls.CONCURRENT_CALLS) {
                     try {
                         release.await();
                     } catch (InterruptedException ignored) {
@@ -208,13 +208,15 @@ public class TestKvmAgentCommandPayloadAdapter {
                 return super.payload(path, hostUuid, command);
             }
         }));
-        try {
-            adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header());
-            fail("the call goes on");
-        } catch (OperationFailureException e) {
-            assertTrue(text(e.getErrorCode()), text(e.getErrorCode()).contains("did not finish in 0.2 s"));
+        for (int i = 0; i < FeaturePluginHookCalls.CONCURRENT_CALLS; i++) {
+            try {
+                adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header());
+                fail("the call goes on");
+            } catch (OperationFailureException e) {
+                assertTrue(text(e.getErrorCode()), text(e.getErrorCode()).contains("did not finish in 0.2 s"));
+            }
         }
-        // the hook is not called again while its first call runs
+        // the hook is not called again while all these calls run
         long start = System.currentTimeMillis();
         try {
             adapter.kvmBeforeAsyncJsonPostExtensionPoint(START, command(), header());
@@ -224,8 +226,8 @@ public class TestKvmAgentCommandPayloadAdapter {
             String text = text(e.getErrorCode());
             assertEquals("feature plugin[p1] failed in AgentCommandPayload: an earlier call has not finished; ", text);
         }
-        assertEquals(1, calls.get());
-        // once the first call ends, a later call runs
+        assertEquals(FeaturePluginHookCalls.CONCURRENT_CALLS, calls.get());
+        // once they end, a later call runs
         release.countDown();
         long deadline = System.currentTimeMillis() + 2000;
         while (true) {
@@ -239,7 +241,7 @@ public class TestKvmAgentCommandPayloadAdapter {
                 Thread.sleep(50);
             }
         }
-        assertEquals(2, calls.get());
+        assertEquals(FeaturePluginHookCalls.CONCURRENT_CALLS + 1, calls.get());
     }
 
     @Test

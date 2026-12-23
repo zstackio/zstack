@@ -40,6 +40,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
@@ -56,7 +57,7 @@ public class TestHostCandidateFilterAdapter {
 
     private HostCandidateFilterAdapter adapter(long boundMillis) throws Exception {
         HostCandidateFilterAdapter adapter = new HostCandidateFilterAdapter(boundMillis);
-        adapter.calls = new FeaturePluginHookCalls("HostCandidateFilter") {
+        adapter.calls = new FeaturePluginHookCalls("HostCandidateFilter", FeaturePluginHookCalls.CONCURRENT_CALLS) {
             @Override
             protected ErrorCode error(String fmt, Object... args) {
                 return codedError("ORG_ZSTACK_PLUGIN_SDK_10002", fmt, args);
@@ -457,25 +458,30 @@ public class TestHostCandidateFilterAdapter {
     }
 
     @Test
-    public void aFilterPastItsBoundFailsTheAllocation() throws Exception {
+    public void anAllocationGoesOnWithoutTheAnswerOfAFilterThatHangs() throws Exception {
         HostCandidateFilterAdapter adapter = adapter(200);
         CountDownLatch never = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
         adapter.add("p1", Collections.singletonList((vm, op, candidates) -> {
-            try {
-                never.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            // for the first VM only
+            if (calls.incrementAndGet() == 1) {
+                try {
+                    never.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
-            return null;
+            return Collections.singletonMap("h2", reason("not here"));
         }));
+        // the filter of another plugin still decides
+        adapter.add("p2", Collections.singletonList((vm, op, candidates) -> Collections.singletonMap("h1", reason("not here"))));
         long start = System.currentTimeMillis();
         try {
-            adapter.filterHostCandidates(hosts("h1"), spec());
-            fail("the allocation goes on");
-        } catch (OperationFailureException e) {
+            assertEquals(Arrays.asList("h2", "h3"), uuids(adapter.filterHostCandidates(hosts("h1", "h2", "h3"), spec())));
             long took = System.currentTimeMillis() - start;
             assertTrue(String.valueOf(took), took >= 180 && took < 1000);
-            assertEquals("feature plugin[p1] failed in HostCandidateFilter: did not finish in 0.2 s; ", text(e));
+            // the next VM is asked about, and its answer counts
+            assertEquals(Collections.singletonList("h3"), uuids(adapter.filterHostCandidates(hosts("h1", "h2", "h3"), spec())));
         } finally {
             never.countDown();
         }

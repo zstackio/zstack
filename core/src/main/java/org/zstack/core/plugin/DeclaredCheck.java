@@ -48,7 +48,7 @@ public class DeclaredCheck implements FeaturePluginRuntimeExtensionPoint {
 
     @Autowired
     ThreadFacade thdf;
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("CheckDecider");
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("CheckDecider", FeaturePluginHookCalls.CONCURRENT_CALLS);
     private final long boundMillis;
     private long loads;
     private volatile Map<String, Hook> hooks = Collections.emptyMap();

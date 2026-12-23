@@ -26,9 +26,9 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Calls the {@link HostConnectHook}s of feature plugins while a KVM host connects, one after another. A hook that has
- * not answered within HOOK_BOUND_SECONDS fails the connect; its later answer is ignored, and until it comes the hook's
- * next calls fail at once (FeaturePluginHookCalls).
+ * Calls the {@link HostConnectHook}s of feature plugins while a KVM host connects, one after another. A hook that fails
+ * or throws fails the connect. Without the answer of a hook within HOOK_BOUND_SECONDS the connect goes on; a later answer
+ * is ignored, and until it comes the hook is not called again (FeaturePluginHookCalls).
  */
 public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
     private static final CLogger logger = Utils.getLogger(KvmHostConnectHookAdapter.class);
@@ -47,7 +47,7 @@ public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
     }
 
     // package-private: the tests make errors without the platform's error facade
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("HostConnectHook");
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("HostConnectHook", FeaturePluginHookCalls.CONCURRENT_CALLS);
 
     private static String pluginIdOf(Object hook) {
         String id = FeaturePlugins.pluginIdOf(hook.getClass());
@@ -81,7 +81,7 @@ public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
                 List<HostConnectHook> hooks = new ArrayList<>(pluginRgty.getExtensionList(HostConnectHook.class));
                 hooks.sort(Comparator.comparing(h -> h.getClass().getName()));
                 String forWhat = String.format("for host[uuid:%s]", ctx.hostUuid());
-                new While<>(hooks).each((hook, com) -> calls.call(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
+                new While<>(hooks).each((hook, com) -> calls.callOrPass(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
                         // unloaded while the call waited for its turn
                         () -> pluginRgty.getExtensionList(HostConnectHook.class).stream().anyMatch(h -> h == hook),
                         TimeUnit.SECONDS.toMillis(boundSeconds), c -> {

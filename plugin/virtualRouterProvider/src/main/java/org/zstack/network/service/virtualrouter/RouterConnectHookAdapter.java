@@ -67,7 +67,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     @Autowired(required = false)
     private RouterPluginDirectory directory;
 
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("RouterConnectHook");
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("RouterConnectHook", FeaturePluginHookCalls.CONCURRENT_CALLS);
 
     // package-private: the tests shorten the bound
     void setBoundSeconds(long boundSeconds) {

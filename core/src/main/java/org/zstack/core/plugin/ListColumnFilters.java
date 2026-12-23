@@ -29,7 +29,7 @@ public class ListColumnFilters implements FeaturePluginRuntimeExtensionPoint {
     private final AtomicLong loads = new AtomicLong();
     @Autowired
     ThreadFacade thdf;
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("ListColumnFilter");
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls("ListColumnFilter", FeaturePluginHookCalls.CONCURRENT_CALLS);
 
     private static final class Hook {
         final LoadedFeaturePlugin owner;

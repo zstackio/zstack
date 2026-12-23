@@ -47,6 +47,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -85,18 +86,22 @@ public class TestFeaturePluginHookCalls {
 
     // what the failure is made of: the arguments of each error it builds
     private final List<Object[]> made = new ArrayList<>();
-    private final FeaturePluginHookCalls calls = new FeaturePluginHookCalls("AgentCommandPayload") {
-        @Override
-        protected ErrorCode error(String fmt, Object... args) {
-            made.add(args);
-            return new ErrorCode(CODE, "operation error", String.format(fmt, args));
-        }
+    private final FeaturePluginHookCalls calls = calls(1);
 
-        @Override
-        protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
-            return pluginError(globalErrorCode, String.format(fmt, args));
-        }
-    };
+    private FeaturePluginHookCalls calls(int hangingLimit) {
+        return new FeaturePluginHookCalls("AgentCommandPayload", hangingLimit) {
+            @Override
+            protected ErrorCode error(String fmt, Object... args) {
+                made.add(args);
+                return new ErrorCode(CODE, "operation error", String.format(fmt, args));
+            }
+
+            @Override
+            protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+                return pluginError(globalErrorCode, String.format(fmt, args));
+            }
+        };
+    }
 
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
@@ -362,9 +367,44 @@ public class TestFeaturePluginHookCalls {
     }
 
     @Test
+    public void aHookThatHangsForOneVmIsStillAskedForTheOthers() throws Exception {
+        FeaturePluginHookCalls hooks = calls(FeaturePluginHookCalls.CONCURRENT_CALLS);
+        CountDownLatch release = new CountDownLatch(1);
+        Function<String, Callable<String>> hook = vm -> () -> {
+            if (vm.equals("hangs")) {
+                release.await(10, TimeUnit.SECONDS);
+            }
+            return "refused";
+        };
+        Function<String, String> check = vm -> hooks.callOrPass(thdf, "p", "k", "for " + vm, () -> true, 200, hook.apply(vm));
+        Function<String, String> strict = vm -> hooks.call(thdf, "p", "k", "for " + vm, () -> true, 200, hook.apply(vm));
+        try {
+            for (int i = 1; i < FeaturePluginHookCalls.CONCURRENT_CALLS; i++) {
+                assertNull(check.apply("hangs"));
+                assertEquals("refused", check.apply("other"));
+                assertEquals("refused", strict.apply("other"));
+            }
+            assertNull(check.apply("hangs"));
+            // all its places hang: the check is passed and the strict hook fails, both at once
+            long start = System.currentTimeMillis();
+            assertNull(check.apply("other"));
+            assertEquals("feature plugin[p] failed in AgentCommandPayload: an earlier call has not finished",
+                    org.junit.Assert.assertThrows(OperationFailureException.class, () -> strict.apply("other"))
+                            .getErrorCode().getDetails());
+            assertTrue(System.currentTimeMillis() - start < 150);
+        } finally {
+            release.countDown();
+        }
+        for (int i = 0; i < 100 && check.apply("other") == null; i++) {
+            Thread.sleep(20);
+        }
+        assertEquals("refused", strict.apply("other"));
+    }
+
+    @Test
     public void unknownOperationsFailLoadingAndFaultyChecksRefuseOnlyWhileLoaded() {
         OperationChecks checks = new OperationChecks(200);
-        checks.calls = calls;
+        checks.calls = calls(FeaturePluginHookCalls.CONCURRENT_CALLS);
         checks.thdf = thdf;
         String name = OperationCheck.VOLUME_DELETE;
         OperationCheck invalid = facts -> {
@@ -392,7 +432,14 @@ public class TestFeaturePluginHookCalls {
         });
         checks.featurePluginLoaded(slow);
         try {
-            assertTrue(checks.check(name, Collections::emptyMap).getDetails().contains("did not"));
+            // silence is no refusal: the operations go on after the bound
+            assertNull(checks.check(name, Collections::emptyMap));
+            assertNull(checks.check(name, Collections::emptyMap));
+            // the check of another plugin is still asked
+            LoadedFeaturePlugin other = provider("q", name, invalid);
+            checks.featurePluginLoaded(other);
+            assertTrue(checks.check(name, Collections::emptyMap).getDetails().contains("UnsupportedOperationException"));
+            checks.featurePluginUnloading(other);
             checks.featurePluginUnloading(slow);
             checks.featurePluginLoaded(broken);
             checks.featurePluginUnloading(slow);

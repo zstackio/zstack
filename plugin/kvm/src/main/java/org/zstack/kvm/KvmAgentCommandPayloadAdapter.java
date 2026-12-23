@@ -37,7 +37,7 @@ public class KvmAgentCommandPayloadAdapter implements KVMBeforeAsyncJsonPostExte
 
     private final long boundMillis;
     // package-private: the tests make errors without the platform's error facade
-    FeaturePluginHookCalls calls = new FeaturePluginHookCalls(HOOK);
+    FeaturePluginHookCalls calls = new FeaturePluginHookCalls(HOOK, FeaturePluginHookCalls.CONCURRENT_CALLS);
 
     static class Hook {
         final String pluginId;
