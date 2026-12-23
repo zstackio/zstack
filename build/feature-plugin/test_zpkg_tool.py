@@ -734,6 +734,17 @@ class TestPlatformBuild(unittest.TestCase):
         self.assertEqual(['missing-class: org.zstack.fake.Api'],
                          zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
 
+    def test_a_class_the_contract_no_longer_has_is_reported_with_what_took_its_place(self):
+        fake = {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING}
+        former = 'package org.zstack.header.plugin.contract;\npublic class %s { }\n'
+        new = self.war('a', dict(fake, **{'org/zstack/header/plugin/contract/%s.java' % name: former % name
+                                          for name in ('LoginResultHook', 'NeverThere')}))
+        package = 'org.zstack.header.plugin.contract.'
+        stage = self.plugin('new %sLoginResultHook(); new %sNeverThere();' % (package, package), new)
+        self.assertEqual(['missing-class: %sLoginResultHook is no longer supported, declare AuditRecordHook' % package,
+                          'missing-class: %sNeverThere' % package],
+                         zpkg_tool.missing_members(stage, os.path.join(self.war('b', fake), 'WEB-INF', 'lib')))
+
     def subclass_plugin(self, body, classpath_war):
         stage = os.path.join(self.tmp, 'sub-stage')
         compile_jar(self.tmp, {'org/zstack/plugin/tpm/MyApi.java':

@@ -1,8 +1,14 @@
 package org.zstack.test.integration.network.vxlanNetwork
 
+import org.zstack.core.db.Q
 import org.zstack.header.identity.AccountConstant
+import org.zstack.header.network.l2.L2NetworkVO
+import org.zstack.header.tag.SystemTagVO
+import org.zstack.header.tag.SystemTagVO_
+import org.zstack.header.tag.TagDefinition
 import org.zstack.identity.AccountManagerImpl
 import org.zstack.sdk.*
+import org.zstack.tag.SystemTag
 import org.zstack.test.integration.network.NetworkTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
@@ -12,6 +18,12 @@ import org.zstack.utils.data.SizeUnit
  * Created by MaJin on 2017-07-18.
  */
 class VxlanQuotaCase extends SubCase{
+    // a tag the platform does not have, as a feature plugin declares it
+    @TagDefinition
+    static class PluginTags {
+        static SystemTag L2 = new SystemTag("vxlanQuotaCase::l2", L2NetworkVO.class)
+    }
+
     EnvSpec env
     AccountInventory accountInventory
     AccountManagerImpl acntMgr
@@ -150,12 +162,15 @@ class VxlanQuotaCase extends SubCase{
 
         /* default vxlan.num is 8 */
         for (int i = 1; i < 9; i++) {
-            createL2VxlanNetwork {
+            L2NetworkInventory vxlan = createL2VxlanNetwork {
                 delegate.poolUuid = poolinv.getUuid()
                 delegate.name = String.format("TestVxlan-%s", i.toString())
                 delegate.zoneUuid = zone.getUuid()
+                delegate.systemTags = [PluginTags.L2.tagFormat]
                 delegate.sessionId = sessionInventory1.uuid
-            }
+            } as L2NetworkInventory
+            assert Q.New(SystemTagVO.class).eq(SystemTagVO_.resourceUuid, vxlan.uuid).eq(SystemTagVO_.tag, PluginTags.L2.tagFormat)
+                    .eq(SystemTagVO_.resourceType, L2NetworkVO.class.simpleName).count() == 1
         }
 
         /* create 9th vxlan network will fail */

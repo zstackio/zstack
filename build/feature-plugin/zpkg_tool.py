@@ -418,7 +418,7 @@ def missing_members(stage, platform_lib):
                         refs.update(member_references(data))
         except zipfile.BadZipfile:
             continue
-    problems = set('missing-class: %s' % c for c in used
+    problems = set('missing-class: %s' % with_replacement(c) for c in used
                    if c.startswith('org.zstack.') and c not in own and c not in index)
     # javac names the class a member is used through: a platform class, or a plugin class inheriting it
     for _, owner, name, descriptor in refs:
@@ -1564,8 +1564,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     reasons = sorted(reasons)
     if contract_mode(desc):
         # no contract plugin takes effect with a restart: what would make it R is refused
-        problems += ['%s: %s' % (CONTRACT_REASONS[k], no_longer_supported(rest, REPLACED_TYPES[rest])
-                                 if rest in REPLACED_TYPES else rest) for k, rest in (r.split(': ', 1) for r in reasons)]
+        problems += ['%s: %s' % (CONTRACT_REASONS[k], with_replacement(rest))
+                     for k, rest in (r.split(': ', 1) for r in reasons)]
         reasons = []
     activation = 'R' if reasons else 'H'
     # drivers are loaded by the running management node only
@@ -2184,6 +2184,11 @@ def native_labels(labels, titles, settings, version):
             and all(version >= (1, 8) and any(re.fullmatch(re.escape(t) + r'\.(?:unit|empty|value\..+)', key) for t in settings)
                     for key in set(labels) - titles))
 # The end of the part both files hold.
+
+
+def with_replacement(name):
+    """A class by its name, with the form to declare instead for one the contract no longer has."""
+    return no_longer_supported(name, REPLACED_TYPES[name]) if name in REPLACED_TYPES else name
 
 
 def _required_api_problems(entry, where, contract, api_classes, slot=False):

@@ -9,6 +9,7 @@ import org.zstack.header.message.APIParam;
 import org.zstack.header.network.l3.UsedIpVO;
 import org.zstack.header.other.APIAuditor;
 import org.zstack.header.rest.RestRequest;
+import org.zstack.header.tag.TagResourceType;
 import org.zstack.header.vm.VmNicVO;
 import org.zstack.network.service.vip.VipVO;
 
@@ -56,6 +57,7 @@ import org.zstack.network.service.vip.VipVO;
  *
  * see :ref:`APICreateEipEvent`
  */
+@TagResourceType(EipVO.class)
 @Action(category = EipConstant.ACTION_CATEGORY)
 @RestRequest(
         path = "/eips",
