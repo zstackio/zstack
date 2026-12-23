@@ -1516,8 +1516,10 @@ another plugin's, nor does any of them match it. Every tag is checked before any
 null, a tag without a format or resource class, or one that breaks these rules fails the load, naming the plugin and
 the field (and the tag it collides with), and nothing of the plugin is registered. While the plugin is loaded, an
 API call that creates a resource accepts its tags as the platform's own (it refuses a tag that no loaded definition
-matches, and an admin-only tag from an account that is not an admin); after the unload it refuses them again. The
-platform checks no system tags of calls that do not create a resource: on such a call (a resize, an update) the
+matches, and an admin-only tag from an account that is not an admin); after the unload it refuses them again. This
+holds for the calls of every page that creates a resource and offers a `form.field` ("Page slots"). Many other create
+calls take no tags: their message has no `@TagResourceType`, and with a tag they are refused (`ORG_ZSTACK_TAG_10007`).
+The platform checks no system tags of calls that do not create a resource: on such a call (a resize, an update) the
 plugin checks its own option, its value and who may give it, in a `GlobalApiMessageInterceptor` of its own. Tags
 given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
 them.
@@ -2648,6 +2650,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `form.field` | `CreatePrimaryStorage` | standard primary storage creation | `{resourceUuids: [], resources: [], values: {type, zoneUuid}, onChange(systemTags)}` | adds options to the form |
 | `form.field` | `CreateL2Network` | new L2 network creation page | `{resourceUuids: [], resources: [], values: {zoneUuid, type, vSwitchType, clusterUuids}, onChange(systemTags), onSubmitted}` | appends optional tags after native tags |
 | `form.field` | `CloneVmInstance` | clone VM dialog | `{resourceUuids, resources, onChange(systemTags), onSubmitted}` | source VM context, optional VM tags |
+| `form.field` | `CreateVolume`, `CreateImage`, `CreateHost`, `CreateCluster`, `CreateFlatNetwork`, `CreateVpcNetwork`, `CreateSecurityGroup`, `CreateVip`, `CreateEip`, `CreateLoadBalancer`, `CreateListener`, `CreateInstanceOffering`, `CreateDiskOffering`, `CreateBackupJob` (1.8) | the page that creates the resource ("Creation forms") | `{resourceUuids: [], resources: [], values, onChange(systemTags), onSubmitted}` | adds the tags it reports to the `systemTags` of the create call |
 | `form.field` with `"required": true` (reserved) | every resource of `form.field` (1.8) | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
 | `form.variant` (reserved) | `CreatePrimaryStorage` | standard primary storage creation, provider selector (1.6) | `{zoneUuid, value, onChange}` | offers an external storage provider |
 | `wizard.step` (reserved) | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
@@ -2776,16 +2779,56 @@ fails to load keeps submission disabled. A failed catalog request without any kn
 field leaves the native form available. Only valid reports contribute tags. A `form.field` without
 `"required": true` calls `onChange(tags)`.
 
+An answer belongs to the values it was given for. When `values` or `resources` change, the component of a required
+field stays on the page and gets the new ones with a new `onChange`. Until it calls that one, the field counts as
+unanswered and holds the submit. The effect above answers again by itself, because it depends on `onChange`, and what
+the user entered stays. If an answer is good for one choice only, for example for one image, take it back when that
+choice changes: `useEffect(() => setChecked(false), [values.imageUuid]);`.
+
 In the clone dialog, the resource is the source VM. Report only server-supported
 VM system tags. The field applies to the entire clone request, including multiple
 copies. Disk tags and network settings stay under the native dialog's control.
 
+**Creation forms (contract 1.8).** On these pages `values` holds what the user has chosen so far.
+
+| Resource | Page | Names in `values` |
+| --- | --- | --- |
+| `CreateVolume` | data volume | `primaryStorageUuid`, `primaryStorageType`, `poolName`, `volumeProvisioningStrategy`, `volumeProtocol`, `diskOfferingUuid`, `diskSize`, `imageUuid`, `vmInstanceUuids`, `hostUuid`, `shareable`, `virtioSCSI`, `count` |
+| `CreateImage` | image | `mediaType`, `imageFormat`, `platform`, `architecture`, `guestOsType`, `virtio`, `bootMode`, `baremetal2Image`, `backupStorageUuids`, `urlType` |
+| `CreateHost` | hosts, by hand and by scan | `hypervisorType`, `clusterUuid`, `managementIps`, `sshPort`, `cpuSockets` (X-Dragon only), `iommuState`, `ept` |
+| `CreateCluster` | cluster | `zoneUuid`, `hypervisorType`, `architecture`, `displayNetworkCidr`, `migrateNetworkCidr`, `cpuModel`, `checkCpuModel` |
+| `CreateFlatNetwork` | flat network | `l2NetworkUuid`, `ipVersion`, `enableIPAM`, `networkCidr`, `startIp`, `endIp`, `netmask`, `prefixLen`, `gateway`, `addressMode`, `ipAllocateStrategy`, `dhcpService`, `dhcpIp`, `dns` |
+| `CreateVpcNetwork` | VPC network | those of a flat network without `enableIPAM`; `vpcVRouterUuid`, `huaweiVRouterUuid`, `znsRouterUuid`, `enableSRIOV` |
+| `CreateSecurityGroup` | security group | `templateId`, `vSwitchType`, `sdnControllerUuid`, `enableInnerCommunication`, `vmNicUuids` |
+| `CreateVip` | VIP | `l3NetworkUuid`, `ipRangeUuid`, `requiredIp`, `qosType`, `sharedQosUuid` |
+| `CreateEip` | EIP | with a new VIP `l3NetworkUuid`, `ipRangeUuid`, `requiredIp`; with an existing one `vipUuid` |
+| `CreateLoadBalancer` | load balancer | `zoneUuid`, `loadBalancerType`, `frontendNetworkType`, `l3NetworkUuid`, `vipMethod`, `ipRangeUuid`, `ipRangeUuidV6`, `requiredIp`, `requiredIpV6`, `vipUuid`, `vipUuidV6`; for the type `SLB` also `backendNetworkUuid`, `slbOfferingUuid`, `enableHa`, `frontendNetworkEnableSRIOV`, `backendNetworkEnableSRIOV`, `primaryStorageUuidForRootVolume`, `poolName`, `volumeProvisioningStrategy`, `volumeProtocol` |
+| `CreateListener` | listener of a load balancer | `loadBalancerUuid`, `serverGroupUuids`, `protocol`, `loadBalancerPort`, `instancePort`, `dataPlane`, `forwardMode`, `balancerAlgorithm`, `sessionPersistence`, `sessionPersistenceCookie`, `certificateUuid`, `securityPolicyType`, `aclUuids`, `healthCheckProtocol`, `healthCheckTarget`, `healthCheckMethod`, `healthCheckURI`, `healthCheckHttpCode`, `healthCheckInterval`, `healthyThreshold`, `unhealthyThreshold`, `maxConnection`, `connectionIdleTimeout`, `nbprocess`, `httpMode`, `httpVersion`, `httpRedirectHttps`, `redirectPort`, `statusCode`, `dataCompressed`, `dataCompressAlgorithm`, `tcpProxyEnabled`, `tcpProxyVersion` |
+| `CreateInstanceOffering` | instance offering | `cpuNum`, `memorySize`, `reservedMemorySize`, `allocatorStrategy`, `maxNum`, `volumeTotalBandwidth`, `volumeReadBandwidth`, `volumeWriteBandwidth`, `volumeTotalIops`, `volumeReadIops`, `volumeWriteIops`, `networkOutboundBandwidth`, `networkInboundBandwidth` |
+| `CreateDiskOffering` | disk offering | `diskSize` and the six `volume…` names of an instance offering |
+| `CreateBackupJob` | backup job, in the step of the policy | `resourceType`, `attachedVolume`, `targetResourceUuids`, `backupStorageUuids`, `volumeWriteBandwidth`, `backupMethod`, `retentionType`, `retentionValue`, `retentionMonths`, `retentionYears`, `triggerNow`; with a remote storage also `remoteBackupStorageUuid`, `remoteRetentionType`, `remoteRetentionValue` |
+
+A name is absent until there is a choice, and where the chosen type has no such setting. A list can be empty. The same
+thing has the same name on every page, and a value is what the platform's API takes: a size is a number of bytes, a
+bandwidth, a limit of IOPS and the retention of a backup job are texts. `targetResourceUuids` of a backup job are
+volumes, for VMs their root volumes. No password and no other secret is among the values, nor a whole object. The last
+report of an optional field counts until the next one, so report again when a value it depends on changes.
+
+The tags go to the new resource and to nothing else that the page makes with it: for `CreateEip` to the EIP and not to
+its new VIP, for `CreateLoadBalancer` to the load balancer and not to its VIP or its instances, for `CreateBackupJob` to
+the scheduler job group (`SchedulerJobGroupVO`) and not to its jobs and triggers. Every host and every volume of one
+form gets them. The tag's definition names the class of that resource, `L2NetworkVO` for an L2 network of any type and
+`PrimaryStorageVO` for a primary storage of any type. The import of hosts from a file, the setup wizard, the pages of
+vCenter, the editor of a resource stack and the form of a VPC router show no field.
+
+None of these pages has been opened on an environment yet; so far their tests alone hold what is said here.
+
 On the new L2 creation page, declare `form.field` with resource `CreateL2Network`.
 Treat zone, network type and switch type as optional while the user fills out the
 form. A change to the zone, network type, switch type or selected clusters remounts
-the field. Report tags for the current selection only. Keep the native interface
-selection and validation intact. This slot does not apply to the legacy creation
-page or the edit dialog. The optional field cannot block submission.
+an optional field; a required one stays. Report tags for the current selection only.
+Keep the native interface selection and validation intact. This slot does not apply
+to the legacy creation page or the edit dialog.
 
 For an additional option on the standard primary storage form, choose `form.field`. Its public
 values omit connection details. To add an external provider, use contract 1.6 and declare
@@ -2929,8 +2972,9 @@ onChange({ valid: true, systemTags }, [
 
 Each line is a `label` and a `value`, plain texts in the language of the user. A page shows at most 20 lines of a part
 and 200 characters of each text; a longer one ends with `…`. The lines belong to the call: a later one without them
-shows none, nor does an answer that is not valid. In the VM creation the lines of a `form.field` stand at the end of
-the group of the step that has the field, those of a `wizard.step` in a group of its own under the title of the step.
+shows none, nor does an answer that is not valid. Where a VM or a backup job is created or hosts are added by scan, the
+lines of a `form.field` stand at the end of the group of the step that has the field, those of a `wizard.step` in a
+group of its own under the title of the step.
 Without lines there is no group. A page without a confirm step, and the pages of an earlier contract, ignore them.
 Never put a secret into a line.
 
@@ -3018,9 +3062,10 @@ elsewhere carries no plugin option. In a resize `form.field`, `resourceUuids` ar
 resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes or block volumes in
 the others; read `resourceUuids`. A `form.field` brings its own label: its `title` is not shown (it heads a
 `list.column` and labels a `detail.field` or a `detail.tab`), the module renders the label with the field. The page
-sets the field in line with its form: in the column of the inputs on the page that creates an L2 network and in the
-dialogs that resize a volume or clone a VM, in a card of its own on the pages that create a VM or a primary storage. So
-the module draws no label column of the platform's width and no card, and its inputs get the width of the native ones;
+sets the field in line with its form: in the column of the inputs in the dialogs that resize a volume or clone a VM and
+on the pages that create an L2 network, a volume, a cluster, a flat network, a VIP, an EIP, a load balancer, a listener
+or an offering, in a card of its own on the other creation pages. So the module draws no label column of the platform's
+width and no card, and its inputs get the width of the native ones;
 a field that renders nothing takes no room. The field calls `onChange` with the system tags it wants on the calls (a
 field that never reports adds none, and with no plugin field a resize dialog sends no `systemTags`); the platform does
 not check system tags on the resize calls, the plugin checks its own (see "System tags on existing operations"). A
@@ -3064,7 +3109,8 @@ API; it never parses `error`. `error` carries the failure's text when the page r
 records it (the portal's), or for an error the page cannot read, the listener still hears the failure, once,
 after 5 s, without `error`. A throwing listener is logged in the browser console; the platform's own result
 display is unchanged. The resize data volume, resize root volume and expand block volume dialogs and the create VM
-wizard (standard tab) call the listeners; a field that never registers gets nothing.
+wizard (standard tab) call the listeners, from contract 1.8 every form that has a field; a field that never registers
+gets nothing.
 
 ### Selecting native controls (contract 1.5)
 
@@ -3390,7 +3436,10 @@ The chart and alarm use namespace `ZStack/Host` and metric
 
 The pages show a gauge only when the package names it in both languages, with the line
 `ZStack/Host/zstack_feature_plugin_gauge_probe__latency_ms: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
-`classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone.
+`classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone. The monitoring page of a host,
+and that of a VM in its external monitoring, ends with a chart for each named gauge under the name of the plugin. A
+gauge with one further label has a line for each value the user chooses. One with two or more further labels gets no
+chart, because a chart tells its lines apart by one label.
 
 Gauges of VMs (1.8, reserved) take a subscription of their own, next to the one for hosts; a package has at most one
 of each.
