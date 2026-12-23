@@ -593,6 +593,55 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         return ret;
     }
 
+    @Override
+    public List<Map<String, String>> hostsNotRunning(String pluginId, Collection<String> hostUuids) {
+        if (!readIndex(new File(index())).containsKey(pluginId)) {
+            return null;
+        }
+        Map<String, String[]> hosts = new HashMap<>();
+        if (!hostUuids.isEmpty()) {
+            List<Tuple> rows = Q.New(HostVO.class).select(HostVO_.uuid, HostVO_.name, HostVO_.hypervisorType, HostVO_.status)
+                    .in(HostVO_.uuid, hostUuids).listTuple();
+            rows.forEach(t -> hosts.put(t.get(0, String.class), new String[]{t.get(1, String.class), t.get(2, String.class),
+                    t.get(3, HostStatus.class).toString()}));
+        }
+        return notRunning(hostUuids, hosts, deployingHosts().getOrDefault(pluginId, Collections.emptyList()));
+    }
+
+    /**
+     * @param hosts host uuid -&gt; {name, hypervisor type, status}
+     * @param marked the hosts deployingHosts lists for the plugin
+     * @return {uuid, name, state, reason} of each of hostUuids on which the plugin is not known to run. A host marked
+     * with a version refused an update and runs the version before; a host that was not connected when the plugin was
+     * installed has no mark.
+     */
+    static List<Map<String, String>> notRunning(Collection<String> hostUuids, Map<String, String[]> hosts,
+                                                List<Map<String, String>> marked) {
+        Map<String, Map<String, String>> marks = new HashMap<>();
+        marked.forEach(mark -> marks.put(mark.get("hostUuid"), mark));
+        List<Map<String, String>> ret = new ArrayList<>();
+        for (String uuid : hostUuids) {
+            String[] host = hosts.get(uuid);
+            Map<String, String> mark = marks.get(uuid);
+            Map<String, String> row = new HashMap<>();
+            if (host == null || !KVMConstant.KVM_HYPERVISOR_TYPE.equals(host[1])) {
+                row.put("state", "Unbound");
+                row.put("reason", "Plugins are deployed to KVM hosts only");
+            } else if (mark != null ? mark.get("version") == null : !HostStatus.Connected.toString().equals(host[2])) {
+                row.put("state", mark == null ? STATE_WAITING : mark.get("state"));
+                row.put("reason", STATE_WAITING.equals(row.get("state")) ? "The host gets the plugin when it connects" : mark.get("reason"));
+            } else {
+                continue;
+            }
+            row.put("uuid", uuid);
+            if (host != null) {
+                row.put("name", host[0]);
+            }
+            ret.add(row);
+        }
+        return ret;
+    }
+
     static boolean reportedHealth(Map<String, String> status, String sha) {
         return status != null && FeaturePluginInventory.STATUS_LOADED.equals(status.get("status"))
                 && sha != null && sha.equals(status.get("sha256")) && status.get("version") != null

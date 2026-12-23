@@ -35,6 +35,7 @@ import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -117,6 +118,12 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     public Map<String, List<Map<String, String>>> deployingRouters(
             Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
         return deployment == null ? java.util.Collections.emptyMap() : deployment.deployingRouters(problemsByNode);
+    }
+
+    @Override
+    public List<Map<String, String>> routersNotRunning(String pluginId, Collection<String> routerUuids,
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+        return deployment == null ? null : deployment.notRunning(pluginId, routerUuids, problemsByNode);
     }
 
     @Override

@@ -453,16 +453,57 @@ public final class RouterPluginSnapshot {
 
     public Map<String, List<Map<String, String>>> deployingRouters(
             Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) throws SQLException {
+        List<Map<String, String>> routers = new ArrayList<>();
+        Map<String, Target> targets = read(routers);
+        // A plugin callback may read resource settings. Never keep a connection while it runs.
+        return deployingRouters(targets, routers, problemsByNode);
+    }
+
+    /** See FeaturePluginAgentExtensionPoint.routersNotRunning. */
+    public List<Map<String, String>> notRunning(String id, Collection<String> routerUuids,
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) throws SQLException {
+        List<Map<String, String>> routers = new ArrayList<>();
+        Map<String, Target> targets = read(routers);
+        return notRunning(id, routerUuids, targets, routers, problemsByNode);
+    }
+
+    List<Map<String, String>> notRunning(String id, Collection<String> routerUuids, Map<String, Target> targets,
+            List<Map<String, String>> routers, Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+        if (!targets.containsKey(id)) {
+            return null;
+        }
+        Map<String, Map<String, String>> outstanding = new HashMap<>();
+        // the list says nothing of a router that was never reached, nor of an unknown one
+        routerUuids.forEach(uuid -> outstanding.put(uuid, row(Delivery.Unbound)));
+        routers.forEach(router -> outstanding.remove(router.get("routerUuid")));
+        deployingRouters(targets, routers, problemsByNode).getOrDefault(id, Collections.emptyList())
+                .forEach(router -> outstanding.put(router.get("routerUuid"), router));
+        List<Map<String, String>> result = new ArrayList<>();
+        for (String uuid : routerUuids) {
+            Map<String, String> router = outstanding.get(uuid);
+            if (router != null) {
+                Map<String, String> row = new HashMap<>();
+                row.put("uuid", uuid);
+                row.put("name", router.get("routerName"));
+                row.put("state", router.get("state"));
+                row.put("reason", router.get("reason"));
+                row.values().removeIf(Objects::isNull);
+                result.add(row);
+            }
+        }
+        return result;
+    }
+
+    // The packages with a router part, and into routers what is recorded of each router that was reached or tried.
+    private Map<String, Target> read(List<Map<String, String>> routers) throws SQLException {
         // Compare the catalog even before a new attempt. A disconnected router
         // with an older successful receipt must not appear up to date.
         String sql = "SELECT r.routerUuid, v.name, r.desired, r.delivery, r.removals FROM RouterPluginRevisionVO r "
                 + "JOIN VmInstanceVO v ON v.uuid = r.routerUuid";
-        Map<String, Target> targets;
-        List<Map<String, String>> routers = new ArrayList<>();
         try (Connection db = dbf.getDataSource().getConnection()) {
             db.setAutoCommit(false);
             try (PreparedStatement stmt = db.prepareStatement(sql)) {
-                targets = readTargets(db, false);
+                Map<String, Target> targets = readTargets(db, false);
                 try (ResultSet rows = stmt.executeQuery()) {
                     while (rows.next()) {
                         Map<String, String> router = new HashMap<>();
@@ -472,12 +513,11 @@ public final class RouterPluginSnapshot {
                         routers.add(router);
                     }
                 }
+                return targets;
             } finally {
                 db.rollback();
             }
         }
-        // A plugin callback may read resource settings. Never keep a connection while it runs.
-        return deployingRouters(targets, routers, problemsByNode);
     }
 
     Map<String, List<Map<String, String>>> deployingRouters(Map<String, Target> targets, List<Map<String, String>> routers,

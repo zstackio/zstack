@@ -4,6 +4,7 @@ import org.zstack.core.plugin.RouterPluginSnapshot;
 
 import java.io.IOException;
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -94,6 +95,15 @@ class RouterPluginDeployment {
             Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
         try {
             return snapshots.deployingRouters(problemsByNode);
+        } catch (SQLException unavailable) {
+            throw new IllegalStateException("Router plugin inventory unavailable", unavailable);
+        }
+    }
+
+    List<Map<String, String>> notRunning(String pluginId, Collection<String> routerUuids,
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+        try {
+            return snapshots.notRunning(pluginId, routerUuids, problemsByNode);
         } catch (SQLException unavailable) {
             throw new IllegalStateException("Router plugin inventory unavailable", unavailable);
         }

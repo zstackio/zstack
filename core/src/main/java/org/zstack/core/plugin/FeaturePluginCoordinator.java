@@ -23,6 +23,7 @@ import org.zstack.header.managementnode.ManagementNodeState;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.managementnode.ManagementNodeVO_;
 import org.zstack.header.message.MessageReply;
+import org.zstack.header.plugin.contract.PluginDeploymentQuery;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
 import org.zstack.header.plugin.sdk.PluginLicenseChecker;
@@ -126,6 +127,27 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         }
         return ret;
+    }
+
+    /**
+     * Where the plugin's part on hosts or routers is not known to run, from the module that deploys it. The other
+     * management nodes are asked for routers only: the states of hosts are in the database.
+     */
+    List<Map<String, String>> notRunning(String pluginId, String kind, Collection<String> uuids) {
+        Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode = new HashMap<>();
+        if (PluginDeploymentQuery.ROUTER.equals(kind)) {
+            pluginsOnNodes(new HashMap<>()).values().stream().filter(reply -> reply.getRouterProblems() != null)
+                    .forEach(reply -> problemsByNode.put(reply.getNodeUuid(), reply.getRouterProblems()));
+        }
+        for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
+            List<Map<String, String>> rows = PluginDeploymentQuery.ROUTER.equals(kind)
+                    ? ext.routersNotRunning(pluginId, uuids, problemsByNode)
+                    : PluginDeploymentQuery.HOST.equals(kind) ? ext.hostsNotRunning(pluginId, uuids) : null;
+            if (rows != null) {
+                return rows;
+            }
+        }
+        throw new OperationFailureException(error("feature plugin %s has no part for %s", pluginId, kind));
     }
 
     void packageAdded(FeaturePluginPackageInventory pkg) {

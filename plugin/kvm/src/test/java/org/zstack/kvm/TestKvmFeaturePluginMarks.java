@@ -300,6 +300,35 @@ public class TestKvmFeaturePluginMarks {
     }
 
     @Test
+    public void aPluginIsToldOfEveryHostAskedForOnWhichItDoesNotRun() {
+        Map<String, String[]> hosts = new HashMap<>();
+        for (String uuid : Arrays.asList("runs", "waits", "refuses", "refuses-an-update", "refuses-and-is-off")) {
+            hosts.put(uuid, new String[]{"name of " + uuid, "KVM", "Connected"});
+        }
+        hosts.get("refuses-and-is-off")[2] = "Disconnected";
+        hosts.put("was-off-at-the-install", new String[]{"name of was-off-at-the-install", "KVM", "Disconnected"});
+        hosts.put("connects", new String[]{"name of connects", "KVM", "Connecting"});
+        hosts.put("esx", new String[]{"name of esx", "ESX", "Connected"});
+        List<Map<String, String>> marks = KvmFeaturePluginAgentDeployer.hostsOf(Arrays.asList(
+                new String[]{"waits", "featurePlugin::deploying::p"},
+                new String[]{"refuses", "featurePlugin::deploying::p::Refused::::contract"},
+                new String[]{"refuses-an-update", "featurePlugin::deploying::p::Refused::1.0.0::contract"},
+                new String[]{"refuses-and-is-off", "featurePlugin::deploying::p::Failed::::import"},
+                new String[]{"not-asked-for", "featurePlugin::deploying::p::Refused::::contract"}), Collections.emptyMap()).get("p");
+        List<String> rows = new ArrayList<>();
+        for (Map<String, String> row : KvmFeaturePluginAgentDeployer.notRunning(Arrays.asList("runs", "waits", "refuses", "refuses-an-update",
+                "refuses-and-is-off", "was-off-at-the-install", "connects", "esx", "no-such-host"), hosts, marks)) {
+            assertFalse(row.get("reason").isEmpty());
+            String uuid = row.get("uuid");
+            assertEquals("no-such-host".equals(uuid) ? null : "name of " + uuid, row.get("name"));
+            assertEquals("no-such-host".equals(uuid) ? 3 : 4, row.size());
+            rows.add(uuid + " " + row.get("state") + ("Refused".equals(row.get("state")) || "Failed".equals(row.get("state")) ? " " + row.get("reason") : ""));
+        }
+        assertEquals(Arrays.asList("waits Waiting", "refuses Refused contract", "refuses-and-is-off Failed import",
+                "was-off-at-the-install Waiting", "connects Waiting", "esx Unbound", "no-such-host Unbound"), rows);
+    }
+
+    @Test
     public void hostHealthMustDescribeThePackageActuallyLoadedByTheAgent() {
         Map<String, String> report = new HashMap<>();
         report.put("version", "1.0.0");

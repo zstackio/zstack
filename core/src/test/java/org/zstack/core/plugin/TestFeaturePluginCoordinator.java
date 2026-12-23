@@ -10,6 +10,7 @@ import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginVO;
@@ -786,6 +787,79 @@ public class TestFeaturePluginCoordinator {
         c.peerPlugins = null;
         c.installedOnAllNodes(new APIGetFeaturePluginsReply());
         assertEquals("a silent node reported something", Collections.singletonMap("node-one", here), asked.get(2));
+    }
+
+    @Test
+    public void aPluginLearnsWhereItDoesNotRunFromTheModuleThatDeploysIt() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        coordinator = c;
+        c.peerRouters = Collections.singletonMap("router-2", Collections.emptyMap());
+        List<String> asked = new ArrayList<>();
+        Map<String, String> row = Collections.singletonMap("uuid", "u1");
+        FeaturePluginAgentExtensionPoint module = new FeaturePluginAgentExtensionPoint() {
+            @Override
+            public void agentPartsChanged() {
+            }
+
+            @Override
+            public List<Map<String, String>> hostsNotRunning(String pluginId, Collection<String> hostUuids) {
+                asked.add("hosts " + pluginId + " " + hostUuids);
+                return "net".equals(pluginId) ? Collections.singletonList(row) : null;
+            }
+
+            @Override
+            public List<Map<String, String>> routersNotRunning(String pluginId, Collection<String> routerUuids,
+                    Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+                asked.add("routers " + pluginId + " " + routerUuids + " " + problemsByNode);
+                if ("broken".equals(pluginId)) {
+                    throw new IllegalStateException("inventory unavailable");
+                }
+                return Collections.emptyList();
+            }
+        };
+        set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
+                (proxy, method, args) -> args[0] == FeaturePluginAgentExtensionPoint.class
+                        ? Arrays.asList(new FeaturePluginAgentExtensionPoint() {
+                            @Override
+                            public void agentPartsChanged() {
+                            }
+                        }, module) : Collections.emptyList()));
+
+        List<Task<?>> submitted = new ArrayList<>();
+        List<Object> outcomes = new ArrayList<>();
+        ThreadFacade threads = (ThreadFacade) Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
+                (proxy, method, args) -> {
+                    submitted.add((Task<?>) args[0]);
+                    return null;
+                });
+        for (String[] question : new String[][]{{"net", "host"}, {"net", "router"}, {"ui-only", "host"}, {"net", "cluster"}, {"broken", "router"}}) {
+            PluginDeployments query = new PluginDeployments(question[0]);
+            for (Object[] field : new Object[][]{{"coordinator", c}, {"thdf", threads}}) {
+                Field f = PluginDeployments.class.getDeclaredField((String) field[0]);
+                f.setAccessible(true);
+                f.set(query, field[1]);
+            }
+            query.notRunning(question[1], Arrays.asList("u1", "u2", "u1"), new ReturnValueCompletion<List<Map<String, String>>>(null) {
+                @Override
+                public void success(List<Map<String, String>> rows) {
+                    outcomes.add(rows);
+                }
+
+                @Override
+                public void fail(ErrorCode errorCode) {
+                    outcomes.add(errorCode.getDetails());
+                }
+            });
+            assertEquals("the caller waited for other nodes", submitted.size() - 1, outcomes.size());
+            submitted.get(submitted.size() - 1).call();
+        }
+        assertEquals(Arrays.asList(Collections.singletonList(row), Collections.emptyList(), "feature plugin ui-only has no part for host",
+                "feature plugin net has no part for cluster", "inventory unavailable"), outcomes);
+        Map<String, Object> nodes = new HashMap<>();
+        nodes.put("node-one", Collections.emptyMap());
+        nodes.put("peer", c.peerRouters);
+        assertEquals(Arrays.asList("hosts net [u1, u2]", "routers net [u1, u2] " + nodes, "hosts ui-only [u1, u2]",
+                "routers broken [u1, u2] " + nodes), asked);
     }
 
     @Test

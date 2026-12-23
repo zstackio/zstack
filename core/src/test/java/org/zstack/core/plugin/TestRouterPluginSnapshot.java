@@ -341,6 +341,49 @@ public class TestRouterPluginSnapshot {
                 Collections.singletonList(delivered("n3-unknown", "{}")), reports));
     }
 
+    @Test
+    public void aPluginIsToldOfEveryRouterAskedForOnWhichItDoesNotRun() {
+        Map<String, RouterPluginSnapshot.Target> targets = Collections.singletonMap("router-probe",
+                target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"));
+        String set = "{\"router-probe\":\"" + SHA + "\"}";
+        Map<String, Map<String, Map<String, String>>> reports = new HashMap<>();
+        List<Map<String, String>> routers = new ArrayList<>();
+        List<String> asked = new ArrayList<>(), expected = new ArrayList<>();
+        for (String well : Arrays.asList("n1-runs", "n1-stopped-backup-or-kept-version")) {
+            routers.add(delivered(well, set));
+            reports.put(well, Collections.emptyMap());
+            asked.add(well);
+        }
+        for (int i = 0; i < 25; i++) {
+            routers.add(delivered("n1-sick" + i, set));
+            reports.put("n1-sick" + i, Collections.singletonMap("router-probe", state("Failed", "exited 4 times")));
+            asked.add("n1-sick" + i);
+            expected.add("n1-sick" + i + ", name of n1-sick" + i + ", Failed, exited 4 times");
+        }
+        routers.add(delivered("n1-behind", "{\"router-probe\":\"" + SHA.replace('0', '1') + "\"}"));
+        expected.add("n1-behind, name of n1-behind, Waiting, " + RouterPluginSnapshot.Delivery.Waiting.reason());
+        routers.add(delivered("n1-old-agent", set));
+        routers.get(routers.size() - 1).put("delivery", RouterPluginSnapshot.Delivery.IncompatibleTarget.name());
+        expected.add("n1-old-agent, name of n1-old-agent, Refused, " + RouterPluginSnapshot.Delivery.IncompatibleTarget.reason());
+        routers.add(delivered("n1-never-reached", "{}"));
+        routers.get(routers.size() - 1).put("delivery", RouterPluginSnapshot.Delivery.Unbound.name());
+        expected.add("n1-never-reached, name of n1-never-reached, Unbound, " + RouterPluginSnapshot.Delivery.Unbound.reason());
+        routers.add(delivered("n3-node-is-silent", set));
+        expected.add("n3-node-is-silent, name of n3-node-is-silent, Waiting, " + RouterPluginSnapshot.Delivery.Unreported.reason());
+        expected.add("no-such-router, null, Unbound, " + RouterPluginSnapshot.Delivery.Unbound.reason());
+        asked.addAll(Arrays.asList("n1-behind", "n1-old-agent", "n1-never-reached", "n3-node-is-silent", "no-such-router"));
+        routers.add(delivered("n1-not-asked-for", set));
+        reports.put("n1-not-asked-for", reports.get("n1-sick0"));
+
+        List<String> rows = new ArrayList<>();
+        for (Map<String, String> row : onNode("n2").notRunning("router-probe", asked, targets, routers, Collections.singletonMap("n1", reports))) {
+            rows.add(String.join(", ", row.get("uuid"), String.valueOf(row.get("name")), row.get("state"), row.get("reason")));
+            assertEquals(row.get("name") == null ? 3 : 4, row.size());
+        }
+        assertEquals(expected, rows);
+        assertNull("a plugin without a part for routers", onNode("n2").notRunning("a", asked, targets, routers, Collections.emptyMap()));
+    }
+
     private static FeaturePluginPackageInventory listed(String sha) {
         FeaturePluginPackageInventory pkg = new FeaturePluginPackageInventory();
         pkg.setId("router-probe");

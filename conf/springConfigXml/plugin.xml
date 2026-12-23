@@ -68,6 +68,10 @@
         </zstack:plugin>
     </bean>
 
+    <!-- one instance per injection into a feature plugin bean, bound to that plugin -->
+    <bean id="PluginDeployments" class="org.zstack.core.plugin.PluginDeployments" factory-method="boundTo" scope="prototype"
+          autowire="constructor" />
+
     <bean id="FeaturePluginLoader" class="org.zstack.core.plugin.FeaturePluginLoader">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint"/>

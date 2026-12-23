@@ -2819,6 +2819,26 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   local variable) is left to the host's check at load. Command hooks (`register_before_command`,
   `register_after_command`) on platform paths are unaffected.
 
+### A plugin asks where it does not run (contract 1.8)
+
+Autowire `PluginDeploymentQuery` into a bean of the plugin; like `RouterPluginCommands` it is bound to the plugin at
+injection. `notRunning(kind, uuids, completion)` takes `HOST` or `ROUTER` and the hosts or routers in question, for
+example those a new setting is meant for, and answers `uuid`, `name`, `state` and `reason` of each on which the
+plugin's part is not known to run. All of them, while the plugin list shows at most 20.
+
+| `state` | Host | Router |
+| --- | --- | --- |
+| `Refused` | cannot take the plugin or refused it | cannot take the plugin or refused it |
+| `Failed` | did not load it | its program ended, or the router did not confirm the set |
+| `Waiting` | not connected, or did not answer yet | did not acknowledge the set yet, or its management node has not reported |
+| `Unbound` | no KVM host, or unknown | not reached since the plugin was installed, or unknown |
+
+No row means that the part runs there. That includes one that refused an update and keeps running the version before, an
+HA backup whose program is stopped on purpose, and a router that ran the plugin before it was switched off. Decide by
+`state`; `reason` is a text to show. The answer comes on another thread, for routers after the other management nodes
+have answered, and a silent node takes ten seconds. A plugin without a part for that kind gets a failure, and so does a
+question whose states cannot be read.
+
 ## Plugins taking effect with a restart
 
 - Installing, upgrading or uninstalling an `R` plugin marks it `PendingRestart`; the management nodes take it

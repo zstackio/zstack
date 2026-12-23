@@ -1,6 +1,7 @@
 package org.zstack.core.plugin;
 
 import java.io.File;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +41,26 @@ public interface FeaturePluginAgentExtensionPoint {
     default Map<String, List<Map<String, String>>> deployingRouters(
             Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
         return Collections.emptyMap();
+    }
+
+    /**
+     * For PluginDeploymentQuery: {uuid, name, state, reason} of each of the given hosts on which the plugin's agent part
+     * is not known to run. A host the module does not deploy to is Unbound.
+     *
+     * @return null when the plugin has no agent part
+     */
+    default List<Map<String, String>> hostsNotRunning(String pluginId, Collection<String> hostUuids) {
+        return null;
+    }
+
+    /**
+     * The same for the plugin's part on routers.
+     *
+     * @param problemsByNode as in deployingRouters
+     */
+    default List<Map<String, String>> routersNotRunning(String pluginId, Collection<String> routerUuids,
+            Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
+        return null;
     }
 
     /**

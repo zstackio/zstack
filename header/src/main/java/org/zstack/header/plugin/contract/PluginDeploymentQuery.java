@@ -20,8 +20,14 @@ public interface PluginDeploymentQuery {
     /**
      * @param kind HOST for the plugin's part on KVM hosts, ROUTER for its part on cloud routers
      * @param uuids the hosts or routers asked about
-     * @param completion one row for each of them on which the part does not run: uuid, name, state, reason; those on
-     * which it runs have none. It fails when the plugin has no part for this kind
+     * @param completion one row for each of them on which the part is not known to run: uuid, name (where it is known),
+     * state and reason. state is Refused (it cannot take the plugin or refused it), Failed (the part did not load or
+     * ended, or a router did not confirm it), Waiting (not connected, not answered yet, or its management node has not
+     * reported) or Unbound (a router never reached, a host other than a KVM host, an unknown uuid). No row means that
+     * the part runs there; so one that refused an update and keeps the version before has none, nor has an HA backup
+     * whose program is stopped on purpose. Decide by state, reason is a text to show. The answer comes on another
+     * thread, for routers after the other management nodes have answered. It fails when the plugin has no part for this
+     * kind or the states cannot be read
      */
     void notRunning(String kind, Collection<String> uuids, ReturnValueCompletion<List<Map<String, String>>> completion);
 }
