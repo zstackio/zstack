@@ -4064,7 +4064,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   `schema_version`) or of another installed plugin, or a table that exists and is not left by an earlier install
   of the same plugin (its schema history marks those). A schema file may change only tables the package itself
   creates: the packer (`foreign-table`) and the install refuse a statement that changes any other table or its rows.
-  Reading a platform table is allowed. Write each `UPDATE` and `DELETE` on one table without an alias.
+  Reading a platform table is allowed. Write each `UPDATE` and `DELETE` on one table without an alias; an `UPDATE` reads
+  a platform table in a subquery in brackets, not in a join. `CALL ADD_COLUMN`, `CREATE_INDEX` and the platform's other
+  procedures that get the table first are judged by that table. A call of any other procedure the package does not
+  create is refused (`foreign-procedure`), `RENAME_TABLE` too: an uninstall could not follow the new name.
 - A script that was stopped half way runs again from its start, and the database keeps what it did before. Use statements
   that can run twice (`CREATE TABLE IF NOT EXISTS`, `CALL ADD_COLUMN`, `CALL CREATE_INDEX`); the packer names the
   others. A script that was delivered never changes: every platform keeps its checksum.

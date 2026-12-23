@@ -253,7 +253,13 @@ ALTER TABLE TpmVO MODIFY COLUMN name varchar(16), DROP COLUMN old;
 CREATE INDEX idxName ON TpmVO (name);
 DELIMITER $$
 CREATE PROCEDURE addY() BEGIN IF 1 THEN ALTER TABLE TpmVO ADD COLUMN y int; END IF; END $$
+CREATE PROCEDURE fill(IN kind varchar(32)) BEGIN UPDATE TpmVO SET name = kind; END $$
 DELIMITER ;
+CALL fill('HostEO');
+CALL ADD_COLUMN('TpmVO', 'z', 'varchar(32)', 1, NULL); # CALL ADD_COLUMN('HostEO', 'z', 'varchar(32)', 1, NULL);
+CALL `zstack`.CREATE_INDEX("tpmvo", "idxZ", "z");
+INSERT INTO TpmVO (name) VALUES ("CALL DROP_COLUMN('HostEO', 'z')");
+UPDATE TpmVO t JOIN Seen s ON f(t.uuid, s.uuid),(SELECT uuid, MAX(IFNULL(y, 1)) y FROM VmInstanceEO) v SET t.y = v.y;
 SET FOREIGN_KEY_CHECKS = 1;
 """
         self.assertEqual(([], 'H', []), self.run_full(migrations={'V1__tpm.sql': own}))
@@ -261,9 +267,19 @@ SET FOREIGN_KEY_CHECKS = 1;
                'REPLACE SystemTagVO VALUES (1)', 'UPDATE TpmVO, HostEO SET x = 1', 'DELETE FROM other.TpmVO',
                'DROP TABLE IF EXISTS TpmVO, HostEO', 'TRUNCATE HostEO', 'CREATE UNIQUE INDEX i ON HostEO (x)',
                'CREATE TRIGGER t BEFORE INSERT ON HostEO FOR EACH ROW SET NEW.x = 1',
+               "CALL ADD_COLUMN('HostEO', 'x', 'varchar(32)', 1, NULL)", 'call `zstack`.`CREATE_INDEX` ("zstack.HostEO", "i", "x")',
+               'UPDATE TpmVO t LEFT JOIN `zstack`.`HostEO` h ON t.uuid = h.uuid SET h.x = 1', 'UPDATE TpmVO AS t, HostEO AS h SET h.x = 1',
+               "CREATE PROCEDURE q() BEGIN CALL DROP_COLUMN('HostEO', 'x')", 'END',
+               'DELIMITER $$ CREATE TRIGGER t AFTER UPDATE ON HostEO FOR EACH ROW BEGIN SET @x = 1', 'END',
+               "DELIMITER // CALL ADD_COLUMN('HostEO', 'x', 'int', 1, NULL)// DELIMITER",
                'CREATE PROCEDURE p() BEGIN ALTER TABLE HostEO ADD x int']
         problems, _, _ = self.run_full(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\nEND;\n'})
-        self.assertEqual(['foreign-table: V2__tpm.sql: %s' % s for s in bad], problems)
+        self.assertEqual(['foreign-table: V2__tpm.sql: %s' % s for s in bad if s != 'END'], problems)
+        # what a procedure of the platform changes cannot be read, but for those that get the table first
+        bad = ['CALL cleanupUsedIpVO()', 'CALL other.fill()', "CALL RENAME_TABLE('TpmVO', 'TpmKeyVO')",
+               "CALL ADD_COLUMN(@t, 'x', 'int', 1, NULL)"]
+        problems, _, _ = self.run_full(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
+        self.assertEqual(['foreign-procedure: V2__tpm.sql: %s' % s for s in bad], problems)
 
     def test_in_use_message_may_be_a_map_of_both_locales(self):
         lifecycle = {'inUseQueries': [
