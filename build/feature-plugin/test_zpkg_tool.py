@@ -259,6 +259,8 @@ CALL fill('HostEO');
 CALL ADD_COLUMN('TpmVO', 'z', 'varchar(32)', 1, NULL); # CALL ADD_COLUMN('HostEO', 'z', 'varchar(32)', 1, NULL);
 CALL `zstack`.CREATE_INDEX("tpmvo", "idxZ", "z");
 INSERT INTO TpmVO (name) VALUES ("CALL DROP_COLUMN('HostEO', 'z')");
+DELETE a FROM TpmVO a JOIN TpmVO b ON a.name = b.name AND a.uuid > b.uuid;
+DELETE t.* FROM `zstack`.`TpmVO` AS t LEFT JOIN VmInstanceEO v ON v.uuid = t.uuid WHERE v.uuid IS NULL;
 UPDATE TpmVO t JOIN Seen s ON f(t.uuid, s.uuid),(SELECT uuid, MAX(IFNULL(y, 1)) y FROM VmInstanceEO) v SET t.y = v.y;
 SET FOREIGN_KEY_CHECKS = 1;
 """
@@ -268,6 +270,8 @@ SET FOREIGN_KEY_CHECKS = 1;
                'DROP TABLE IF EXISTS TpmVO, HostEO', 'TRUNCATE HostEO', 'CREATE UNIQUE INDEX i ON HostEO (x)',
                'CREATE TRIGGER t BEFORE INSERT ON HostEO FOR EACH ROW SET NEW.x = 1',
                "CALL ADD_COLUMN('HostEO', 'x', 'varchar(32)', 1, NULL)", 'call `zstack`.`CREATE_INDEX` ("zstack.HostEO", "i", "x")',
+               'DELETE t, h FROM TpmVO t JOIN HostEO h ON h.uuid = t.uuid',
+               'DELETE FROM h USING TpmVO t, `zstack`.`HostEO` AS h WHERE h.uuid = t.uuid',
                "CREATE PROCEDURE q() BEGIN CALL DROP_COLUMN('HostEO', 'x')", 'END',
                'DELIMITER $$ CREATE TRIGGER t AFTER UPDATE ON HostEO FOR EACH ROW BEGIN SET @x = 1', 'END',
                "DELIMITER // CALL ADD_COLUMN('HostEO', 'x', 'int', 1, NULL)// DELIMITER",

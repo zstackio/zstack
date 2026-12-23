@@ -1865,6 +1865,13 @@ def joined_tables(statement):
     return found
 
 
+def table_of(name, statement):
+    """The table an alias stands for in a DELETE over several tables, as in DELETE t FROM NetTaskVO t JOIN ..., or name."""
+    found = re.search(r'\bDELETE .*?(?: FROM| USING| JOIN|,) ?([\w$]+(?: ?\. ?[\w$]+)?) (?:AS )?%s(?![\w$])' % re.escape(name),
+                      statement, re.I)
+    return found.group(1).replace(' ', '') if found else name
+
+
 def foreign_changes(stage):
     """The statements of the schema files that change a table none of them creates, or its rows, and those that call a
     procedure none of them creates, but for a TABLE_PROCEDURES one on a table of theirs. zstack-ctl refuses them too: an
@@ -1885,7 +1892,8 @@ def foreign_changes(stage):
             elif procedure not in own:
                 problems.append('foreign-procedure: %s: %s' % (name, text))
         for names, way in ((tables, ''), (joined_tables(plain), 'an UPDATE may read it only in a subquery in brackets: ')):
-            if any(re.sub(r'^ZSTACK\.', '', table) not in created for table in ','.join(names).replace(' ', '').split(',') if table):
+            if any(re.sub(r'^ZSTACK\.', '', table_of(table, plain)) not in created
+                   for table in ','.join(names).replace(' ', '').split(',') if table):
                 problems.append('foreign-table: %s: %s%s' % (name, way, text))
                 break
     return problems
