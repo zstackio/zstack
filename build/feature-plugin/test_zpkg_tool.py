@@ -388,6 +388,13 @@ SET FOREIGN_KEY_CHECKS = 1;
             self.assertEqual([], self.run_check(desc={'lifecycle': {'cleanup': statements}},
                              migrations={'V1.sql': '\n'.join(creates)}), key)
 
+    def test_a_version_zstack_ctl_cannot_keep_is_refused(self):
+        for version in ('1.2.4_1', '1.2.4+b5'):
+            self.assertEqual(['version: %s: only letters, digits, dots and hyphens' % version],
+                             self.run_check(desc={'version': version}))
+        for version in ('1.2.4-rc1', 1.2):
+            self.assertEqual([], self.run_check(desc={'version': version}))
+
     def test_hot_plugin_migrations_may_drop_a_table_of_the_package(self):
         self.assertEqual(([], 'H', []), self.run_full(migrations={'V1__tpm.sql': 'CREATE TABLE TpmVO (x int);',
                                                                   'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
