@@ -2730,8 +2730,11 @@ any other API. Without a declaration the page server refuses the call.
 An operation may also run as a long job, with `POST /longjobs` and the simple name of the declared class as `jobName`. The
 operation record follows that job to its end. The packer and `zstack-ctl` refuse `APISubmitLongJobMsg` and
 `APIRerunLongJobMsg` (name the operation itself), what changes, resets or removes a setting, global or of one resource
-(use `globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session. `zstack-ctl` and the page
-插件和模块 show the declared operations to the administrator before the installation.
+(use `globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session.
+
+An administrator sees the declared operations before the installation. `zstack-ctl plugin check` and `zstack-ctl plugin
+install` print their class names. The page 插件和模块 shows them under 使用的平台操作 in the list of packages and in the
+confirmation of an installation or an upgrade, with the names the audit page has for them.
 
 Contracts 1.5 to 1.7 know one operation, the example above, on the entry above alone.
 
