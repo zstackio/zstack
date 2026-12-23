@@ -2761,6 +2761,18 @@ class TestUiCheck(CheckCase):
         configs = dict(note, resourceConfigs=[dict(category='vm', name='bootMenuSplashTimeout')])
         for contract in ('>=1.7', '>=1.8'):
             self.assertIn(refused % 'form.field CreateVmInstance', check([configs], contract))
+        # from 1.8 the parts of a list may too, but not the button to a page of the plugin, which opens through a role
+        toolbar, action = (dict(note, slot='list.' + kind, resource='VmInstance') for kind in ('toolbar', 'action'))
+        self.assertEqual([], check([toolbar, action], '>=1.8'))
+        page = {'path': '/plugin/tpm/x', 'module': './Note'}
+        self.assertEqual(['invalid or duplicate list.action: VmInstance'], check([toolbar, action], '>=1.8', [page]))
+        del action['requiredApis']
+        self.assertEqual([], check([toolbar, action], '>=1.8', [page]))
+        self.assertEqual(['invalid or duplicate list.action: VmInstance'], check([action]))
+        # nor a column whose texts come from the plugin's server part
+        for column in (dict(note, slot='list.column', resource='VmInstance', module='rate'),
+                       dict(note, slot='list.column', resource='VmInstance', column='rate', export=True)):
+            self.assertEqual([refused % 'list.column VmInstance'], check([column], '>=1.8'))
         # from 1.8 it may call operations of the platform
         self.platform_operations()
         attach = dict(note, slot='detail.field', resource='Cluster', platformActions=[self.ATTACH])
@@ -2793,6 +2805,9 @@ class TestUiCheck(CheckCase):
         for name in ('useFeaturePluginAction', 'useFeaturePluginImageUpload'):
             self.assertEqual([refused % (name, chunk)], check(['Input', name], silent, '>=1.8'))
             self.assertEqual([], check(['Input', name], operations, '>=1.8'))
+        # a search field has no code of its own
+        field = dict(silent, slot='list.filter', resource='VmInstance', module='description')
+        self.assertEqual([], check(['FeaturePluginResourceFilter'], field, '>=1.8'))
 
     def test_menu_cannot_declare_required_apis_separately(self):
         files = {'ui/menus.json': '[{"key":"tpm.x","parent":"network.service",'

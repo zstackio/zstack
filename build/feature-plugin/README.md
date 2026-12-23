@@ -444,9 +444,11 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    authorize requests. Recheck API access on each request even if a previously opened page is visible.
 
    From contract 1.7 a slot of the kinds `detail.tab`, `detail.field`, `list.column`, `dashboard.card` and
-   `form.field`, from contract 1.8 also of `console.action`, may declare `"requiredApis": []`: the part calls no
-   interface of the plugin, and every signed-in user who can open the page sees it. A place that the table of slots
-   limits to administrators keeps that limit. From contract 1.8 the part may take input, in a form report it like any
+   `form.field`, from contract 1.8 also of `list.toolbar`, `list.action`, `list.filter` and `console.action`, may
+   declare `"requiredApis": []`: the part calls no interface of the plugin, and every signed-in user who can open the
+   page sees it. Two entries cannot: a `list.action` that opens a page of the plugin, because a page opens through a
+   role, and a `list.column` with texts of the plugin's server part, because the platform reads them through the
+   plugin's interface. From contract 1.8 the part may take input, in a form report it like any
    other field, and read the platform in the session of the user (`useFeaturePluginListQuery`,
    `useFeaturePluginListRead`, `useFeaturePluginAccount`). The packer refuses the package if its remote takes
    `useFeaturePluginQuery`, `useFeaturePluginRead` or `FeaturePluginResourceFilter`, which can call the plugin's own interface;
@@ -2009,8 +2011,8 @@ load-failed text. The platform's slots (a module package adds those its module d
 | --- | --- | --- | --- | --- |
 | `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
-| `list.column` | `Host.VmInstance` | host detail, related virtual machines (administrators only) | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
-| `list.column` | `VmInstance` | main VM list (administrators only, excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
+| `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
+| `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | `Volume` | main volume list (1.8) | the same | the same |
 | `list.column` with the name of a column as `module` | `VmInstance`, `Volume` (1.8) | the same lists, their export and their filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
 | `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
@@ -2027,6 +2029,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `wizard.step` | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
 | `wizard.step` | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
 | `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance` | snapshots or main lists of local backup servers, hosts, VIPs, public networks VM backup jobs and VMs | `{ query, loading }` | adds a control alongside the native tools |
+| `list.action` | `VmInstance` | main VM list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds a card with the title |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
@@ -2250,10 +2253,14 @@ The names are lower camel case. The field of a column is `plugin.export.<id>.<co
 `plugin.export.metrics.rate`. The platform supplies the translated CSV header and handles the existing list filters,
 pagination, and user selection.
 
-Provide an administrator-only synchronous GET at `/<plugin-id>/export-columns`. The query parameters
+Provide a synchronous GET at `/<plugin-id>/export-columns`. The query parameters
 are `resource`, `column` (the module identifier), and `resourceUuids` (up to 50 comma-separated UUIDs).
 Return `values` as an object keyed by exactly these UUIDs. Each value is plain text. Use an empty string
 when the resource has no related data. Validate the resource, field and identifiers in the plugin.
+The page and the export call it in the session of the user. The column is the administrator's unless its entry names the
+message of this GET in `requiredApis`; members of a project whose role allows the message then have the column too. The
+platform does not check the UUIDs of this call: answer them only for resources the caller may read. The filter by a
+column stays the administrator's.
 An unavailable provider, failed lookup, changed package or incomplete reply fails the export.
 The built-in list and exports without the plugin field make no requests to that provider.
 
@@ -2345,7 +2352,7 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 
 | Slot on `VmInstance` | What the package selects | What Cloud checks |
 | --- | --- | --- |
-| `list.filter` | A searchable key such as `description` | The administrator's main VM list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. |
+| `list.filter` | A searchable key such as `description` | The list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. From contract 1.8 `"requiredApis": []` gives the field to every user who has the column in the list; without it the field is the administrator's. |
 | `globalConfig.field` | `<category>.<name>` of a setting: one of the platform such as `vm.uniqueVmName`, or one the package declares in its global config XML | The admin UI shows the setting with the control for its kind, see "Settings on the global settings page". Supply both the title and `<title>.description`. The platform updates the setting through its existing API. |
 | `console.action` | An action registered in `guestActions`, such as `send.file` (a window of one's own: "Page slots") | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
