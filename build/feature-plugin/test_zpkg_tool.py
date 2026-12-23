@@ -178,7 +178,8 @@ class TestCheck(CheckCase):
         good = {'requires': {'sdk': '>=1.0 <2', 'contract': '>=1.5'}, 'platform': None,
                 'mn': {'gc': [name]}}
         class_files = {name: make_class(name, (), (base,))}
-        self.assertEqual([], self.run_check(desc=good, class_files=class_files))
+        # with the annotation of the fields it keeps
+        self.assertEqual([], self.run_check(refs=['org.zstack.core.gc.GC'], desc=good, class_files=class_files))
 
         for bad_name, bad_class in (
                 ('org.zstack.plugin.other.CleanupGC', class_files[name]),
