@@ -2499,9 +2499,9 @@ when the administrator left it as it was, so it stays the plugin's. The platform
 is in effect, is refused by the management node with a sentence that names the plugin; 恢复全局设置 brings back the
 plugin's value of every setting. Other pages that read a setting themselves show what is stored, the platform's default.
 
-An account or project member gets no setting of a plugin, except the default order of a list. A platform before 1.8
-answers an ordinary setting to every account that asks the management node, so a value that must stay hidden belongs into
-a secret setting.
+An account or project member gets no setting of a plugin, except the default order of a list and what is set for a single
+resource that they own or that is shared with them. A platform before 1.8 answers an ordinary setting to every account that
+asks the management node, so a value that must stay hidden belongs into a secret setting.
 
 ### Find plugin objects in the Cloud header (contract 1.6)
 
