@@ -1455,7 +1455,8 @@ not in effect in between.
 **When the package is removed, or cannot be loaded when a node starts, the platform's value is back and its listeners
 run at once.** Some delete then what the platform keeps no longer: with `prometheus.storage.local.retention` at 12, the
 monitoring data older than the platform's 6 months. A package that keeps something longer than the platform says so in
-its `description`.
+its `description`. The window that asks for the confirmation of an uninstallation has one line for each setting with
+the package's value: its name, this value and the platform's.
 
 When a node starts, the values are in effect before the platform's components start, so a setting that is read only at
 the start has the plugin's value too; after the installation on running nodes it needs a restart, which the author finds
