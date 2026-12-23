@@ -246,37 +246,39 @@ A contract 1.4 UI part can contain just translations. Declare only `ui.i18n` wit
 Both primary languages are required. A route, slot, menu or other UI asset still requires a
 remote manifest. This uses the same UI index and translation loader as a plugin with pages.
 
-To supply the KVM agent alarm text, provide all three keys below in the selected language.
-Replace `<id>` with the package id. Use plain text. The host UI selects these terms only for
-the built-in host process memory event subscription with the process label `Name=zstack-kvmagent`.
-The original catalog wins if the set is incomplete, more than one plugin contributes to the
-group, the labels cannot be read or the package is removed. These terms change presentation
-only, including when viewing a matching historical event. Stored events retain their severity.
-
-- `<id>.term.host.kvmAgentMemory.title`
-- `<id>.term.host.kvmAgentMemory.cause`
-- `<id>.term.host.kvmAgentMemory.solution`
-
-The UI-only example `premium/feature-plugins/enterprise-terminology` supplies two terms to
-the Cloud login tab and management menu. Check, pack and sign the directory as above.
-A package supplies both keys in each language it supports, for example in `ui/locale/en-US.json`:
+**Texts of the platform (contract 1.8).** A package can give texts of the Cloud pages and of the built-in events other
+words. Declare `ui.terms: ui/terms.json`. The file can be the whole UI part, then it needs no locale files, or stand
+beside pages.
 
 ```json
 {
-  "enterprise-terminology.term.iam2.login": "Enterprise Login",
-  "enterprise-terminology.term.iam2.management": "Enterprise Management"
+  "texts": {
+    "enterprise.management": {"zh-CN": "企业管理", "en-US": "Enterprise Management"}
+  },
+  "events": [{
+    "namespace": "ZStack/Host",
+    "name": "HostProcessPhysicalMemoryUsageAbnormal",
+    "labels": {"Name": "zstack-kvmagent"},
+    "title": {"zh-CN": "…", "en-US": "…"},
+    "cause": {"zh-CN": "…", "en-US": "…"},
+    "solution": {"zh-CN": "…", "en-US": "…"}
+  }]
 }
 ```
 
-Replace `enterprise-terminology` with the plugin id. The pair is public before login. Use short
-plain labels of up to 48 characters (letters, combining marks, digits, spaces, parentheses,
-hyphens and underscores). Do not include private information. The BFF returns only the resolved
-pair through the optional `getThemeConfig.iam2Terms` field. It never exposes the plugin catalog
-through that field. A missing translation, invalid label or conflicting provider leaves both
-platform labels in place. Only `project.login` and `enterprise.management` change. The login
-method, permission rules, project management labels and license messages keep their meanings.
-After publication or removal, the next response with a changed plugin fingerprint refreshes
-the labels. The optional query is separate so older servers can continue serving the theme.
+- `texts` names a text by its key in the locale files of the Cloud pages. Every text needs `zh-CN` and `en-US`; other
+  languages of the platform may follow. In a language without a text the platform's own stays. A text with placeholders
+  keeps the same ones.
+- `events` names a built-in event by its namespace and name. With `labels` the texts stand only for events with these
+  label values. Title, cause and solution are all needed.
+- The pages and the files they export show the new texts. Stored events, texts the management node writes and the pages
+  of other products stay as they are. Before the login only `project.login` and `enterprise.management` change, so put
+  nothing private into these two.
+- One package holds a text or an event. The installation of a second one that names it is refused.
+- The texts leave with the package. Pages take a change up as they do for any other package part.
+
+The examples are `premium/feature-plugins/enterprise-terminology` (texts alone) and
+`premium/feature-plugins/kvm-agent-memory` (the texts of one event).
 
 For a Cloud list default, see `premium/feature-plugins/vm-list-order` (contract 1.4).
 Declare `list.defaultOrder.VmInstance` in the plugin's own global config category.
@@ -357,31 +359,35 @@ node refuse it otherwise, naming the interface.
 | `LoginResultHook` | `AuditRecordHook`, whose record has the `loginType` ("Peer changes and saved audits") |
 | `ListenerBackendPolicy` | `RouterFillIns` ("Router plugins") |
 | `applicability.hostOs` with `arch` | `applicability.hosts` ("Limit a plugin to tested KVM hosts") |
+| `list.exportColumn`, `list.columnFilter` | `list.column` with `"export": true`, `"filter": true` ("Columns of a list") |
+| `form.requiredField` | `form.field` with `"required": true` ("Page slots") |
+| `monitor.widget` | `dashboard.card` on `Tenant` with the module `count` ("Cards that count") |
+| texts `<id>.term.*` in the locale files | `ui/terms.json` ("Contract mode") |
+| `sso.landingProject` in `ui/defaults.json` | `iam2.uniqueContext` ("Entry into the only project or zone") |
+| `lifecycle.inUse` | `lifecycle.inUseQueries` ("Uninstall, upgrade and the plugin's data") |
 | `sdk.register_nic_xml_contributor` of the agent part, which the packer does not check: its load fails | `sdk.register_vm_xml_contributor` for the operations `attach_nic` and `update_nic` ("VM definition and host facts") |
+
+The packer and `zstack-ctl` name the form to declare instead. An installed package with one of the page forms stays
+installed and keeps its server part, the page leaves that part out until the new package is there. A
+`lifecycle.inUse` in an installed package is ignored.
 
 A package that uses none of them stays as it is.
 
-### SSO project selection in contract 1.5
+### Entry into the only project or zone (contract 1.6)
 
-The package in `premium/feature-plugins/sso-project-landing` requests automatic entry when a user signs
-in with SSO and has exactly one project. It declares `ui.defaults: ui/defaults.json` under `ui`. This UI
-part contains only the following data. It needs no remote module, login script or translation file.
+A user of an enterprise login chooses a project or a zone after signing in. A package that declares
+`ui.defaults: ui/defaults.json` under `ui`, and nothing else there, lets the page enter by itself when there is only one
+choice. The file names what counts, `project`, `zone` or both:
 
 ```json
-{"sso.landingProject": "soleProject"}
+{"iam2.uniqueContext": ["project", "zone"]}
 ```
 
-The selector requests `ssoLandingProjectUuid` without passing a user or a project. With exactly one
-published provider, the BFF reads the current session's memberships through `GetIAM2ProjectsOfVirtualIDAction`.
-It deduplicates direct and group membership by UUID before the ordinary list collapses identical project
-names. Two distinct projects, even if one is disabled, do not yield a suggestion. Missing or conflicting
-state, a disabled project, a failed read or removal of the provider also yield no suggestion.
-
-An IAM2 SSO session at the identity selector still uses the ordinary project login operation. The selector
-submits once only if the suggested UUID matches its sole enabled project and current selection, expiry and
-role checks are ready, no platform choice is available and the user has not interacted. Explicit destinations
-retain their existing flow. A missing field on an older BFF or an ambiguous result leaves manual selection
-available. Uninstall restores the next login's choice screen. Existing sessions are unaffected.
+The page server reads the memberships and roles of the signed-in user; no package and no address supplies a project. The
+page enters only when the user has exactly one usable project or zone (enabled, not expired, with an enabled role), asks
+once more before it enters, and leaves the choice to the user after the first click, after a failed read and after a
+refused entry. An address that names a project or a zone enters that one only when it is among the user's choices. Two
+packages with this declaration cancel each other. The uninstall brings the page of choices back at the next login.
 
 ### Project access in contract 1.5
 
@@ -430,13 +436,14 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    authorize requests. Recheck API access on each request even if a previously opened page is visible.
 
    From contract 1.7 a slot of the kinds `detail.tab`, `detail.field`, `list.column`, `dashboard.card` and
-   `form.field` may declare `"requiredApis": []`: the part calls no interface, and every signed-in user who can
-   open the page sees it. A place that the table of slots limits to administrators keeps that limit. In a form the
+   `form.field`, from contract 1.8 also of `console.action`, may declare `"requiredApis": []`: the part calls no
+   interface of the plugin, and every signed-in user who can open the page sees it. A place that the table of slots limits to administrators keeps that limit. In a form the
    part gets neither `onChange` nor `onSubmitted`, so it cannot add tags. The packer refuses the package if its
    remote takes more from the toolkit than `Alert`, `DetailLink`, `FeaturePluginStack`, `FeaturePluginText`,
    `HelperDoc`, `InlineStatus`, `Label`, `Link`, `Loader`, `Progress`, `Spin` and `Text`. It cannot find a
    hand-written `fetch`: such a request runs in the user's own session and the platform's permission check decides.
-   Do not combine the empty list with `platformActions` or `resourceConfigs`.
+   From contract 1.8 the empty list may stand beside `platformActions` ("Calling operations of the platform"); then the
+   remote may take `useFeaturePluginAction` too. Do not combine it with `resourceConfigs`.
 
    To restrict an entry to specific IAM2 identities, add `iam2Identities` on that route or slot
    alongside `requiredApis`. Use one or both of `ProjectNormalUser` and `OrganizationOperator`,
@@ -444,7 +451,8 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    leader and managers get plugin entries like a member, by the plugin role they hold in that project.
    For example, a route with `"iam2Identities":["OrganizationOperator"]`
    is hidden from admins and project users. Its menu inherits that restriction. Do not combine
-   this field with `platformActions` or `resourceConfigs`. Omitting it preserves prior visibility.
+   this field with `resourceConfigs`, nor below contract 1.8 with `platformActions`. Omitting it preserves prior
+   visibility.
 
    An organization operator still needs an explicit grant to the plugin API on the system account.
    The backend identifies the owner for the caller's own IAM2 identity only after checking the grant.
@@ -1796,37 +1804,42 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines (administrators only) | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
-| `list.column` | `VmInstance` | main VM list (administrators only, excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. This slot does not contribute fields to native server-side exports. |
-| `list.exportColumn` | `VmInstance` | main VM list and its native CSV dialog (administrators only) | declarative text column | Use the plugin's own read API for both page cells and selected CSV fields. |
+| `list.column` | `VmInstance` | main VM list (administrators only, excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
+| `list.column` | `Volume` | main volume list (1.8) | the same | the same |
+| `list.column` with the name of a column as `module` | `VmInstance`, `Volume` (1.8) | the same lists, their export and their filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
 | `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
 | `detail.field` | `Cluster` | cluster detail, basic information (KVM, xdragon and other clusters) | `{resourceUuid, resource}` | the same |
 | `detail.field` | `BackupJob` | backup job detail, basic information | `{resourceUuid, resource}` | labels each item with its translated title |
 | `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
 | `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
-| `form.requiredField` | `ResizeRootVolume`, `ResizeDataVolume` | the same resize dialogs | `{resourceUuids, resources, onChange({valid, systemTags})}` | waits for all required fields to report valid before the dialog can submit |
 | `form.field` | `CreateVmInstance` | the create-VM page: its standard tab, at the end of the base configuration step, and (host R5) its quick tab, after the image and offering card | `{resourceUuids: [], resources: [], values: {imageUuid, imageFormat, platform, count, rootDiskOfferingUuid, rootDiskSize}, onChange(systemTags)}` | renders the field after the step's own fields; adds the tags it reports to the `systemTags` of the create call |
-| `form.requiredField` | `CreateVmInstance` | the same two places | as for the optional VM field, with `onChange({valid, systemTags})` | requires a valid report for the current configuration |
 | `form.field` | `CreatePrimaryStorage` | standard primary storage creation | `{resourceUuids: [], resources: [], values: {type, zoneUuid}, onChange(systemTags)}` | adds options to the form |
 | `form.field` | `CreateL2Network` | new L2 network creation page | `{resourceUuids: [], resources: [], values: {zoneUuid, type, vSwitchType, clusterUuids}, onChange(systemTags), onSubmitted}` | appends optional tags after native tags |
 | `form.field` | `CloneVmInstance` | clone VM dialog | `{resourceUuids, resources, onChange(systemTags), onSubmitted}` | source VM context, optional VM tags |
+| `form.field` with `"required": true` | every resource of `form.field` (1.8) | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
 | `form.variant` | `CreatePrimaryStorage` | standard primary storage creation, provider selector (1.6) | `{zoneUuid, value, onChange}` | offers an external storage provider |
 | `wizard.step` | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
 | `wizard.step` | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
 | `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance` | snapshots or main lists of local backup servers, hosts, VIPs, public networks VM backup jobs and VMs | `{ query, loading }` | adds a control alongside the native tools |
+| `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
+| `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds a card with the title |
+| `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
+| `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
 
 A `BackupJob` detail field receives only `uuid`, `name`, `state` and `status` on its resource.
 The platform keeps the underlying job configuration private. Apply the usual permission checks in any plugin API.
 
-The `BackupJob` detail field, `CreateL2Network` and `CloneVmInstance` form fields and `form.requiredField` require contract 1.6 and
-Cloud UI toolkit 1.6.1 or later in the 1.x series. Upgrade the installer and all Cloud
+The `BackupJob` detail field and the `CreateL2Network` and `CloneVmInstance` form fields require contract 1.6 and
+Cloud UI toolkit 1.6.1 or later in the 1.x series, every package of contract 1.8 with a page part toolkit 1.8.0. Upgrade the installer and all Cloud
 UI nodes before installing a package that declares one of these slots. The normal local check
 rejects incompatible shells. A node syncing a desired version it cannot load can remove
 the previous local copy. Keep the previous package available and roll back the plugin
 before reverting the UI. Enforce business constraints on the server for all clients.
 
-Use `form.requiredField` for a required input in a resize dialog or the standard VM
-creation wizard. The field component owns the input and explains validation errors.
+Add `"required": true` to a `form.field` for an input the user must complete (contract 1.8). The field component owns
+the input and explains validation errors. It cannot stand beside `"requiredApis": []`, because such a part reports
+nothing to the form.
 For example, a resize confirmation can report the current checkbox state.
 
 ```tsx
@@ -1839,8 +1852,8 @@ Report `onChange({valid: false, systemTags: []})` when an input becomes invalid.
 `onChange({valid: true, systemTags: [...]})` once the user completes it. An empty array is
 valid for a confirmation without tags. A declared required field that is still loading or
 fails to load keeps submission disabled. A failed catalog request without any known
-field leaves the native form available. Only valid reports contribute tags. Optional
-`form.field` modules continue calling `onChange(tags)` as before.
+field leaves the native form available. Only valid reports contribute tags. A `form.field` without
+`"required": true` calls `onChange(tags)`.
 
 In the clone dialog, the resource is the source VM. Report only server-supported
 VM system tags. The field applies to the entire clone request, including multiple
@@ -1951,20 +1964,36 @@ nothing. Older hosts can omit it. The plugin still owns the refresh of its own q
 A `list.column` therefore also gets `refreshCount?: number` (contract 1.6, UI95 host R5). It rises by one each time
 its table starts a refresh: by the table's button, by `refresh()` or after a finished operation. The rows stay
 mounted and the other props can stay the same, so repeat your own query when the number changes, one request for the
-page, and keep showing the old value until the new one arrives. A `list.exportColumn` needs nothing: the platform
-repeats its query. Older hosts omit the number; there a cell asks again only when its page changes.
+page, and keep showing the old value until the new one arrives. A column the platform draws needs nothing: it
+repeats the query itself. Older hosts omit the number; there a cell asks again only when its page changes.
 
 A `list.toolbar` component can also call `await props.refresh?.()` after a successful action.
 The host starts a refresh of the table that owns this toolbar with its current filters.
 Other tables for the same resource keep their data. The request may still be in flight
 when the promise resolves. Hosts without a refresh handler omit the callback.
 
-For an exportable text column, declare `list.exportColumn` in a contract 1.5 package with
-`ui.slots` and `ui.i18n` and no remote UI code. Use a lower camel-case identifier for
-`module` and a plugin-scoped title translated in both primary locales. For example,
-`{"slot":"list.exportColumn","resource":"VmInstance","module":"rate","title":"metrics.rate"}`
-gives the metrics plugin a stable field named `plugin.export.metrics.rate`. The platform supplies
-the translated CSV header and handles the existing list filters, pagination, and user selection.
+**Columns of a list (contract 1.8).** One entry `list.column` is one column of the list, drawn, exported and searchable
+as the entry says:
+
+```json
+[
+  {"slot": "list.column", "resource": "VmInstance", "module": "rate", "title": "metrics.rate", "export": true},
+  {"slot": "list.column", "resource": "VmInstance", "module": "./Department", "title": "metrics.department",
+   "column": "department", "export": true, "filter": true, "columnLayout": {"size": 200}}
+]
+```
+
+- `module` without `./` is a column of the plugin's server part: the platform draws its text, the package needs
+  `ui.slots` and `ui.i18n` but no page code. `module` `./Name` is a cell of the package's own.
+- `column`, only beside a cell of one's own, names the column of the server part with the same content. `export` and
+  `filter` need it.
+- `export`: the column stands in the export dialog of the list, `filter`: its values stand in the list's tool bar as a
+  filter. Both are off without the key. The installation is refused with the name of the list where a list cannot do it.
+- `columnLayout.size`: the width, 80 to 480.
+
+The names are lower camel case. The field of a column is `plugin.export.<id>.<column>`, for example
+`plugin.export.metrics.rate`. The platform supplies the translated CSV header and handles the existing list filters,
+pagination, and user selection.
 
 Provide an administrator-only synchronous GET at `/<plugin-id>/export-columns`. The query parameters
 are `resource`, `column` (the module identifier), and `resourceUuids` (up to 50 comma-separated UUIDs).
@@ -2062,7 +2091,7 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 | --- | --- | --- |
 | `list.filter` | A searchable key such as `description` | The administrator's main VM list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. |
 | `globalConfig.field` | A supported native Boolean such as `vm.uniqueVmName`, or the package's own non-secret Boolean declared in global config XML | The admin UI requires one matching setting with Boolean value and default. Supply both the title and `<title>.description`. The platform updates the setting through its existing API. |
-| `console.action` | An action registered in `guestActions`, such as `send.file` | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
+| `console.action` | An action registered in `guestActions`, such as `send.file` (a window of one's own: "Page slots") | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
 The main VM list's `list.filter` allowlist (contract 1.6, UI95 host) names native columns and how each is
 searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host
@@ -2092,25 +2121,25 @@ From contract 1.6 a package that also has remote modules may carry native entrie
 title, with `<title>.description` for `globalConfig.field`, needs a text in both primary locales. A package that
 declares a contract below 1.6 still needs a separate package without remote code for native entries.
 
-`monitor.widget` on `Tenant` adds a card to the tenant monitor screen of a normal account or project user.
-The package declares only the kind and its title; the platform counts the resources the signed-in tenant
-owns, with the tenant's session, and shows each card only when that session may view the resource's list.
-The package declares each kind once; from contract 1.6 it may also have remote modules, routes and menus.
+**Cards that count (contract 1.8).** A `dashboard.card` with the module `count` shows how many resources there are,
+without page code. The platform counts in the session of the user, with one request for all cards of the page.
 
-| Kind | Counts | Card segments | List privilege |
-| --- | --- | --- | --- |
-| `vmState` | VM instances | running, stopped, other | `Vm` |
-| `volumeState` | data volumes | attached, not attached, other | `Volume` |
-| `imageCount` | images (not deleted) | enabled, disabled, other | `Image` |
-| `l3Count` | flat and VPC L3 networks | enabled, disabled, other | `FlatNetwork`, `VpcNetwork` (each covers its own type) |
-| `vipCount` | VIPs | enabled, disabled, other | `Vip` |
-| `eipCount` | EIPs | enabled, disabled, other | `Eip` |
-| `securityGroupCount` | security groups | enabled, disabled, other | `SecurityGroup` |
-| `loadBalancerCount` | load balancers | enabled, disabled, other | `LoadBalancer` |
-| `vpcRouterState` | VPC vRouters | running, stopped, other | `VpcVrouter` |
+```json
+{"slot": "dashboard.card", "resource": "Tenant", "module": "count", "title": "metrics.networks",
+ "count": {"lists": ["FlatNetwork", "VpcNetwork"],
+           "conditions": [{"key": "state", "op": "!=", "value": "Destroyed"}],
+           "groups": [{"title": "metrics.enabled", "conditions": [{"key": "state", "op": "=", "value": "Enabled"}]}]}}
+```
 
-The packer and installer check the kind against `UI_TENANT_WIDGETS`. The kinds after `volumeState` need the
-UI95 host of contract 1.6; an older host shows none of a package's cards when it declares an unknown kind.
+- `lists`: one to three lists, whose numbers are added: `VmInstance`, `Volume`, `Image`, `FlatNetwork`, `VpcNetwork`,
+  `Vip`, `Eip`, `SecurityGroup`, `LoadBalancer`, `VpcVrouter`. A user without the right to see a list gets no number of
+  it, and no card when none is left.
+- `conditions` limit the total. `groups`, up to four, are further counts of the same rows, each with a title.
+- A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
+  `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50.
+- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user's own list shows.
+  `Tenant` keeps the licence and the right the monitor screen has. A number that cannot be read leaves its card out.
+- Cards of several packages stand in the order of their ids, then of their files.
 
 For a resource that publishes hideable actions, use the same file layout with an `action.hide` slot.
 The `l3-sharing-visibility` package selects `set.share.mode` and `cancel.share` on `L3Network` lists
@@ -2316,13 +2345,9 @@ This example accepts 1–65534 milliseconds. KVM reads the setting on the next V
 menu enabled. Saving the setting leaves the running domain unchanged. Removing the package removes
 its editor and keeps the native per-VM setting.
 
-**Calling an existing platform action (contract 1.5).** A cluster detail field can request one platform action.
-For example, SUG-3065 adds multiple selection and per-network results to the cluster page. The plugin owns those
-choices and the retries. The BFF calls the existing single-network action for each selection. The management node
-and agents keep their original network checks and implementation. The original single-network dialog remains
-available with or without the plugin.
-
-Declare `requires.contract: ">=1.5"` in `plugin.yaml` and put the following entry in `ui/slots.json`.
+**Calling operations of the platform (contract 1.8).** A page can run operations the platform has: any API with a REST
+route that is answered by an event. Name their classes in `platformActions` of the entry in `ui/slots.json` or
+`ui/routes.json` whose page part calls them.
 
 ```json
 [{
@@ -2334,21 +2359,19 @@ Declare `requires.contract: ">=1.5"` in `plugin.yaml` and put the following entr
 }]
 ```
 
-Read candidates using `GET /cluster/{clusterUuid}/l2-candidates`. For each selected network, call
-`useFeaturePluginAction` with the plugin ID, `POST /l2-networks/{l2NetworkUuid}/clusters/{clusterUuid}` and
-an empty JSON object. Each UUID is 32 hex digits. For a VXLAN pool send only `systemTags` with the single
-VTEP CIDR tag used by the original dialog. For example, the tag for network `aa…aa` on cluster `bb…bb`
-has the following form with full UUIDs.
+Call them with `useFeaturePluginAction`: the plugin id, method and path of the platform's own REST API and its body. The
+operation runs in the session of the user, with the platform's rights, checks, quota and audit; the operation record is
+that of the plugin call. The declaration grants no right, it only says what the package's pages may ask for: the page
+server sends the call with the header `X-Plugin-Platform-Apis` and the declared classes, and the management node refuses
+any other API. Without a declaration the page server refuses the call.
 
-```json
-{"systemTags":["l2NetworkUuid::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::clusterUuid::bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb::cidr::{192.0.2.0/24}"]}
-```
+An operation may also run as a long job, with `POST /longjobs` and the simple name of the declared class as `jobName`. The
+operation record follows that job to its end. The packer and `zstack-ctl` refuse `APISubmitLongJobMsg` and
+`APIRerunLongJobMsg` (name the operation itself), the update of a global setting or of a setting of one resource (use
+`globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session. `zstack-ctl` and the page 插件和模块
+show the declared operations to the administrator before the installation.
 
-The packer and installer check the declared action and slot. The BFF checks the loaded plugin's declaration,
-the admin session, the method, both identifiers and the body before starting the operation. It passes the
-validated parameters to `AttachL2NetworkToClusterAction` in that user's session. A menu, route, tenant
-`requiredApis` entry, wildcard or arbitrary REST path cannot grant this action. Uninstall removes the entry
-when the BFF reloads the index. Existing network attachments remain in place.
+Contracts 1.5 to 1.7 know one operation, the example above, on the entry above alone.
 
 A call marked as a read carries the request header `X-Read-Only: true` (contract 1.3). The management node then runs
 it only if its API is a synchronous one (`APISyncCallMessage`): any other API is refused with HTTP 400 and the error

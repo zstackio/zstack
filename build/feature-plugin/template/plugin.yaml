@@ -14,7 +14,7 @@ applicability:
   arch: [x86_64, aarch64]
 lifecycle:
   uninstall: whenUnused          # whenUnused | forbidden
-  inUse: []                      # tables whose rows mean the plugin is in use, e.g. [ExampleVO]
+  inUseQueries: []               # queries that find data of the plugin in use, see README.md
 mn:
   jars: [lib/example-1.0.0.jar]
   config: [classes/pluginSpringConfigXml/example.xml]
