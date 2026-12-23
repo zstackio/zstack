@@ -4,13 +4,13 @@ import org.apache.commons.io.FileUtils;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.ansible.AnsibleFacadeImpl;
 import org.zstack.utils.path.PathUtil;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -28,9 +28,11 @@ public class TestKvmFeaturePluginAgentDeployer {
     }
 
     // a start of the management node: whether the platform takes its own kvm agent for changed, which connects all hosts
-    private static boolean agentChangedAtStart(KvmFeaturePluginAgentDeployer d) {
+    private static boolean agentChangedAtStart(KvmFeaturePluginAgentDeployer d) throws Exception {
         AnsibleFacadeImpl asf = new AnsibleFacadeImpl();
-        ReflectionTestUtils.setField(asf, "filesDir", PathUtil.join(PathUtil.getZStackHomeFolder(), "ansible", "files"));
+        Field filesDir = AnsibleFacadeImpl.class.getDeclaredField("filesDir");
+        filesDir.setAccessible(true);
+        filesDir.set(asf, PathUtil.join(PathUtil.getZStackHomeFolder(), "ansible", "files"));
         d.deployModule(() -> asf.deployModule("platform-module/kvm", null));
         return asf.isModuleChanged("kvm.py");
     }
