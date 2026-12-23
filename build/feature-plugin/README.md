@@ -970,9 +970,9 @@ next ping, after an event of one of its links and after a reconnect. Answer with
 knows. A call that throws or is late counts as no finding, and the findings of the other plugins stand. As long as a
 late call still runs, the plugin is not asked again. Calls for several hosts can overlap.
 
-A plugin is asked only while the administrator has its id in the global config `network.health.providers` of category
-`ha` (ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the
-license is an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
+A plugin is asked only while the administrator has its id in the global config `vm.health.providers` of category `ha`
+(ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the license is
+an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
 
 What follows a finding is a live migration inside the cluster; a VM that cannot be live-migrated gets nothing; a
 hanging guest is not cured by it (a plugin can restart it through the platform's own operations). Before it moves a VM
