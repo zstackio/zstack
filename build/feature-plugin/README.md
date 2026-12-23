@@ -3156,8 +3156,11 @@ without page code. The platform counts in the session of the user, with one requ
 - A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
   `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50,
   `like` finds the value anywhere in the field.
-- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user may read.
-  `Tenant` keeps the licence and the right the monitor screen has. A number that cannot be read leaves its card out.
+- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user may read. A
+  `MessageSource` has no owner, so its number on `Tenant` is 0. `Tenant` keeps the licence and the right the monitor
+  screen has.
+- A card whose number cannot be read is not shown, the other cards stay. That happens when a condition names a field
+  that the rows of one of its lists do not have. The build does not check the field: look at the card once.
 - The monitor screen draws the groups as parts of the total, with the rest as 其它. Groups that count a row twice are
   shown as numbers without a rest.
 - Cards of several packages stand in the order of their ids, then of their files.
