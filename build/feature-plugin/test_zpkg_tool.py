@@ -2051,9 +2051,9 @@ SETTING_XML = '<globalConfig>%s</globalConfig>' % ''.join(
         ('maxRows', 'Long', '<defaultValue>1000</defaultValue>'), ('server', 'String', '<defaultValue></defaultValue>'),
         ('pin', 'String', '<secret>true</secret>'), ('ratio', 'Double', '<defaultValue>0.5</defaultValue>')))
 SETTING_SHAPE = 'globalConfig.field takes <category>.<name> of a setting, not %s'
-SETTING_UNKNOWN = 'globalConfig.field %s: this package declares no such setting of type Boolean, Integer, Long or String'
+SETTING_UNKNOWN = 'globalConfig.field %s is no setting of type Boolean, Integer, Long or String that this package declares'
 SETTING_CONTRACT = 'globalConfig.field %s needs requires.contract >=1.8: before it a page shows only the true/false settings of a plugin'
-SETTING_SECRET = 'globalConfig.field %s: a plugin cannot show a secret setting of the platform'
+SETTING_SECRET = 'globalConfig.field %s is a secret setting of the platform, which a plugin cannot show'
 SETTING_LABEL = 'invalid native UI label'
 SETTING_CASES = [
     ('vm.uniqueVmName', '>=1.5', {}, None),
