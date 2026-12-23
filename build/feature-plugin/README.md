@@ -327,6 +327,13 @@ file does not name are refused: a plugin carries its own copy. `org.springframew
 bean looked up through `ApplicationContext.getBean`, like a class reached by reflection, is a way around the list
 the check cannot see.
 
+Contract 1.8 closes the gaps between an open class and the types in its methods: a plugin can read the data every open
+message and inventory carries (`HostNUMANode` in `GetHostNumaTopologyReply`), set it (`VmInstanceDeletionPolicy` in
+`DestroyVmInstanceMsg`) and use what the services take and return (`Q.New` of several entities, `CloudBus.send` with a
+limit of messages at a time, `ThreadFacade.singleFlightSubmit`). What stays closed is closed on purpose: interceptors
+and hooks that would outlive the plugin, registries of types, `VmInstanceSpec`, and the quota classes, for which
+`ResourceQuota` stands.
+
 Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
 (`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
 (`IAM2Constant.PROJECT_RETIRE_DATE_ATTRIBUTE`, a row of `IAM2ProjectAttributeVO`): when the platform retires it, as
