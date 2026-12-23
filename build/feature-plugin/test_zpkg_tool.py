@@ -2133,6 +2133,14 @@ class TestUiCheck(CheckCase):
                         [dict(slot, module='./Other')], [dict(slot, module='name\n')],
                         [dict(slot, title='tpm.absent')], [dict(slot, handler='run')]):
             self.assertTrue(check(entries), entries)
+        # from contract 1.8 a list or detail page has a name, and the names file knows its buttons
+        public = dict(slot, resource='PublicNetwork')
+        self.assertEqual([], check([public, dict(public, module='delete'), dict(slot, resource='FlatNetwork'),
+                                    dict(slot, resource='PublicNetwork.Owner', module='share')], '>=1.8'))
+        self.assertEqual(['ui-slot: action.hide PublicNetwork share: there is no such key at this place', 'ui-slot: action.hide L3Network'],
+                         check([public, dict(public, module='share'), slot], '>=1.8'))
+        self.assertEqual(['invalid native UI declaration'], check([public, public], '>=1.8'))
+        self.assertEqual(['unpublished action.hide binding'], check([public], '>=1.7'))
 
     def test_a_card_that_counts_names_lists_and_conditions_only(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
@@ -2461,12 +2469,13 @@ class TestUiCheck(CheckCase):
                     info.size = len(text)
                     tar.addfile(info, io.BytesIO(text.encode()))
             return path
-        host = {'slots': ['list.toolbar', 'detail.tab'], 'type': 'Host'}
+        host = {'slots': ['list.toolbar', 'detail.tab', 'action.hide'], 'type': 'Host', 'actions': ['delete', 'start']}
         first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})',
                         {'Host': dict(host, export=True), 'Zone': {'slots': ['list.toolbar']}})
-        second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c', {'Host': dict(host, export=True, filter=True)})
+        second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c',
+                         {'Host': dict(host, export=True, filter=True, actions=['delete', 'stop'])})
         self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}, 'list.toolbar': {'Host'}, 'detail.tab': {'Host'},
-                          'export': {'Host'}}, zpkg_tool.shell_exports([first, second]))
+                          'action.hide': {'Host', 'Host/delete'}, 'export': {'Host'}}, zpkg_tool.shell_exports([first, second]))
         out = os.path.join(self.tmp, 'exports.txt')
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'b', 'a'}})
         zpkg_tool.write_ui_exports(out, '1.6', {'@zstack/utils': {'a'}})
@@ -2477,10 +2486,12 @@ class TestUiCheck(CheckCase):
     def test_places_have_the_names_of_the_page_of_the_lowest_contract(self):
         exports = os.path.join(self.tmp, 'ui-exports.txt')
         names = {'list.toolbar': {'Cluster', 'VmInstance'}, 'list.column': {'Cluster', 'VmInstance'}, 'export': {'Cluster'},
-                 'detail.tab': {'VpcFirewall'}, 'detail.field': {'VpcFirewall'}, 'globalConfig.field': {'VpcFirewall'}}
+                 'detail.tab': {'VpcFirewall'}, 'detail.field': {'VpcFirewall'}, 'globalConfig.field': {'VpcFirewall'},
+                 'action.hide': {'Cluster', 'Cluster/delete'}, 'list.filter': {'VmInstance', 'VmInstance/cpuNum'}}
         zpkg_tool.write_ui_exports(exports, '1.7', {'@zstack/utils': {'a'}})
         zpkg_tool.write_ui_exports(exports, '1.8', dict(names, **{'@zstack/utils': {'a'}}))
-        zpkg_tool.write_ui_exports(exports, '1.9', dict(names, **{'@zstack/utils': {'a'}, 'detail.tab': {'VpcFirewall', 'Zone'}}))
+        zpkg_tool.write_ui_exports(exports, '1.9', dict(
+            names, **{'@zstack/utils': {'a'}, 'detail.tab': {'VpcFirewall', 'Zone'}, 'action.hide': {'Cluster', 'Cluster/delete', 'Cluster/stop'}}))
 
         def check(slot, resource, contract='>=1.8', module='./Part', **more):
             entry = dict({'slot': slot, 'resource': resource, 'module': module, 'title': 'tpm.tab'}, **more)
@@ -2500,6 +2511,12 @@ class TestUiCheck(CheckCase):
         self.assertEqual(['ui-slot: list.toolbar Vip'], check('list.toolbar', 'Vip'))
         self.assertEqual([], check('form.field', 'CreateVmInstance'))
         self.assertEqual(['ui-slot: form.field VpcFirewall'], check('form.field', 'VpcFirewall'))
+        # the keys of the things of the platform at a place
+        for slot, resource, key in (('action.hide', 'Cluster', 'delete'), ('list.filter', 'VmInstance', 'cpuNum')):
+            self.assertEqual([], check(slot, resource, module=key), slot)
+            self.assertEqual(['ui-slot: %s %s absent: there is no such key at this place' % (slot, resource)],
+                             check(slot, resource, module='absent'), slot)
+        self.assertEqual(['ui-slot: action.hide Cluster stop requires contract >=1.9'], check('action.hide', 'Cluster', module='stop'))
         # what a list can do beside
         self.assertEqual([], check('list.column', 'Cluster', column='rate', export=True))
         self.assertEqual(['ui-slot: list Cluster does not support "filter"'],

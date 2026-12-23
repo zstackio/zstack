@@ -2036,7 +2036,8 @@ load-failed text. The platform's slots (a module package adds those its module d
 **Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
 `resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
-that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, the lines `1.8 export` and
+that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, with `<name>/<key>` for the
+buttons and search fields of the platform `action.hide` and `list.filter` choose from, the lines `1.8 export` and
 `1.8 filter` which lists put a plugin's column into their export or their filters. A name keeps its meaning; a later
 contract may add names. The build refuses a name that the UI of the lowest declared contract does not have,
 `ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
@@ -2349,8 +2350,8 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 | `console.action` | An action registered in `guestActions`, such as `send.file` (a window of one's own: "Page slots") | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
 The main VM list's `list.filter` allowlist (contract 1.6, UI95 host) names native columns and how each is
-searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host
-ignores a key that its list does not have yet, so one package can serve hosts of different age.
+searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host of
+before contract 1.8 ignores a key that its list does not have yet; from 1.8 on the build and the installation refuse it.
 
 | Key | Column | Search |
 | --- | --- | --- |
@@ -2396,20 +2397,26 @@ without page code. The platform counts in the session of the user, with one requ
   `Tenant` keeps the licence and the right the monitor screen has. A number that cannot be read leaves its card out.
 - Cards of several packages stand in the order of their ids, then of their files.
 
-For a resource that publishes hideable actions, use the same file layout with an `action.hide` slot.
-The `l3-sharing-visibility` package selects `set.share.mode` and `cancel.share` on `L3Network` lists
-and `share` and `revoke` on the corresponding sharing detail panel.
-For example, one entry is
+**Hiding native buttons.** Use the same file layout with an `action.hide` slot. `resource` is the name of a list or
+detail page, `module` the key of one of its buttons:
 
 ```json
-{"slot":"action.hide","resource":"L3Network","module":"set.share.mode","title":"l3-sharing-visibility.setMode"}
+{"slot":"action.hide","resource":"PublicNetwork","module":"set.share.mode","title":"l3-sharing-visibility.setMode"}
 ```
 
-The packer and installer check the resource and native key against `UI_HIDEABLE_ACTIONS`.
-Cloud reads only the keys for the requested resource. The page omits the selected buttons and
-retains native permission checks for every other action. Removing the package restores the native
-buttons that the user could otherwise see. This presentation setting leaves sharing APIs, grants
-and existing shares unchanged. Install it only where this presentation is desired.
+A name stands for the toolbar and the menus of its list and for the menu in the header of its detail page. The same
+objects listed inside another page have a name of their own: `L2Network.PublicNetwork` are the public networks of an L2
+network, `PublicNetwork.Owner` those a public network is shared with. Declare one entry for each place. The line
+`1.8 action.hide` of `ui-exports.txt` has every name and `<name>/<key>` for each of its buttons, the entries of a sub menu
+among them; a sub menu goes when none of its entries is left. The build and the installation refuse a key that the place
+does not have. The headers of the detail pages `AccountThirdPartyAuth` and `SmsGatewayServer` have no such menu.
+
+The button goes for every signed-in user, and only from the page: native permission checks, the API behind the button,
+grants and existing shares stay as they are, and so do other pages that start the same operation. Removing the package
+restores the native buttons that the user could otherwise see. Install it only where this presentation is desired.
+
+A package of contract 1.5 to 1.7 names `L3Network` and `set.share.mode`, `cancel.share`, `share` or `revoke`, for the
+networks of all kinds. A later platform still follows such a package that is installed, a new one names each list.
 
 Use the packages `vm-description-search`, `vm-name-setting` and `console-send-file` under
 `premium/feature-plugins` as working examples. An unknown key grants no capability. To support

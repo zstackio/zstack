@@ -1885,6 +1885,8 @@ REPLACED_TYPES = dict(('org.zstack.header.plugin.contract.' + former, now) for f
 UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
 UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
                   'globalConfig.field', 'action.hide')
+# The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
+UI_PLACE_KEYS = {'action.hide': 'actions', 'list.filter': 'searchKeys'}
 # What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card.
 UI_LIST_FEATURES = ('export', 'filter', 'count')
 UI_COUNTED_LISTS = ('VmInstance', 'Volume', 'Image', 'FlatNetwork', 'VpcNetwork', 'Vip', 'Eip', 'SecurityGroup',
@@ -2004,15 +2006,26 @@ def ui_entry_places(entry):
 
 
 def ui_named_places(places):
-    """What the file UI_PLACES offers: (kind, name), and (feature, name) for what a list can do beside."""
-    return {(kind, name) for name, place in places.items()
-            for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+    """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
+    for the native buttons a package may hide and the fields it may add to the search."""
+    return ({(kind, name) for name, place in places.items()
+             for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+            | {(kind, name, key) for name, place in places.items()
+               for kind, field in UI_PLACE_KEYS.items() if kind in place['slots'] for key in place.get(field, ())})
 
 
 def ui_places(named):
     """The places of a page with these names; None as named: a page of before contract 1.8, which has none."""
     return ({slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
             | {('count', name) for name in UI_COUNTED_LISTS})
+
+
+def ui_places_lacking(places, named, available):
+    """Which of these places, see ui_entry_places(), a page does not have: (kind, name), or with the key when the name is
+    there without it. named: what the page calls its places; one of before contract 1.8 has no list of the keys."""
+    named = named or ()
+    return list(dict.fromkeys(place if place[:2] in named else place[:2] for place in places if place[:2] not in available
+                              or place[0] in UI_PLACE_KEYS and place[:2] in named and place not in named))
 
 
 def ui_platform_action_reason(name):
@@ -2468,15 +2481,15 @@ def shell_exports(releases):
                         break
         if not found:
             raise ValueError('no shared @zstack module found in the shell')
-        for kind, name in ui_named_places(places):
-            found.setdefault(kind, set()).add(name)
+        for kind, *name in ui_named_places(places):
+            found.setdefault(kind, set()).add('/'.join(name))
         result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
     return result
 
 
 def ui_contract_places():
     """{contract: what its page calls its lists, pages and headings, and what the lists can do}, from contract 1.8 on."""
-    places = {contract: {(kind, name) for kind in UI_NAMED_KINDS + UI_LIST_FEATURES for name in lists.get(kind, ())}
+    places = {contract: {(kind, *name.split('/')) for kind in UI_NAMED_KINDS + UI_LIST_FEATURES for name in lists.get(kind, ())}
               for contract, lists in load_ui_exports(UI_EXPORTS).items()}
     return {contract: named for contract, named in places.items() if named}
 
@@ -2487,12 +2500,12 @@ def ui_place_problems(entries, module_slots, version):
     contracts = ui_contract_places()
     named = contracts.get(max((c for c in contracts if c <= version), default=None))
     available, problems = ui_places(named) | set(module_slots), []
-    for place in dict.fromkeys(place[:2] for entry in entries for place in ui_entry_places(entry)):
-        if place not in available:
-            later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
-            problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
-                                           else '%s %s' % place)
-                            + (' requires contract >=%d.%d' % later[0] if later else ''))
+    for place in ui_places_lacking([p for entry in entries for p in ui_entry_places(entry)], named, available):
+        later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
+        problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
+                                       else ' '.join(place))
+                        + (' requires contract >=%d.%d' % later[0] if later else
+                           ': there is no such key at this place' if len(place) == 3 else ''))
     return problems
 
 
@@ -2704,7 +2717,8 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
             kind, resource = entry.get('slot'), entry.get('resource')
             if not native and not ui_platform_drawn(entry):
                 continue  # the remote module slots are checked below
-            binding = (kind, action)
+            # a button or a search field is the one of its list, all others are there once
+            binding = (kind, resource, action) if kind in UI_PLACE_KEYS else (kind, action)
             fields, optional = {'slot', 'resource', 'module', 'title'}, set()
             if ui_platform_drawn(entry) and ui_form_of_18(entry):
                 form = ui_form_reasons(entry, version)
@@ -2727,7 +2741,8 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                     return problems + ['invalid native UI declaration']
                 titles.update(ui_entry_titles(entry))
             elif kind == 'action.hide':
-                if action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
+                # the page has a list of them from contract 1.8 on
+                if version < (1, 8) and action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
                     return problems + ['unpublished action.hide binding']
             elif kind == 'list.filter':
                 if not re.fullmatch(UI_KEY, action):
