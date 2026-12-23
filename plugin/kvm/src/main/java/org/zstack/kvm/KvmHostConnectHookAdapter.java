@@ -27,8 +27,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Calls the {@link HostConnectHook}s of feature plugins while a KVM host connects, one after another. A hook that fails
- * or throws fails the connect. Without the answer of a hook within HOOK_BOUND_SECONDS the connect goes on; a later answer
- * is ignored, and until it comes the hook is not called again (FeaturePluginHookCalls).
+ * or throws fails the connect. Without the answer of a hook within HOOK_BOUND_SECONDS the connect goes on, its later
+ * answer is ignored (FeaturePluginHookCalls).
  */
 public class KvmHostConnectHookAdapter implements KVMHostConnectExtensionPoint {
     private static final CLogger logger = Utils.getLogger(KvmHostConnectHookAdapter.class);

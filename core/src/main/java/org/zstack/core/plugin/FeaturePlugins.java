@@ -35,6 +35,8 @@ public class FeaturePlugins {
     private static Set<String> adopted = Collections.emptySet();
     // plugin id -> {status, error} of loading it; a record's own status (left by zstack-ctl) comes first
     private static final Map<String, String[]> states = new ConcurrentHashMap<>();
+    // plugin id -> {key, text} of the first of its hooks a call of which hangs while what it was asked about goes on
+    static final Map<String, String[]> notResponding = new ConcurrentHashMap<>();
     // class loader -> id of the plugin loaded by it
     private static volatile Map<ClassLoader, String> classLoaders = Collections.emptyMap();
     // the same from the start of a load until the class loader is released: a plugin's beans need the id while they are
@@ -123,6 +125,10 @@ public class FeaturePlugins {
             if (inv.getStatus() == null && isRestart(r) && booted(r.getId(), r.getSha256())) {
                 inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
             }
+            String[] hook = notResponding.get(r.getId());
+            if (hook != null && inv.getError() == null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())) {
+                inv.setError(hook[1]);
+            }
             ret.add(inv);
         }
         // uninstalled since the node started, it runs until the next restart
@@ -143,7 +149,7 @@ public class FeaturePlugins {
         return ret;
     }
 
-    // the states a node reports, the worst first; any other state is better, Loaded the best
+    // the states a node reports, the worst first; any other state is better, Loaded without a hook that hangs the best
     private static final List<String> WORST_FIRST = Arrays.asList(FeaturePluginInventory.STATUS_FAILED,
             FeaturePluginInventory.STATUS_INCOMPATIBLE, FeaturePluginInventory.STATUS_PACKAGE_MISSING,
             FeaturePluginInventory.STATUS_UNLICENSED);
@@ -153,7 +159,8 @@ public class FeaturePlugins {
         if (i >= 0) {
             return i;
         }
-        return FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus()) ? WORST_FIRST.size() + 1 : WORST_FIRST.size();
+        return FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus()) && inv.getError() == null
+                ? WORST_FIRST.size() + 1 : WORST_FIRST.size();
     }
 
     /**
@@ -253,6 +260,10 @@ public class FeaturePlugins {
             // no node has applied it yet: not listed, as before its record was written
             return null;
         }
+        // which node a hook hangs on is told also when all run the plugin
+        if (worst.getError() != null && (!agree || FeaturePluginInventory.STATUS_LOADED.equals(worst.getStatus()))) {
+            worst.setError(String.format("%s: %s", worstNode, worst.getError()));
+        }
         if (agree) {
             return worst;
         }
@@ -266,9 +277,6 @@ public class FeaturePlugins {
             }
         }
         worst.setAppliedNodes(applied.isEmpty() ? null : applied);
-        if (worst.getError() != null) {
-            worst.setError(String.format("%s: %s", worstNode, worst.getError()));
-        }
         return worst;
     }
 
@@ -475,6 +483,7 @@ public class FeaturePlugins {
 
     static void setState(String id, String status, String error) {
         states.put(id, new String[]{status, error});
+        notResponding.remove(id);
     }
 
     static boolean failed(String id) {
@@ -484,6 +493,7 @@ public class FeaturePlugins {
 
     static void clearState(String id) {
         states.remove(id);
+        notResponding.remove(id);
     }
 
     /**

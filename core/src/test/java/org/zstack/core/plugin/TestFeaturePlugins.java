@@ -84,6 +84,19 @@ public class TestFeaturePlugins {
     }
 
     @Test
+    public void aHookThatHangsOnOneNodeIsShownThroughEveryNode() {
+        FeaturePluginInventory inv = across("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null),
+                "10.0.0.2", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, "OperationCheck did not finish in 30 s"));
+        assertEquals(FeaturePluginInventory.STATUS_LOADED, inv.getStatus());
+        assertEquals("10.0.0.2: OperationCheck did not finish in 30 s", inv.getError());
+        assertNull(inv.getAppliedNodes());
+
+        // a single management node
+        inv = across("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, "HostConnectHook did not finish in 30 s"));
+        assertEquals("10.0.0.1: HostConnectHook did not finish in 30 s", inv.getError());
+    }
+
+    @Test
     public void theWorstStateOfThreeNodesIsReported() {
         FeaturePluginInventory inv = across(
                 "10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_UNLICENSED, "no license"),

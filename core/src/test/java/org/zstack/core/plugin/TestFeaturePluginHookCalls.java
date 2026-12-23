@@ -37,11 +37,13 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -86,6 +88,7 @@ public class TestFeaturePluginHookCalls {
 
     // what the failure is made of: the arguments of each error it builds
     private final List<Object[]> made = new ArrayList<>();
+    private final BlockingQueue<String> alarms = new LinkedBlockingQueue<>();
     private final FeaturePluginHookCalls calls = calls(1);
 
     private FeaturePluginHookCalls calls(int hangingLimit) {
@@ -99,6 +102,11 @@ public class TestFeaturePluginHookCalls {
             @Override
             protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
                 return pluginError(globalErrorCode, String.format(fmt, args));
+            }
+
+            @Override
+            protected void fire(String pluginId) {
+                alarms.add(pluginId);
             }
         };
     }
@@ -376,8 +384,8 @@ public class TestFeaturePluginHookCalls {
             }
             return "refused";
         };
-        Function<String, String> check = vm -> hooks.callOrPass(thdf, "p", "k", "for " + vm, () -> true, 200, hook.apply(vm));
-        Function<String, String> strict = vm -> hooks.call(thdf, "p", "k", "for " + vm, () -> true, 200, hook.apply(vm));
+        Function<String, String> check = vm -> hooks.callOrPass(thdf, "hung", "k", "for " + vm, () -> true, 200, hook.apply(vm));
+        Function<String, String> strict = vm -> hooks.call(thdf, "hung", "k", "for " + vm, () -> true, 200, hook.apply(vm));
         try {
             for (int i = 1; i < FeaturePluginHookCalls.CONCURRENT_CALLS; i++) {
                 assertNull(check.apply("hangs"));
@@ -388,7 +396,7 @@ public class TestFeaturePluginHookCalls {
             // all its places hang: the check is passed and the strict hook fails, both at once
             long start = System.currentTimeMillis();
             assertNull(check.apply("other"));
-            assertEquals("feature plugin[p] failed in AgentCommandPayload: an earlier call has not finished",
+            assertEquals("feature plugin[hung] failed in AgentCommandPayload: an earlier call has not finished",
                     org.junit.Assert.assertThrows(OperationFailureException.class, () -> strict.apply("other"))
                             .getErrorCode().getDetails());
             assertTrue(System.currentTimeMillis() - start < 150);
@@ -402,7 +410,7 @@ public class TestFeaturePluginHookCalls {
     }
 
     @Test
-    public void unknownOperationsFailLoadingAndFaultyChecksRefuseOnlyWhileLoaded() {
+    public void unknownOperationsFailLoadingAndFaultyChecksRefuseOnlyWhileLoaded() throws Exception {
         OperationChecks checks = new OperationChecks(200);
         checks.calls = calls(FeaturePluginHookCalls.CONCURRENT_CALLS);
         checks.thdf = thdf;
@@ -435,6 +443,10 @@ public class TestFeaturePluginHookCalls {
             // silence is no refusal: the operations go on after the bound
             assertNull(checks.check(name, Collections::emptyMap));
             assertNull(checks.check(name, Collections::emptyMap));
+            // one alarm for them, and the state of the plugin says so until the calls end
+            assertEquals("p", alarms.poll(5, TimeUnit.SECONDS));
+            assertNull(alarms.poll(300, TimeUnit.MILLISECONDS));
+            assertEquals("AgentCommandPayload did not finish in 0.2 s", FeaturePlugins.notResponding.get("p")[1]);
             // the check of another plugin is still asked
             LoadedFeaturePlugin other = provider("q", name, invalid);
             checks.featurePluginLoaded(other);
@@ -447,6 +459,12 @@ public class TestFeaturePluginHookCalls {
         } finally {
             release.countDown();
         }
+        for (int i = 0; i < 100 && FeaturePlugins.notResponding.containsKey("p"); i++) {
+            Thread.sleep(20);
+        }
+        assertFalse(FeaturePlugins.notResponding.containsKey("p"));
+        // a check that refuses or throws raises none
+        assertTrue(alarms.isEmpty());
     }
 
     private DeclaredCheck platformChecks(long timeout) {

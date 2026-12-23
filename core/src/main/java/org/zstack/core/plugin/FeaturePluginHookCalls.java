@@ -1,12 +1,17 @@
 package org.zstack.core.plugin;
 
+import org.zstack.core.Platform;
+import org.zstack.core.cloudbus.CanonicalEventEmitter;
 import org.zstack.core.thread.SyncTask;
+import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.core.Completion;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
+import org.zstack.header.managementnode.ManagementNodeCanonicalEvent;
+import org.zstack.header.managementnode.ManagementNodeCanonicalEvent.FeaturePluginNotRespondingData;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -16,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,6 +50,10 @@ public class FeaturePluginHookCalls {
     private static final CLogger logger = Utils.getLogger(FeaturePluginHookCalls.class);
     public static final String EARLIER_CALL = "an earlier call has not finished";
     public static final int CONCURRENT_CALLS = 4;
+    // at most one alarm of a plugin in this time
+    private static final long ALARM_INTERVAL = TimeUnit.MINUTES.toNanos(10);
+    // plugin id -> when its last alarm went out, for the hooks of every kind
+    private static final Map<String, Long> alarms = new ConcurrentHashMap<>();
 
     private static final int QUEUED = 0;
     private static final int STARTED = 1;
@@ -79,8 +89,10 @@ public class FeaturePluginHookCalls {
         outstanding.merge(key, 1, Integer::sum);
     }
 
-    private synchronized void ended(String key) {
-        outstanding.computeIfPresent(key, (k, n) -> n == 1 ? null : n - 1);
+    private synchronized void ended(String pluginId, String key) {
+        if (outstanding.computeIfPresent(key, (k, n) -> n == 1 ? null : n - 1) == null) {
+            FeaturePlugins.notResponding.computeIfPresent(pluginId, (id, hook) -> hook[0].equals(key) ? null : hook);
+        }
     }
 
     // overridden by tests, which make errors without the platform's error facade
@@ -225,13 +237,53 @@ public class FeaturePluginHookCalls {
     public <T> T callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                             long boundMillis, Callable<T> fn) {
         return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, cause -> {
-            passed(pluginId, key, forWhat, cause);
+            passed(thdf, pluginId, key, forWhat, boundMillis, cause);
             return null;
         });
     }
 
-    private void passed(String pluginId, String key, String forWhat, String cause) {
+    // the log names every operation that goes on, and the plugin's state says until the call ends that it hangs
+    private void passed(ThreadFacade thdf, String pluginId, String key, String forWhat, long boundMillis, String cause) {
         logger.warn(String.format("%s gave no answer, the operation goes on without it: %s", what(pluginId, key, forWhat), cause));
+        synchronized (this) {
+            if (outstanding.containsKey(key)) {
+                FeaturePlugins.notResponding.putIfAbsent(pluginId, new String[]{key, hookInterface + " " + bound(boundMillis)});
+            }
+        }
+        // once for the call that hangs, not for the operations that go on meanwhile
+        boolean[] due = new boolean[1];
+        if (!EARLIER_CALL.equals(cause)) {
+            long now = System.nanoTime();
+            alarms.compute(pluginId, (id, last) -> (due[0] = last == null || now - last >= ALARM_INTERVAL) ? now : last);
+        }
+        if (due[0]) {
+            alarm(thdf, pluginId);
+        }
+    }
+
+    // on a thread of its own: an operation waits for no alarm
+    private void alarm(ThreadFacade thdf, String pluginId) {
+        thdf.submit(new Task<Void>() {
+            @Override
+            public Void call() {
+                fire(pluginId);
+                return null;
+            }
+
+            @Override
+            public String getName() {
+                return "feature-plugin-not-responding-" + pluginId;
+            }
+        });
+    }
+
+    // overridden by tests, which have neither a node nor an event facade
+    protected void fire(String pluginId) {
+        FeaturePluginNotRespondingData data = new FeaturePluginNotRespondingData();
+        data.setNodeUuid(Platform.getManagementServerId());
+        data.setHostname(Platform.getManagementServerIp());
+        data.setPluginId(pluginId);
+        new CanonicalEventEmitter().fire(ManagementNodeCanonicalEvent.FEATURE_PLUGIN_NOT_RESPONDING_PATH, data);
     }
 
     @SuppressWarnings("unchecked")
@@ -262,7 +314,7 @@ public class FeaturePluginHookCalls {
                 if (state.compareAndSet(STARTED, ENDED)) {
                     finished.countDown();
                 } else {
-                    ended(key);
+                    ended(pluginId, key);
                     logger.warn(String.format("%s ended after its bound%s; the result is ignored", what,
                             thrown[0] == null ? "" : String.format(" (%s)", thrown[0])));
                 }
@@ -293,7 +345,7 @@ public class FeaturePluginHookCalls {
                 return noAnswer.apply(gaveUp);
             }
             // it ended just now
-            ended(key);
+            ended(pluginId, key);
         }
         if (thrown[0] != null) {
             logger.warn(String.format("%s failed", what), thrown[0]);
@@ -320,7 +372,7 @@ public class FeaturePluginHookCalls {
     public void callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                            long boundMillis, Consumer<Completion> fn, Completion done) {
         call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done, cause -> {
-            passed(pluginId, key, forWhat, cause);
+            passed(thdf, pluginId, key, forWhat, boundMillis, cause);
             done.success();
         });
     }
@@ -343,7 +395,7 @@ public class FeaturePluginHookCalls {
                 return true;
             }
             if (state.compareAndSet(PAST_BOUND, ENDED_LATE)) {
-                ended(key);
+                ended(pluginId, key);
                 logger.warn(String.format("%s answered after its bound; the answer is ignored", what));
             } else {
                 logger.warn(String.format("%s answered more than once; the answer is ignored", what));
@@ -377,7 +429,7 @@ public class FeaturePluginHookCalls {
                 logger.warn(String.format("%s failed: %s", what, cause));
                 noAnswer.accept(cause);
             } else {
-                ended(key);
+                ended(pluginId, key);
             }
         }, TimeUnit.MILLISECONDS, boundMillis);
         thdf.syncSubmit(task(key, what, () -> {
