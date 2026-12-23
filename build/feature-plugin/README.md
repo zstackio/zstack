@@ -3077,9 +3077,11 @@ sets the field in line with its form: in the column of the inputs in the dialogs
 on the pages that create an L2 network, a volume, a cluster, a flat network, a VIP, an EIP, a load balancer, a listener
 or an offering, in a card of its own on the other creation pages. So the module draws no label column of the platform's
 width and no card, and its inputs get the width of the native ones;
-a field that renders nothing takes no room. The field calls `onChange` with the system tags it wants on the calls (a
-field that never reports adds none, and with no plugin field a resize dialog sends no `systemTags`); the platform does
-not check system tags on the resize calls, the plugin checks its own (see "System tags on existing operations"). A
+a field that renders nothing takes no room. A resize dialog does not scroll: keep a field there to a few lines, one
+higher than about 500 px pushes the dialog's buttons out of a small window. The field calls `onChange` with the system
+tags it wants on the calls (a field that never reports adds none, and with no plugin field a resize dialog sends no
+`systemTags`); the platform does not check system tags on the resize calls, the plugin checks its own (see "System tags
+on existing operations"). A
 field's tags are dropped when it leaves the page (its dialog closed, the wizard left, or the field replaced by its
 error boundary), so a field reports when it appears and at every change, not only on a change; reporting the same tags
 again is ignored, so a field may report at every render.
@@ -3287,8 +3289,10 @@ A number without a bound is shown as text, so give every number one. Texts in th
 A switch of the package's own needs contract 1.5, every other kind `requires.contract` `>=1.8`. Name a setting of the
 platform with `>=1.8` too: an earlier control tool takes only `vm.uniqueVmName`. A setting of the platform that holds a
 secret (its name ends with `password`, `secret` or `token`) is refused, and a setting of another plugin gets no row: a
-package depends on the contract, never on a second plugin. The row of a setting the package declares is there while the
-plugin is loaded; a setting of the platform keeps its value when the package is removed.
+package depends on the contract, never on a second plugin. A setting that 全局设置 shows anyway, such as `vm.numa`, gets
+no second row, and neither the build nor the installation says so: look at the page first. The row of a setting the
+package declares is there while the plugin is loaded; a setting of the platform keeps its value when the package is
+removed.
 
 A value that a plugin gives a setting of the platform ("Another default for settings of the platform") is shown as the
 value in effect, marked 由插件 {name} 设定, on 全局设置 and on the pages of 高可用策略. The pages do not send such a value
@@ -3326,7 +3330,9 @@ is `<column>.asc` or `<column>.desc`. The example is `premium/feature-plugins/vm
   details of an object, in a dialog, a drawer or a selection keep the platform's order, and so do the VMs of vCenter.
 - **When it does not.** Without the package, also when its setting is still stored, with a list or a value the page does
   not know, and when the page cannot read the orders or has no answer for ten seconds. The list then opens as the
-  platform has it. One package sets the order of a list: the installation of a second one is refused.
+  platform has it. So do the lists `RemoteBackupStorage` and `ScsiLun`, always: the questions of these two pages carry
+  no order, a click on the head of the column changes nothing there either. One package sets the order of a list: the
+  installation of a second one is refused.
 - **When it changes.** The pages read the orders after a login, after a change of the project, when a package comes or
   goes and when the administrator saves a setting on 全局设置. A changed order reaches other open sessions at their next
   login or reload.
