@@ -6,7 +6,10 @@ import org.zstack.header.rest.RestRequest;
 import org.zstack.header.storage.primary.APIAddPrimaryStorageEvent;
 import org.zstack.header.storage.primary.APIAddPrimaryStorageMsg;
 import org.zstack.header.storage.primary.PrimaryStorageConstant;
+import org.zstack.header.storage.primary.PrimaryStorageVO;
+import org.zstack.header.tag.TagResourceType;
 
+@TagResourceType(PrimaryStorageVO.class)
 @RestRequest(
         path = "/primary-storage/addon",
         method = HttpMethod.POST,
