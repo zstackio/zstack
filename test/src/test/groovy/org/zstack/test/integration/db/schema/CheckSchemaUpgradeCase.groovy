@@ -37,18 +37,26 @@ class CheckSchemaUpgradeCase extends SubCase {
         testZnsSegmentOperationContextUpgradeSchema()
         testHistoricalAffinityGroupZoneUpgrade()
         testSharedLicenseStrategyUpgrade()
-        testRouterPluginRevisionColumnsUpgrade()
+        testPluginPlatformUpgrade()
     }
 
     /**
-     * V5.7.0.2 is the content trial environments ran; the columns added later come with V5.7.0.3, which must apply to
-     * a table V5.7.0.2 created and apply again without a change.
+     * The tables of the plugin platform come with one script. A database may have them already, all of them or up to any
+     * statement, from an earlier build or an upgrade that was stopped: every statement must run again and leave the same
+     * tables.
      */
-    void testRouterPluginRevisionColumnsUpgrade() {
-        File shipped = Paths.get("../conf/db/upgrade/V5.7.0.2__schema.sql").toFile()
-        assert org.apache.commons.codec.digest.DigestUtils.sha256Hex(shipped.bytes) ==
-                "2f04302d0f9625ec09a4b3008442116929d591e0537f1690a5019c26f4c621ab": "V5.7.0.2 changed after it shipped"
-        String upgrade = Paths.get("../conf/db/upgrade/V5.7.0.3__schema.sql").toFile().text
+    void testPluginPlatformUpgrade() {
+        String script = Paths.get("../conf/db/upgrade/V5.7.0.1001__schema.sql").toFile().text
+        List<String> tables = (script =~ /CREATE TABLE IF NOT EXISTS `zstack`.`(\w+)`/).collect { it[1] }
+        assert tables.sort(false) == ["FeaturePluginRemovalVO", "FeaturePluginVO", "HaNetworkHealthWindowVO",
+                                      "PluginSecretConfigVO", "RouterPluginRevisionVO"]
+        // tables and keys of the same content under other names, so that the database's own stay as they are
+        script = script.replaceAll(/\b(fk|uk)?(FeaturePlugin|PluginSecret|HaNetwork|RouterPlugin)/) { all, key, name ->
+            (key ?: "") + "UpgradeTest" + name
+        }
+        tables = tables.collect { "UpgradeTest" + it }
+        List<String> statements = script.readLines().findAll { !it.startsWith("--") }.join("\n")
+                .split(";")*.trim().findAll { it }
 
         Properties properties = new Properties()
         getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
@@ -59,26 +67,29 @@ class CheckSchemaUpgradeCase extends SubCase {
                 System.getProperty("DB.user", properties.getProperty("DB.user")),
                 System.getProperty("DB.password", properties.getProperty("DB.password")),
                 "com.mysql.jdbc.Driver")
-        String table = "RouterPluginRevisionUpgradeTestVO"
+        def drop = { tables.each { db.execute("DROP TABLE IF EXISTS zstack.${it}".toString()) } }
+        def run = { List<String> some -> some.each { db.execute(it) } }
+        def shown = { List<String> names -> names.collect { db.firstRow("SHOW CREATE TABLE zstack.${it}".toString())[1] } }
+        def created = { shown(tables) }
         try {
-            db.execute("DROP TABLE IF EXISTS zstack.${table}".toString())
-            db.execute(shipped.text.replace("`RouterPluginRevisionVO`", "`${table}`".toString()))
-            List<String> calls = upgrade.readLines().findAll { it.startsWith("CALL ADD_COLUMN") }
-            assert calls.size() == 2
-            2.times {
-                calls.each { db.execute(it.replace("'RouterPluginRevisionVO'", "'${table}'".toString()).replace(";", "")) }
+            db.execute("USE zstack")
+            drop()
+            run(statements)
+            List<String> wanted = created()
+            assert shown(tables*.minus("UpgradeTest")) == wanted*.replace("UpgradeTest", ""): "the migration made other tables"
+            (1..statements.size()).each { int done ->
+                drop()
+                run(statements.take(done))
+                run(statements)
+                assert created() == wanted: "the script does not finish after a stop behind statement ${done}"
             }
-            def columns = db.rows("SELECT column_name AS name, column_default AS def, is_nullable AS nullable " +
-                    "FROM INFORMATION_SCHEMA.COLUMNS WHERE table_schema = 'zstack' AND table_name = ?", [table])
-                    .collectEntries { [(it.name): it] }
-            assert columns.fillInGeneration.nullable == "NO" && columns.fillInGeneration.def.toString() == "0"
-            assert columns.sent.nullable == "YES"
-            assert columns.size() == 9
-            // the platform's own table has them after the migrations ran
-            assert db.rows("SELECT column_name FROM INFORMATION_SCHEMA.COLUMNS WHERE table_schema = 'zstack' " +
-                    "AND table_name = 'RouterPluginRevisionVO' AND column_name IN ('fillInGeneration', 'sent')").size() == 2
+
+            // the revision table as an earlier build made it
+            db.execute("ALTER TABLE zstack.UpgradeTestRouterPluginRevisionVO DROP COLUMN fillInGeneration, DROP COLUMN sent")
+            run(statements)
+            assert created() == wanted
         } finally {
-            db.execute("DROP TABLE IF EXISTS zstack.${table}".toString())
+            drop()
             db.close()
         }
     }

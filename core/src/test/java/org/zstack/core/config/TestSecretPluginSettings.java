@@ -1397,7 +1397,7 @@ public class TestSecretPluginSettings {
 
         // the table the upgrade creates says the same
         String sql = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "../conf/db/upgrade/V5.5.48.5__schema.sql")), java.nio.charset.StandardCharsets.UTF_8);
+                "../conf/db/upgrade/V5.7.0.1001__schema.sql")), java.nio.charset.StandardCharsets.UTF_8);
         assertTrue(sql, sql.matches("(?s).*`resourceKey`\\s+VARCHAR\\(32\\)\\s+NOT NULL.*"));
         assertTrue(sql, sql.contains("UNIQUE (`category`, `name`, `resourceKey`)"));
         assertFalse(sql, sql.contains("UNIQUE (`category`, `name`, `resourceUuid`)"));
