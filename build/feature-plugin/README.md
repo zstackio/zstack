@@ -247,8 +247,12 @@ refuses `/pluginruntime/` and `/plugin/` paths. A plugin that posts to a router'
 (`RESTFacade`) is not stopped: that is the trust of the native command channel, which every plugin able to command a
 router already has.
 
-`RouterConnectHook.onConnected` runs after native synchronization. Keep incremental work in `onPoll` and tolerate
-skipped and repeated calls. `onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll:
+`RouterConnectHook.onConnected` runs while the router connects: DHCP, SNAT, virtual IPs, port forwarding, elastic IPs
+and load balancers are set, and lines given here are in what the platform writes after it. Routes, VPC DNS, flow meter,
+OSPF, multicast, IPsec and firewall rules can still follow; the first `onPoll`, which comes with the next ping of the
+connected router (every 15 seconds by default), finds them all. A hook has 30 seconds, and as long as it runs, the
+routes, IPsec and the firewall rules of this router wait: `onConnected` should only write lines and leave everything
+slow to `onPoll`. Keep incremental work in `onPoll` and tolerate skipped and repeated calls. `onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll:
 it runs a second after the platform changed a part of a connected router (`loadBalancer`, `firewall`, `eip`, `dns` and
 others, see the interface). A command the router answers with `success: false` is not reported, an answer without that
 field is. A call can be lost, so do the same work in `onPoll`.
