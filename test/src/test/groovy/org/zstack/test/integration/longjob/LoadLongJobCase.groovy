@@ -80,14 +80,27 @@ class LoadLongJobCase extends SubCase {
         }
     }
 
+    // a job of its own: the one of the tests before may still end
+    LongJobVO persistRunningJob(DatabaseFacade dbf) {
+        APIAddImageMsg addImage = new APIAddImageMsg()
+        addImage.setResourceUuid(Platform.getUuid())
+
+        LongJobVO job = new LongJobVO()
+        job.setUuid(Platform.getUuid())
+        job.setName("add-image")
+        job.setApiId(Platform.getUuid())
+        job.setJobName(APIAddImageMsg.simpleName)
+        job.setJobData(gson.toJson(addImage))
+        job.setState(LongJobState.Running)
+        job.setAccountUuid(currentEnvSpec.session.accountUuid)
+        return dbf.persistAndRefresh(job)
+    }
+
     // whether the claim was stored before the connection was lost or not, the job is resumed, and only once
     void testJobGoesOnWhenTheConnectionIsLostWhileItIsClaimed() {
-        LongJobVO original = dbFindByUuid(jobInv.uuid, LongJobVO.class)
         LongJobManagerImpl manager = longJobManager as LongJobManagerImpl
         DatabaseFacade dbf = manager.@dbf
         String node = Platform.getManagementServerId()
-        APIAddImageMsg addImage = new APIAddImageMsg()
-        addImage.setResourceUuid(Platform.getUuid())
 
         int resumeCalls = 0
         env.message(ImageDeletionMsg.class) { ImageDeletionMsg msg, CloudBus bus ->
@@ -97,18 +110,13 @@ class LoadLongJobCase extends SubCase {
 
         for (boolean stored in [true, false]) {
             resumeCalls = 0
-            SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobInv.uuid)
-                    .set(LongJobVO_.jobName, APIAddImageMsg.simpleName)
-                    .set(LongJobVO_.jobData, gson.toJson(addImage))
-                    .set(LongJobVO_.state, LongJobState.Running)
-                    .set(LongJobVO_.managementNodeUuid, null)
-                    .update()
+            String jobUuid = persistRunningJob(dbf).uuid
 
             manager.@dbf = new ConnectionLostOnce(dbf: dbf, before: {
                 if (stored) {
                     // in a thread of its own, the transaction of the claim is rolled back
                     Thread.start {
-                        SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobInv.uuid)
+                        SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobUuid)
                                 .set(LongJobVO_.managementNodeUuid, node)
                                 .update()
                     }.join()
@@ -121,7 +129,7 @@ class LoadLongJobCase extends SubCase {
             }
 
             retryInSecs() {
-                LongJobVO job = dbFindByUuid(jobInv.uuid, LongJobVO.class)
+                LongJobVO job = dbFindByUuid(jobUuid, LongJobVO.class)
                 assert resumeCalls == 1
                 assert job.state == LongJobState.Failed
                 assert job.managementNodeUuid == node
@@ -129,10 +137,6 @@ class LoadLongJobCase extends SubCase {
         }
 
         env.cleanSimulatorAndMessageHandlers()
-        SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobInv.uuid)
-                .set(LongJobVO_.jobName, original.jobName)
-                .set(LongJobVO_.jobData, original.jobData)
-                .update()
     }
 
     void testUserSuspendedJobIsNotResumedOnLoad() {
