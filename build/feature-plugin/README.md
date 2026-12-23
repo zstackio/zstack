@@ -2016,14 +2016,16 @@ are not in the contract.
 
 `GuestToolsExecuteCommandMsg` runs a command in a VM through its guest agent. The platform writes the command into a
 script file in the guest first, so it cannot run while the disk of the guest is full or read-only. With
-`setWithoutGuestFile(true)` it becomes an argument of the guest's bash and nothing is written into the guest. The
+`setWithoutGuestFile(true)` the guest's bash reads it on its standard input and nothing is written into the guest. The
 answer has the form it has with a file. What differs:
 
 - Before anything is sent it is refused for a Windows guest (`ORG_ZSTACK_GUESTTOOLS_10035`), for more than 131,071
   bytes in UTF-8 (`ORG_ZSTACK_GUESTTOOLS_10036`) and when the agent of the VM's host is too old for it
   (`ORG_ZSTACK_GUESTTOOLS_10034`; reconnecting the host upgrades its agent).
 - It is always bash that runs it: a first line such as `#!/usr/bin/python3` is a comment.
-- While it runs, the process list of the guest shows its text, a `secretCommand` too.
+- A here-document or here-string in the command (`<<`, `<<<`) is a temporary file in the guest all the same: bash before
+  5.1 always writes one to `/tmp`, a later one for more than 64 KiB. Such a command fails while the disk is full, and
+  its text is on the disk for a moment.
 - The guest agent keeps what it prints in memory and answers with all of it at the end. Keep it below 1 MiB: libvirt
   takes no answer above 4 MiB, and the command has run all the same.
 - It has ended when its output is closed. Redirect the output of a process it leaves running, or the answer comes at
@@ -2132,7 +2134,7 @@ contract 1.2, the fourth from contract 1.3):
    agent's own log at a verbose level); what the command prints, which returns to the plugin in clear (below); a
    crash between the upload and the deletion (the next marked command of the VM
    overwrites the same file and deletes it). With `withoutGuestFile` ("A guest command without a guest file") the
-   script is on no disk of the guest, but in its process list. The platform's own API `APIExecuteGuestVmCommandMsg`
+   script is on no disk of the guest and not in its process list. The platform's own API `APIExecuteGuestVmCommandMsg`
    is not changed: its command text is still in the REST request log and its bus log (ZSTAC-93560). For a secret the
    guest must keep, or that must not be on its disk even for the run, use the key exchange: the guest creates a key
    pair and returns its public key (the private key never leaves the guest), the plugin encrypts the secret on the
