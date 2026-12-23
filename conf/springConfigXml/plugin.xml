@@ -66,6 +66,7 @@
         <zstack:plugin>
             <!-- the last one: it calls the ready hooks of the feature plugins -->
             <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint" order="-1000"/>
+            <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeChangeListener"/>
         </zstack:plugin>
     </bean>
 

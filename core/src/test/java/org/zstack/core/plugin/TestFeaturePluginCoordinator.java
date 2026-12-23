@@ -24,6 +24,7 @@ import org.zstack.header.core.external.plugin.SyncFeaturePluginPackageMsg;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.managementnode.ManagementNodeChangeListener;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.message.MessageReply;
@@ -42,6 +43,7 @@ import java.nio.file.Files;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -734,6 +736,15 @@ public class TestFeaturePluginCoordinator {
             return Collections.singletonList(peer);
         }
 
+        boolean locked;
+
+        @Override
+        void withOperationLock(Runnable change) {
+            locked = true;
+            change.run();
+            locked = false;
+        }
+
         // the descriptor zstack-ctl recorded for the install, null: none
         String descriptor;
 
@@ -1341,6 +1352,30 @@ public class TestFeaturePluginCoordinator {
         c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": []}");
         c.fetchMissingPackages();
         assertEquals(Collections.singletonList("reconcile --json --dry-run"), c.calls);
+    }
+
+    @Test
+    public void whatAnotherNodeLeftUndoneIsDoneWhenItIsBack() throws Exception {
+        // it changed the desired state and went away before it told this node, which has the package already
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": [], \"materialized\": [\"net\"]}");
+        List<String> done = Arrays.asList("reconcile --json --dry-run", "reconcile --json", "APPLY HERE");
+        c.effects.put("reconcile --json --dry-run", () -> assertFalse(c.locked));
+        c.effects.put("reconcile --json", () -> assertTrue("beside an operation of a node", c.locked));
+        Field thdf = FeaturePluginCoordinator.class.getDeclaredField("thdf");
+        thdf.setAccessible(true);
+        thdf.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class}, (proxy, method, args) -> {
+            ((Callable<?>) args[0]).call();
+            return null;
+        }));
+
+        ((ManagementNodeChangeListener) c).nodeJoin(null);
+        assertEquals("the ready hook of a starting node does it", Collections.emptyList(), c.calls);
+        c.managementNodeReady();
+        assertEquals(done, c.calls);
+        c.calls.clear();
+        ((ManagementNodeChangeListener) c).nodeJoin(null);
+        assertEquals(done, c.calls);
     }
 
     @Test

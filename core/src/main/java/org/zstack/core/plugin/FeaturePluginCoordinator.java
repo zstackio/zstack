@@ -8,6 +8,7 @@ import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.DatabaseGlobalProperty;
+import org.zstack.core.db.GLock;
 import org.zstack.core.db.Q;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
@@ -18,6 +19,8 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.identity.rbac.RBAC;
+import org.zstack.header.managementnode.ManagementNodeChangeListener;
+import org.zstack.header.managementnode.ManagementNodeInventory;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.managementnode.ManagementNodeState;
 import org.zstack.header.managementnode.ManagementNodeVO;
@@ -42,6 +45,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_CORE_PLUGIN_10002;
@@ -51,7 +55,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTAC
  * each node lays the files out with zstack-ctl and loads, switches or unloads the plugins in its running management
  * node. A node that starts loads the installed plugins and fetches packages it misses from the others.
  */
-public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoint {
+public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoint, ManagementNodeChangeListener {
     private static final CLogger logger = Utils.getLogger(FeaturePluginCoordinator.class);
 
     @Autowired
@@ -70,6 +74,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     // how long a change, or a package that is missing here, waits for each of them: a node applies a change within a
     // minute, or within four when a plugin does not come back there (the limits of FeaturePluginLoader)
     private static final long PEER_APPLY_SECONDS = 300;
+    // how long what this node missed waits for a plugin operation that runs on this or another node
+    private static final long OPERATION_WAIT_SECONDS = 600;
     // an apply record older than this without an end is from a restart that never finished
     private static final int APPLY_RUNNING_MAX_SECONDS = 1800;
 
@@ -82,6 +88,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     private boolean licensedPluginPublicationPending;
     // set before this process starts a restart of the management nodes, whose record comes some seconds later
     volatile boolean restartStarted;
+    private volatile boolean ready;
 
     // what zstack-ctl install reports a first install created, as remove-data --created takes it
     // the name zstack-ctl gives an installed package
@@ -1098,6 +1105,34 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         } catch (Throwable t) {
             logger.warn("failed to call the ready hooks of feature plugins", t);
         }
+        ready = true;
+        fetchMissingPackagesLater();
+    }
+
+    /**
+     * A node that comes back may have gone away between its change of the desired plugins and its message to this one, or
+     * the two may not have reached each other. While this node starts, its ready hook looks.
+     */
+    @Override
+    public void nodeJoin(ManagementNodeInventory inv) {
+        if (ready) {
+            fetchMissingPackagesLater();
+        }
+    }
+
+    @Override
+    public void nodeLeft(ManagementNodeInventory inv) {
+    }
+
+    @Override
+    public void iAmDead(ManagementNodeInventory inv) {
+    }
+
+    @Override
+    public void iJoin(ManagementNodeInventory inv) {
+    }
+
+    private void fetchMissingPackagesLater() {
         thdf.submit(new Task<Void>() {
             @Override
             public Void call() {
@@ -1123,7 +1158,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         // a plugin this node loaded while it started and that an operation took out of the desired state since, e.g.
         // an uninstall that read the running nodes before this one ran: it is unloaded now
         List<String> removed = (List<String>) plan.get("removed");
-        if ((missing == null || missing.isEmpty()) && (removed == null || removed.isEmpty())) {
+        // a package this node has, but did not lay out: the node that installed the plugin went away before it told this one
+        List<String> materialized = (List<String>) plan.get("materialized");
+        if (Stream.of(missing, removed, materialized).allMatch(l -> l == null || l.isEmpty())) {
             return;
         }
         missing = missing == null ? new ArrayList<>() : missing;
@@ -1150,13 +1187,27 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         }
 
-        Map<String, Object> result = runCtlJson("reconcile --json");
-        refreshDrivers();
         logger.info(String.format("fetched missing feature plugin packages %s from other management nodes, applying the"
-                + " feature plugins; no longer installed: %s", missing, removed));
-        Map<String, String> failures = applyAndPublish(agentChanged(result));
-        reconcileRoles(failures, null);
-        failures.forEach((id, error) ->
-                logger.warn(String.format("feature plugin %s is not loaded: %s", id, error)));
+                + " feature plugins; not laid out before: %s; no longer installed: %s", missing, materialized, removed));
+        withOperationLock(() -> {
+            Map<String, Object> result = runCtlJson("reconcile --json");
+            refreshDrivers();
+            Map<String, String> failures = applyAndPublish(agentChanged(result));
+            reconcileRoles(failures, null);
+            failures.forEach((id, error) ->
+                    logger.warn(String.format("feature plugin %s is not loaded: %s", id, error)));
+        });
+    }
+
+    // overridden by tests, which have no database; zstack-ctl plugin reconcile has no lock of its own, and an operation
+    // may run on a node that has just joined
+    void withOperationLock(Runnable change) {
+        GLock lock = new GLock(PluginManagerImpl.FEATURE_PLUGIN_OPERATION_SIGNATURE, OPERATION_WAIT_SECONDS);
+        lock.lock();
+        try {
+            change.run();
+        } finally {
+            lock.unlock();
+        }
     }
 }
