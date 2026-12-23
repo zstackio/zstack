@@ -2657,7 +2657,7 @@ class TestUiCheck(CheckCase):
         self.assertIn('ui slot form.field ResizeRootVolume in this form requires contract >=1.8', check(required, '>=1.7'))
         # the creation forms contract 1.8 opened, with and without "required"
         opened = [dict(item, slot='form.field', resource=r, module='./Field') for r in zpkg_tool.UI_CREATE_FORMS_18]
-        self.assertEqual(15, len(opened))
+        self.assertEqual(14, len(opened))
         self.assertEqual([], check(opened, '>=1.8'))
         self.assertEqual([], check([dict(field, required=True) for field in opened], '>=1.8'))
         self.assertEqual(['ui slot form.field %s in this form requires contract >=1.8' % r
