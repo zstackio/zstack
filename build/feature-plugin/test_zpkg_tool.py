@@ -237,8 +237,33 @@ DROP PROCEDURE IF EXISTS addTpm;
                'ALTER TABLE TpmVO CHANGE name name varchar(64)', 'ALTER TABLE TpmVO MODIFY COLUMN name varchar(16)',
                'ALTER TABLE `TpmVO` ADD COLUMN `size` bigint NOT NULL']
         problems, _, _ = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'],
-                                       migrations={'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
+                                       migrations={'V1__tpm.sql': 'CREATE TABLE TpmVO (name varchar(255));',
+                                                   'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
         self.assertEqual(['restart-migration: V2__tpm.sql: %s' % s for s in bad], problems)
+
+    def test_migrations_change_only_tables_the_package_creates(self):
+        # reading a table of the platform, a temporary table and a procedure are the package's own business
+        own = """CREATE TABLE IF NOT EXISTS `zstack`.`TpmVO` (`uuid` varchar(32), at timestamp ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (`uuid`) REFERENCES `VmInstanceEO` (`uuid`) ON DELETE CASCADE);
+CREATE TEMPORARY TABLE Seen AS SELECT uuid FROM VmInstanceEO;
+INSERT INTO Seen SELECT uuid FROM VmInstanceEO;
+UPDATE `zstack`.`TpmVO` SET name = '; UPDATE HostEO SET x = 1' WHERE uuid IN (SELECT uuid FROM VmInstanceEO);
+INSERT INTO TpmVO (uuid) VALUES ('a') ON DUPLICATE KEY UPDATE name = REPLACE(name, 'a', 'b');
+ALTER TABLE TpmVO MODIFY COLUMN name varchar(16), DROP COLUMN old;
+CREATE INDEX idxName ON TpmVO (name);
+DELIMITER $$
+CREATE PROCEDURE addY() BEGIN IF 1 THEN ALTER TABLE TpmVO ADD COLUMN y int; END IF; END $$
+DELIMITER ;
+SET FOREIGN_KEY_CHECKS = 1;
+"""
+        self.assertEqual(([], 'H', []), self.run_full(migrations={'V1__tpm.sql': own}))
+        bad = ['ALTER TABLE `zstack`.`HostEO` ADD COLUMN x int', "insert ignore into SystemTagVO (uuid) values ('a')",
+               'REPLACE SystemTagVO VALUES (1)', 'UPDATE TpmVO, HostEO SET x = 1', 'DELETE FROM other.TpmVO',
+               'DROP TABLE IF EXISTS TpmVO, HostEO', 'TRUNCATE HostEO', 'CREATE UNIQUE INDEX i ON HostEO (x)',
+               'CREATE TRIGGER t BEFORE INSERT ON HostEO FOR EACH ROW SET NEW.x = 1',
+               'CREATE PROCEDURE p() BEGIN ALTER TABLE HostEO ADD x int']
+        problems, _, _ = self.run_full(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\nEND;\n'})
+        self.assertEqual(['foreign-table: V2__tpm.sql: %s' % s for s in bad], problems)
 
     def test_in_use_message_may_be_a_map_of_both_locales(self):
         lifecycle = {'inUseQueries': [
@@ -363,8 +388,9 @@ DROP PROCEDURE IF EXISTS addTpm;
             self.assertEqual([], self.run_check(desc={'lifecycle': {'cleanup': statements}},
                              migrations={'V1.sql': '\n'.join(creates)}), key)
 
-    def test_hot_plugin_migrations_are_not_checked(self):
-        self.assertEqual(([], 'H', []), self.run_full(migrations={'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
+    def test_hot_plugin_migrations_may_drop_a_table_of_the_package(self):
+        self.assertEqual(([], 'H', []), self.run_full(migrations={'V1__tpm.sql': 'CREATE TABLE TpmVO (x int);',
+                                                                  'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
 
     def test_allowed_inventory_reference(self):
         self.assertEqual([], self.run_check(refs=['org.zstack.header.vm.VmInstanceInventory']))
@@ -3511,7 +3537,8 @@ class TestOneListOfPageSlots(unittest.TestCase):
         finally:
             sys.path.remove(folder)
         for name in ('UI_PATHS', 'UI_LOCALES', 'REPLACE_BLOCKS', 'UI_HIDEABLE_ACTIONS',
-                     'UI_TOOLKIT_SLOTS', 'UI_TOOLKIT_18', 'UI_SLOTS', 'SLOT_KINDS', 'UI_OPEN_KINDS'):
+                     'UI_TOOLKIT_SLOTS', 'UI_TOOLKIT_18', 'UI_SLOTS', 'SLOT_KINDS', 'UI_OPEN_KINDS', 'TABLE_CHANGE',
+                     'CREATED_TABLE'):
             self.assertEqual(getattr(installer, name), getattr(zpkg_tool, name), name)
 
     def page(self, *names):
