@@ -2602,6 +2602,31 @@ class TestUiCheck(CheckCase):
         self.assertEqual(['ui-slot: list Cluster does not support "filter"'],
                          check('list.column', 'Cluster', column='rate', export=True, filter=True))
 
+    def test_an_order_is_one_of_a_list_that_opens_in_it(self):
+        exports = os.path.join(self.tmp, 'ui-exports.txt')
+        zpkg_tool.write_ui_exports(exports, '1.7', {'@zstack/utils': {'a'}})
+        zpkg_tool.write_ui_exports(exports, '1.8', {
+            '@zstack/utils': {'a'}, 'detail.tab': {'Host'}, 'list.toolbar': {'Host', 'Cluster.Host', 'VmInstance'},
+            'list.defaultOrder': {'Host', 'Host/name', 'VmInstance', 'VmInstance/cpuNum'}})
+
+        def check(resource, value, contract='>=1.8', category='tpm'):
+            setting = ('<globalConfig><config><category>%s</category><name>list.defaultOrder.%s</name><type>java.lang.String'
+                       '</type><defaultValue>%s</defaultValue></config></globalConfig>' % (category, resource, value))
+            with mock.patch.object(zpkg_tool, 'UI_EXPORTS', exports):
+                found = self.ui_stage(requires={'contract': contract}, files={
+                    'classes/globalConfig/tpm.xml': setting, 'ui/remote/mf-manifest.json': json.dumps(
+                        {'shared': [{'name': zpkg_tool.UI_TOOLKIT, 'singleton': True}]})})
+            return [problem for problem in found if problem.startswith('ui-slot')]
+        for resource, value in (('Host', 'name.asc'), ('Host', 'name.desc'), ('VmInstance', 'cpuNum.desc')):
+            self.assertEqual([], check(resource, value))
+        self.assertEqual([], check('VmInstance', 'memorySize.asc', '>=1.7'))
+        self.assertEqual(['ui-slot: list Host does not support "list.defaultOrder" requires contract >=1.8'],
+                         check('Host', 'name.asc', '>=1.7'))
+        self.assertEqual(['ui-slot: list Cluster.Host does not support "list.defaultOrder"'], check('Cluster.Host', 'name.asc'))
+        for value, key in (('state.asc', 'state'), ('name.up', "'name.up'"), ('name', "'name'"), ('', "''")):
+            self.assertEqual(['ui-slot: list.defaultOrder Host %s: there is no such key at this place' % key], check('Host', value))
+        self.assertEqual([], check('Cluster.Host', 'name.asc', category='other'))
+
     def test_valid_ui_part(self):
         self.assertEqual([], self.ui_stage())
 
