@@ -2,23 +2,29 @@ package org.zstack.core.plugin;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.identity.AccountConstant;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.plugin.contract.ListColumnFilter;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10004;
+
 /** Resolve only a loaded plugin's own filter. Ordinary ZQL does not enter this path. */
 public class ListColumnFilters implements FeaturePluginRuntimeExtensionPoint {
     private static final Pattern UUID = Pattern.compile("[a-f0-9]{32}");
+    private static final Pattern LIST = Pattern.compile("[A-Z][A-Za-z0-9]*(\\.[A-Z][A-Za-z0-9]*)?");
+    // every match becomes a literal of the list's query, which the platform keeps compiled for a while
+    static final int MAX_MATCHES = 10000;
     private final Map<String, Hook> hooks = new ConcurrentHashMap<>();
     private final AtomicLong loads = new AtomicLong();
     @Autowired
@@ -64,23 +70,29 @@ public class ListColumnFilters implements FeaturePluginRuntimeExtensionPoint {
         String option = argument(params, "optionUuid");
         Hook hook = hooks.get(id);
         if (hook == null || !UUID.matcher(option).matches() || !column.matches("[a-z][A-Za-z0-9]*")
-                || !("VmInstance".equals(resource) || "Volume".equals(resource))) {
+                || !LIST.matcher(resource).matches()) {
             throw new IllegalArgumentException("invalid list filter");
         }
         BooleanSupplier current = () -> hooks.get(id) == hook;
         List<String> result = calls.call(thdf, id, hook.key, column, current, 10000, () -> {
-            List<String> ids = new ArrayList<>();
-            Set<String> seen = new HashSet<>();
+            // the same matches make the same query text, whatever their order
+            Set<String> ids = new TreeSet<>();
             for (String uuid : hook.bean.match(resource, column, option)) {
-                if (uuid == null || !UUID.matcher(uuid).matches() || !seen.add(uuid)) {
+                if (uuid == null || !UUID.matcher(uuid).matches() || !ids.add(uuid)) {
                     throw new IllegalArgumentException("invalid list filter result");
                 }
-                ids.add(uuid);
+                if (ids.size() > MAX_MATCHES) {
+                    break;
+                }
             }
-            return ids;
+            return new ArrayList<>(ids);
         });
         if (!current.getAsBoolean() || result == null) {
             throw new IllegalStateException("list filter changed during query");
+        }
+        if (result.size() > MAX_MATCHES) {
+            throw new OperationFailureException(calls.codedError(ORG_ZSTACK_PLUGIN_SDK_10004,
+                    "the filter of feature plugin %s matches more than %s rows, choose a narrower one", id, MAX_MATCHES));
         }
         return result;
     }

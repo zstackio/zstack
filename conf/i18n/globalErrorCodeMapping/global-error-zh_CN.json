@@ -2447,6 +2447,7 @@
   "ORG_ZSTACK_PLUGIN_SDK_10001": "插件 %s 的 %s 失败",
   "ORG_ZSTACK_PLUGIN_SDK_10002": "插件 %s 的 %s 失败：%s",
   "ORG_ZSTACK_PLUGIN_SDK_10003": "%s",
+  "ORG_ZSTACK_PLUGIN_SDK_10004": "插件 %s 的筛选结果超过 %s 行，请缩小筛选范围",
   "ORG_ZSTACK_STORAGE_VOLUME_10055": "为了分离可共享数据卷[uuid:%s]，需要提供虚拟机的uuid。",
   "ORG_ZSTACK_STORAGE_VOLUME_10050": "图像[uuid:%s] 不处于就绪状态，它处于%s",
   "ORG_ZSTACK_STORAGE_VOLUME_10052": "卷[uuid:%s]处于状态[%s]，只有在状态为%s时才能挂载数据卷",

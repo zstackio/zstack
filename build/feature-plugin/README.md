@@ -1207,6 +1207,16 @@ matching and unrelated fields alone. Reject invalid filters using the normal API
 error. Keep the same validation in the page to give immediate feedback to users.
 An older package using the query API without referencing this type keeps its contract.
 
+#### Filtering a list by a plugin's column (contract 1.6)
+
+One bean of type `ListColumnFilter` answers which rows of a list match the option a user chose in the filter of the
+package's own column. The platform puts the answer into the list's query, before it sorts and pages.
+`match(resource, column, optionUuid)` gets the name of the list as the package declares it: `FlatNetwork` for the list
+of flat networks, although its rows are `L3Network` inventories, and `L2Network.FlatNetwork` for the list on another
+page. Refuse a list, a column or an option you do not know with an exception. Return the UUIDs of the list's rows, each
+once, and an empty list when nothing matches. An answer has 10 seconds and at most 10000 UUIDs: with more, the list
+shows an error that asks for a narrower filter.
+
 ### Running an action on the platform scheduler (contract 1.5, M11)
 
 This requires the scheduler module. Implement `ScheduledAction` in a Spring bean in the package's

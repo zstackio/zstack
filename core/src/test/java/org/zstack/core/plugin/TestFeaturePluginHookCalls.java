@@ -91,6 +91,11 @@ public class TestFeaturePluginHookCalls {
             made.add(args);
             return new ErrorCode(CODE, "operation error", String.format(fmt, args));
         }
+
+        @Override
+        protected ErrorCode codedError(String globalErrorCode, String fmt, Object... args) {
+            return pluginError(globalErrorCode, String.format(fmt, args));
+        }
     };
 
     private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -223,6 +228,49 @@ public class TestFeaturePluginHookCalls {
         filters.featurePluginLoaded(second);
         filters.featurePluginUnloading(first);
         org.junit.Assert.assertThrows(OperationFailureException.class, () -> filters.match(admin, "uuids", params));
+    }
+
+    @Test
+    public void listFilterGetsTheNameOfAnyListAndBoundsItsMatches() {
+        ListColumnFilters filters = new ListColumnFilters();
+        filters.calls = calls;
+        filters.thdf = thdf;
+        SessionInventory admin = new SessionInventory();
+        admin.setAccountUuid(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID);
+        admin.setUserUuid(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("pluginId", "metrics");
+        params.put("column", "rate");
+        params.put("optionUuid", "0123456789abcdef0123456789abcdef");
+        List<String> lists = new ArrayList<>();
+        int[] rows = {3};
+        filters.featurePluginLoaded(provider("metrics", "filter", (ListColumnFilter) (resource, field, option) -> {
+            lists.add(resource);
+            List<String> uuids = new ArrayList<>();
+            for (int i = rows[0]; i > 0; i--) {
+                uuids.add(String.format("%032x", i));
+            }
+            return uuids;
+        }));
+        for (String list : Arrays.asList("FlatNetwork", "L2Network.FlatNetwork")) {
+            params.put("resource", list);
+            assertEquals("in one order", Arrays.asList(String.format("%032x", 1), String.format("%032x", 2),
+                    String.format("%032x", 3)), filters.match(admin, "uuids", params));
+        }
+        assertEquals(Arrays.asList("FlatNetwork", "L2Network.FlatNetwork"), lists);
+        for (String bad : Arrays.asList("", "flatNetwork", "Volume'", "L2Network.", "Zone.L2Network.FlatNetwork")) {
+            params.put("resource", bad);
+            org.junit.Assert.assertThrows(bad, IllegalArgumentException.class, () -> filters.match(admin, "uuids", params));
+        }
+        params.put("resource", "Volume");
+        rows[0] = 10000;
+        assertEquals(10000, filters.match(admin, "uuids", params).size());
+        rows[0] = 10001;
+        ErrorCode tooMany = org.junit.Assert.assertThrows(OperationFailureException.class,
+                () -> filters.match(admin, "uuids", params)).getErrorCode();
+        assertEquals("ORG_ZSTACK_PLUGIN_SDK_10004", tooMany.getGlobalErrorCode());
+        assertEquals("the filter of feature plugin metrics matches more than 10000 rows, choose a narrower one",
+                tooMany.getDetails());
     }
 
     @Test
