@@ -600,6 +600,13 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    parameters and calls to other services still require explicit resource authorization. This contract provides no
    tenant sharing of plugin rows.
 
+   A parameter that names an object of the platform, such as `@APIParam(resourceType = VmInstanceVO.class)`, is checked
+   too, on a platform with contract 1.8: the call is refused unless the account owns the object or has it shared, on a
+   read as well. A list is refused as a whole. `noOwnerCheck = true` leaves a parameter out; the plugin then answers for
+   the access itself. Not checked are types without an owner, such as an account, and those every account may read, such
+   as a zone, a host, an L2 network or a primary storage. An administrator is not checked. On an earlier platform the
+   plugin checks the account itself.
+
 3. **Which page may open?** Add `requiredApis` to each project route or slot. For example, an entry in
    `ui/routes.json` for a remote exposing `./Records` could be
 

@@ -152,6 +152,12 @@ public class OperationTargetAPIRequestChecker implements APIRequestChecker {
                         checkPluginOwner(param);
                         return;
                     }
+                    // A plugin's permission cannot name a platform type as its target, so what its tenant APIs name of the
+                    // platform is checked without one, on a read too.
+                    if (tenant != null && tenant.getTargetResources().isEmpty()) {
+                        checkIfTheAccountCanAccessTheResource(param);
+                        return;
+                    }
                     if (info.getTargetResources().isEmpty() || rbacEntity.getApiMessage() instanceof APISyncCallMessage) {
                         return;
                     }

@@ -1,9 +1,14 @@
 package org.zstack.test.integration.identity.resource
 
 import org.zstack.core.db.DatabaseFacade
+import org.zstack.header.errorcode.OperationFailureException
 import org.zstack.header.identity.AccountConstant
+import org.zstack.header.identity.rbac.RBAC
+import org.zstack.header.identity.rbac.RBACEntity
+import org.zstack.header.message.APIMessage
 import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmInstanceVO
+import org.zstack.identity.rbac.OperationTargetAPIRequestChecker
 import org.zstack.sdk.AccountInventory
 import org.zstack.sdk.CreateVmInstanceAction
 import org.zstack.sdk.ImageInventory
@@ -21,6 +26,57 @@ import org.zstack.utils.gson.JSONObjectUtil
  * Created by camile on 2017/6/11.
  */
 class OperationResourceCase extends SubCase {
+    // the classes of a plugin have a loader of their own, and the platform starts without them
+    static final String PLUGIN = '''
+package trial
+
+import org.springframework.http.HttpMethod
+import org.zstack.header.identity.Action
+import org.zstack.header.identity.rbac.RBACDescription
+import org.zstack.header.image.ImageVO
+import org.zstack.header.message.*
+import org.zstack.header.rest.RestRequest
+import org.zstack.header.vm.VmInstanceVO
+import org.zstack.header.zone.ZoneVO
+
+@Action(category = "trial", names = ["read"])
+@RestRequest(path = "/trial", method = HttpMethod.GET, responseClass = APIReply)
+class APIReadTrialMsg extends APISyncCallMessage {
+    @APIParam(resourceType = VmInstanceVO, required = false)
+    String vmUuid
+    @APIParam(resourceType = ImageVO, required = false)
+    List<String> imageUuids
+    @APIParam(resourceType = VmInstanceVO, required = false, noOwnerCheck = true)
+    String anyVmUuid
+    @APIParam(resourceType = ZoneVO, required = false)
+    String zoneUuid
+}
+
+@Action(category = "trial", names = ["write"])
+@RestRequest(path = "/trial", method = HttpMethod.POST, responseClass = APIEvent)
+class APIWriteTrialMsg extends APIMessage {
+    @APIParam(resourceType = VmInstanceVO, required = false)
+    String vmUuid
+    @APIParam(resourceType = ImageVO, required = false)
+    List<String> imageUuids
+    @APIParam(resourceType = VmInstanceVO, required = false, noOwnerCheck = true)
+    String anyVmUuid
+    @APIParam(resourceType = ZoneVO, required = false)
+    String zoneUuid
+}
+
+class TrialRBACInfo implements RBACDescription {
+    void permissions() {
+        permissionBuilder().name("trial.use").normalAPIs(APIReadTrialMsg, APIWriteTrialMsg).build()
+    }
+    void contributeToRoles() {}
+    void roles() {
+        roleBuilder().name("trial.user").uuid("12345678901234567890123456789012").permissionsByName("trial.use").build()
+    }
+    void globalReadableResources() {}
+}
+'''
+
     EnvSpec envSpec
     AccountInventory accountInventory
 
@@ -170,6 +226,73 @@ class OperationResourceCase extends SubCase {
         }
     }
 
+    void testPluginApiNamesResourcesOfThePlatform() {
+        def admin = logInByAccount {
+            accountName = AccountConstant.INITIAL_SYSTEM_ADMIN_NAME
+            password = AccountConstant.INITIAL_SYSTEM_ADMIN_PASSWORD
+        } as SessionInventory
+        def vm = envSpec.inventoryByName("vm") as VmInstanceInventory
+        def image = envSpec.inventoryByName("image1") as ImageInventory
+        def tenant = createAccount {
+            name = "plugin-api-tenant"
+            password = "password"
+            sessionId = admin.uuid
+        } as AccountInventory
+        def share = { String uuid ->
+            shareResource {
+                resourceUuids = [uuid]
+                accountUuids = [tenant.uuid]
+                sessionId = admin.uuid
+            }
+        }
+
+        def loader = new GroovyClassLoader(getClass().classLoader)
+        def rbacInfo = loader.parseClass(PLUGIN)
+        def classes = loader.loadedClasses as List
+        APIMessage.addPluginApiClasses(classes)
+        def rbac = RBAC.addContractDescriptions("trial", classes, rbacInfo.classLoader)
+        def apis = classes.findAll { APIMessage.isAssignableFrom(it) }
+        // the code of the refusal by each of the two APIs, null for a call that goes through
+        def refusals = { String accountUuid, Map params ->
+            apis.collect {
+                def msg = it.newInstance(params) as APIMessage
+                msg.session = new org.zstack.header.identity.SessionInventory(accountUuid: accountUuid)
+                try {
+                    new OperationTargetAPIRequestChecker().check(new RBACEntity(msg))
+                    return null
+                } catch (OperationFailureException e) {
+                    assert params.values().flatten().any { e.errorCode.details.contains(it) }
+                    return e.errorCode.globalErrorCode
+                }
+            }
+        }
+        def refused = ["ORG_ZSTACK_IDENTITY_RBAC_10009"] * 2
+        def allowed = [null, null]
+
+        try {
+            // the VM belongs to accountInventory since the first test
+            assert apis.size() == 2
+            assert refusals(tenant.uuid, [vmUuid: vm.uuid]) == refused
+            assert refusals(tenant.uuid, [imageUuids: [image.uuid]]) == refused
+            assert refusals(accountInventory.uuid, [vmUuid: vm.uuid]) == allowed
+            assert refusals(AccountConstant.INITIAL_SYSTEM_ADMIN_UUID, [vmUuid: vm.uuid]) == allowed
+            // left out by the plugin, and of a type without an owner
+            assert refusals(tenant.uuid, [anyVmUuid: vm.uuid, zoneUuid: vm.zoneUuid]) == allowed
+
+            share(image.uuid)
+            assert refusals(tenant.uuid, [imageUuids: [image.uuid]]) == allowed
+            share(vm.uuid)
+            assert refusals(tenant.uuid, [vmUuid: vm.uuid]) == allowed
+        } finally {
+            RBAC.remove(rbac)
+            APIMessage.removePluginApiClasses(classes)
+            deleteAccount {
+                uuid = tenant.uuid
+                sessionId = admin.uuid
+            }
+        }
+    }
+
     @Override
     void test() {
         envSpec.create {
@@ -177,6 +300,7 @@ class OperationResourceCase extends SubCase {
             testShareResourceAgain()
             testSharedResourceOperator()
             testResourceAccessAndReferenceErrorCodes()
+            testPluginApiNamesResourcesOfThePlatform()
         }
     }
 }
