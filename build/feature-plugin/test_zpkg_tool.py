@@ -2156,6 +2156,9 @@ class TestUiCheck(CheckCase):
 
         self.assertEqual([], check([card]))
         self.assertEqual([], check([card, dict(card, resource='Dashboard')]))
+        self.assertEqual([], check([dict(card, count=dict(count, lists=['RouteTable']))]))
+        # the rows of this list are not one inventory
+        self.assertEqual(['ui-slot: list Host does not support "count"'], check([dict(card, count=dict(count, lists=['Vip', 'Host']))]))
         self.assertEqual(['ui slot dashboard.card Tenant in this form requires contract >=1.8'], check([card], '>=1.7'))
         for entries in ([card, card], [dict(card, module='vmState')], [dict(card, count={})], [dict(card, resource='Host')],
                         [dict(card, title='tpm.absent')], [dict(card, accountUuid='other')]):
@@ -2469,13 +2472,15 @@ class TestUiCheck(CheckCase):
                     info.size = len(text)
                     tar.addfile(info, io.BytesIO(text.encode()))
             return path
-        host = {'slots': ['list.toolbar', 'detail.tab', 'action.hide'], 'type': 'Host', 'actions': ['delete', 'start']}
+        host = {'slots': ['list.toolbar', 'detail.tab', 'action.hide'], 'type': 'Host', 'actions': ['delete', 'start'],
+                'count': {'inventory': 'host', 'resourceType': 'HostVO'}}
         first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})',
                         {'Host': dict(host, export=True), 'Zone': {'slots': ['list.toolbar']}})
         second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c',
                          {'Host': dict(host, export=True, filter=True, actions=['delete', 'stop'])})
         self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}, 'list.toolbar': {'Host'}, 'detail.tab': {'Host'},
-                          'action.hide': {'Host', 'Host/delete'}, 'export': {'Host'}}, zpkg_tool.shell_exports([first, second]))
+                          'action.hide': {'Host', 'Host/delete'}, 'export': {'Host'}, 'count': {'Host'}},
+                         zpkg_tool.shell_exports([first, second]))
         out = os.path.join(self.tmp, 'exports.txt')
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'b', 'a'}})
         zpkg_tool.write_ui_exports(out, '1.6', {'@zstack/utils': {'a'}})
