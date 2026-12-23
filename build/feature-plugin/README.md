@@ -1935,6 +1935,8 @@ The plugin calls `ClearHostGC.later(hostUuid)` where it finds that the work cann
   reads the fields that the old one stored.
 - A run that is in progress during the update may end with the old class, and the job then runs once more with the new
   one. `triggerNow` must be safe to run twice.
+- Submit no job in the `stop()` of a component. The open jobs are handed over before it is called, so this one would go
+  on with the old class until it is done or the management node restarts.
 - Keep a class in the list, also when nothing submits it any more. A version that takes a class out, or puts one back,
   is refused while the cloud has jobs of that class, finished ones too. A finished job is deleted after 14 days, unless
   the administrator set another time.
@@ -2778,7 +2780,7 @@ public class SampleStorage implements ExternalPrimaryStorageSvcBuilder {
 creates, resizes and deletes volumes and snapshots, the node service prepares a host for them; one class can do both.
 The storages in `plugin/zbs`, `plugin/xinfini` and `plugin/expon` of this repository show what the two interfaces ask
 for. A storage that was added with the package belongs to it: the uninstall is refused while there is one, and an
-upgrade hands it to the builder of the new version.
+update hands it to the builder of the new version, which must keep the identity.
 
 An external storage package may register `ExternalPrimaryStorageVolumeTOExtensionPoint`
 for its own primary storage. Use local data in `handles` and `convert` and return a platform
