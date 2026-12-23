@@ -252,10 +252,11 @@ and load balancers are set, and lines given here are in what the platform writes
 OSPF, multicast, IPsec and firewall rules can still follow; the first `onPoll`, which comes with the next ping of the
 connected router (every 15 seconds by default), finds them all. A hook has 30 seconds, and as long as it runs, the
 routes, IPsec and the firewall rules of this router wait: `onConnected` should only write lines and leave everything
-slow to `onPoll`. Keep incremental work in `onPoll` and tolerate skipped and repeated calls. `onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll:
-it runs a second after the platform changed a part of a connected router (`loadBalancer`, `firewall`, `eip`, `dns` and
-others, see the interface). A command the router answers with `success: false` is not reported, an answer without that
-field is. A call can be lost, so do the same work in `onPoll`.
+slow to `onPoll`. Keep incremental work in `onPoll` and tolerate skipped and repeated calls.
+`onConfigured(context, part, completion)` (1.8) saves a plugin the wait for the next poll: it runs a second after the
+platform changed a part of a connected router (`loadBalancer`, `firewall`, `eip`, `dns` and others, see the interface).
+A command the router answers with `success: false` is not reported, an answer without that field is. A call can be
+lost, so do the same work in `onPoll`.
 
 For example, this bean has the listeners it chooses speak TLS with their backends. The package declares
 `fillIns: [haproxy]` and needs no program on the router; `premium/feature-plugins/lb-backend-https` is a whole package
@@ -1627,7 +1628,8 @@ The platform then goes by the owner of a row, and the plugin has nothing to filt
 - A query lists and counts the rows of the caller's own account, for a member of a project those of the project. An
   administrator gets all.
 - An API whose UUID has `@APIParam(resourceType = ProbeThingVO.class, checkAccount = true)` is refused for the row of
-  another owner, in the same words as for a UUID that does not exist. An administrator is not checked.
+  another owner, in the words the platform has for its own resources. An administrator is not checked. A UUID that does
+  not exist is refused as not found; with `successIfResourceNotExisting`, as deletes have it, the answer is success.
 - A limit by number counts the rows ("Limits per account").
 - `ChangeResourceOwner` moves a row to another account, with all of this.
 - When an account or a project is deleted, its rows go to the administrator, as the platform's own resources do. A row

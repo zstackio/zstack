@@ -5,8 +5,8 @@ import org.zstack.header.core.Completion;
 /**
  * onConnected runs while a router connects after a create, start, reboot or reconnect. DHCP, SNAT, virtual IPs, port
  * forwarding, elastic IPs and load balancers are set, and lines given here are in what the platform writes after it.
- * Routes, VPC DNS, flow meter, OSPF, multicast, IPsec and firewall rules can still follow; the first onPoll, which comes
- * with the next ping of the connected router (every 15 seconds by default), finds them all.
+ * Routes, VPC DNS, flow meter, OSPF, multicast, IPsec and firewall rules can still follow; the first onPoll, which
+ * comes with the next ping of the connected router (every 15 seconds by default), finds them all.
  * A hook has 30 seconds, and as long as it runs, the routes, IPsec and the firewall rules of this router wait. So only
  * write lines in onConnected and leave everything slow to onPoll.
  * A hook failure is reported to the plugin log and does not fail the router operation.
