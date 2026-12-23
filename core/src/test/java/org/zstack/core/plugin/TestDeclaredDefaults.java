@@ -164,6 +164,31 @@ public class TestDeclaredDefaults {
     }
 
     @Test
+    public void aValueThePlatformDoesNotUseIsNotInEffect() throws Exception {
+        // as a setting that needs the enterprise licence reads itself without one
+        GlobalConfig licensed = new GlobalConfig("host", "licensed.interval") {
+            @Override
+            public String value() {
+                return getDefaultValue();
+            }
+        };
+        set(licensed, "defaultValue", "60");
+        set(licensed, "value", "60");
+        gcf.getAllConfig().put(licensed.getIdentity(), licensed);
+        install("keep-longer", group(entry(RETENTION, "12"), entry("host.licensed.interval", "30")));
+        assertTrue(coordinator.apply().isEmpty());
+        assertEquals("[{category=prometheus, name=storage.local.retention, value=12, inEffect=true},"
+                + " {category=host, name=licensed.interval, value=30, inEffect=false}]",
+                String.valueOf(defaults.rows("keep-longer")));
+
+        // an administrator who stores the very value of the plugin has a value of their own
+        set(retention, "value", "12");
+        assertEquals("[{category=prometheus, name=storage.local.retention, value=12, inEffect=false},"
+                + " {category=host, name=licensed.interval, value=30, inEffect=false}]",
+                String.valueOf(defaults.rows("keep-longer")));
+    }
+
+    @Test
     public void aPackageThatDoesNotLoadGivesItsSettingBackOnce() throws Exception {
         String broken = "<bean class=\"org.zstack.plugin.gone.Missing\"/>";
         install("keep-longer", group(entry(RETENTION, "12")), broken);

@@ -1144,9 +1144,11 @@ These settings take no other default, the load fails naming the setting and the 
 
 A query of the global settings, `zstack-ctl` and anything else that reads the database show the stored value, the
 platform's default. The list of plugins has the values in `declaredDefaults` (`category`, `name`, `value`, `inEffect`).
-While the plugin's value is in effect, an `UpdateGlobalConfig` call with the platform's default is refused
-(`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored already and the plugin's would stay. A caller that sends unchanged
-values back gets this error as well: send only what changes.
+`inEffect` is `false` while an administrator's value counts, and for a setting that needs the enterprise licence on a
+platform without it: such a setting keeps the platform's default. While the plugin's value is in effect, an
+`UpdateGlobalConfig` call with the platform's default is refused (`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored
+already and the plugin's would stay. A caller that sends unchanged values back gets this error as well: send only what
+changes.
 
 ### System tags on existing operations
 

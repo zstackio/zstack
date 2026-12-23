@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -130,13 +131,14 @@ public class DeclaredDefaults implements FeaturePluginRuntimeExtensionPoint {
     List<Map<String, String>> rows(String pluginId) {
         List<Map<String, String>> rows = new ArrayList<>();
         for (DeclaredValues group : groups.getOrDefault(pluginId, Collections.emptyList())) {
-            String inEffect = String.valueOf(group.isInEffect());
+            boolean inEffect = group.isInEffect();
             group.getValues().forEach((config, value) -> {
                 Map<String, String> row = new LinkedHashMap<>();
                 row.put("category", config.getCategory());
                 row.put("name", config.getName());
                 row.put("value", value);
-                row.put("inEffect", inEffect);
+                // a setting that needs a licence reads itself as the platform's default without it
+                row.put("inEffect", String.valueOf(inEffect && Objects.equals(value, config.value())));
                 rows.add(row);
             });
         }
