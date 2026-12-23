@@ -15,7 +15,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.*;
 
@@ -43,6 +45,20 @@ public class TestPluginOwnerQuery {
         public void setAccountUuid(String accountUuid) {
             this.accountUuid = accountUuid;
         }
+    }
+
+    /** Statements hold their values, and one with a thousand uuids comes only once. */
+    @Test
+    public void aLongStatementIsNotKept() throws Exception {
+        Field f = FeaturePluginPersistenceUnits.class.getDeclaredField("unitOfStatement");
+        f.setAccessible(true);
+        Map<?, ?> kept = (Map<?, ?>) f.get(null);
+        String statement = "select r from AccountResourceRefVO r where r.accountUuid = 'a-short-one'";
+        String uuids = String.join(",", Collections.nCopies(1000, "'0123456789abcdef0123456789abcdef'"));
+        FeaturePluginPersistenceUnits.unitOfStatement(statement);
+        FeaturePluginPersistenceUnits.unitOfStatement(statement + " and r.resourceUuid in (" + uuids + ")");
+        assertTrue(kept.containsKey(statement));
+        assertTrue(kept.keySet().stream().allMatch(s -> s.toString().length() < 4000));
     }
 
     @Test
