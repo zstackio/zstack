@@ -3309,8 +3309,9 @@ is `<column>.asc` or `<column>.desc`. The example is `premium/feature-plugins/vm
   default value with another list or column. An earlier contract has only `VmInstance`, with `name`, `defaultIpv4`,
   `cpuNum` and `memorySize`. The package needs a UI part; its locale files alone are enough.
 - **When it applies.** When the list opens, for the administrator, accounts and project members. An order the user has
-  chosen stays, also when the user leaves the list and comes back to it. The lists among the details of an object, in a
-  dialog, a drawer or a selection keep the platform's order, and so do the VMs of vCenter.
+  chosen stays while the list is open, and when the user comes back to it with the browser's Back. Opened again by the
+  menu or loaded again, the list has the plugin's order, as it has the platform's without a plugin. The lists among the
+  details of an object, in a dialog, a drawer or a selection keep the platform's order, and so do the VMs of vCenter.
 - **When it does not.** Without the package, also when its setting is still stored, with a list or a value the page does
   not know, and when the page cannot read the orders or has no answer for ten seconds. The list then opens as the
   platform has it. One package sets the order of a list: the installation of a second one is refused.
