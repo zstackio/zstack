@@ -1342,8 +1342,9 @@ class TestContractList(CheckCase):
     def test_vm_health_check_contract_floor(self):
         check = 'org.zstack.header.plugin.contract.VmHealthCheck'
         context = 'org.zstack.header.plugin.contract.VmHealthContext'
-        self.platform_classes({check: ((), (), INTERFACE), context: ((), (), 0)})
-        refs = [check, context]
+        review = 'org.zstack.header.plugin.contract.VmHealthReview'
+        self.platform_classes({check: ((), (), INTERFACE), context: ((), (), 0), review: ((), (), INTERFACE)})
+        refs = [check, context, review]
         desc = dict(CONTRACT_DESC, requires={'contract': '>=1.7'})
         self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
         desc['requires']['contract'] = '>=1.8'

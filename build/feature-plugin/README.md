@@ -977,6 +977,19 @@ next ping, after an event of one of its links and after a reconnect. Answer with
 knows. A call that throws or is late counts as no finding, and the findings of the other plugins stand. As long as a
 late call still runs, the plugin is not asked again. Calls for several hosts can overlap.
 
+A plugin that learns of a fault in between need not wait for that: `VmHealthReview` of the same package, which it gets
+by `@Autowired`, has the host read, and the plugins asked, at once:
+
+```java
+review.checkHost(vm.getHostUuid());
+```
+
+It can be called on any management node. The copy of the plugin on the node that has the host is the one asked, so a
+fault that another node found must be where that copy sees it, in a table of the plugin, before the call. A host is read
+like this at most once in 30 seconds: the calls in that time and those made while the host is being read count as one,
+which the host's next ping after it serves (`ping.interval` of category `host`, 60 seconds by default). A host that is
+not connected is left alone, without an error; its reconnect brings a check anyway.
+
 A plugin is asked only while the administrator has its id in the global config `vm.health.providers` of category `ha`
 (ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the license is
 an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
