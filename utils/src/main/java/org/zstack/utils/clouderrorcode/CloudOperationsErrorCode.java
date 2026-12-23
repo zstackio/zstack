@@ -1913,6 +1913,7 @@ public class CloudOperationsErrorCode {
     public static final String ORG_ZSTACK_QUERY_10020 = "ORG_ZSTACK_QUERY_10020";
 
     public static final String ORG_ZSTACK_QUERY_10021 = "ORG_ZSTACK_QUERY_10021";
+    public static final String ORG_ZSTACK_QUERY_10022 = "ORG_ZSTACK_QUERY_10022";
 
     public static final String ORG_ZSTACK_ALIYUN_IMAGE_10000 = "ORG_ZSTACK_ALIYUN_IMAGE_10000";
 
@@ -10275,6 +10276,7 @@ public class CloudOperationsErrorCode {
     public static final String ORG_ZSTACK_COMPUTE_VM_10346 = "ORG_ZSTACK_COMPUTE_VM_10346";
     public static final String ORG_ZSTACK_COMPUTE_VM_10347 = "ORG_ZSTACK_COMPUTE_VM_10347";
     public static final String ORG_ZSTACK_COMPUTE_VM_10345 = "ORG_ZSTACK_COMPUTE_VM_10345";
+    public static final String ORG_ZSTACK_COMPUTE_VM_10352 = "ORG_ZSTACK_COMPUTE_VM_10352";
     public static final String ORG_ZSTACK_COMPUTE_VM_10351 = "ORG_ZSTACK_COMPUTE_VM_10351";
     public static final String ORG_ZSTACK_COMPUTE_VM_10349 = "ORG_ZSTACK_COMPUTE_VM_10349";
     public static final String ORG_ZSTACK_COMPUTE_VM_10350 = "ORG_ZSTACK_COMPUTE_VM_10350";

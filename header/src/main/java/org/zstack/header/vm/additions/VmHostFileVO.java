@@ -42,7 +42,7 @@ public class VmHostFileVO extends ResourceVO {
     @Column
     private String lastSyncReason;
     @Column
-    private Timestamp changeDate;
+    private Long changeDate;
     @Column
     private Timestamp lastSyncDate;
     @Column
@@ -90,11 +90,11 @@ public class VmHostFileVO extends ResourceVO {
         this.lastSyncReason = lastSyncReason;
     }
 
-    public Timestamp getChangeDate() {
+    public Long getChangeDate() {
         return changeDate;
     }
 
-    public void setChangeDate(Timestamp changeDate) {
+    public void setChangeDate(Long changeDate) {
         this.changeDate = changeDate;
     }
 

@@ -10,8 +10,10 @@ import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.cloudbus.CloudBusListCallBack;
 import org.zstack.core.db.DatabaseFacade;
+import org.zstack.core.db.DeadlockAutoRestart;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
+import org.zstack.core.db.TransactionalCallback.Operation;
 import org.zstack.core.workflow.SimpleFlowChain;
 import org.zstack.header.core.Completion;
 import org.zstack.header.core.ReturnValueCompletion;
@@ -21,12 +23,16 @@ import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.core.workflow.NoRollbackFlow;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.host.CheckFileOnHostMsg;
 import org.zstack.header.host.CheckFileOnHostReply;
 import org.zstack.header.host.HostConstant;
 import org.zstack.header.image.ImageArchitecture;
+import org.zstack.header.image.ImageBootMode;
 import org.zstack.header.message.MessageReply;
+import org.zstack.header.tag.SystemTagVO;
+import org.zstack.header.tag.SystemTagVO_;
 import org.zstack.header.tpm.entity.TpmVO;
 import org.zstack.header.tpm.entity.TpmVO_;
 import org.zstack.header.vm.APICreateVmInstanceMsg.DiskAO;
@@ -35,6 +41,8 @@ import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.vm.VmInstanceConstant;
 import org.zstack.header.vm.BeforeHaStartVmInstanceExtensionPoint;
+import org.zstack.header.vm.HaStartVmInstanceMsg;
+import org.zstack.header.vm.RestoreVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.header.vm.VmInstanceMigrateExtensionPoint;
 import org.zstack.header.vm.VmInstanceSpec;
@@ -75,6 +83,7 @@ import org.zstack.kvm.VolumeTO;
 import org.zstack.kvm.vmfiles.message.SyncVmHostFilesFromHostMsg;
 import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.tag.TagManager;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -84,7 +93,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -101,6 +109,7 @@ import static org.zstack.header.vm.additions.VmHostFileSyncReason.SnapshotGroupO
 import static org.zstack.header.vm.additions.VmHostFileType.NvRam;
 import static org.zstack.kvm.KVMConstant.*;
 import static org.zstack.utils.CollectionDSL.list;
+import static org.zstack.utils.CollectionUtils.transformToSet;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
@@ -119,64 +128,93 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
     @Autowired
     private DatabaseFacade databaseFacade;
     @Autowired
+    private TagManager tagManager;
+    @Autowired
     private KvmVmHostFileFactory vmHostFileFactory;
     @Autowired
     private VmTpmManager vmTpmManager;
     @Autowired
     private KvmSecureBootManager secureBootManager;
 
+    private static final String RESTORED_PLAIN_NVRAM = "kvm.restoredPlainNvRam";
     private final Object hostFileLock = new Object();
 
     @Override
     public void beforeStartVmOnKvm(KVMHostInventory host, VmInstanceSpec spec, KVMAgentCommands.StartVmCmd cmd) {
-        if (isUefiBootMode(cmd.getBootMode())) {
-            ResourceConfig resourceConfig;
-            resourceConfig = resourceConfigFacade.getResourceConfig(VmGlobalConfig.ENABLE_UEFI_SECURE_BOOT.getIdentity());
-            cmd.setSecureBoot(resourceConfig.getResourceConfigValue(spec.getVmInventory().getUuid(), Boolean.class));
-
-            resourceConfig = resourceConfigFacade.getResourceConfig(KVMGlobalConfig.VM_EDK_VERSION_CONFIG.getIdentity());
+        if (VmTpmManager.isUefiBootMode(cmd.getBootMode())) {
+            ResourceConfig secureBoot = resourceConfigFacade.getResourceConfig(VmGlobalConfig.ENABLE_UEFI_SECURE_BOOT.getIdentity());
+            cmd.setSecureBoot(secureBoot.getResourceConfigValue(spec.getVmInventory().getUuid(), Boolean.class));
+        }
+        if (usesUefiFirmware(cmd.getBootMode())) {
+            ResourceConfig resourceConfig = resourceConfigFacade.getResourceConfig(KVMGlobalConfig.VM_EDK_VERSION_CONFIG.getIdentity());
             final String edkVersion = resourceConfig.getResourceConfigValue(spec.getVmInventory().getUuid(), String.class);
             if (!Objects.equals(edkVersion, EDK_VERSION_NONE)) {
                 cmd.setEdkVersion(edkVersion);
             }
         }
 
-        final NvRamSpec nvRam = spec.getDevicesSpec().getNvRam();
-        if (nvRam != null && nvRam.isNeedRegister()) {
-            prepareNvRamToStartVmCmd(cmd, nvRam, host);
+        boolean x86Uefi = isX86Uefi(spec.getVmInventory().getArchitecture(), cmd.getBootMode());
+        boolean legacy = x86Uefi && VmSystemTags.LEGACY_OVMF.hasTag(cmd.getVmInstanceUuid());
+        NvRamSpec nvRam = spec.getDevicesSpec().getNvRam();
+        boolean managed = nvRam != null && nvRam.isNeedRegister();
+        if (managed) {
+            prepareNvRamToStartVmCmd(cmd, host, legacy);
+        }
+        if (x86Uefi) {
+            cmd.setModernOvmf(managed || !legacy);
         }
     }
 
-    private void prepareNvRamToStartVmCmd(KVMAgentCommands.StartVmCmd cmd, NvRamSpec nvRam, KVMHostInventory host) {
+    private void prepareNvRamToStartVmCmd(KVMAgentCommands.StartVmCmd cmd, KVMHostInventory host, boolean legacy) {
+        String vmUuid = cmd.getVmInstanceUuid();
         VolumeTO volume = new VolumeTO();
         volume.setDeviceType(VolumeTO.FILE);
-        volume.setInstallPath(buildNvramFilePath(cmd.getVmInstanceUuid()));
+        volume.setInstallPath(buildNvramFilePath(vmUuid));
         volume.setVolumeUuid(null); // not a volume
-        cmd.setNvRam(volume);
-
         synchronized (hostFileLock) {
-            final Timestamp now = Timestamp.from(Instant.now());
-            VmHostFileVO nvRamFile = Q.New(VmHostFileVO.class)
-                    .eq(VmHostFileVO_.vmInstanceUuid, cmd.getVmInstanceUuid())
-                    .eq(VmHostFileVO_.type, NvRam)
-                    .eq(VmHostFileVO_.hostUuid, host.getUuid())
-                    .find();
-            if (nvRamFile == null) {
-                nvRamFile = new VmHostFileVO();
-                nvRamFile.setUuid(Platform.getUuid());
-                nvRamFile.setHostUuid(host.getUuid());
-                nvRamFile.setVmInstanceUuid(cmd.getVmInstanceUuid());
-                nvRamFile.setType(NvRam);
-                nvRamFile.setPath(volume.getInstallPath());
-                nvRamFile.setCreateDate(now);
-                nvRamFile.setResourceName("NvRam file for " + cmd.getVmInstanceUuid());
-                databaseFacade.persist(nvRamFile);
-            } else {
-                SQL.New(VmHostFileVO.class)
-                        .eq(VmHostFileVO_.uuid, nvRamFile.getUuid())
-                        .set(VmHostFileVO_.path, volume.getInstallPath())
-                        .set(VmHostFileVO_.lastOpDate, now)
-                        .update();
+            registerNvRam(vmUuid, host.getUuid(), volume.getInstallPath(), legacy);
+        }
+        cmd.setNvRam(volume);
+    }
+
+    // DbDeadlockAspect wraps each attempt in one transaction.
+    @DeadlockAutoRestart
+    private void registerNvRam(String vmUuid, String hostUuid, String path, boolean legacy) {
+        final Timestamp now = Timestamp.from(Instant.now());
+        VmHostFileVO nvRamFile = Q.New(VmHostFileVO.class)
+                .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
+                .eq(VmHostFileVO_.type, NvRam)
+                .eq(VmHostFileVO_.hostUuid, hostUuid)
+                .find();
+        if (nvRamFile == null) {
+            nvRamFile = new VmHostFileVO();
+            nvRamFile.setUuid(Platform.getUuid());
+            nvRamFile.setHostUuid(hostUuid);
+            nvRamFile.setVmInstanceUuid(vmUuid);
+            nvRamFile.setType(NvRam);
+            nvRamFile.setPath(path);
+            nvRamFile.setCreateDate(now);
+            nvRamFile.setResourceName("NvRam file for " + vmUuid);
+            // DatabaseFacade.persist starts a separate transaction.
+            databaseFacade.entityForTranscationCallback(Operation.PERSIST, VmHostFileVO.class);
+            databaseFacade.getEntityManager().persist(nvRamFile);
+        } else {
+            SQL.New(VmHostFileVO.class)
+                    .eq(VmHostFileVO_.uuid, nvRamFile.getUuid())
+                    .set(VmHostFileVO_.path, path)
+                    .set(VmHostFileVO_.lastOpDate, now)
+                    .update();
+        }
+
+        if (legacy) {
+            String tag = VmSystemTags.LEGACY_OVMF.getTagFormat();
+            String resourceType = VmInstanceVO.class.getSimpleName();
+            // Both upgrade scripts and users can tag a VM for legacy OVMF.
+            tagManager.deleteSystemTagInCurrentTransaction(tag, vmUuid, resourceType, null);
+            if (Q.New(SystemTagVO.class).eq(SystemTagVO_.resourceUuid, vmUuid)
+                    .eq(SystemTagVO_.resourceType, resourceType).eq(SystemTagVO_.tag, tag).isExists()) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_KVM_10165,
+                        "cannot remove legacy OVMF tag for VM[uuid:%s]", vmUuid));
             }
         }
     }
@@ -285,7 +323,16 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
 
     @Override
     public void startVmOnKvmSuccess(KVMHostInventory host, VmInstanceSpec spec) {
-        // do-nothing
+        if (!Boolean.TRUE.equals(spec.getExtensionData(RESTORED_PLAIN_NVRAM, Boolean.class))) {
+            return;
+        }
+        // A failed start still needs the managed source. Retire it only after the guest starts.
+        String vmUuid = spec.getVmInventory().getUuid();
+        List<String> hosts = Q.New(VmHostFileVO.class).select(VmHostFileVO_.hostUuid)
+                .eq(VmHostFileVO_.vmInstanceUuid, vmUuid).eq(VmHostFileVO_.type, NvRam).listValues();
+        KVMVmFirmwareFlashCleanup.recordFirmwareHosts(vmUuid, hosts.toArray(new String[0]));
+        SQL.New(VmHostFileVO.class).eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
+                .eq(VmHostFileVO_.type, NvRam).hardDelete();
     }
 
     @Override
@@ -293,8 +340,17 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         // do-nothing
     }
 
-    private boolean isUefiBootMode(String bootMode) {
-        return VmTpmManager.isUefiBootMode(bootMode);
+    public static boolean isX86Uefi(String architecture, String bootMode) {
+        return ImageArchitecture.x86_64.toString().equals(architecture) && ImageBootMode.UEFI.toString().equals(bootMode);
+    }
+
+    private static boolean hasRegisteredNvRam(String vmUuid) {
+        return Q.New(VmHostFileVO.class).eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
+                .eq(VmHostFileVO_.type, NvRam).isExists();
+    }
+
+    private static boolean usesUefiFirmware(String bootMode) {
+        return VmTpmManager.isUefiBootMode(bootMode) || ImageBootMode.UEFI_WITH_CSM.toString().equals(bootMode);
     }
 
     @Override
@@ -304,19 +360,68 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
 
     @Override
     public void preInstantiateVmResource(VmInstanceSpec spec, Completion completion) {
-        final NvRamSpec nvRamSpec = spec.getDevicesSpec() == null ? null : spec.getDevicesSpec().getNvRam();
-        if (nvRamSpec == null || !nvRamSpec.isNeedRegister()) {
+        if (spec.getDestHost() == null || !KVM_HYPERVISOR_TYPE.equals(spec.getDestHost().getHypervisorType())) {
             completion.success();
             return;
         }
 
+        VmInstanceInventory vm = spec.getVmInventory();
+        String vmUuid = vm.getUuid();
+        NvRamSpec nvRamSpec = spec.getDevicesSpec() == null ? null : spec.getDevicesSpec().getNvRam();
+        boolean managed = nvRamSpec != null && nvRamSpec.isNeedRegister();
         PrepareHostFileContext context = new PrepareHostFileContext();
         context.hostUuid = spec.getDestHost().getUuid();
-        context.vmUuid = spec.getVmInventory().getUuid();
+        context.vmUuid = vmUuid;
         context.type = NvRam;
-        context.backupUuid = nvRamSpec.getBackupFileUuid();
+        context.backupUuid = managed ? nvRamSpec.getBackupFileUuid() : null;
         context.syncReason = "pre-instantiate VM resource";
-        prepareHostFileOnHost(context, completion);
+
+        boolean x86Uefi = spec.getCurrentVmOperation() != VmInstanceConstant.VmOperation.NewCreate
+                && isX86Uefi(vm.getArchitecture(),
+                        VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN));
+        boolean registered = x86Uefi && hasRegisteredNvRam(vmUuid);
+        boolean fromPlain = x86Uefi && !registered && StringUtils.isBlank(context.backupUuid);
+        String source = null;
+        if (fromPlain && spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.Start
+                && !(spec.getMessage() instanceof HaStartVmInstanceMsg)
+                && !(spec.getMessage() instanceof RestoreVmInstanceMsg)) {
+            source = getNvRamSourceHost(vm.getRootVolumeUuid(), vm.getLastHostUuid());
+            if (source == null && KVMSystemTags.VM_EDK.hasTag(vmUuid)) {
+                completion.fail(operr(ORG_ZSTACK_KVM_10165, "cannot locate the NVRAM source for VM[uuid:%s]", vmUuid));
+                return;
+            }
+        }
+
+        if (!managed && !registered) {
+            if (source == null) {
+                completion.success();
+                return;
+            }
+            preparePlainNvRam(vmUuid, source, context.hostUuid, true, completion);
+            return;
+        }
+        if (!managed) {
+            context.nvRamOperation = VmHostFileOperation.RestorePlainNvRam;
+            spec.putExtensionData(RESTORED_PLAIN_NVRAM, true);
+        }
+        if (fromPlain) {
+            context.nvRamOperation = VmHostFileOperation.UpgradeNvRam;
+        }
+        if (source == null) {
+            prepareHostFileOnHost(context, completion);
+            return;
+        }
+        preparePlainNvRam(vmUuid, source, context.hostUuid, true, new Completion(completion) {
+            @Override
+            public void success() {
+                prepareHostFileOnHost(context, completion);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
     }
 
     public static class PrepareHostFileContext {
@@ -325,6 +430,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         public VmHostFileType type;
         public String backupUuid;
         public String syncReason;
+        private VmHostFileOperation nvRamOperation;
 
         public String path;
         // whether the NvRam is on the same host as before
@@ -367,7 +473,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
 
             @Override
             public boolean skip(Map data) {
-                return StringUtils.isNotBlank(context.backupUuid);
+                return StringUtils.isNotBlank(context.backupUuid) || context.nvRamOperation == VmHostFileOperation.UpgradeNvRam;
             }
 
             @Override
@@ -431,7 +537,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                 boolean hasContent = Q.New(VmHostFileContentVO.class)
                         .eq(VmHostFileContentVO_.uuid, context.vmHostFile.getUuid())
                         .isExists();
-                Timestamp latestChangeDate = Q.New(VmHostFileVO.class)
+                Long latestChangeDate = Q.New(VmHostFileVO.class)
                         .select(VmHostFileVO_.changeDate)
                         .eq(VmHostFileVO_.uuid, context.vmHostFile.getUuid())
                         .findValue();
@@ -466,7 +572,9 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
 
             @Override
             public boolean skip(Map data) {
-                return context.vmHostFile != null;
+                // A path switch must use the last active file, never an older clone backup.
+                return context.vmHostFile != null || context.nvRamOperation == VmHostFileOperation.UpgradeNvRam
+                        || context.nvRamOperation == VmHostFileOperation.RestorePlainNvRam;
             }
 
             @Override
@@ -584,7 +692,38 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                     }
                 });
             }
-        }).done(new FlowDoneHandler(completion) {
+        });
+        if (context.nvRamOperation != null) {
+            chain.then("prepare-modern-ovmf-nvram", trigger -> {
+                if (context.nvRamOperation == VmHostFileOperation.RestorePlainNvRam
+                        && (context.vmHostFile == null || !context.sameHost && !context.writeSuccess)) {
+                    trigger.fail(operr(ORG_ZSTACK_KVM_10165, "cannot restore missing NVRAM for VM[uuid:%s]", context.vmUuid));
+                    return;
+                }
+                VmHostFileTO file = new VmHostFileTO();
+                file.setType(NvRam.toString());
+                file.setPath(buildNvramFilePath(context.vmUuid));
+                file.setOperation(context.nvRamOperation.toString());
+                file.setSecureBoot(context.nvRamOperation != VmHostFileOperation.RestorePlainNvRam &&
+                        Boolean.TRUE.equals(resourceConfigFacade.getResourceConfigValue(
+                                VmGlobalConfig.ENABLE_UEFI_SECURE_BOOT, context.vmUuid, Boolean.class)));
+                RewriteVmHostFilesContext write = new RewriteVmHostFilesContext();
+                write.hostUuid = context.hostUuid;
+                write.hostFiles = list(file);
+                rewriteVmHostFiles(write, new Completion(trigger) {
+                    @Override
+                    public void success() {
+                        trigger.next();
+                    }
+
+                    @Override
+                    public void fail(ErrorCode errorCode) {
+                        trigger.fail(errorCode);
+                    }
+                });
+            });
+        }
+        chain.done(new FlowDoneHandler(completion) {
             @Override
             public void handle(Map data) {
                 completion.success();
@@ -633,6 +772,11 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         syncMsg.setHostUuid(hostUuid);
         syncMsg.setVmUuid(vmUuid);
         syncMsg.setSyncReason(ResourceRelease.reason());
+        if (spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.Stop
+                || spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.Reboot) {
+            KvmSecureBootManager.markVmHostFilesChanged(vmUuid, hostUuid, transformToSet(vmHostFiles, VmHostFileVO::getType));
+            syncMsg.setRequireAllFiles(true);
+        }
 
         for (VmHostFileVO file : vmHostFiles) {
             if (file.getType() == NvRam) {
@@ -722,9 +866,18 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         });
     }
 
-    public void copyStoppedVmHostFiles(String vmUuid, String srcHostUuid, String destHostUuid, Completion completion) {
+    public void copyStoppedVmHostFiles(String vmUuid, String srcHostUuid, String destHostUuid,
+                                       Runnable checkTpmKey, Completion completion) {
         Set<VmHostFileType> types = vmTpmManager.vmHostFileTypeToSaveForVm(vmUuid);
-        if (types.isEmpty() && !canCopyPlainNvRam(vmUuid, types)) {
+        VmInstanceVO vm = databaseFacade.findByUuid(vmUuid, VmInstanceVO.class);
+        if (vm != null && vm.getState() == VmInstanceState.Created) {
+            completion.success();
+            return;
+        }
+        String bootMode = VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN);
+        boolean x86UefiFirmware = vm != null && ImageArchitecture.x86_64.toString().equals(vm.getArchitecture())
+                && usesUefiFirmware(bootMode);
+        if (types.isEmpty() && !x86UefiFirmware) {
             completion.success();
             return;
         }
@@ -732,59 +885,68 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
             completion.fail(operr(ORG_ZSTACK_KVM_10165, "cannot locate the source host of required files for VM[uuid:%s]", vmUuid));
             return;
         }
-        if (types.isEmpty()) {
-            copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, completion);
-            return;
-        }
-
         boolean hasTpm = types.contains(VmHostFileType.TpmState);
         List<String> recordedTypes = hasTpm ? recordedMigrationFileTypes(vmUuid) : Collections.emptyList();
-        if (!hasTpm || recordedTypes.contains(VmHostFileType.TpmState.name())) {
-            copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, completion);
+        boolean existingTpm = recordedTypes.contains(VmHostFileType.TpmState.name());
+        // Security settings can change while stopped. Copy the last active file and switch paths on start.
+        boolean plainFile = vm != null && isX86Uefi(vm.getArchitecture(), bootMode)
+                && !existingTpm && !hasRegisteredNvRam(vmUuid);
+        if (!hasTpm && (plainFile || (types.isEmpty() && ImageBootMode.UEFI_WITH_CSM.toString().equals(bootMode)))) {
+            preparePlainNvRam(vmUuid, srcHostUuid, destHostUuid, plainFile, completion);
+            return;
+        }
+        if (!hasTpm || existingTpm) {
+            copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid,
+                    types.isEmpty() ? Collections.singleton(NvRam) : types, checkTpmKey, completion);
             return;
         }
 
         // A TPM attached while stopped has no state directory until its first start.
         String tpmPath = buildTpmStateFilePath(vmUuid);
-        String nvRamPath = buildNvramFilePath(vmUuid);
         List<CheckFileOnHostMsg> checks = new ArrayList<>();
         for (String hostUuid : list(srcHostUuid, destHostUuid)) {
             CheckFileOnHostMsg check = new CheckFileOnHostMsg();
             check.setHostUuid(hostUuid);
-            check.setPaths(list(tpmPath, nvRamPath));
+            check.setPaths(list(tpmPath));
             bus.makeTargetServiceIdByResourceUuid(check, HostConstant.SERVICE_ID, hostUuid);
             checks.add(check);
         }
         bus.send(checks, new CloudBusListCallBack(completion) {
             @Override
             public void run(List<MessageReply> replies) {
-                Set<String> existingPaths = new HashSet<>();
+                boolean tpmStateExists = false;
                 for (MessageReply reply : replies) {
                     if (!reply.isSuccess()) {
                         completion.fail(reply.getError());
                         return;
                     }
-                    existingPaths.addAll(((CheckFileOnHostReply) reply).getExistPaths().keySet());
+                    tpmStateExists |= ((CheckFileOnHostReply) reply).getExistPaths().containsKey(tpmPath);
                 }
-                if (!existingPaths.contains(tpmPath)) {
+                if (!tpmStateExists) {
                     types.remove(VmHostFileType.TpmState);
-                    boolean unregisteredNvRam = types.contains(NvRam) && !recordedTypes.contains(NvRam.name())
-                            && !existingPaths.contains(nvRamPath);
-                    if (unregisteredNvRam && canCopyPlainNvRam(vmUuid, types)) {
-                        copyNvRamByVmUuid(vmUuid, srcHostUuid, destHostUuid, completion);
+                    if (plainFile) {
+                        preparePlainNvRam(vmUuid, srcHostUuid, destHostUuid, true, completion);
                         return;
                     }
                 }
-                copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, completion);
+                copyStoppedVmHostFiles(vmUuid, srcHostUuid, destHostUuid, types, checkTpmKey, completion);
             }
         });
     }
 
     private void copyStoppedVmHostFiles(String vmUuid, String srcHostUuid, String destHostUuid,
-                                        Set<VmHostFileType> types, Completion completion) {
+                                        Set<VmHostFileType> types, Runnable checkTpmKey, Completion completion) {
         if (types.isEmpty()) {
             completion.success();
             return;
+        }
+        if (types.contains(VmHostFileType.TpmState)) {
+            try {
+                checkTpmKey.run();
+            } catch (OperationFailureException e) {
+                completion.fail(e.getErrorCode());
+                return;
+            }
         }
         syncMigrationFiles(vmUuid, srcHostUuid, types, PreMigration.reason(), new Completion(completion) {
             @Override
@@ -846,44 +1008,92 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                 .setParameter("vm", vmUuid).getResultList();
     }
 
-    private boolean canCopyPlainNvRam(String vmUuid, Set<VmHostFileType> managedTypes) {
-        // NvRam in the managed set already establishes UEFI for the newly attached TPM.
-        boolean plainUefi = managedTypes.contains(NvRam)
-                ? Boolean.FALSE.equals(resourceConfigFacade.getResourceConfigValue(
-                        VmGlobalConfig.ENABLE_UEFI_SECURE_BOOT, vmUuid, Boolean.class))
-                : isUefiBootMode(VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN));
-        if (!plainUefi) {
-            return false;
+    public String getNvRamSourceHost(String rootVolumeUuid, String lastHostUuid) {
+        if (rootVolumeUuid == null) {
+            return lastHostUuid;
         }
-        VmInstanceVO vm = databaseFacade.findByUuid(vmUuid, VmInstanceVO.class);
-        return vm != null && vm.getState() != VmInstanceState.Created
-                && ImageArchitecture.x86_64.toString().equals(vm.getArchitecture());
+        // A local root-volume move changes the volume placement but preserves the last stopped host.
+        List<?> hosts = databaseFacade.getEntityManager().createNativeQuery(
+                        "select ref.hostUuid from LocalStorageResourceRefVO ref join VolumeVO vol " +
+                        "on ref.resourceUuid = vol.uuid and ref.primaryStorageUuid = vol.primaryStorageUuid " +
+                        "where vol.uuid = :root")
+                .setParameter("root", rootVolumeUuid).getResultList();
+        return hosts.isEmpty() ? lastHostUuid : (String) hosts.get(0);
     }
 
-    private void copyNvRamByVmUuid(String vmUuid, String srcHostUuid, String destHostUuid, Completion completion) {
+    public void cleanUnregisteredNvRam(String vmUuid, String hostUuid, Completion completion) {
+        CleanVmFirmwareFlashCmd cmd = new CleanVmFirmwareFlashCmd();
+        cmd.vmUuid = vmUuid;
+        cmd.cleanupInactiveDomain = true;
+        cmd.cleanupUnregisteredNvRam = !hasRegisteredNvRam(vmUuid);
+        new KvmCommandSender(hostUuid).send(cmd, CLEAN_FIRMWARE_FLASH, wrapper -> {
+            CleanVmFirmwareFlashRsp rsp = wrapper.getResponse(CleanVmFirmwareFlashRsp.class);
+            return wrapper.hasExplicitSuccess() && rsp.cleanupCompleted ? null :
+                    operr(ORG_ZSTACK_KVM_10165, "cannot clean NVRAM for VM[uuid:%s] on host[uuid:%s]: %s",
+                            vmUuid, hostUuid, rsp == null ? "empty response" : rsp.getError());
+        }, new ReturnValueCompletion<KvmResponseWrapper>(completion) {
+            @Override
+            public void success(KvmResponseWrapper wrapper) {
+                completion.success();
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
+    }
+
+    private void preparePlainNvRam(String vmUuid, String srcHostUuid, String destHostUuid,
+                                   boolean allowFirstBoot, Completion completion) {
+        boolean checkOnly = srcHostUuid.equals(destHostUuid);
         VmHostFileTO file = new VmHostFileTO();
+        if (checkOnly) {
+            file.setOperation(VmHostFileOperation.Check.toString());
+        }
         file.setVmUuid(vmUuid);
         file.setType(NvRam.toString());
         ReadVmHostFileContentCmd cmd = new ReadVmHostFileContentCmd();
         cmd.setHostFiles(list(file));
         new KvmCommandSender(srcHostUuid).send(cmd, READ_VM_HOST_FILE_PATH, wrapper -> {
             ReadVmHostFileContentResponse rsp = wrapper.getResponse(ReadVmHostFileContentResponse.class);
-            if (!rsp.isSuccess()) {
+            if (rsp == null || !wrapper.hasExplicitSuccess() || StringUtils.isNotEmpty(rsp.getError())) {
                 return operr(ORG_ZSTACK_KVM_10165, "cannot read NVRAM for VM[uuid:%s] on host[uuid:%s]: %s",
-                        vmUuid, srcHostUuid, rsp.getError());
+                        vmUuid, srcHostUuid, rsp == null ? "empty response" : rsp.getError());
             }
             VmHostFileTO result = rsp.getHostFiles() != null && rsp.getHostFiles().size() == 1 ? rsp.getHostFiles().get(0) : null;
             if (result == null || !vmUuid.equals(result.getVmUuid()) || StringUtils.isNotEmpty(result.getPath())
-                    || !file.getType().equals(result.getType())
-                    || result.getError() != null || StringUtils.isEmpty(result.getContentBase64())) {
-                return operr(ORG_ZSTACK_KVM_10165, "cannot read NVRAM for VM[uuid:%s] on host[uuid:%s]: %s",
-                        vmUuid, srcHostUuid, result != null && result.getError() != null ? result.getError() : "no content for requested file");
+                    || !file.getType().equals(result.getType())) {
+                return operr(ORG_ZSTACK_KVM_10165, "invalid NVRAM response for VM[uuid:%s] on host[uuid:%s]", vmUuid, srcHostUuid);
             }
-            return null;
+            // Only a failed source check permits first boot. Corrupt volumes and transfer errors have no Check marker.
+            if (VmHostFileOperation.Check.toString().equals(result.getOperation())
+                    && StringUtils.isEmpty(result.getContentBase64()) && StringUtils.isEmpty(result.getFileFormat())
+                    && StringUtils.isEmpty(result.getSha256())) {
+                if (result.getError() == null && checkOnly) {
+                    return null;
+                }
+                if (StringUtils.isNotBlank(result.getError()) && allowFirstBoot && !KVMSystemTags.VM_EDK.hasTag(vmUuid)) {
+                    return null;
+                }
+            } else if (!checkOnly && result.getError() == null && StringUtils.isEmpty(result.getOperation())
+                    && StringUtils.isNotBlank(result.getContentBase64()) && StringUtils.isNotBlank(result.getFileFormat())) {
+                return null;
+            }
+            return operr(ORG_ZSTACK_KVM_10165, "cannot read NVRAM for VM[uuid:%s] on host[uuid:%s]: %s",
+                    vmUuid, srcHostUuid, StringUtils.defaultIfBlank(result.getError(), "invalid file response"));
         }, new ReturnValueCompletion<KvmResponseWrapper>(completion) {
             @Override
             public void success(KvmResponseWrapper wrapper) {
                 VmHostFileTO result = wrapper.getResponse(ReadVmHostFileContentResponse.class).getHostFiles().get(0);
+                if (result.getError() != null) {
+                    cleanUnregisteredNvRam(vmUuid, destHostUuid, completion);
+                    return;
+                }
+                if (checkOnly) {
+                    completion.success();
+                    return;
+                }
                 result.setOperation(VmHostFileOperation.Write.toString());
                 KVMVmFirmwareFlashCleanup.recordFirmwareHosts(vmUuid, srcHostUuid, destHostUuid);
                 writeMigrationFiles(vmUuid, destHostUuid, Collections.emptySet(), list(result), completion);
@@ -920,12 +1130,13 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                         file.setPath(buildPathForVmHostFileType(type, vmUuid));
                         file.setCreateDate(now);
                         file.setResourceName(type + " file for " + vmUuid);
-                        file.setChangeDate(now);
+                        file.setChangeDate(now.getTime());
                         file.setLastOpDate(now);
                         databaseFacade.persist(file);
                     } else {
                         SQL.New(VmHostFileVO.class).eq(VmHostFileVO_.uuid, file.getUuid())
-                                .set(VmHostFileVO_.changeDate, now).set(VmHostFileVO_.lastOpDate, now).update();
+                                .set(VmHostFileVO_.changeDate, now.getTime())
+                                .set(VmHostFileVO_.lastOpDate, now).update();
                     }
                 }
                 completion.fail(errorCode);

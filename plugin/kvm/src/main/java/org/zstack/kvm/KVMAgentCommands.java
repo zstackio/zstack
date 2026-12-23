@@ -2278,6 +2278,8 @@ public class KVMAgentCommands {
         public String vmUuid;
         @GrayVersion(value = "5.6.0")
         public boolean cleanupInactiveDomain;
+        @GrayVersion(value = "5.7.0")
+        public boolean cleanupUnregisteredNvRam;
     }
 
     public static class CleanVmFirmwareFlashRsp extends AgentResponse {
@@ -2785,6 +2787,7 @@ public class KVMAgentCommands {
         // used when bootMode == 'UEFI'
         @GrayVersion(value = "5.0.0")
         private boolean secureBoot;
+        private boolean modernOvmf;
         private String edkVersion;
 
         @GrayVersion(value = "5.0.0")
@@ -2951,6 +2954,14 @@ public class KVMAgentCommands {
 
         public void setSecureBoot(boolean secureBoot) {
             this.secureBoot = secureBoot;
+        }
+
+        public boolean isModernOvmf() {
+            return modernOvmf;
+        }
+
+        public void setModernOvmf(boolean modernOvmf) {
+            this.modernOvmf = modernOvmf;
         }
 
         public String getEdkVersion() {
@@ -3489,17 +3500,31 @@ public class KVMAgentCommands {
          */
         private String fileFormat;
         /**
-         * operation: Write, Prepare, or Delete
-         * only use in WriteVmHostFileContentCmd
+         * Check on read validates a plain NVRAM source without transferring it.
          * @see org.zstack.header.vm.additions.VmHostFileOperation
          */
         private String operation;
-        /**
-         * null if operation is Prepare or Delete
-         */
+        private String sha256;
+        private Boolean secureBoot;
         @NoLogging(type = NoLogging.Type.LongText)
         private String contentBase64;
         private String error;
+
+        public String getSha256() {
+            return sha256;
+        }
+
+        public void setSha256(String sha256) {
+            this.sha256 = sha256;
+        }
+
+        public Boolean getSecureBoot() {
+            return secureBoot;
+        }
+
+        public void setSecureBoot(Boolean secureBoot) {
+            this.secureBoot = secureBoot;
+        }
 
         public String getVmUuid() {
             return vmUuid;
@@ -5420,6 +5445,7 @@ public class KVMAgentCommands {
     }
 
     public static class ReportVmHostFileChangedCmd {
+        public boolean stopped;
         public String hostUuid;
         public String vmUuid;
         public List<String> types;
@@ -5757,6 +5783,8 @@ public class KVMAgentCommands {
         public Map<String, String> ifaceIdMap = new HashMap<>();
         @GrayVersion(value = "5.7.0")
         public Map<String, String> txSteeringMap = new HashMap<>();
+        @GrayVersion(value = "5.7.0")
+        public Map<String, Integer> mtuMap = new HashMap<>();
     }
 
     public static class OvsAddPortRsp extends AgentResponse {
@@ -5773,6 +5801,8 @@ public class KVMAgentCommands {
         public Map<String, String> ifaceIdMap = new HashMap<>();
         @GrayVersion(value = "5.7.0")
         public Map<String, String> txSteeringMap = new HashMap<>();
+        @GrayVersion(value = "5.7.0")
+        public Map<String, Integer> mtuMap = new HashMap<>();
     }
 
     public static class OvsSyncPortRsp extends AgentResponse {

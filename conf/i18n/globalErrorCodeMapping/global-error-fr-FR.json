@@ -4203,6 +4203,7 @@
   "ORG_ZSTACK_POLICYROUTE_10013": "échec de l'opération, le format IP ne prend en charge que IPv4/plage IP/CIDR, mais %s a été trouvé",
   "ORG_ZSTACK_POLICYROUTE_10010": "NextHopIp doit être au format IPv4 mais [%s] a été trouvé",
   "ORG_ZSTACK_CORE_REST_10012": "impossible de récupérer %s dans les %sms",
+  "ORG_ZSTACK_QUERY_10022": "Le champ LongJob.jobData ne peut pas être utilisé dans les conditions de requête, les tris ou les calculs",
   "ORG_ZSTACK_QUERY_10021": "field[%s] n'est pas un primitive de l'inventory %s ; vous ne pouvez pas le spécifier dans le paramètre 'fields' ; les champs valides sont %s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "L'adresse IP du serveur DHCP [%s] existe déjà dans le réseau L3 [%s]",
   "ORG_ZSTACK_QUERY_10020": "la classe de métadonnées d'entité [%s] ne possède pas le champ [%s]",

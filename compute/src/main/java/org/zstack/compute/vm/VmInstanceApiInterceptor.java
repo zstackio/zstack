@@ -1022,6 +1022,14 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor, APIResou
             }
 
             VmNicUtils.validateVmParms(Arrays.asList(vmNicParam), Arrays.asList(msg.getL3NetworkUuid()), supportNicDriverTypes);
+            if (!StringUtils.isEmpty(vmNicParam.getDriverType())) {
+                if (!StringUtils.isEmpty(msg.getDriverType()) && !msg.getDriverType().equals(vmNicParam.getDriverType())) {
+                    throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_COMPUTE_VM_10352,
+                            "conflicting driverType[%s] and vmNicParams.driverType[%s] for L3 network[uuid:%s]",
+                            msg.getDriverType(), vmNicParam.getDriverType(), msg.getL3NetworkUuid()));
+                }
+                msg.setDriverType(vmNicParam.getDriverType());
+            }
         }
     }
 

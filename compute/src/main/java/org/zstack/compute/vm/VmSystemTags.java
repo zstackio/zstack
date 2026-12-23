@@ -145,6 +145,9 @@ public class VmSystemTags {
     public static String BOOT_MODE_TOKEN = "bootMode";
     public static PatternedSystemTag BOOT_MODE = new PatternedSystemTag(String.format("bootMode::{%s}", BOOT_MODE_TOKEN), VmInstanceVO.class);
 
+    @AdminOnlyTag
+    public static SystemTag LEGACY_OVMF = new SystemTag("vm::ovmf::legacy", VmInstanceVO.class);
+
     public static String BOOT_VOLUME_TOKEN = "bootVolume";
     public static PatternedSystemTag BOOT_VOLUME = new PatternedSystemTag(String.format("bootVolume::{%s}", BOOT_VOLUME_TOKEN), VmInstanceVO.class);
 

@@ -7,7 +7,7 @@ doc {
 
     category "memoryOptimization"
 
-    desc """列出指定Host上经过资格检查的写回后端设备及准备状态；不接受任意路径作为授权。"""
+    desc """列出指定Host上经过资格检查的磁盘转存设备及准备状态；不接受任意路径作为授权。"""
 
     rest {
         request {

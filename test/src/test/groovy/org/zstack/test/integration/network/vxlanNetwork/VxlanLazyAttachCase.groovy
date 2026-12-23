@@ -354,6 +354,7 @@ class VxlanLazyAttachCase extends SubCase {
         for (VxlanKvmAgentCommands.CreateVxlanBridgeCmd cmd : createBridgeCmds) {
             assert cmd.peers.size() == 1
             assert cmd.enableMulticastSnooping == false
+            assert cmd.enableMulticastQuerier == false
             if (cmd.vtepIp == host1VtepIp) {
                 assert cmd.peers.get(0) == host2VtepIp
             } else {
@@ -400,6 +401,7 @@ class VxlanLazyAttachCase extends SubCase {
             assert bridgeCmd.vni == vxlan2.vni || bridgeCmd.vni == vxlan1.vni
             assert bridgeCmd.mtu == 1450
             assert bridgeCmd.enableMulticastSnooping == false
+            assert bridgeCmd.enableMulticastQuerier == false
         }
 
         updateGlobalConfig {

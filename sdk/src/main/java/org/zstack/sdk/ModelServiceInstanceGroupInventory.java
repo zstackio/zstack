@@ -1,6 +1,6 @@
 package org.zstack.sdk;
 
-
+import org.zstack.sdk.ModelServiceConfigView;
 
 public class ModelServiceInstanceGroupInventory  {
 
@@ -114,6 +114,14 @@ public class ModelServiceInstanceGroupInventory  {
     }
     public java.lang.String getYaml() {
         return this.yaml;
+    }
+
+    public ModelServiceConfigView editableConfig;
+    public void setEditableConfig(ModelServiceConfigView editableConfig) {
+        this.editableConfig = editableConfig;
+    }
+    public ModelServiceConfigView getEditableConfig() {
+        return this.editableConfig;
     }
 
     public java.util.List supportMetrics;

@@ -10,6 +10,7 @@ import org.zstack.header.zql.ASTNode;
 import org.zstack.header.zql.ASTVisitor;
 import org.zstack.header.zql.RestrictByExprExtensionPoint;
 import org.zstack.header.zql.ZQLExtensionContext;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.zql.ZQLContext;
 import org.zstack.zql.ZQLGlobalProperty;
 import org.zstack.zql.ast.ZQLMetadata;
@@ -41,6 +42,7 @@ public class RestrictExprVisitor implements ASTVisitor<String, ASTNode.RestrictE
         String srcTargetName = ZQLContext.peekQueryTargetInventoryName();
         ZQLMetadata.InventoryMetadata src = ZQLMetadata.getInventoryMetadataByName(srcTargetName);
         ZQLMetadata.InventoryMetadata dst = ZQLMetadata.findInventoryMetadata(node.getEntity());
+        LongJobQueryGuard.check(dst.selfInventoryClass, node.getField());
 
         DBGraph.EntityVertex vertex = DBGraph.findVerticesWithSmallestWeight(src.inventoryAnnotation.mappingVOClass(), dst.inventoryAnnotation.mappingVOClass());
         if (vertex == null) {

@@ -37,6 +37,8 @@ class CheckSchemaUpgradeCase extends SubCase {
         testZnsSegmentOperationContextUpgradeSchema()
         testHistoricalAffinityGroupZoneUpgrade()
         testSharedLicenseStrategyUpgrade()
+        testLegacyOvmfUpgrade()
+        testWindowsDpdkNicDriverUpgrade()
         testPluginPlatformUpgrade()
     }
 
@@ -58,15 +60,7 @@ class CheckSchemaUpgradeCase extends SubCase {
         List<String> statements = script.readLines().findAll { !it.startsWith("--") }.join("\n")
                 .split(";")*.trim().findAll { it }
 
-        Properties properties = new Properties()
-        getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
-            properties.load(it)
-        }
-        Sql db = Sql.newInstance(
-                System.getProperty("DB.url", properties.getProperty("DB.url")),
-                System.getProperty("DB.user", properties.getProperty("DB.user")),
-                System.getProperty("DB.password", properties.getProperty("DB.password")),
-                "com.mysql.jdbc.Driver")
+        Sql db = openDatabase()
         def drop = { tables.each { db.execute("DROP TABLE IF EXISTS zstack.${it}".toString()) } }
         def run = { List<String> some -> some.each { db.execute(it) } }
         def shown = { List<String> names -> names.collect { db.firstRow("SHOW CREATE TABLE zstack.${it}".toString())[1] } }
@@ -94,16 +88,127 @@ class CheckSchemaUpgradeCase extends SubCase {
         }
     }
 
-    void testSharedLicenseStrategyUpgrade() {
+    private Sql openDatabase() {
         Properties properties = new Properties()
         getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
             properties.load(it)
         }
-        Sql db = Sql.newInstance(
+        return Sql.newInstance(
                 System.getProperty("DB.url", properties.getProperty("DB.url")),
                 System.getProperty("DB.user", properties.getProperty("DB.user")),
                 System.getProperty("DB.password", properties.getProperty("DB.password")),
                 "com.mysql.jdbc.Driver")
+    }
+
+    void testWindowsDpdkNicDriverUpgrade() {
+        File schema = Paths.get("../conf/db/upgrade/V5.6.0__schema.sql").toFile()
+        String migration = schema.text.split(';').find { it.contains('-- ZSTAC-94827') }
+        assert migration?.contains('VmNicVO') && migration.contains('VmInstanceVO')
+        Sql db = openDatabase()
+        try {
+            // Shadow the live VM view and NIC table on this connection only. Use a case-insensitive
+            // collation so a loose comparison would also pick up malformed historical values.
+            db.execute("""CREATE TEMPORARY TABLE zstack.VmInstanceVO (
+                uuid varchar(32) PRIMARY KEY, type varchar(64), hypervisorType varchar(64),
+                platform varchar(64), state varchar(32)) DEFAULT CHARSET=utf8 COLLATE=utf8_general_ci""")
+            db.execute("""CREATE TEMPORARY TABLE zstack.VmNicVO (
+                uuid varchar(32) PRIMARY KEY, vmInstanceUuid varchar(32), type varchar(64),
+                driverType varchar(64)) DEFAULT CHARSET=utf8 COLLATE=utf8_general_ci""")
+            db.execute("""INSERT INTO zstack.VmInstanceVO VALUES
+                ('win', 'UserVm', 'KVM', 'Windows', 'Running'),
+                ('pv', 'UserVm', 'KVM', 'WindowsVirtio', 'Stopped'),
+                ('other', 'UserVm', 'KVM', 'Other', 'Running'),
+                ('appliance', 'ApplianceVm', 'KVM', 'Windows', 'Running'),
+                ('xdragon', 'UserVm', 'xdragon', 'Windows', 'Stopped'),
+                ('bad-type', 'uservm', 'KVM', 'Windows', 'Running'),
+                ('bad-hv', 'UserVm', 'kvm', 'Windows', 'Running'),
+                ('bad-os', 'UserVm', 'KVM', 'Windows ', 'Running')""")
+            // Soft-deleted VMs are absent from VmInstanceVO.
+            db.execute("""INSERT INTO zstack.VmNicVO VALUES
+                ('win1', 'win', 'dpdkvhostuserclient', 'e1000'),
+                ('win2', 'win', 'dpdkvhostuserclient', 'rtl8139'),
+                ('win3', 'win', 'dpdkvhostuserclient', 'pcnet'),
+                ('pv1', 'pv', 'dpdkvhostuserclient', 'e1000'),
+                ('pv2', 'pv', 'dpdkvhostuserclient', 'rtl8139'),
+                ('pv3', 'pv', 'dpdkvhostuserclient', 'pcnet'),
+                ('ordinary', 'win', 'VNIC', 'e1000'),
+                ('vdpa', 'win', 'vDPA', 'e1000'),
+                ('bad-nic', 'win', 'DPDKVHOSTUSERCLIENT', 'e1000'),
+                ('valid', 'win', 'dpdkvhostuserclient', 'virtio'),
+                ('unset', 'win', 'dpdkvhostuserclient', NULL),
+                ('empty', 'win', 'dpdkvhostuserclient', ''),
+                ('unknown', 'win', 'dpdkvhostuserclient', 'unknown'),
+                ('uppercase', 'win', 'dpdkvhostuserclient', 'E1000'),
+                ('padded', 'win', 'dpdkvhostuserclient', 'e1000 '),
+                ('detached', NULL, 'dpdkvhostuserclient', 'e1000'),
+                ('orphan', 'deleted', 'dpdkvhostuserclient', 'e1000')""")
+            db.execute("""INSERT INTO zstack.VmNicVO SELECT uuid, uuid, 'dpdkvhostuserclient', 'e1000'
+                FROM zstack.VmInstanceVO WHERE uuid NOT IN ('win', 'pv')""")
+
+            String readNics = "SELECT * FROM zstack.VmNicVO ORDER BY uuid"
+            def expected = db.rows(readNics)
+            def targets = ['win1', 'win2', 'win3', 'pv1', 'pv2', 'pv3']
+            expected.findAll { it.uuid in targets }.each { it.driverType = 'virtio' }
+            assert db.executeUpdate(migration) == targets.size()
+            assert db.rows(readNics) == expected
+            assert db.executeUpdate(migration) == 0
+            assert db.rows(readNics) == expected
+        } finally {
+            db.close()
+        }
+    }
+
+    void testLegacyOvmfUpgrade() {
+        File schema = Paths.get("../conf/db/upgrade/V5.7.0__schema.sql").toFile()
+        String migration = schema.text.split(';').find { it.contains("'vm::ovmf::legacy'") }
+        assert migration?.contains('SystemTagVO')
+        // MySQL cannot reopen a temporary table in the two subqueries of this INSERT.
+        migration = migration.replace('SystemTagVO', 'LegacyOvmfUpgradeTestTagVO')
+        Sql db = openDatabase()
+        boolean tagTableCreated = false
+        try {
+            db.execute("""CREATE TEMPORARY TABLE zstack.VmInstanceEO (
+                uuid varchar(32) PRIMARY KEY, type varchar(64) NOT NULL,
+                architecture varchar(32), state varchar(32), deleted datetime)""")
+            db.execute("""CREATE TABLE zstack.LegacyOvmfUpgradeTestTagVO (
+                uuid varchar(32), resourceUuid varchar(32), resourceType varchar(64), inherent boolean,
+                type varchar(32), tag varchar(128), createDate datetime, lastOpDate datetime)""")
+            tagTableCreated = true
+            db.execute("""INSERT INTO zstack.VmInstanceEO VALUES
+                ('stopped', 'UserVm', 'x86_64', 'Stopped', NULL),
+                ('running', 'UserVm', 'x86_64', 'Running', NULL),
+                ('recoverable', 'UserVm', 'x86_64', 'Destroyed', NULL),
+                ('deleted', 'UserVm', 'x86_64', 'Destroyed', NOW()),
+                ('created', 'UserVm', 'x86_64', 'Created', NULL),
+                ('arm', 'UserVm', 'aarch64', 'Stopped', NULL),
+                ('csm', 'UserVm', 'x86_64', 'Stopped', NULL),
+                ('bios', 'UserVm', 'x86_64', 'Stopped', NULL),
+                ('baremetal', 'baremetal2', 'x86_64', 'Running', NULL)""")
+            db.execute("""INSERT INTO zstack.LegacyOvmfUpgradeTestTagVO (resourceUuid, resourceType, type, tag)
+                SELECT uuid, 'VmInstanceVO', 'System', IF(uuid = 'csm', 'bootMode::UEFI_WITH_CSM', 'bootMode::UEFI')
+                FROM zstack.VmInstanceEO WHERE uuid <> 'bios'""")
+            db.execute("""INSERT INTO zstack.LegacyOvmfUpgradeTestTagVO (resourceUuid, resourceType, type, tag) VALUES
+                ('stopped', 'VmInstanceVO', 'System', 'bootMode::UEFI'),
+                ('bios', 'ImageVO', 'System', 'bootMode::UEFI')""")
+
+            assert db.executeUpdate(migration) == 3
+            assert db.executeUpdate(migration) == 0
+            assert db.rows("""SELECT resourceUuid FROM zstack.LegacyOvmfUpgradeTestTagVO WHERE tag = 'vm::ovmf::legacy'
+                AND inherent = 1 AND type = 'System' AND resourceType = 'VmInstanceVO' ORDER BY resourceUuid""")*.resourceUuid ==
+                    ['recoverable', 'running', 'stopped']
+        } finally {
+            try {
+                if (tagTableCreated) {
+                    db.execute("DROP TABLE zstack.LegacyOvmfUpgradeTestTagVO")
+                }
+            } finally {
+                db.close()
+            }
+        }
+    }
+
+    void testSharedLicenseStrategyUpgrade() {
+        Sql db = openDatabase()
         def tables = [
                 LicenseAuthorizedNodeVO: "LicenseStrategyUpgradeTestNodeVO",
                 SystemTagVO: "LicenseStrategyUpgradeTestTagVO",
@@ -213,15 +318,7 @@ class CheckSchemaUpgradeCase extends SubCase {
     }
 
     void testHistoricalAffinityGroupZoneUpgrade() {
-        Properties properties = new Properties()
-        getClass().classLoader.getResourceAsStream("zstack.properties").withCloseable {
-            properties.load(it)
-        }
-        Sql db = Sql.newInstance(
-                System.getProperty("DB.url", properties.getProperty("DB.url")),
-                System.getProperty("DB.user", properties.getProperty("DB.user")),
-                System.getProperty("DB.password", properties.getProperty("DB.password")),
-                "com.mysql.jdbc.Driver")
+        Sql db = openDatabase()
         try {
             [
                     ZoneVO: "uuid varchar(32) PRIMARY KEY",

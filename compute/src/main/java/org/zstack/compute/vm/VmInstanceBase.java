@@ -2682,20 +2682,14 @@ public class VmInstanceBase extends AbstractVmInstance {
                                 int deviceId = deviceIdBitmap.nextClearBit(0);
                                 deviceIdBitmap.set(deviceId);
                                 String internalName = VmNicVO.generateNicInternalName(spec.getVmInventory().getInternalId(), deviceId);
-                                String driverType = vmNicVO.getDriverType();
-                                if (StringUtils.isEmpty(driverType)) {
-                                    VmNicInventory nicInv = VmNicInventory.valueOf(vmNicVO);
-                                    nicManager.setNicDriverType(nicInv, VmSystemTags.VIRTIO.hasTag(self.getUuid()),
-                                            ImagePlatform.valueOf(current.getPlatform()).isParaVirtualization(),
-                                            current);
-                                    driverType = nicInv.getDriverType();
-                                }
-
                                 VmNicInventory candidate = VmNicInventory.valueOf(vmNicVO);
                                 candidate.setVmInstanceUuid(self.getUuid());
                                 candidate.setHypervisorType(self.getHypervisorType());
-                                candidate.setDriverType(driverType);
+                                if (StringUtils.isEmpty(candidate.getDriverType())) {
+                                    candidate.setDriverType(nicManager.getDefaultNicDriver(current, candidate, null));
+                                }
                                 nicManager.validateNicDriver(candidate, current, false);
+                                String driverType = candidate.getDriverType();
 
                                 UpdateQuery.New(VmNicVO.class)
                                         .eq(VmNicVO_.uuid, vmNicUuid)
@@ -5193,57 +5187,47 @@ public class VmInstanceBase extends AbstractVmInstance {
                 });
 
                 flow(new NoRollbackFlow() {
-                    String __name__ = "recover-root-volume";
+                    String __name__ = "recover-vm-volumes";
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
-                        RecoverVolumeMsg msg = new RecoverVolumeMsg();
-                        msg.setVolumeUuid(self.getRootVolumeUuid());
-                        bus.makeTargetServiceIdByResourceUuid(msg, VolumeConstant.SERVICE_ID, self.getRootVolumeUuid());
-                        bus.send(msg, new CloudBusCallBack(trigger) {
+                        Map<String, VolumeType> volumes = new HashMap<>();
+                        VolumeVO root = self.getRootVolume();
+                        if (root == null || root.getStatus() != VolumeStatus.Ready) {
+                            volumes.put(self.getRootVolumeUuid(), VolumeType.Root);
+                        }
+                        for (VolumeVO vol : self.getAllVolumes(v -> v.getStatus() == VolumeStatus.Deleted)) {
+                            if (vol.getType() == VolumeType.Memory || vol.getType() == VolumeType.Cache) {
+                                volumes.put(vol.getUuid(), vol.getType());
+                            }
+                        }
+
+                        new While<>(volumes.keySet()).step((uuid, c) -> {
+                            RecoverVolumeMsg msg = new RecoverVolumeMsg();
+                            msg.setVolumeUuid(uuid);
+                            bus.makeTargetServiceIdByResourceUuid(msg, VolumeConstant.SERVICE_ID, uuid);
+                            bus.send(msg, new CloudBusCallBack(c) {
+                                @Override
+                                public void run(MessageReply reply) {
+                                    if (!reply.isSuccess()) {
+                                        if (volumes.get(uuid) == VolumeType.Cache) {
+                                            logger.debug(String.format("failed to recover cache volume[%s]: %s",
+                                                    uuid, reply.getError()));
+                                        } else {
+                                            c.addError(reply.getError());
+                                        }
+                                    }
+                                    c.done();
+                                }
+                            });
+                        }, volumes.size()).run(new WhileDoneCompletion(trigger) {
                             @Override
-                            public void run(MessageReply reply) {
-                                if (!reply.isSuccess()) {
-                                    trigger.fail(reply.getError());
+                            public void done(ErrorCodeList errors) {
+                                if (!errors.getCauses().isEmpty()) {
+                                    trigger.fail(errors.getCauses().get(0));
                                 } else {
                                     trigger.next();
                                 }
-                            }
-                        });
-                    }
-                });
-
-                flow(new NoRollbackFlow() {
-                    String __name__ = "recover-cache-volume";
-
-                    @Override
-                    public void run(final FlowTrigger trigger, Map data) {
-                        List<String> cacheVolumeUuids = self.getAllVolumes().stream()
-                                .filter(vol -> vol.getType().equals(VolumeType.Cache))
-                                .map(VolumeVO::getUuid)
-                                .collect(Collectors.toList());
-
-                        List<RecoverVolumeMsg> rmsgs = new ArrayList<>();
-                        for (String volumeUuid : cacheVolumeUuids) {
-                            RecoverVolumeMsg rmsg = new RecoverVolumeMsg();
-                            rmsg.setVolumeUuid(volumeUuid);
-                            bus.makeTargetServiceIdByResourceUuid(rmsg, VolumeConstant.SERVICE_ID, volumeUuid);
-                            rmsgs.add(rmsg);
-                        }
-
-                        new While<>(rmsgs).each((rmsg, c) -> bus.send(rmsg, new CloudBusCallBack(c) {
-                            @Override
-                            public void run(MessageReply reply) {
-                                if (!reply.isSuccess()) {
-                                    logger.debug("failed to recover cache volume");
-                                }
-
-                                c.done();
-                            }
-                        })).run(new WhileDoneCompletion(trigger) {
-                            @Override
-                            public void done(ErrorCodeList errorCodeList) {
-                                trigger.next();
                             }
                         });
                     }
@@ -8410,6 +8394,7 @@ public class VmInstanceBase extends AbstractVmInstance {
                 if (!l3s.isEmpty()) {
                     VmNicSpec nicSpec1 = new VmNicSpec(l3s);
                     nicSpec1.setNicDriverType(nicSpec.getNicDriverType());
+                    nicSpec1.setInheritedDriverType(nicSpec.getInheritedDriverType());
                     nicSpec1.setVmNicParams(nicSpec.getVmNicParams());
                     nicSpecs.add(nicSpec1);
                 }

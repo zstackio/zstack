@@ -384,3 +384,19 @@ AND EXISTS (
 AND NOT EXISTS (
     SELECT 1 FROM `zstack`.`GlobalConfigVO` WHERE `category` = 'mevoco' AND `name` = 'license.strategy'
 );
+
+ALTER TABLE `zstack`.`VolumeBackupVO` ALTER COLUMN `hypervisorType` DROP DEFAULT;
+
+UPDATE `zstack`.`VolumeBackupVO`
+SET `hypervisorType` = 'KVM'
+WHERE CAST(`hypervisorType` AS BINARY) = 'kvm';
+
+-- ZSTAC-94827: older KVM hosts already presented these Windows vhost-user NICs as virtio.
+UPDATE `zstack`.`VmNicVO` n
+INNER JOIN `zstack`.`VmInstanceVO` v ON v.uuid = n.vmInstanceUuid
+SET n.driverType = 'virtio'
+WHERE CAST(v.type AS BINARY) = 'UserVm'
+  AND CAST(v.hypervisorType AS BINARY) = 'KVM'
+  AND CAST(v.platform AS BINARY) IN ('Windows', 'WindowsVirtio')
+  AND CAST(n.type AS BINARY) = 'dpdkvhostuserclient'
+  AND CAST(n.driverType AS BINARY) IN ('e1000', 'rtl8139', 'pcnet');

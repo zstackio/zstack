@@ -4203,6 +4203,7 @@
   "ORG_ZSTACK_POLICYROUTE_10013": "การดำเนินการล้มเหลว รูปแบบ IP รองรับเฉพาะ IPv4/IP range/CIDR แต่พบ %s",
   "ORG_ZSTACK_POLICYROUTE_10010": "NextHopIp ต้องอยู่ในรูปแบบ IPv4 แต่พบ [%s]",
   "ORG_ZSTACK_CORE_REST_10012": "ไม่สามารถดึงข้อมูล %s ภายใน %sms",
+  "ORG_ZSTACK_QUERY_10022": "ไม่สามารถใช้ฟิลด์ LongJob.jobData ในเงื่อนไขการค้นหา การเรียงลำดับ หรือการคำนวณ",
   "ORG_ZSTACK_QUERY_10021": "field[%s] ไม่ใช่ primitive ของ inventory %s; คุณไม่สามารถระบุในพารามิเตอร์ 'fields'; valid fields คือ %s",
   "ORG_ZSTACK_NETWORK_SERVICE_FLAT_10034": "DHCP server IP [%s] มีอยู่แล้วใน L3 network [%s]",
   "ORG_ZSTACK_QUERY_10020": "entity metadata class[%s] ขาด field[%s]",

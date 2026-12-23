@@ -3525,30 +3525,8 @@ public class KVMHost extends HostBase implements Host {
 
     @Transactional(readOnly = true)
     private ErrorCode checkKvmModuleParametersForMigration(MigrateStruct s) {
-        ErrorCode error = compareKvmModuleParameter(s, KVMSystemTags.KVM_MODULE_EPT, KVM_EPT_TOKEN);
-        return error != null ? error : compareKvmModuleParameter(s, KVMSystemTags.KVM_MODULE_NESTED, KVM_NESTED_TOKEN);
-    }
-
-    private ErrorCode compareKvmModuleParameter(MigrateStruct s, PatternedSystemTag tag, String name) {
-        List<String> hosts = Arrays.asList(s.srcHostUuid, s.dstHostUuid);
-        Map<String, String> values = new HashMap<>();
-        for (SystemTagInventory inv : tag.getTagInventories(hosts)) {
-            if (inv.isInherent()) {
-                values.put(inv.getResourceUuid(), tag.getTokenByTag(inv.getTag(), name));
-            }
-        }
-        for (String hostUuid : hosts) {
-            if (values.get(hostUuid) == null) {
-                return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] " +
-                        "is unavailable on host[uuid:%s]; reconnect the host to refresh its facts", s.vmUuid, name, hostUuid);
-            }
-        }
-        if (!values.get(s.srcHostUuid).equals(values.get(s.dstHostUuid))) {
-            return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] differs " +
-                    "between source host[uuid:%s, value:%s] and destination host[uuid:%s, value:%s]",
-                    s.vmUuid, name, s.srcHostUuid, values.get(s.srcHostUuid), s.dstHostUuid, values.get(s.dstHostUuid));
-        }
-        return null;
+        return new KvmMigrationCompatibility.ModuleParameters(s.vmUuid, s.srcHostUuid,
+                Collections.singletonList(s.dstHostUuid)).check(s.dstHostUuid);
     }
 
     private void migrateVm(final MigrateStruct s, final Completion completion) {
@@ -3592,7 +3570,7 @@ public class KVMHost extends HostBase implements Host {
 
                     @Override
                     public boolean skip(Map data) {
-                        return Objects.equals(srcHostUuid, dstHostUuid)
+                        return !KvmMigrationCompatibility.isEnabled() || Objects.equals(srcHostUuid, dstHostUuid)
                                 || VmInstanceState.Stopped.toString().equals(s.vmState);
                     }
 
@@ -5580,12 +5558,22 @@ public class KVMHost extends HostBase implements Host {
         }
 
         if (UpgradeGlobalConfig.GRAYSCALE_UPGRADE.value(Boolean.class)) {
-            if (ret.getVersion() != null) {
+            if (!inconsistentHostUuid(ret) && ret.getVersion() != null) {
                 logger.debug("skip fire host disconnected event and reconnect host during grayscale upgrade");
                 return;
             }
 
-            logger.debug("still fire host disconnected event when kvmagent report version is null");
+            logger.debug(String.format("still fire host disconnected event during grayscale upgrade because hostUuid[expected:%s, actual:%s] is inconsistent or agent version[%s] is null",
+                    self.getUuid(), ret.getHostUuid(), ret.getVersion()));
+        }
+
+        if (self.getStatus() == HostStatus.Disconnected) {
+            logger.debug(String.format("host[uuid:%s] is already disconnected, skip firing duplicate host disconnected event", self.getUuid()));
+            ReconnectHostMsg rmsg = new ReconnectHostMsg();
+            rmsg.setHostUuid(self.getUuid());
+            bus.makeTargetServiceIdByResourceUuid(rmsg, HostConstant.SERVICE_ID, self.getUuid());
+            bus.send(rmsg);
+            return;
         }
 
         changeConnectionState(HostStatusEvent.disconnected);

@@ -8,6 +8,7 @@ import org.zstack.header.query.Queryable;
 import org.zstack.header.search.Inventory;
 import org.zstack.header.tag.SystemTagVO;
 import org.zstack.header.tag.UserTagVO;
+import org.zstack.query.LongJobQueryGuard;
 import org.zstack.utils.BeanUtils;
 import org.zstack.utils.FieldUtils;
 import org.zstack.utils.StringDSL;
@@ -85,6 +86,7 @@ public class SQLConditionBuilder {
     }
 
     private void setConditionField(Class clz, String fname) {
+        LongJobQueryGuard.check(clz, fname);
         conditionField = FieldUtils.getField(fname, clz);
         if (conditionField == null) {
             throw new CloudRuntimeException(String.format("inventory class[%s] has no field[%s]", clz, fname));

@@ -14,7 +14,6 @@ import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.db.SQLBatch;
-import org.zstack.core.timeout.TimeHelper;
 import org.zstack.core.workflow.SimpleFlowChain;
 import org.zstack.header.AbstractService;
 import org.zstack.header.core.Completion;
@@ -71,6 +70,7 @@ import org.zstack.utils.DebugUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.LockModeType;
 import javax.persistence.Tuple;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -87,6 +87,8 @@ import java.util.function.Function;
 
 import static org.zstack.compute.vm.VmGlobalConfig.RESET_TPM_AFTER_VM_CLONE;
 import static org.zstack.core.Platform.operr;
+import static org.zstack.header.vm.additions.VmHostFileSyncReason.PeriodicDirtyCheck;
+import static org.zstack.header.vm.additions.VmHostFileSyncReason.PeriodicForceSync;
 import static org.zstack.header.vm.additions.VmHostFileSyncReason.PostClone;
 import static org.zstack.header.vm.additions.VmHostFileSyncReason.Restore;
 import static org.zstack.header.vm.additions.VmHostFileSyncReason.VmShutdown;
@@ -109,8 +111,6 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
     private ResourceConfigFacade resourceConfigFacade;
     @Autowired
     private KvmVmHostFileFactory vmHostFileFactory;
-    @Autowired
-    private TimeHelper timeHelper;
     @Autowired
     private ResourceDestinationMaker resourceDestinationMaker;
     @Autowired
@@ -140,64 +140,83 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
                 markVmHostFilesChanged(vmUuid);
             }
         });
+    }
 
-        eventFacade.on(VmCanonicalEvents.VM_LIBVIRT_REPORT_SHUTDOWN, new EventCallback<Object>() {
+    public String reportVmHostFileChanged(ReportVmHostFileChangedCmd cmd) {
+        if (cmd.hostUuid == null || cmd.vmUuid == null) {
+            return "false";
+        }
+        if (cmd.stopped) {
+            syncStoppedVmHostFiles(cmd.vmUuid, cmd.hostUuid);
+            return "true";
+        }
+        if (cmd.types == null || cmd.types.isEmpty()) {
+            return "false";
+        }
+
+        Set<VmHostFileType> types = new HashSet<>();
+        for (String type : cmd.types) {
+            if (type == null) {
+                return "false";
+            }
+            try {
+                types.add(VmHostFileType.valueOf(type));
+            } catch (IllegalArgumentException e) {
+                logger.warn(String.format("invalid host file type[%s] for VM[uuid:%s]", type, cmd.vmUuid));
+                return "false";
+            }
+        }
+        // Acknowledge only after the changes are committed. Other nodes must not mark them again.
+        if (markVmHostFilesChanged(cmd.vmUuid, cmd.hostUuid, types) < types.size()) {
+            return "false";
+        }
+        VmCanonicalEvents.VmHostFileChangedData data = new VmCanonicalEvents.VmHostFileChangedData();
+        data.setHostUuid(cmd.hostUuid);
+        data.setVmUuid(cmd.vmUuid);
+        data.setTypes(cmd.types);
+        eventFacade.fire(VmCanonicalEvents.VM_HOST_FILE_CHANGED_PATH, data);
+        return "true";
+    }
+
+    private void syncStoppedVmHostFiles(String vmUuid, String hostUuid) {
+        VmInstanceVO vm = Q.New(VmInstanceVO.class).eq(VmInstanceVO_.uuid, vmUuid).find();
+        if (vm == null || VmInstanceState.intermediateStates.contains(vm.getState())
+                || vm.getState() == VmInstanceState.Destroyed
+                || !hostUuid.equals(vm.getHostUuid() == null ? vm.getLastHostUuid() : vm.getHostUuid())) {
+            return;
+        }
+
+        List<VmHostFileVO> hostFiles = Q.New(VmHostFileVO.class)
+                .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
+                .eq(VmHostFileVO_.hostUuid, hostUuid)
+                .in(VmHostFileVO_.type, list(VmHostFileType.NvRam, VmHostFileType.TpmState))
+                .list();
+        if (hostFiles.isEmpty()) {
+            return;
+        }
+
+        VmHostFileVO nvRamFile = findOneOrNull(hostFiles, it -> it.getType() == VmHostFileType.NvRam);
+        VmHostFileVO tpmStateFile = findOneOrNull(hostFiles, it -> it.getType() == VmHostFileType.TpmState);
+        markVmHostFilesChanged(vmUuid, hostUuid, vmHostFileFactory.vmHostFileTypeNeedRegisterForVm(vmUuid));
+
+        SyncVmHostFilesFromHostMsg innerMessage = new SyncVmHostFilesFromHostMsg();
+        innerMessage.setHostUuid(hostUuid);
+        innerMessage.setVmUuid(vmUuid);
+        innerMessage.setNvRamPath(nvRamFile == null ? null : nvRamFile.getPath());
+        innerMessage.setTpmStateFolder(tpmStateFile == null ? null : tpmStateFile.getPath());
+        innerMessage.setSyncReason(VmShutdown.reason());
+        innerMessage.setRequireAllFiles(true);
+        bus.makeLocalServiceId(innerMessage, VmInstanceConstant.SECURE_BOOT_SERVICE_ID);
+        bus.send(innerMessage, new CloudBusCallBack(null) {
             @Override
-            protected void run(Map tokens, Object data) {
-                String vmUuid = (String) data;
-                boolean managedByMe = resourceDestinationMaker.isManagedByUs(vmUuid);
-                if (!managedByMe) {
-                    return;
+            public void run(MessageReply reply) {
+                if (reply.isSuccess()) {
+                    logger.info(String.format("success to read file content from host[uuid=%s]",
+                            innerMessage.getHostUuid()));
+                } else {
+                    logger.warn(String.format("failed to read file content from host[uuid=%s]: %s",
+                            innerMessage.getHostUuid(), reply.getError().getReadableDetails()));
                 }
-
-                Tuple tuple = Q.New(VmInstanceVO.class)
-                        .select(VmInstanceVO_.hostUuid, VmInstanceVO_.lastHostUuid)
-                        .eq(VmInstanceVO_.uuid, vmUuid)
-                        .findTuple();
-                if (tuple == null) {
-                    return;
-                }
-
-                String hostUuid = (String) tuple.get(0);
-                if (hostUuid == null) {
-                    hostUuid = (String) tuple.get(1);
-                }
-                markVmHostFilesChanged(vmUuid, hostUuid);
-
-                List<VmHostFileVO> hostFiles = Q.New(VmHostFileVO.class)
-                        .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
-                        .eq(VmHostFileVO_.hostUuid, hostUuid)
-                        .in(VmHostFileVO_.type, list(VmHostFileType.NvRam, VmHostFileType.TpmState))
-                        .list();
-                if (hostFiles.isEmpty()) {
-                    return;
-                }
-
-                VmHostFileVO nvRamFile = findOneOrNull(hostFiles, it -> it.getType() == VmHostFileType.NvRam);
-                VmHostFileVO tpmStateFile = findOneOrNull(hostFiles, it -> it.getType() == VmHostFileType.TpmState);
-                if (nvRamFile == null && tpmStateFile == null) {
-                    return;
-                }
-
-                SyncVmHostFilesFromHostMsg innerMessage = new SyncVmHostFilesFromHostMsg();
-                innerMessage.setHostUuid(hostUuid);
-                innerMessage.setVmUuid(vmUuid);
-                innerMessage.setNvRamPath(nvRamFile == null ? null : nvRamFile.getPath());
-                innerMessage.setTpmStateFolder(tpmStateFile == null ? null : tpmStateFile.getPath());
-                innerMessage.setSyncReason(VmShutdown.reason());
-                bus.makeLocalServiceId(innerMessage, VmInstanceConstant.SECURE_BOOT_SERVICE_ID);
-                bus.send(innerMessage, new CloudBusCallBack(null) {
-                    @Override
-                    public void run(MessageReply reply) {
-                        if (reply.isSuccess()) {
-                            logger.info(String.format("success to read file content from host[uuid=%s]",
-                                    innerMessage.getHostUuid()));
-                        } else {
-                            logger.warn(String.format("failed to read file content from host[uuid=%s]: %s",
-                                    innerMessage.getHostUuid(), reply.getError().getReadableDetails()));
-                        }
-                    }
-                });
             }
         });
     }
@@ -224,21 +243,16 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
             return;
         }
 
-        markVmHostFilesChanged(vmUuid, hostUuid);
+        markVmHostFilesChanged(vmUuid, hostUuid, vmHostFileFactory.vmHostFileTypeNeedRegisterForVm(vmUuid));
     }
 
-    private void markVmHostFilesChanged(String vmUuid, String hostUuid) {
-        if (hostUuid == null) {
-            return;
-        }
-
-        final Set<VmHostFileType> types = vmHostFileFactory.vmHostFileTypeNeedRegisterForVm(vmUuid);
+    static int markVmHostFilesChanged(String vmUuid, String hostUuid, Set<VmHostFileType> types) {
         if (types.isEmpty()) {
-            return;
+            return 0;
         }
 
-        Timestamp now = new Timestamp(timeHelper.getCurrentTimeMillis());
-        long updated = SQL.New(VmHostFileVO.class)
+        long now = System.currentTimeMillis();
+        int updated = SQL.New(VmHostFileVO.class)
                 .eq(VmHostFileVO_.vmInstanceUuid, vmUuid)
                 .eq(VmHostFileVO_.hostUuid, hostUuid)
                 .in(VmHostFileVO_.type, types)
@@ -249,6 +263,7 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
             logger.debug(String.format("preemptively marked VmHostFiles as changed for VM[uuid:%s] on host[uuid:%s], %d records updated",
                     vmUuid, hostUuid, updated));
         }
+        return updated;
     }
 
     @Override
@@ -303,7 +318,7 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
             to.setType(VmHostFileType.NvRam.toString());
             cmd.getHostFiles().add(to);
         }
-        long now = timeHelper.getCurrentTimeMillis();
+        long now = System.currentTimeMillis();
 
         SyncVmHostFilesFromHostReply reply = new SyncVmHostFilesFromHostReply();
         sender.send(cmd, READ_VM_HOST_FILE_PATH, wrapper -> {
@@ -372,10 +387,13 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
             existsContentUuid = Collections.emptyList();
         }
 
+        boolean periodic = PeriodicDirtyCheck.reason().equals(msg.getSyncReason())
+                || PeriodicForceSync.reason().equals(msg.getSyncReason());
         Timestamp syncTime = new Timestamp(timeBeforeSync);
         List<ErrorCode> errors = new ArrayList<>();
         for (String path : cmd.getPaths()) {
-            KVMAgentCommands.VmHostFileTO to = findOneOrNull(readRsp.getHostFiles(), item -> item.getPath().equals(path));
+            KVMAgentCommands.VmHostFileTO to = readRsp.getHostFiles() == null ? null :
+                    findOneOrNull(readRsp.getHostFiles(), item -> path.equals(item.getPath()));
             if (to == null) {
                 continue;
             }
@@ -385,32 +403,22 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
                 continue;
             }
 
+            if (periodic && (to.getContentBase64() == null || to.getContentBase64().isEmpty())) {
+                errors.add(operr(ORG_ZSTACK_KVM_10165, "no content returned for file %s", path));
+                continue;
+            }
+
             VmHostFileType type = Objects.equals(path, msg.getNvRamPath()) ?
                     VmHostFileType.NvRam : VmHostFileType.TpmState;
 
             VmHostFileVO file = findOneOrNull(existsFiles, item -> item.getPath().equals(path));
             boolean fileExists = file != null;
-
-            if (fileExists) {
-                String fileUuid = file.getUuid();
-                new SQLBatch() {
-                    @Override
-                    protected void scripts() {
-                        sql(VmHostFileVO.class)
-                                .eq(VmHostFileVO_.uuid, fileUuid)
-                                .set(VmHostFileVO_.lastSyncReason, msg.getSyncReason())
-                                .set(VmHostFileVO_.lastSyncDate, syncTime)
-                                .set(VmHostFileVO_.lastOpDate, syncTime)
-                                .update();
-                        sql(VmHostFileVO.class)
-                                .eq(VmHostFileVO_.uuid, fileUuid)
-                                .lt(VmHostFileVO_.changeDate, syncTime)
-                                .set(VmHostFileVO_.changeDate, null) // CAS update
-                                .update();
-                    }
-                }.execute();
-
-            } else {
+            if (periodic && !fileExists) {
+                continue;
+            }
+            byte[] bytes = Base64.getDecoder().decode(to.getContentBase64());
+            VmHostFileContentFormat format = VmHostFileContentFormat.valueOf(to.getFileFormat());
+            if (!fileExists) {
                 file = new VmHostFileVO();
                 file.setUuid(Platform.getUuid());
                 file.setHostUuid(msg.getHostUuid());
@@ -426,26 +434,55 @@ public class KvmSecureBootManager extends AbstractService implements VmHostFileM
                 databaseFacade.persist(file);
             }
 
-            byte[] bytes = Base64.getDecoder().decode(to.getContentBase64());
-            if (existsContentUuid.contains(file.getUuid())) {
-                SQL.New(VmHostFileContentVO.class)
-                        .eq(VmHostFileContentVO_.uuid, file.getUuid())
-                        .set(VmHostFileContentVO_.content, bytes)
-                        .set(VmHostFileContentVO_.format, VmHostFileContentFormat.valueOf(to.getFileFormat()))
-                        .set(VmHostFileContentVO_.lastOpDate, syncTime)
-                        .update();
-            } else {
-                VmHostFileContentVO content = new VmHostFileContentVO();
-                content.setUuid(file.getUuid());
-                content.setContent(bytes);
-                content.setFormat(VmHostFileContentFormat.valueOf(to.getFileFormat()));
-                content.setCreateDate(syncTime);
-                content.setLastOpDate(syncTime);
-                databaseFacade.persist(content);
-            }
+            String fileUuid = file.getUuid();
+            // A clean marker must be visible together with the file version it describes.
+            new SQLBatch() {
+                @Override
+                protected void scripts() {
+                    if (periodic) {
+                        VmHostFileVO current = sql("select f from VmHostFileVO f where f.uuid = :uuid", VmHostFileVO.class)
+                                .param("uuid", fileUuid).lock(LockModeType.PESSIMISTIC_WRITE).find();
+                        // lastSyncDate has second precision. Defer ambiguous reads to the next scan.
+                        if (current == null || (current.getChangeDate() != null && current.getChangeDate() >= timeBeforeSync)
+                                || (current.getLastSyncDate() != null && current.getLastSyncDate().getTime() / 1000 >= timeBeforeSync / 1000)) {
+                            return;
+                        }
+                    }
+                    if (fileExists) {
+                        sql(VmHostFileVO.class)
+                                .eq(VmHostFileVO_.uuid, fileUuid)
+                                .set(VmHostFileVO_.lastSyncReason, msg.getSyncReason())
+                                .set(VmHostFileVO_.lastSyncDate, syncTime)
+                                .set(VmHostFileVO_.lastOpDate, syncTime)
+                                .update();
+                        sql(VmHostFileVO.class)
+                                .eq(VmHostFileVO_.uuid, fileUuid)
+                                .lt(VmHostFileVO_.changeDate, timeBeforeSync)
+                                .set(VmHostFileVO_.changeDate, null) // CAS update
+                                .update();
+                    }
+
+                    if (existsContentUuid.contains(fileUuid)) {
+                        sql(VmHostFileContentVO.class)
+                                .eq(VmHostFileContentVO_.uuid, fileUuid)
+                                .set(VmHostFileContentVO_.content, bytes)
+                                .set(VmHostFileContentVO_.format, format)
+                                .set(VmHostFileContentVO_.lastOpDate, syncTime)
+                                .update();
+                    } else {
+                        VmHostFileContentVO content = new VmHostFileContentVO();
+                        content.setUuid(fileUuid);
+                        content.setContent(bytes);
+                        content.setFormat(format);
+                        content.setCreateDate(syncTime);
+                        content.setLastOpDate(syncTime);
+                        persist(content);
+                    }
+                }
+            }.execute();
 
             if (logger.isTraceEnabled()) {
-                logger.trace(String.format("persist/update VmHostFileContentVO [uuid=%s]", file.getUuid()));
+                logger.trace(String.format("persist/update VmHostFileContentVO [uuid=%s]", fileUuid));
             }
         }
 

@@ -1,17 +1,22 @@
 package org.zstack.test.integration.kvm.host
 
+import groovy.sql.Sql
+import org.zstack.core.config.GlobalConfigBeforeUpdateExtensionPoint
 import org.zstack.core.convert.PasswordConverter
+import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
 import org.zstack.core.encrypt.EncryptFacade
 import org.zstack.core.encrypt.EncryptFacadeImpl
 import org.zstack.core.encrypt.EncryptGlobalConfig
+import org.zstack.core.thread.ThreadFacade
 import org.zstack.header.core.encrypt.EncryptEntityMetadataVO
 import org.zstack.header.core.encrypt.EncryptEntityMetadataVO_
 import org.zstack.header.core.encrypt.EncryptEntityState
 import org.zstack.kvm.KVMHostVO
 import org.zstack.kvm.KVMHostVO_
 import org.zstack.sdk.HostInventory
+import org.zstack.sdk.UpdateGlobalConfigAction
 import org.zstack.storage.ceph.backup.CephBackupStorageMonVO
 import org.zstack.storage.ceph.primary.CephPrimaryStorageMonVO
 import org.zstack.test.integration.kvm.KvmTest
@@ -22,6 +27,10 @@ import org.zstack.utils.BeanUtils
 import javax.persistence.Convert
 import javax.persistence.Entity
 import javax.persistence.Table
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Created by kayo on 2018/9/12.
@@ -69,6 +78,64 @@ class HostPasswordEncryptCase extends SubCase {
         }
     }
 
+    void enableEncryptionConcurrently() {
+        def config = EncryptGlobalConfig.ENABLE_PASSWORD_ENCRYPT
+        def threads = bean(ThreadFacade)
+        def sql = new Sql(bean(DatabaseFacade).dataSource)
+        def lockFree = { sql.firstRow("select is_free_lock(?)", [config.identity])[0] }
+        def conversions = new AtomicInteger()
+        def converted = new CountDownLatch(1)
+        def release = new CountDownLatch(1)
+        // The encryption hook has finished, but the mode is still None.
+        def pause = { oldConfig, newValue ->
+            if (conversions.incrementAndGet() == 1) {
+                converted.countDown()
+                assert release.await(30, TimeUnit.SECONDS)
+            }
+        } as GlobalConfigBeforeUpdateExtensionPoint
+        def enable = {
+            updateGlobalConfig {
+                category = config.category
+                name = config.name
+                value = "LocalEncryption"
+            }
+        } as Runnable
+
+        config.installLocalBeforeUpdateExtension(pause)
+        try {
+            def first = CompletableFuture.runAsync(enable)
+            assert converted.await(30, TimeUnit.SECONDS)
+            assert lockFree() == 0
+            def second = CompletableFuture.runAsync(enable)
+            retryInSecs(10) {
+                assert conversions.get() > 1 || threads.getChainTaskInfo(config.identity).pendingTask.size() == 1
+            }
+            release.countDown()
+            CompletableFuture.allOf(first, second).get(30, TimeUnit.SECONDS)
+            assert conversions.get() == 1
+            retryInSecs(10) { assert lockFree() == 1 }
+
+            // Another node has committed the mode, but its update event has not arrived yet.
+            def savedMode = config.value()
+            try {
+                config.@value = "None"
+                def action = new UpdateGlobalConfigAction(category: config.category, name: config.name,
+                        value: "LocalEncryption", sessionId: adminSession())
+                assert action.call().throwExceptionIfError().value.inventory.value == "LocalEncryption"
+                assert conversions.get() == 1
+
+                action.value = "None"
+                assert action.call().error?.globalErrorCode == "ORG_ZSTACK_CORE_CONFIG_10001"
+                assert config.reload().value == "LocalEncryption"
+            } finally {
+                config.@value = savedMode
+            }
+        } finally {
+            release.countDown()
+            config.localBeforeUpdateExtensions.remove(pause)
+        }
+    }
+
     void testHostPasswordEncrypt() {
         EncryptFacade encryptFacade = bean(EncryptFacade)
         def host = env.inventoryByName("kvm1") as HostInventory
@@ -90,11 +157,14 @@ class HostPasswordEncryptCase extends SubCase {
             assert Q.New(EncryptEntityMetadataVO.class).select(EncryptEntityMetadataVO_.state).eq(EncryptEntityMetadataVO_.entityName, entityName).eq(EncryptEntityMetadataVO_.columnName, columnName).findValue() == EncryptEntityState.NewAdded
         })
 
-        updateGlobalConfig {
-            category = EncryptGlobalConfig.CATEGORY
-            name = EncryptGlobalConfig.ENABLE_PASSWORD_ENCRYPT.name
-            value = "LocalEncryption"
+        expect(AssertionError.class) {
+            updateGlobalConfig {
+                category = EncryptGlobalConfig.CATEGORY
+                name = EncryptGlobalConfig.ENABLE_PASSWORD_ENCRYPT.name
+                value = "invalid"
+            }
         }
+        enableEncryptionConcurrently()
 
         retryInSecs {
             password = Q.New(KVMHostVO.class).select(KVMHostVO_.password).eq(KVMHostVO_.uuid, host.uuid).findValue()

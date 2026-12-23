@@ -15,6 +15,7 @@ import org.zstack.header.storage.snapshot.TakeSnapshotsOnKvmResultStruct
 import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.header.vm.VmInstanceVO_
+import org.zstack.header.vm.additions.VmHostFileOperation
 import org.zstack.header.vm.additions.VmHostFileContentFormat
 import org.zstack.header.vm.devices.DeviceAddress
 import org.zstack.header.vm.devices.VirtualDeviceInfo
@@ -589,7 +590,8 @@ class KVMSimulator implements Simulator {
             rsp.virtualizerInfo.uuid = cmd.vmInstanceUuid
             rsp.virtualizerInfo.virtualizer = "qemu-kvm"
             rsp.virtualizerInfo.version = "4.2.0-632.g6a6222b.el7"
-            rsp.edkRpm = "edk2-ovmf-20220126gitbb1bba3d77-3.el8.noarch"
+            rsp.edkRpm = cmd.bootMode in ['UEFI', 'UEFI_WITH_CSM'] ?
+                    "edk2-ovmf-20220126gitbb1bba3d77-3.el8.noarch" : ""
 
             return rsp
         }
@@ -775,6 +777,10 @@ class KVMSimulator implements Simulator {
             return new KVMAgentCommands.AgentResponse()
         }
 
+        spec.simulator(KVMConstant.CLEAN_FIRMWARE_FLASH) {
+            return new CleanVmFirmwareFlashRsp(cleanupCompleted: true)
+        }
+
         spec.simulator(KVMConstant.READ_VM_HOST_FILE_PATH) { HttpEntity<String> e ->
             def cmd = JSONObjectUtil.toObject(e.body, ReadVmHostFileContentCmd)
 
@@ -784,8 +790,12 @@ class KVMSimulator implements Simulator {
                 to.vmUuid = param.vmUuid
                 to.path = param.path
                 to.type = param.type
-                to.fileFormat = VmHostFileContentFormat.Raw.toString()
-                to.contentBase64 = "dGVzdA=="
+                if (param.operation == VmHostFileOperation.Check.toString()) {
+                    to.operation = param.operation
+                } else {
+                    to.fileFormat = VmHostFileContentFormat.Raw.toString()
+                    to.contentBase64 = "dGVzdA=="
+                }
                 rsp.hostFiles.add(to)
             }
             return rsp

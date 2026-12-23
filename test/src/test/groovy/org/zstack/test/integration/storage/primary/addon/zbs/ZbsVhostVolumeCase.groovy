@@ -650,6 +650,8 @@ class ZbsVhostVolumeCase extends SubCase {
     }
 
     void testVhostVmStartActivationChain() {
+        AtomicBoolean foreignClient = new AtomicBoolean()
+        List<Boolean> shareableRequests = Collections.synchronizedList([])
         AtomicBoolean activateCalled = new AtomicBoolean(false)
         AtomicBoolean startedWithVhostRoot = new AtomicBoolean(false)
 
@@ -678,11 +680,13 @@ class ZbsVhostVolumeCase extends SubCase {
 
         env.simulator(ZbsStorageController.CREATE_VHOST_BDEV_PATH) { HttpEntity<String> e, EnvSpec spec ->
             def cmd = JSONObjectUtil.toObject(e.body, ZbsStorageController.CreateVhostBdevCmd.class)
+            def request = JSONObjectUtil.toObject(e.body, LinkedHashMap.class)
+            assert request.shareable instanceof Boolean
+            shareableRequests.add(cmd.shareable)
             assert cmd.volume.startsWith("volume_") : "create-bdev cmd volume name malformed: ${cmd.volume}"
             assert cmd.bdevName == ZbsConstants.VHOST_BDEV_NAME_PREFIX + cmd.volume.substring("volume_".length()) : \
                     "create-bdev cmd bdevName does not map to volume UUID: ${cmd.bdevName}"
             assert cmd.hostIp != null : "create-bdev cmd missing target host IP for zbsadm"
-            def request = JSONObjectUtil.toObject(e.body, LinkedHashMap.class)
             assert !request.containsKey("sshPort") && !request.containsKey("sshUsername")
             assert !request.containsKey("sshPassword") : "MDS create-bdev uses zbsadm host configuration"
             assert cmd.logicalPool == "lpool1" : \
@@ -691,6 +695,10 @@ class ZbsVhostVolumeCase extends SubCase {
                     "create-bdev cmd missing volume name: ${cmd.volume}"
             activateCalled.set(true)
             def rsp = new ZbsStorageController.CreateVhostBdevRsp()
+            if (!cmd.shareable && foreignClient.get()) {
+                rsp.setError("volume held by another host")
+                return rsp
+            }
             rsp.socketPath = ZbsConstants.VHOST_SOCKET_DIR + "/" + cmd.bdevName
             return rsp
         }
@@ -727,7 +735,7 @@ class ZbsVhostVolumeCase extends SubCase {
         assert vm.state == VmInstanceState.Running.toString() : \
                 "vhost VM did not reach Running: state=${vm.state}"
         assert activateCalled.get() : \
-                "activate(Vhost) over CREATE_VHOST_BDEV_PATH was never invoked during VM start"
+                "exclusive Vhost activation was never invoked during VM start"
         assert startedWithVhostRoot.get() : \
                 "StartVmCmd was not built with a vhost-user-blk root volume"
 
@@ -737,6 +745,50 @@ class ZbsVhostVolumeCase extends SubCase {
                 .findValue()
         assert proto == VolumeProtocol.Vhost.toString() : \
                 "root volume protocol expected=Vhost actual=${proto}"
+
+        String destHostUuid = vm.hostUuid
+        stopVmInstance { uuid = vm.uuid }
+        foreignClient.set(true)
+        shareableRequests.clear()
+        startedWithVhostRoot.set(false)
+        expectApiFailure({
+            startVmInstance {
+                uuid = vm.uuid
+                hostUuid = destHostUuid
+            }
+        }) {
+            assert JSONObjectUtil.toJsonString(delegate).contains("volume held by another host")
+        }
+        assert shareableRequests == [false]
+        assert !startedWithVhostRoot.get()
+
+        foreignClient.set(false)
+        shareableRequests.clear()
+        vm = startVmInstance {
+            uuid = vm.uuid
+            hostUuid = destHostUuid
+        } as VmInstanceInventory
+        assert vm.state == VmInstanceState.Running.toString()
+        assert shareableRequests == [false]
+
+        VolumeInventory shared = createDataVolume {
+            name = "shared-vhost"
+            diskOfferingUuid = diskOffering.uuid
+            primaryStorageUuid = ps.uuid
+            systemTags = [VolumeSystemTags.SHAREABLE.getTagFormat()]
+        } as VolumeInventory
+        shareableRequests.clear()
+        attachDataVolumeToVm {
+            volumeUuid = shared.uuid
+            vmInstanceUuid = vm.uuid
+        }
+        assert shareableRequests == [true]
+        detachDataVolumeFromVm {
+            uuid = shared.uuid
+            vmUuid = vm.uuid
+        }
+        deleteDataVolume { uuid = shared.uuid }
+        expungeDataVolume { uuid = shared.uuid }
 
         destroyVmInstance {
             uuid = vm.uuid
