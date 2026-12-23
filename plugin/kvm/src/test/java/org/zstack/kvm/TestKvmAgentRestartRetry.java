@@ -18,7 +18,6 @@ import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacade;
 import org.zstack.core.db.DatabaseFacade;
-import org.zstack.core.plugin.DeclaredDefaults;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.host.HostAfterConnectedExtensionPoint;
@@ -103,7 +102,6 @@ public class TestKvmAgentRestartRetry {
                 method.getName().equals("findByUuid") ? host() : null));
         set("gcf", fake(GlobalConfigFacade.class, (proxy, method, args) ->
                 method.getName().equals("getConfigValue") ? 5 * GB : null));
-        set("declaredDefaults", new DeclaredDefaults());
         oldPingTimeout = HostGlobalConfig.PING_HOST_TIMEOUT.value();
         setPingTimeout("5");
         oldUrlScheme = KVMGlobalProperty.AGENT_URL_SCHEME;

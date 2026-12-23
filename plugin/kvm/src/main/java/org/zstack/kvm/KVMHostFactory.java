@@ -27,8 +27,6 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigException;
 import org.zstack.core.config.GlobalConfigFacade;
-import org.zstack.core.plugin.DeclaredDefaults;
-import org.zstack.header.plugin.contract.DeclaredDefault.KvmAgentMemory;
 import org.zstack.core.config.GlobalConfigUpdateExtensionPoint;
 import org.zstack.core.config.GlobalConfigValidatorExtensionPoint;
 import org.zstack.core.config.GuestOsExtensionPoint;
@@ -192,8 +190,6 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
     private VmNicManager vmNicManager;
     @Autowired
     private GlobalConfigFacade gcf;
-    @Autowired
-    private DeclaredDefaults declaredDefaults;
     @Autowired
     private UpgradeChecker upgradeChecker;
     @Autowired
@@ -507,21 +503,16 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
         evf.fire(HostCanonicalEvents.HOST_PHYSICAL_VOLUME_STATE_ABNORMAL, cdata);
     }
 
-    private long agentMemoryHardLimit(KvmAgentMemory policy) {
-        return policy != null ? policy.hardLimitBytes : gcf.getConfigValue(KVMGlobalConfig.CATEGORY,
+    void fillAgentMemoryLimits(PingCmd cmd) {
+        cmd.kvmagentPhysicalMemoryUsageAlarmThreshold = gcf.getConfigValue(KVMGlobalConfig.CATEGORY,
+                KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_ALARM_THRESHOLD.getName(), Long.class);
+        cmd.kvmagentPhysicalMemoryUsageHardLimit = gcf.getConfigValue(KVMGlobalConfig.CATEGORY,
                 KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_HARD_LIMIT.getName(), Long.class);
     }
 
-    void fillAgentMemoryLimits(PingCmd cmd) {
-        KvmAgentMemory policy = declaredDefaults.kvmAgentMemory();
-        cmd.kvmagentPhysicalMemoryUsageAlarmThreshold = policy != null ? policy.alarmBytes :
-                gcf.getConfigValue(KVMGlobalConfig.CATEGORY,
-                        KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_ALARM_THRESHOLD.getName(), Long.class);
-        cmd.kvmagentPhysicalMemoryUsageHardLimit = agentMemoryHardLimit(policy);
-    }
-
     private void processKvmagentPhysicalMemUsageAbnormal(HostProcessPhysicalMemoryUsageAlarmCmd cmd) {
-        if (cmd.getMemoryUsage() <= agentMemoryHardLimit(declaredDefaults.kvmAgentMemory())) {
+        if (cmd.getMemoryUsage() <= gcf.getConfigValue(KVMGlobalConfig.CATEGORY,
+                KVMGlobalConfig.KVMAGENT_PHYSICAL_MEMORY_USAGE_HARD_LIMIT.getName(), Long.class)) {
             return;
         }
 
