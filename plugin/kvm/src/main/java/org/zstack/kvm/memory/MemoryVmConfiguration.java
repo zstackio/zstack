@@ -210,6 +210,11 @@ final class MemoryVmConfiguration {
         String generation = MemoryLifecycleHooks.instanceGeneration(observed, msg.getVmUuid());
         if (msg.getAction() == APPLY_KSM) {
             Object raw = observed.state.get("vmMemoryState");
+            if (raw == null) {
+                // Only an older Agent leaves it out: this Host is not upgraded yet.
+                finish(done, null, "MEMORY_COMPONENT_UPGRADE_REQUIRED");
+                return;
+            }
             Map<?, ?> proof = raw instanceof Map ? (Map<?, ?>) raw : Collections.emptyMap();
             if (Boolean.FALSE.equals(proof.get("supported"))) {
                 // Saved; the running VM cannot change it, so it takes effect at the next start.

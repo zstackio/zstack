@@ -3599,9 +3599,15 @@ public class MemoryLifecycleHooksCallbackTest {
         f.omitVmMemoryState = true;
         f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
         assertFalse(f.reply.isSuccess());
-        assertEquals("KSM_RUNTIME_STATE_UNKNOWN", f.reply.getError().getDetails());
+        assertEquals("an old Agent is named", "MEMORY_COMPONENT_UPGRADE_REQUIRED", f.reply.getError().getDetails());
         assertNull("the old Agent did not prove a live change; nothing is applied", f.ksmCommand);
         assertEquals("the saved value is kept", Boolean.FALSE, f.repository.sharePages);
+        // A current Agent that cannot read the VM is not an old one.
+        f.omitVmMemoryState = false;
+        f.proof.remove("supported");
+        f.handle(f.message(MemoryVmConfigurationMsg.Action.APPLY_KSM));
+        assertEquals("KSM_RUNTIME_STATE_UNKNOWN", f.reply.getError().getDetails());
+        assertNull(f.ksmCommand);
     }
 
     @Test public void aFailedApplyKeepsTheSavedValueAndAResubmitAppliesIt() {
