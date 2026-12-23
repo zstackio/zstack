@@ -2020,11 +2020,13 @@ def ui_entry_places(entry):
 
 def ui_named_places(places):
     """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
-    for the native buttons a package may hide and the fields it may add to the search."""
+    for the native buttons a package may hide and the fields it may add to the search. Lists that one query fills have
+    these fields once, at the list the others name in keysOf."""
     return ({(kind, name) for name, place in places.items()
              for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
             | {(kind, name, key) for name, place in places.items()
-               for kind, field in UI_PLACE_KEYS.items() if kind in place['slots'] for key in place.get(field, ())})
+               for kind, field in UI_PLACE_KEYS.items() if kind in place['slots']
+               for key in place.get(field) or places.get(place.get('keysOf'), {}).get(field, ())})
 
 
 def ui_places(named):

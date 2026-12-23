@@ -3471,6 +3471,14 @@ class TestOneListOfPageSlots(unittest.TestCase):
         packer = zpkg_tool.ui_contract_places()
         self.assertEqual([], sorted(packer[max(packer)] - page))
 
+    def test_lists_of_one_query_have_the_same_search_fields(self):
+        slots, keys = ['list.column', 'list.filter'], {'state': {'queryType': 'input'}, 'cpuNum': {'queryType': 'range'}}
+        shared = {'VmInstance': {'slots': slots, 'searchKeys': keys}, 'Host.VmInstance': {'slots': slots, 'keysOf': 'VmInstance'},
+                  'Tag.VmInstance': {'slots': ['list.column'], 'keysOf': 'VmInstance'}}
+        written_out = {name: {'slots': place['slots'], 'searchKeys': keys} for name, place in shared.items()}
+        self.assertEqual(zpkg_tool.ui_named_places(written_out), zpkg_tool.ui_named_places(shared))
+        self.assertIn(('list.filter', 'Host.VmInstance', 'cpuNum'), zpkg_tool.ui_named_places(shared))
+
     def test_every_call_of_the_toolkit_is_sorted(self):
         """What a part that calls no interface of its plugin may take: a new hook of the toolkit needs a decision."""
         reads_the_platform = {'useFeaturePluginListQuery', 'useFeaturePluginListRead', 'useFeaturePluginAccount'}
