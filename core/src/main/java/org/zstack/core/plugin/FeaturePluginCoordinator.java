@@ -97,6 +97,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     // the checksum by which zstack-ctl finds the package of an uninstall or an install in its repositories
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern CREATED_NAME = Pattern.compile("^(table|config|timeout):[A-Za-z0-9._-]+$");
+    // the License page lists installed plugins only: there a second uninstall starts with an install
+    private static final String DELETE_LEFT_DATA = "install the same package again, then uninstall it to delete the data"
+            + " (where it can no longer be installed, zstack-ctl plugin uninstall with its id names the other ways)";
 
     String runCtl(String args) {
         ShellResult ret = ShellUtils.runAndReturn(String.format("zstack-ctl plugin %s", args));
@@ -929,7 +932,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
         if (sha256 == null || !SHA256.matcher(sha256).matches()) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but zstack-ctl did not"
-                    + " name its package: its data is kept, uninstall it again to delete it", pluginId));
+                    + " name its package: its data is kept; %s", pluginId, DELETE_LEFT_DATA));
         }
         if (failures.isEmpty()) {
             // by state: no failure reported does not prove a node unloaded the plugin
@@ -942,9 +945,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
         if (!failures.isEmpty()) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled, but management nodes %s"
-                    + " could not unload it: %s; its data is kept%s, uninstall it again to delete it once those nodes"
-                    + " have unloaded the plugin or are stopped", pluginId, failures.keySet(), failures,
-                    backup == null ? "" : String.format(" (backed up to %s on this management node)", backup)));
+                    + " could not unload it: %s; its data is kept%s; once those nodes have unloaded the plugin or are"
+                    + " stopped, %s", pluginId, failures.keySet(), failures,
+                    backup == null ? "" : String.format(" (backed up to %s on this management node)", backup),
+                    DELETE_LEFT_DATA));
         }
         // The control tool owns the pre-uninstall backup. Recheck assignments under the role
         // locks only after all nodes have unloaded. Failure keeps the removal record for retry.
@@ -963,7 +967,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             return removed == null ? backup : removed;
         } catch (OperationFailureException e) {
             throw new CloudRuntimeException(String.format("feature plugin %s is uninstalled and unloaded, but its data"
-                    + " could not be deleted: %s; uninstall it again to delete it", pluginId, e.getErrorCode().getDetails()));
+                    + " could not be deleted: %s; once that is solved, %s", pluginId, e.getErrorCode().getDetails(),
+                    DELETE_LEFT_DATA));
         }
     }
 
