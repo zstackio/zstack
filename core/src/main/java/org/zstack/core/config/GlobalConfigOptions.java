@@ -8,8 +8,9 @@ public class GlobalConfigOptions {
     private Long numberLessThan;
     private Long numberGreaterThanOrEqual;
     private Long numberLessThanOrEqual;
-    // true only for a setting a plugin declared secret; null (absent) for every other setting, so no existing answer
-    // changes. The page reads it to show "set / not set" and a password input instead of the stored value.
+    // true only for a setting a plugin declared secret and for one of the platform named password, secret or token; null
+    // (absent) for every other setting. The page reads it to show "set / not set" and a password input instead of the
+    // stored value.
     private Boolean secret;
 
     public List<String> getValidValue() {

@@ -5,6 +5,12 @@ import org.springframework.beans.BeansException;
 import org.springframework.beans.CachedIntrospectionResults;
 import org.springframework.beans.PropertyValue;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.ConstructorArgumentValues;
+import org.springframework.beans.factory.config.TypedStringValue;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.beans.factory.support.ManagedMap;
+import org.springframework.beans.factory.xml.XmlBeanDefinitionReader;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
 import org.springframework.context.annotation.AnnotationConfigUtils;
@@ -40,6 +46,7 @@ import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.plugin.contract.ContractVersion;
+import org.zstack.header.plugin.contract.DeclaredDefault;
 import org.zstack.header.vo.ResourceVO;
 import org.zstack.utils.FeaturePluginClasses;
 import org.zstack.utils.Utils;
@@ -317,31 +324,109 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         return new CloudRuntimeException(String.format("feature plugin %s cannot be loaded: %s", id, t.getMessage()), t);
     }
 
+    /** Reads the plugin.yaml of a package and checks what must hold before anything of the package is used. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> describe(Plugin p) throws Exception {
+        Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(
+                FileUtils.readFileToString(new File(p.dir, "plugin.yaml"), StandardCharsets.UTF_8));
+        Map<String, Object> requires = (Map<String, Object>) desc.get("requires");
+        ContractVersion.Requirement contract = ContractVersion.requiredBy(requires);
+        if (contract == ContractVersion.Requirement.MALFORMED) {
+            throw new CloudRuntimeException(String.format("feature plugin %s has a malformed requires.contract %s,"
+                    + " which must be >=MAJOR.MINOR", p.id, JSONObjectUtil.toJsonString(requires.get("contract"))));
+        }
+        if (contract == ContractVersion.Requirement.SPEC) {
+            p.contractMinor = ContractVersion.requiredMinor(requires);
+        }
+        p.adoption = AdoptableModules.verify(p.id, p.dir, desc, p.contractMinor, jars(desc));
+        return desc;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> jars(Map<String, Object> desc) {
+        Map<String, Object> mn = (Map<String, Object>) desc.get("mn");
+        return mn == null || mn.get("jars") == null ? new ArrayList<>() : (List<String>) mn.get("jars");
+    }
+
+    private static Map<String, File> classesFiles(File dir) {
+        Map<String, File> files = new HashMap<>();
+        File classesDir = new File(dir, "classes");
+        if (classesDir.isDirectory()) {
+            for (File f : FileUtils.listFiles(classesDir, null, true)) {
+                files.put(classesDir.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, '/'), f);
+            }
+        }
+        return files;
+    }
+
+    private static List<FileSystemResource> springFiles(Map<String, File> files) {
+        return files.entrySet().stream().filter(e -> e.getKey().startsWith(SPRING_FOLDER) && e.getKey().endsWith(".xml"))
+                .sorted(Map.Entry.comparingByKey()).map(e -> new FileSystemResource(e.getValue())).collect(Collectors.toList());
+    }
+
+    /**
+     * The other defaults a package declares for settings of the platform, read from its Spring files before the package
+     * is loaded and without loading anything of it. Each bean is "category.name" -> value, null for a value that only
+     * the load can tell: one with a placeholder or a reference.
+     */
+    static List<Map<String, String>> declaredDefaults(String id, File dir) throws Exception {
+        List<FileSystemResource> files = springFiles(classesFiles(dir));
+        boolean declares = false;
+        for (FileSystemResource f : files) {
+            declares |= FileUtils.readFileToString(f.getFile(), StandardCharsets.UTF_8).contains(DeclaredDefault.class.getName());
+        }
+        if (!declares) {
+            return Collections.emptyList();
+        }
+
+        Plugin p = new Plugin();
+        p.id = id;
+        p.dir = dir;
+        describe(p);
+        LoadedFeaturePlugin.requireContractMinor(p.contractMinor, 8, DeclaredDefault.class);
+        DefaultListableBeanFactory beans = new DefaultListableBeanFactory();
+        XmlBeanDefinitionReader reader = new XmlBeanDefinitionReader(beans);
+        files.forEach(reader::loadBeanDefinitions);
+        List<Map<String, String>> ret = new ArrayList<>();
+        for (String name : beans.getBeanDefinitionNames()) {
+            BeanDefinition bean = beans.getBeanDefinition(name);
+            if (DeclaredDefault.class.getName().equals(bean.getBeanClassName()) && !bean.isAbstract()) {
+                ret.add(writtenMap(bean.getConstructorArgumentValues()));
+            }
+        }
+        ret.removeIf(Map::isEmpty);
+        return ret;
+    }
+
+    // the only argument when it is a map written out in the file, else an empty map
+    private static Map<String, String> writtenMap(ConstructorArgumentValues args) {
+        Map<String, String> ret = new LinkedHashMap<>();
+        List<ConstructorArgumentValues.ValueHolder> values = new ArrayList<>(args.getGenericArgumentValues());
+        values.addAll(args.getIndexedArgumentValues().values());
+        if (values.size() == 1 && values.get(0).getValue() instanceof ManagedMap) {
+            ((ManagedMap<?, ?>) values.get(0).getValue()).forEach((key, value) -> ret.put(literal(key), literal(value)));
+        }
+        return ret.containsKey(null) ? Collections.emptyMap() : ret;
+    }
+
+    private static String literal(Object written) {
+        String text = written instanceof TypedStringValue ? ((TypedStringValue) written).getValue() : null;
+        return text == null || text.contains("${") || text.contains("#{") ? null : text;
+    }
+
     @SuppressWarnings("unchecked")
     private Plugin prepare(String id, File dir) {
         Plugin p = new Plugin();
         p.id = id;
         p.dir = dir;
         try {
-            Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(
-                    FileUtils.readFileToString(new File(dir, "plugin.yaml"), StandardCharsets.UTF_8));
+            Map<String, Object> desc = describe(p);
             Map<String, Object> mn = desc.get("mn") == null ? new HashMap<>() : (Map<String, Object>) desc.get("mn");
-            List<String> jars = mn.get("jars") == null ? new ArrayList<>() : (List<String>) mn.get("jars");
+            List<String> jars = jars(desc);
             List<String> entityNames = mn.get("entities") == null ? new ArrayList<>() : (List<String>) mn.get("entities");
-            Map<String, Object> requires = (Map<String, Object>) desc.get("requires");
             Map<String, Object> license = desc.get("license") == null
                     ? Collections.emptyMap() : (Map<String, Object>) desc.get("license");
             String licenseAddon = license.get("addon") == null ? null : (String) license.get("addon");
-            ContractVersion.Requirement contract = ContractVersion.requiredBy(requires);
-            if (contract == ContractVersion.Requirement.MALFORMED) {
-                throw new CloudRuntimeException(String.format("feature plugin %s has a malformed requires.contract %s,"
-                        + " which must be >=MAJOR.MINOR", id, JSONObjectUtil.toJsonString(requires.get("contract"))));
-            }
-            if (contract == ContractVersion.Requirement.SPEC) {
-                p.contractMinor = ContractVersion.requiredMinor(requires);
-            }
-
-            p.adoption = AdoptableModules.verify(id, dir, desc, p.contractMinor, jars);
             List<URL> urls = new ArrayList<>();
             for (String jar : jars) {
                 urls.add(new File(dir, jar).toURI().toURL());
@@ -413,13 +498,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                 p.entities.add(entity);
             }
 
-            Map<String, File> files = new HashMap<>();
-            File classesDir = new File(dir, "classes");
-            if (classesDir.isDirectory()) {
-                for (File f : FileUtils.listFiles(classesDir, null, true)) {
-                    files.put(classesDir.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, '/'), f);
-                }
-            }
+            Map<String, File> files = classesFiles(dir);
 
             if (!p.entities.isEmpty()) {
                 // The controller runs migrations before loading. A parent 'create' setting would drop even
@@ -472,9 +551,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         ctx.setClassLoader(p.classLoader);
         ctx.getBeanFactory().setBeanClassLoader(p.classLoader);
         AnnotationConfigUtils.registerAnnotationConfigProcessors(ctx);
-        files.entrySet().stream().filter(e -> e.getKey().startsWith(SPRING_FOLDER) && e.getKey().endsWith(".xml"))
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(e -> ctx.load(new FileSystemResource(e.getValue())));
+        springFiles(files).forEach(ctx::load);
 
         // <zstack:plugin> registers an extension registry bean of its own in the plugin's context; its declared
         // extensions go to the platform's registry instead, and the bean must not shadow the platform's registry

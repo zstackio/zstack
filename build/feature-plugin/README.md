@@ -1109,7 +1109,46 @@ them as a bean under `classes/pluginSpringConfigXml/`, which needs no plugin jar
 A key is the setting's category, a dot and its name. The values are in effect while every setting of the group still has
 the platform's default: an administrator who changes one of them selects the platform's values for the whole group, and
 resetting it brings the plugin's back. What is stored in the database is never touched, and unloading the plugin ends
-the effect. One setting takes a default from one plugin only; a second plugin that names it fails to load.
+the effect. Each value passes the check of its setting when the package loads. One setting takes a default from one
+plugin only; a second plugin that names it fails to load. Settings that the platform checks against each other, such as
+`mevoco.aio.native` and `kvm.vm.cacheMode`, belong into one group, also one that keeps the platform's value: an
+administrator's change of either then ends the group and is not refused because of the plugin's value of the other.
+
+The listeners that the platform's modules install for a setting run on every management node when its value in effect
+changes: after the plugin has started, when it is unloaded, and for the whole group when an administrator changes or
+resets one of its settings. In an upgrade of the package they run for the values that differ; the platform's value is
+not in effect in between.
+
+**When the package is removed, or cannot be loaded when a node starts, the platform's value is back and its listeners
+run at once.** Some delete then what the platform keeps no longer: with `prometheus.storage.local.retention` at 12, the
+monitoring data older than the platform's 6 months. A package that keeps something longer than the platform says so in
+its `description`.
+
+When a node starts, the values are in effect before the platform's components start, so a setting that is read only at
+the start has the plugin's value too; after the installation on running nodes it needs a restart, which the author finds
+out by trying. This holds for a map as above: write the values as literals. A value with a placeholder (`${...}`) or a
+map given by a reference is in effect when the package has loaded, which is after the platform's components started.
+
+These settings take no other default, the load fails naming the setting and the reason:
+
+- a plugin's own (also its `list.defaultOrder.<list>`), and one the platform does not have;
+- the category `quota`: each account copies the stored value; the category `encrypt`: it says how stored data is
+  encrypted;
+- one that holds a secret: its name ends with `password`, `secret` or `token`;
+- those whose change is carried out by one management node only: `billing.billing.enable`,
+  `console.agent.ping.interval`, `cryptoAuthentication.crypto.authLogin.enable`, `ha.enable`, `ha.network.group.enable`,
+  `ha.self.fencer.strategy`, `ha.vm.ha.strategy`, `keyProvider.default.keyProviderUuid`, `kvm.host.ksm`,
+  `kvm.memory.ksm.*`, `kvm.memory.writeback.*`, `kvm.memory.zram.*`, `mevoco.enableSpiceChannelSupportTLS`,
+  `mevoco.overProvisioning.memory`, `mevoco.overProvisioning.primaryStorage`, `networkPlugin.gratuitousARP.interval`,
+  `scim.receiver.enabled`, `twofa.twofa.enable`.
+
+A query of the global settings, `zstack-ctl` and anything else that reads the database show the stored value, the
+platform's default. The list of plugins has the values in `declaredDefaults` (`category`, `name`, `value`, `inEffect`).
+`inEffect` is `false` while an administrator's value counts, and for a setting that needs the enterprise licence on a
+platform without it: such a setting keeps the platform's default. While the plugin's value is in effect, an
+`UpdateGlobalConfig` call with the platform's default is refused (`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored
+already and the plugin's would stay. A caller that sends unchanged values back gets this error as well: send only what
+changes.
 
 ### System tags on existing operations
 
@@ -1183,7 +1222,7 @@ draining the plugin. Unloading keeps stored rows for reinstall. A rollback that 
 permanent uninstall with data deletion need separate verification. This scope does not establish
 tenant visibility, sharing or support for arbitrary cross-unit joins.
 
-### Counting resources per account (contract 1.5, M8)
+### Limits per account (contract 1.5, M8)
 
 For a package named `quota-probe`, declare the following bean in its Spring XML. The bean id is
 the platform quota name. Replace hyphens in the package id with underscores and append a dot and
@@ -1209,8 +1248,38 @@ no stored limit uses the declared default. Setting its quota through the platfor
 Unloading withdraws the checks and usage entry. The stored override survives a reload.
 
 Quota declarations grant no API permissions. The platform's administrator exemption still applies,
-so an admin-only API cannot demonstrate enforcement for a tenant. Batch operations, usage in bytes
-and costs based on request parameters need different counters.
+so an admin-only API cannot demonstrate enforcement for a tenant.
+
+**By amount (contract 1.8).** A limit on gigabytes, or on a request that takes several units at once, needs two numbers
+from the plugin: what an account uses now, and what a call asks for on top. A call passes when both together stay
+within the limit.
+
+```java
+public static ResourceQuota size() {
+    Map<Class<? extends APIMessage>, ToLongFunction<APIMessage>> requested = new HashMap<>();
+    requested.put(APICreateBackupMsg.class, msg -> ((APICreateBackupMsg) msg).getSizeInGb());
+    requested.put(APIImportBackupsMsg.class, msg -> ((APIImportBackupsMsg) msg).getTotalInGb());
+    return new ResourceQuota(500, Backups::usedGb, requested);
+}
+```
+
+```xml
+<bean id="quota_probe.size" class="org.zstack.plugin.t11.Backups" factory-method="size"/>
+```
+
+The name, the default and the administrator's own value work as for a counter. The rest differs:
+
+- All numbers of a quota have one unit, the default's too. A number below zero counts as zero.
+- The calls can be the package's own APIs and the platform's (`APICreateDataVolumeMsg`), each a class that is not
+  abstract.
+- Both functions run for every checked call, on a thread of the platform and for at most 10 seconds each. Let them read
+  the database only. One that throws or takes longer refuses the call with an error that names the plugin, and the list
+  of an account's quotas leaves the quota out.
+- A change of ownership is not checked: the platform does not know what the resource amounts to.
+
+Two calls at the same moment can both pass a quota of either kind. A limit that must hold exactly is checked once more
+where the plugin stores the row. The quota pages of the Cloud UI show the platform's quotas only; an administrator reads
+a plugin's with `GetAccountQuotaUsage` and sets it with `UpdateQuota`.
 
 ### Query APIs of a plugin
 
@@ -2122,6 +2191,23 @@ selected, call `onChange({valid: true, systemTags: []})`. While an entry needs c
 The host drops a failed or unresponsive step and discards its tags. Uninstalling the plugin also removes
 its step and tags. A backend must enforce any required validation independently of the page.
 
+**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, and a `wizard.step` can hand `onChange`
+a second argument: what the user entered, for the step in which the page shows everything before the submit.
+
+```tsx
+onChange({ valid: true, systemTags }, [
+  { label: t("sample.domain"), value: domain },
+  { label: t("sample.unit"), value: unit },
+]);
+```
+
+Each line is a `label` and a `value`, plain texts in the language of the user. A page shows at most 20 lines of a part
+and 200 characters of each text; a longer one ends with `…`. The lines belong to the call: a later one without them
+shows none, nor does an answer that is not valid. In the VM creation the lines of a `form.field` stand at the end of
+the group of the step that has the field, those of a `wizard.step` in a group of its own under the title of the step.
+Without lines there is no group. A page without a confirm step, and the pages of an earlier contract, ignore them.
+Never put a secret into a line.
+
 In contract 1.4, a `detail.tab`, `detail.field` or `list.column` with a host refresh handler also gets
 `refresh?: () => Promise<void>`. After a successful change, call `await props.refresh?.()` to request a refresh
 of that detail or that table using the page's current query. A table can return as soon as it starts the refresh.
@@ -2195,7 +2281,8 @@ On `CreateVmInstance` the field gets empty `resourceUuids` and `resources` (the 
 which follow the wizard's form as the user changes it: `imageUuid` and `platform` of the image chosen (absent until
 one is), and `count`, the number of VMs to create. The tags it reports are added after the platform's own
 `systemTags` of the create call, once for the whole call: a count of three creates three VMs with the same tags.
-The confirmation step does not show them. The field's own input is not in the wizard's cached step data, so after
+The confirmation step does not show the tags, but the lines the field reports with them ("Lines for the confirm step").
+The field's own input is not in the wizard's cached step data, so after
 a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
 password) is gone. The same happens on a change between the standard and the quick tab: each tab has its own fields,
 the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The

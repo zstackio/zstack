@@ -11,6 +11,7 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.*;
 import org.zstack.core.db.*;
 import org.zstack.core.db.SimpleQuery.Op;
+import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.ChainTask;
@@ -97,8 +98,10 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
     private final List<Quota> definedQuotas = new ArrayList<>();
 
     private static final Map<String, QuotaDefinition> quotaDefinitionMap = new HashMap<>();
-    private final Map<LoadedFeaturePlugin, Map<String, ResourceQuota>> pluginQuotaBeans = new LinkedHashMap<>();
+    private final Map<LoadedFeaturePlugin, Map<String, ResourceQuota>> pluginQuotaBeans = new ConcurrentHashMap<>();
     private volatile PluginResourceQuotas pluginQuotas;
+    // package-private: the tests make errors without the platform's error facade
+    FeaturePluginHookCalls quotaCalls = new FeaturePluginHookCalls("ResourceQuota");
 
     @Override
     public void prepareDbInitialValue() {
@@ -1063,6 +1066,11 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
         return ma;
     }
 
+    private PluginResourceQuotas pluginQuotas(Map<LoadedFeaturePlugin, Map<String, ResourceQuota>> plugins) {
+        return new PluginResourceQuotas(quotaDefinitionMap, messageHandlerMap, plugins, pluginQuotaBeans::containsKey,
+                thdf, quotaCalls);
+    }
+
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         if (plugin.getApplicationContext() != null) {
@@ -1070,7 +1078,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
             if (!quotas.isEmpty()) {
                 Map<LoadedFeaturePlugin, Map<String, ResourceQuota>> next = new LinkedHashMap<>(pluginQuotaBeans);
                 next.put(plugin, quotas);
-                pluginQuotas = new PluginResourceQuotas(quotaDefinitionMap, messageHandlerMap, next);
+                pluginQuotas = pluginQuotas(next);
                 pluginQuotaBeans.put(plugin, quotas);
             }
         }
@@ -1098,8 +1106,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
     @Override
     public void featurePluginDrained(LoadedFeaturePlugin plugin) {
         if (pluginQuotaBeans.remove(plugin) != null) {
-            pluginQuotas = pluginQuotaBeans.isEmpty() ? null
-                    : new PluginResourceQuotas(quotaDefinitionMap, messageHandlerMap, pluginQuotaBeans);
+            pluginQuotas = pluginQuotaBeans.isEmpty() ? null : pluginQuotas(pluginQuotaBeans);
         }
         for (Class<?> type : plugin.getEntities()) {
             if (type.getClassLoader() == plugin.getClassLoader()) {

@@ -368,6 +368,7 @@
   "ORG_ZSTACK_VPC_10036": "dns[%s] is not a valid IP address",
   "ORG_ZSTACK_CORE_CONFIG_10004": "Do not allow skipping verification for cloud resources.",
   "ORG_ZSTACK_CORE_CONFIG_10005": "the global config[category:%s, name:%s] belongs to the feature plugin %s, which is not loaded; it cannot be changed before the plugin is loaded",
+  "ORG_ZSTACK_CORE_CONFIG_10006": "the global config[category:%s, name:%s] already has the platform's default; the feature plugin %s gives it the value %s as long as the plugin runs. Set another value or uninstall the plugin",
   "ORG_ZSTACK_NETWORK_PLUGIN_10000": "apply gratuitous ARP error because:%s",
   "ORG_ZSTACK_ALIYUN_IMAGE_10001": "The indicated image is being imported into the datacenter now...",
   "ORG_ZSTACK_ALIYUN_CORE_10011": "cannot input a zero-length file as a VM image!",

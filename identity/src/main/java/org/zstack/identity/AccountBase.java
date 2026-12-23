@@ -404,7 +404,7 @@ public class AccountBase extends AbstractAccount {
 
         List<Quota.QuotaUsage> usages = new ArrayList<>();
         for (QuotaDefinition q : acntMgr.getQuotasDefinitions().values()) {
-            Long used = q.getQuotaUsage(msg.getAccountUuid());
+            Long used = PluginResourceQuotas.usedForList(q, msg.getAccountUuid());
 
             if (used == null) {
                 continue;

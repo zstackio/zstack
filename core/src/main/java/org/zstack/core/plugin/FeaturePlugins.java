@@ -394,6 +394,11 @@ public class FeaturePlugins {
         return FeaturePluginInventory.ACTIVATION_RESTART.equals(record.getActivation());
     }
 
+    /** Whether the loader loads this record's package into the running node, as each start of the node does. */
+    static boolean isLoadable(FeaturePluginInventory record) {
+        return record.getStatus() == null && record.getSha256() != null && !isRestart(record) && hasMnPart(record.getId());
+    }
+
     /**
      * Whether this node started with the package of a plugin taking effect with a restart.
      */
