@@ -438,13 +438,17 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
 
    From contract 1.7 a slot of the kinds `detail.tab`, `detail.field`, `list.column`, `dashboard.card` and
    `form.field`, from contract 1.8 also of `console.action`, may declare `"requiredApis": []`: the part calls no
-   interface of the plugin, and every signed-in user who can open the page sees it. A place that the table of slots limits to administrators keeps that limit. In a form the
-   part gets neither `onChange` nor `onSubmitted`, so it cannot add tags. The packer refuses the package if its
-   remote takes more from the toolkit than `Alert`, `DetailLink`, `FeaturePluginStack`, `FeaturePluginText`,
-   `HelperDoc`, `InlineStatus`, `Label`, `Link`, `Loader`, `Progress`, `Spin` and `Text`. It cannot find a
-   hand-written `fetch`: such a request runs in the user's own session and the platform's permission check decides.
-   From contract 1.8 the empty list may stand beside `platformActions` ("Calling operations of the platform"); then the
-   remote may take `useFeaturePluginAction` too. Do not combine it with `resourceConfigs`.
+   interface of the plugin, and every signed-in user who can open the page sees it. A place that the table of slots
+   limits to administrators keeps that limit. From contract 1.8 the part may take input, in a form report it like any
+   other field, and read the platform in the session of the user (`useFeaturePluginListQuery`,
+   `useFeaturePluginListRead`, `useFeaturePluginAccount`). The packer refuses the package if its remote takes
+   `useFeaturePluginQuery`, `useFeaturePluginRead` or `FeaturePluginResourceFilter`, which can call the plugin's own interface;
+   `useFeaturePluginAction` and `useFeaturePluginImageUpload` need `platformActions` beside the empty list ("Calling
+   operations of the platform"). With contract 1.7 the part only shows something: the remote may take no more from
+   the toolkit than `Alert`, `DetailLink`, `FeaturePluginStack`, `FeaturePluginText`, `HelperDoc`, `InlineStatus`,
+   `Label`, `Link`, `Loader`, `Progress`, `Spin` and `Text`. The packer cannot find a hand-written `fetch`: such a
+   request runs in the user's own session and the platform's permission check decides. Do not combine the empty list
+   with `resourceConfigs`.
 
    To restrict an entry to specific IAM2 identities, add `iam2Identities` on that route or slot
    alongside `requiredApis`. Use one or both of `ProjectNormalUser` and `OrganizationOperator`,
@@ -1734,11 +1738,14 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
 - Use type-only imports for `FeaturePluginTableColumn`, `FeaturePluginApiParams`,
   `FeaturePluginApiRequest`, `FeaturePluginFilterProps`, `InlineStatusSemantic`, `MultiSelectOption` and `TreeMoveEvent`.
 
-- For Cloud list projections use `gql`, `useFeaturePluginListQuery` and `useFeaturePluginListRead`.
-  Keep the document in the plugin. It must contain a single query with one root field ending
-  in `List` and select `list` with optional `total`. Row fragments are supported. The existing
-  session and server permissions apply. This shape check cannot grant access.
-  Use the existing `useFeaturePluginQuery` and `useFeaturePluginRead` for REST reads.
+- For what the platform's own pages show use `gql`, `useFeaturePluginListQuery` and `useFeaturePluginListRead`.
+  Keep the document in the plugin. From contract 1.8 it is a query with any one field of the platform's page server,
+  a list, `vmInstance(uuid: …)` or `CPUList(hostUuid: …)` for example, and any selection of that field, fragments
+  included. The fields `featurePlugin…` have functions of their own. Before contract 1.8 the field ends in `List` and
+  the selection is `list` with an optional `total`. The session of the user answers: a tenant reads what a page of the
+  platform would show them. Use the existing `useFeaturePluginQuery` and `useFeaturePluginRead` for REST reads.
+- `useFeaturePluginAccount()` (contract 1.8) returns `{ accountUuid }`: the account the signed-in user works with, in a
+  project that of the project, for a list that takes it as a condition. It is empty as long as nobody is signed in.
 
 ```tsx
 import { gql, useFeaturePluginListQuery, useFeaturePluginListRead }
@@ -1764,7 +1771,7 @@ function useMachines() {
 ```
 
 The page exposes `data`, `loading`, `error` and `refetch()`. Supply `pollInterval` in milliseconds
-for periodic refresh. An imperative read skips the cache and rejects with `FeaturePluginApiError`
+for periodic refresh. Neither read is answered from a cache; the function rejects with `FeaturePluginApiError`
 on failure. Validate page completeness before exporting. Keep the platform's existing permission
 declarations and visibility checks. Never share a whole Apollo client with the plugin.
 
@@ -1952,8 +1959,7 @@ of the package is still installed and opens nothing otherwise. Unlike a native a
 suitable guest, the button stands in the console of every VM; the window says when it cannot work on this one.
 
 Add `"required": true` to a `form.field` for an input the user must complete (contract 1.8). The field component owns
-the input and explains validation errors. It cannot stand beside `"requiredApis": []`, because such a part reports
-nothing to the form.
+the input and explains validation errors.
 For example, a resize confirmation can report the current checkbox state.
 
 ```tsx
@@ -2543,9 +2549,9 @@ any other API. Without a declaration the page server refuses the call.
 
 An operation may also run as a long job, with `POST /longjobs` and the simple name of the declared class as `jobName`. The
 operation record follows that job to its end. The packer and `zstack-ctl` refuse `APISubmitLongJobMsg` and
-`APIRerunLongJobMsg` (name the operation itself), the update of a global setting or of a setting of one resource (use
-`globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session. `zstack-ctl` and the page 插件和模块
-show the declared operations to the administrator before the installation.
+`APIRerunLongJobMsg` (name the operation itself), what changes, resets or removes a setting, global or of one resource
+(use `globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session. `zstack-ctl` and the page
+插件和模块 show the declared operations to the administrator before the installation.
 
 Contracts 1.5 to 1.7 know one operation, the example above, on the entry above alone.
 

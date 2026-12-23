@@ -88,7 +88,11 @@ SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashbo
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
 UI_OPEN_KINDS = SLOT_KINDS + ('console.action',)
 UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
-# The toolkit's names that only show something: all a remote takes when one of its slots calls no interface.
+# When a slot calls no interface of its plugin, its remote takes all of the toolkit but what calls that interface, and
+# what runs operations of the platform only beside platformActions. A remote of contract 1.7 takes nothing but what
+# only shows something.
+UI_OWN_API_EXPORTS = frozenset(('FeaturePluginResourceFilter', 'useFeaturePluginQuery', 'useFeaturePluginRead'))
+UI_OPERATION_EXPORTS = frozenset(('useFeaturePluginAction', 'useFeaturePluginImageUpload'))
 UI_DISPLAY_EXPORTS = frozenset(('Alert', 'DetailLink', 'FeaturePluginStack', 'FeaturePluginText', 'HelperDoc', 'InlineStatus',
                                 'Label', 'Link', 'Loader', 'Progress', 'Spin', 'Text'))
 # where a module package carries the jars it puts in place of the platform's
@@ -1536,7 +1540,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     reasons = sorted(reasons)
     if contract_mode(desc):
         # no contract plugin takes effect with a restart: what would make it R is refused
-        problems += ['%s: %s' % (CONTRACT_REASONS[k], rest) for k, rest in (r.split(': ', 1) for r in reasons)]
+        problems += ['%s: %s' % (CONTRACT_REASONS[k], no_longer_supported(rest, REPLACED_TYPES[rest])
+                                 if rest in REPLACED_TYPES else rest) for k, rest in (r.split(': ', 1) for r in reasons)]
         reasons = []
     activation = 'R' if reasons else 'H'
     # drivers are loaded by the running management node only
@@ -1864,6 +1869,11 @@ UI_REPLACED_SLOTS = {
     'form.requiredField': 'form.field with "required": true',
     'monitor.widget': 'dashboard.card on Tenant with the module count',
 }
+# The types contract 1.8 no longer has.
+REPLACED_TYPES = dict(('org.zstack.header.plugin.contract.' + former, now) for former, now in (
+    ('DeclaredDefault$ByteThresholds', 'DeclaredDefault'), ('DeclaredDefault$KvmAgentMemory', 'DeclaredDefault'),
+    ('ListenerBackendPolicy', 'RouterFillIns'), ('LoginResultHook', 'AuditRecordHook'),
+    ('NetworkLinkHealthPolicy', 'VmHealthCheck'), ('VmMigrationCheck', 'OperationCheck under the name vm.migrate')))
 # From contract 1.8 every list, detail page and heading of settings has a name; this file of the page server says what
 # each one takes. UI_SLOTS has the places of these kinds that earlier contracts knew, and all of the other kinds.
 UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
@@ -1942,8 +1952,7 @@ def ui_form_reasons(entry, version):
                  and (isinstance(named, str) and bool(re.fullmatch(UI_KEY, named))
                       or own and 'column' not in entry and not entry.get('export') and not entry.get('filter')))
     elif kind == 'form.field':
-        # a part that calls no interface reports nothing, the form would wait for it for ever
-        right = type(entry['required']) is bool and not (entry['required'] and entry.get('requiredApis') == [])
+        right = type(entry['required']) is bool
     elif kind == 'dashboard.card':
         right = 'count' not in entry if own else entry.get('module') == 'count' and _ui_count(entry.get('count'))
     else:
@@ -1959,7 +1968,11 @@ def ui_replaced_forms(plugin_id, slots, texts, defaults):
         forms.append(('ui texts %s.term.*' % plugin_id, 'ui/terms.json'))
     if isinstance(defaults, dict) and 'sso.landingProject' in defaults:
         forms.append(('ui default sso.landingProject', 'iam2.uniqueContext'))
-    return ['%s is no longer supported, declare %s' % form for form in forms]
+    return [no_longer_supported(*form) for form in forms]
+
+
+def no_longer_supported(former, now):
+    return '%s is no longer supported, declare %s' % (former, now)
 
 
 def ui_entry_titles(entry):
@@ -2001,7 +2014,8 @@ def ui_platform_action_reason(name):
     simple = name.rsplit('.', 1)[-1]
     if simple in ('APISubmitLongJobMsg', 'APIRerunLongJobMsg'):
         return 'name the operation itself, it may also run as a long job'
-    if simple in ('APIUpdateGlobalConfigMsg', 'APIUpdateResourceConfigMsg', 'APIUpdateResourceConfigsMsg'):
+    if simple in ('APIUpdateGlobalConfigMsg', 'APIResetGlobalConfigMsg', 'APIUpdateResourceConfigMsg',
+                  'APIUpdateResourceConfigsMsg', 'APIDeleteResourceConfigMsg'):
         return 'use resourceConfigs for one resource, globalConfig.field for the global value'
     if (not name.startswith('org.zstack.') or name.startswith(('org.zstack.plugin.', 'org.zstack.header.core.external.plugin.'))
             or re.fullmatch(r'API(?:LogIn|Login|LogOut|RenewSession|ValidateSession)\w*Msg', simple)):
@@ -2476,11 +2490,10 @@ def ui_place_problems(entries, module_slots, version):
     return problems
 
 
-def ui_export_problems(version, manifest, files, display_only=False, operations=False):
+def ui_export_problems(version, manifest, files, silent=False, operations=False):
     """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
     A contract without a list of its own is held to the newest list before it, or to the oldest one.
-    display_only: a slot calls no interface, so the remote may take only UI_DISPLAY_EXPORTS from the toolkit;
-    operations: and what calls the operations of the platform the slot names."""
+    silent: a slot calls no interface of the plugin; operations: such a slot names operations of the platform."""
     lists = load_ui_exports(UI_EXPORTS)
     contract = max((c for c in lists if c <= version), default=min(lists))
     scripts = [(name, data.decode('utf-8', 'replace')) for name, data in files if name.endswith('.js')]
@@ -2504,8 +2517,9 @@ def ui_export_problems(version, manifest, files, display_only=False, operations=
             module = ids[module_id]
             if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
                 missing.setdefault((module, member), name)
-            if (display_only and module == UI_TOOLKIT and member not in UI_DISPLAY_EXPORTS | {'__esModule'}
-                    and not (operations and member == 'useFeaturePluginAction')):
+            if silent and module == UI_TOOLKIT and (
+                    member not in UI_DISPLAY_EXPORTS | {'__esModule'} if version < (1, 8) else
+                    member in UI_OWN_API_EXPORTS or member in UI_OPERATION_EXPORTS and not operations):
                 calling.setdefault(member, name)
     problems += ['ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)' % taken
                  for taken in sorted(calling.items())]
