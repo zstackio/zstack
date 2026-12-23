@@ -1018,12 +1018,14 @@ keeps the platform's rule (an account reads them on the resources it may access)
 by the APIs or by the tag, is as before: the resource's owner may set them.
 
 From contract 1.7 a plugin may check a new value and follow a change of its own settings with the callbacks the
-platform's modules use. `GlobalConfig.installValidateExtension` refuses a global value by throwing a
-`GlobalConfigException`, whose text the API answers. `ResourceConfigFacade.getResourceConfig(gc.getIdentity())` gives the
-per-resource setting: `installValidatorExtension` checks a value of a resource, `installLocalUpdateExtension` and
-`installLocalDeleteExtension` run on the management node that took the API, `installUpdateExtension` and
-`installDeleteExtension` on every node. Install them in `Component.start()`, only on settings the plugin declares itself:
-they go with the setting when the plugin is unloaded.
+platform's modules use. `GlobalConfig.installValidateExtension` refuses a global value by throwing
+`new OperationFailureException(argerr("ORG_ZSTACK_PLUGIN_<ID>_<n>", fmt, args))`: the API answers this error, and each
+user reads it in their own language from the plugin's `global-error-<locale>.<plugin id>.json` (see "Query APIs of a
+plugin"). A `GlobalConfigException` refuses too, but its text reaches every user as it is written.
+`ResourceConfigFacade.getResourceConfig(gc.getIdentity())` gives the per-resource setting: `installValidatorExtension`
+checks a value of a resource, `installLocalUpdateExtension` and `installLocalDeleteExtension` run on the management node
+that took the API, `installUpdateExtension` and `installDeleteExtension` on every node. Install them in
+`Component.start()`, only on settings the plugin declares itself: they go with the setting when the plugin is unloaded.
 
 ### Another default for settings of the platform (contract 1.8)
 
@@ -1556,7 +1558,8 @@ contract 1.2, the fourth from contract 1.3):
    when a value is in effect for the resource, its own or one it inherits (the global value), it offers no way to
    clear a value (clearing is the per-resource delete, through the API), and its `category` must equal the plugin's
    id. A plugin's
-   global secret setting has no UI write path through the page channel: it is set on the management node. Not
+   global secret setting is set on the global settings page (contract 1.8, "Settings on the global settings page"),
+   which masks the value in the page server's records too; the page channel has no write path for it. Not
    covered: a plugin's own error or page that echoes the value its administrator just typed; zstack-cli's command
    history (`~/.zstack/cli/command_history`), which keeps each command as typed and strips only `password=`
    parameters, so a secret is set from the plugin's page or through the API, not typed into zstack-cli; the
@@ -2127,7 +2130,7 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 | Slot on `VmInstance` | What the package selects | What Cloud checks |
 | --- | --- | --- |
 | `list.filter` | A searchable key such as `description` | The administrator's main VM list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. |
-| `globalConfig.field` | A supported native Boolean such as `vm.uniqueVmName`, or the package's own non-secret Boolean declared in global config XML | The admin UI requires one matching setting with Boolean value and default. Supply both the title and `<title>.description`. The platform updates the setting through its existing API. |
+| `globalConfig.field` | `<category>.<name>` of a setting: one of the platform such as `vm.uniqueVmName`, or one the package declares in its global config XML | The admin UI shows the setting with the control for its kind, see "Settings on the global settings page". Supply both the title and `<title>.description`. The platform updates the setting through its existing API. |
 | `console.action` | An action registered in `guestActions`, such as `send.file` (a window of one's own: "Page slots") | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
 The main VM list's `list.filter` allowlist (contract 1.6, UI95 host) names native columns and how each is
@@ -2202,6 +2205,47 @@ check in the host or a separate plugin API. Keep the decision to show the contro
 Test before install, after install, with a denied or unsupported target and after removal. For
 `vm.uniqueVmName`, removal hides the switch and preserves the native setting's current value.
 Use a fresh page or let Cloud refresh the plugin catalog before checking the result.
+
+#### Settings on the global settings page (contract 1.8)
+
+One `globalConfig.field` entry puts one setting on 全局设置 > 基本设置. Only the account admin sees the page.
+
+```json
+[{"slot":"globalConfig.field","resource":"SecurityGroup","module":"sample.keepDays","title":"sample.keepDays"}]
+```
+
+`resource` is the name of a list page. The row stands under the heading of that page in the menu, here 资源中心 > 网络 >
+安全组; the heading appears with the row if the page has none yet. `module` names a setting the package declares itself
+(its category is the plugin's ID) or one of the platform. The definition on the management node decides how the row
+looks, the entry has no field for it.
+
+| Definition of the setting | Row and dialog |
+| --- | --- |
+| type `java.lang.Boolean` | switch |
+| `validValues` in `@GlobalConfigValidation` | choice of these values |
+| `inNumberRange`, `numberGreaterThan` or `numberLessThan` in `@GlobalConfigValidation` | number with a unit; the dialog refuses one outside the bounds, which are allowed values themselves |
+| `<secret>true</secret>` | password input; the row shows `******` or 未设置, never the value |
+| anything else | text; it may be emptied when its default is empty |
+
+A number without a bound is shown as text, so give every number one. Texts in the locale files beside the title and
+`<title>.description`, each optional:
+
+| Key | Text |
+| --- | --- |
+| `<title>.unit` | unit behind the number |
+| `<title>.value.<value>` | label of one choice, otherwise the value itself |
+| `<title>.empty` | what the row shows for an empty value, otherwise 未设置 |
+
+A switch of the package's own needs contract 1.5, every other kind `requires.contract` `>=1.8`. Name a setting of the
+platform with `>=1.8` too: an earlier control tool takes only `vm.uniqueVmName`. A setting of the platform that holds a
+secret (its name ends with `password`, `secret` or `token`) is refused. The row of a setting the package declares is there
+while the plugin is loaded; a setting of the platform keeps its value when the package is removed.
+
+A value that a plugin declares for a setting of the platform is shown as the value in effect, marked 由插件 {name} 设定.
+
+An account or project member gets no setting of a plugin, except the default order of a list. A platform before 1.8
+answers an ordinary setting to every account that asks the management node, so a value that must stay hidden belongs into
+a secret setting.
 
 ### Find plugin objects in the Cloud header (contract 1.6)
 

@@ -60,8 +60,6 @@ REACT18_MARKERS = (b'__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED', b'Reac
 # the page slots of the platform itself; a module package adds those its module declares (provides.uiSlots)
 # Block targets belong to the host. Module packages cannot add replacement surfaces.
 REPLACE_BLOCKS = ('L2Create.nicPicker', 'PerformanceAnalysis.exportFilters', 'Directory.siblingOrder')
-# The platform explicitly exposes only these native Boolean settings. Plugins can also show their own.
-UI_BOOLEAN_CONFIGS = {'VmInstance': {'vm.uniqueVmName'}}
 UI_HIDEABLE_ACTIONS = {'L3Network': {'set.share.mode', 'cancel.share', 'share', 'revoke'}}
 # Minimum Cloud toolkit version for each new extension point, independent of the node contract.
 UI_TOOLKIT_SLOTS = {
@@ -1876,6 +1874,9 @@ UI_LIST_FEATURES = {
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
 UI_KEY = r'[a-z][A-Za-z0-9]*'
 UI_LANGUAGES = ('zh-CN', 'en-US', 'de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
+SETTING_TYPES = ('java.lang.Boolean', 'java.lang.Integer', 'java.lang.Long', 'java.lang.String')
+# a setting of the platform whose name ends so holds a secret, as the management node decides it
+SECRET_SETTING = re.compile(r'(?:password|secret|token)\Z', re.I)
 # The one operation of the platform contracts 1.5 to 1.7 knew: slot, resource and class.
 UI_PLATFORM_ACTION_BEFORE_18 = ('detail.field', 'Cluster', 'org.zstack.header.network.l2.APIAttachL2NetworkToClusterMsg')
 
@@ -2023,6 +2024,34 @@ def ui_terms_problem(terms):
             return 'events %s/%s' % (event['namespace'], event['name'])
         seen.append(identity)
     return None
+
+
+def setting_reason(pid, module, own, version):
+    """Why a globalConfig.field entry cannot show this setting, None when it can. own: the fields of the settings the
+    package declares itself, by name."""
+    if not isinstance(module, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*\.[A-Za-z0-9_][A-Za-z0-9._-]*', module):
+        return 'globalConfig.field takes <category>.<name> of a setting, not %s' % module
+    category, name = module.split('.', 1)
+    if category != pid:
+        return ('globalConfig.field %s: a plugin cannot show a secret setting of the platform' % module
+                if SECRET_SETTING.search(name) else None)
+    fields = own.get(name, {})
+    if fields.get('type') not in SETTING_TYPES:
+        return ('globalConfig.field %s: this package declares no such setting of type Boolean, Integer, Long or String'
+                % module)
+    if version < (1, 8) and (fields['type'] != 'java.lang.Boolean' or fields.get('secret', 'false') not in ('false', '0')):
+        return ('globalConfig.field %s needs requires.contract >=1.8: before it a page shows only the true/false '
+                'settings of a plugin' % module)
+    return None
+
+
+def native_labels(labels, titles, settings, version):
+    """Whether these are the texts of a package without remote code: every title, and from contract 1.8 the optional
+    ones of a setting, its unit, the names of its values and the text shown when it is empty."""
+    return (isinstance(labels, dict) and titles <= set(labels)
+            and all(isinstance(v, str) and v.strip() for v in labels.values())
+            and all(version >= (1, 8) and any(re.fullmatch(re.escape(t) + r'\.(?:unit|empty|value\..+)', key) for t in settings)
+                    for key in set(labels) - titles))
 # The end of the part both files hold.
 
 
@@ -2602,16 +2631,12 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
     # Contract 1.6: a package with remote modules may also declare native controls, each checked as below.
     beside_remote = not native and version >= (1, 6)
     if native or drawn:
-        actions, titles = set(), set()
+        actions, titles, settings = set(), set(), set()
         if not (native or beside_remote) or not slot_entries:
             return problems + ['invalid native UI declaration']
-        owned = set()
+        own = {}
         if any(s.get('slot') == 'globalConfig.field' for s in slot_entries):
-            for fields in (values for _, values in config_entries(stage)):
-                if (fields.get('category') == pid and fields.get('type') == 'java.lang.Boolean'
-                        and fields.get('secret', 'false') in ('false', '0')
-                        and re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]*', fields.get('name', ''))):
-                    owned.add(pid + '.' + fields['name'])
+            own = {fields.get('name'): fields for _, fields in config_entries(stage) if fields.get('category') == pid}
         for entry in slot_entries:
             action, title = entry.get('module'), entry.get('title')
             kind, resource = entry.get('slot'), entry.get('resource')
@@ -2647,9 +2672,11 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 if not re.fullmatch(UI_KEY, action):
                     return problems + ['invalid %s field' % kind]
             else:
-                if action not in UI_BOOLEAN_CONFIGS.get(resource, ()) and action not in owned:
-                    return problems + ['invalid globalConfig.field binding']
+                reason = setting_reason(pid, action, own, version)
+                if reason:
+                    return problems + [reason]
                 titles.add(title + '.description')
+                settings.add(title)
             actions.add(binding)
             titles.add(title)
     if not native and drawn and any(
@@ -2701,8 +2728,7 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
 
     # Optional translations may omit keys. Every key still needs both primary texts.
     labels = list(messages)
-    if native and any(not isinstance(m, dict) or set(m) != titles
-                       or any(not isinstance(v, str) or not v.strip() for v in m.values()) for m in messages):
+    if native and any(not native_labels(m, titles, settings, version) for m in messages):
         return ['invalid native UI label']
     keys = set().union(*messages)
     for locale in OPTIONAL_UI_LOCALES:
