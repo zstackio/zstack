@@ -2161,6 +2161,23 @@ selected, call `onChange({valid: true, systemTags: []})`. While an entry needs c
 The host drops a failed or unresponsive step and discards its tags. Uninstalling the plugin also removes
 its step and tags. A backend must enforce any required validation independently of the page.
 
+**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, and a `wizard.step` can hand `onChange`
+a second argument: what the user entered, for the step in which the page shows everything before the submit.
+
+```tsx
+onChange({ valid: true, systemTags }, [
+  { label: t("sample.domain"), value: domain },
+  { label: t("sample.unit"), value: unit },
+]);
+```
+
+Each line is a `label` and a `value`, plain texts in the language of the user. A page shows at most 20 lines of a part
+and 200 characters of each text; a longer one ends with `…`. The lines belong to the call: a later one without them
+shows none, nor does an answer that is not valid. In the VM creation the lines of a `form.field` stand at the end of
+the group of the step that has the field, those of a `wizard.step` in a group of its own under the title of the step.
+Without lines there is no group. A page without a confirm step, and the pages of an earlier contract, ignore them.
+Never put a secret into a line.
+
 In contract 1.4, a `detail.tab`, `detail.field` or `list.column` with a host refresh handler also gets
 `refresh?: () => Promise<void>`. After a successful change, call `await props.refresh?.()` to request a refresh
 of that detail or that table using the page's current query. A table can return as soon as it starts the refresh.
@@ -2234,7 +2251,8 @@ On `CreateVmInstance` the field gets empty `resourceUuids` and `resources` (the 
 which follow the wizard's form as the user changes it: `imageUuid` and `platform` of the image chosen (absent until
 one is), and `count`, the number of VMs to create. The tags it reports are added after the platform's own
 `systemTags` of the create call, once for the whole call: a count of three creates three VMs with the same tags.
-The confirmation step does not show them. The field's own input is not in the wizard's cached step data, so after
+The confirmation step does not show the tags, but the lines the field reports with them ("Lines for the confirm step").
+The field's own input is not in the wizard's cached step data, so after
 a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
 password) is gone. The same happens on a change between the standard and the quick tab: each tab has its own fields,
 the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The
