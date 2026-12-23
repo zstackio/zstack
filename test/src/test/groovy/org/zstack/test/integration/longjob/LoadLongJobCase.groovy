@@ -9,9 +9,12 @@ import org.zstack.core.db.SQL
 import org.zstack.header.image.APICreateDataVolumeTemplateFromVolumeMsg
 import org.zstack.header.image.APIAddImageMsg
 import org.zstack.header.image.ImageDeletionMsg
+import org.zstack.header.longjob.LongJobConstants
 import org.zstack.header.longjob.LongJobState
 import org.zstack.header.longjob.LongJobVO
 import org.zstack.header.longjob.LongJobVO_
+import org.zstack.header.longjob.SubmitLongJobMsg
+import org.zstack.header.message.Message
 import org.zstack.header.message.MessageReply
 import org.zstack.longjob.LongJobManager
 import org.zstack.longjob.LongJobManagerImpl
@@ -60,6 +63,7 @@ class LoadLongJobCase extends SubCase {
             testLoadCancelingJob()
             testLoadWaitingJob()
             testJobGoesOnWhenTheConnectionIsLostWhileItIsClaimed()
+            testUnexpectedErrorAtTheStartOfAJobIsLogged()
         }
     }
 
@@ -137,6 +141,41 @@ class LoadLongJobCase extends SubCase {
         }
 
         env.cleanSimulatorAndMessageHandlers()
+    }
+
+    static class ListeningBus implements CloudBus {
+        @Delegate
+        CloudBus bus
+        List<Throwable> logged = Collections.synchronizedList([])
+
+        @Override
+        void logExceptionWithMessageDump(Message msg, Throwable e) {
+            logged.add(e)
+            bus.logExceptionWithMessageDump(msg, e)
+        }
+    }
+
+    void testUnexpectedErrorAtTheStartOfAJobIsLogged() {
+        LongJobManagerImpl manager = longJobManager as LongJobManagerImpl
+        LongJobVO job = persistRunningJob(manager.@dbf)
+        CloudBus bus = manager.@bus
+        ListeningBus listening = new ListeningBus(bus: bus)
+
+        // submitted again, but without the uuid of the job to start
+        SubmitLongJobMsg msg = new SubmitLongJobMsg()
+        msg.setResourceUuid(job.uuid)
+        msg.setJobName(job.jobName)
+        msg.setAccountUuid(job.accountUuid)
+        bus.makeLocalServiceId(msg, LongJobConstants.SERVICE_ID)
+
+        manager.@bus = listening
+        try {
+            assert !bus.call(msg).success
+        } finally {
+            manager.@bus = bus
+        }
+        assert listening.logged.size() == 1
+        assert listening.logged[0] instanceof NullPointerException
     }
 
     void testUserSuspendedJobIsNotResumedOnLoad() {
