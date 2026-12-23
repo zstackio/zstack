@@ -2821,8 +2821,6 @@ form gets them. The tag's definition names the class of that resource, `L2Networ
 `PrimaryStorageVO` for a primary storage of any type. The import of hosts from a file, the setup wizard, the pages of
 vCenter, the editor of a resource stack and the form of a VPC router show no field.
 
-None of these pages has been opened on an environment yet; so far their tests alone hold what is said here.
-
 On the new L2 creation page, declare `form.field` with resource `CreateL2Network`.
 Treat zone, network type and switch type as optional while the user fills out the
 form. A change to the zone, network type, switch type or selected clusters remounts
