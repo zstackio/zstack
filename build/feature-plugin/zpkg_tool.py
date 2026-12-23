@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build, check, pack and sign ZStack feature plugin packages (.zpkg).
 
-  build --plugin-dir DIR [--ui-dir UI] --out DIR --platform-war WAR... [--key PRIVATE_KEY_PEM] [--mvn-args ARGS]
-  check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE]
+  build --plugin-dir DIR [--ui-dir UI] --out DIR --platform-war WAR... [--key PRIVATE_KEY_PEM] [--mvn-args ARGS] [--ui ZSTACK_UI_TGZ...]
+  check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE] [--ui ZSTACK_UI_TGZ...]
   gen-contract-list --platform-lib DIR [--out FILE]
   gen-metric-catalog --platform-lib DIR [--out FILE] [--baseline FILE]
   gen-ui-exports --contract X.Y --ui ZSTACK_UI_TGZ... [--out FILE]
@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -1883,6 +1884,10 @@ REPLACED_TYPES = dict(('org.zstack.header.plugin.contract.' + former, now) for f
 # From contract 1.8 every list, detail page and heading of settings has a name; this file of the page server says what
 # each one takes. UI_SLOTS has the places of these kinds that earlier contracts knew, and all of the other kinds.
 UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
+# The texts of the platform by language, in the page server's folder of modules: it reads these files itself.
+UI_TEXTS = '@zstack/i18n/src/zstack/cloud/locale/%s.json'
+# Those of the login page, which everybody can read.
+UI_PUBLIC_TEXTS = ('project.login', 'enterprise.management')
 UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
                   'globalConfig.field', 'action.hide')
 # The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
@@ -2047,17 +2052,24 @@ def ui_platform_action_reason(name):
 def ui_terms_problem(terms):
     """The first place of ui/terms.json that is wrong, None when it is right: texts of the platform by their key, and
     title, cause and solution of its events, each in Chinese and English at least."""
-    def words(value):
-        return (isinstance(value, dict) and {'zh-CN', 'en-US'} <= set(value) <= set(UI_LANGUAGES)
-                and all(isinstance(text, str) and text.strip() for text in value.values()))
+    def lacking(value):
+        """The language without a text or unknown to the platform, '' where no texts are, None when all is right."""
+        if not isinstance(value, dict):
+            return ''
+        return next((language for language in ['zh-CN', 'en-US'] + sorted(value) if language not in UI_LANGUAGES
+                     or not isinstance(value.get(language), str) or not value[language].strip()), None)
     if not isinstance(terms, dict) or not terms or not set(terms) <= {'texts', 'events'}:
         return 'terms'
     texts, events = terms.get('texts'), terms.get('events')
     if 'texts' in terms and (not isinstance(texts, dict) or not texts):
         return 'texts'
     for key, value in (texts or {}).items():
-        if not key.strip() or not words(value):
-            return 'texts ' + key
+        language = lacking(value)
+        if not key.strip() or language is not None:
+            return ('texts %s %s' % (key, language or '')).strip()
+        for language, text in value.items() if key in UI_PUBLIC_TEXTS else ():
+            if len(text) > 48 or not all(c in ' ()_-' or unicodedata.category(c)[0] in 'LMN' for c in text):
+                return 'texts %s %s, not a plain label of up to 48 characters' % (key, language)
     if 'events' in terms and (not isinstance(events, list) or not events):
         return 'events'
     seen = []
@@ -2066,13 +2078,51 @@ def ui_terms_problem(terms):
                                               for k in ('namespace', 'name')):
             return 'events'
         labels = event.get('labels', {})
-        identity = (event['namespace'], event['name'], labels)
+        where, identity = 'events %s/%s' % (event['namespace'], event['name']), (event['namespace'], event['name'], labels)
         if (set(event) - {'labels'} != {'namespace', 'name', 'title', 'cause', 'solution'} or not isinstance(labels, dict)
-                or any(not isinstance(v, str) for v in labels.values()) or identity in seen
-                or not all(words(event[k]) for k in ('title', 'cause', 'solution'))):
-            return 'events %s/%s' % (event['namespace'], event['name'])
+                or any(not isinstance(v, str) for v in labels.values()) or identity in seen):
+            return where
+        for part in ('title', 'cause', 'solution'):
+            language = lacking(event[part])
+            if language is not None:
+                return ('%s %s %s' % (where, part, language)).strip()
         seen.append(identity)
     return None
+
+
+def text_placeholders(text):
+    """The arguments and the tags of a text of the platform: {name}, {count, plural, other {# 行}}, <link>…</link>."""
+    names, inside = {'<%s>' % tag for tag in re.findall(r'</?([A-Za-z][A-Za-z0-9_-]*)\s*/?>', text)}, ['text']
+    for name, end, brace in re.findall(r'\{\s*([^\s,{}]+)\s*([,}])|([{}])', text):
+        # the branches of plural and select hold words in braces that are no arguments
+        branch = inside[-1] == 'choice'
+        if name and not branch:
+            names.add('{%s}' % name)
+        if end == ',':
+            inside.append('text' if branch else 'choice')
+        elif brace == '{':
+            inside.append('text')
+        elif brace and len(inside) > 1:
+            inside.pop()
+    return names
+
+
+def ui_text_reasons(texts, platform):
+    """Why these words of ui/terms.json cannot stand for texts of the platform. platform: its Chinese and its English
+    texts by language and key; where the placeholders of the two differ, either will do."""
+    def shown(names):
+        return ' '.join(sorted(names)) or 'none'
+    reasons = []
+    for key, words in texts.items():
+        absent = [language for language, own in platform.items() if key not in own]
+        if absent:
+            reasons.append('ui/terms.json: the Cloud UI has no text %s in %s' % (key, ', '.join(absent)))
+            continue
+        needed = [text_placeholders(own[key]) for own in platform.values()]
+        reasons += ['ui/terms.json: %s in %s has the placeholders %s, the text of the Cloud UI %s'
+                    % (key, language, shown(text_placeholders(text)), ' or '.join(dict.fromkeys(map(shown, needed))))
+                    for language, text in words.items() if text_placeholders(text) not in needed]
+    return reasons
 
 
 def setting_reason(pid, module, own, version):
@@ -2492,6 +2542,30 @@ def shell_exports(releases):
             found.setdefault(kind, set()).add('/'.join(name))
         result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
     return result
+
+
+def release_texts(release):
+    """The Chinese and the English texts of the platform in a zstack_ui.tgz, {language: {key: text}}."""
+    found = {}
+    with tarfile.open(release, 'r:gz') as tar:
+        for m in tar:
+            for language in UI_LOCALES:
+                # the folder of the modules has a link to the file
+                if m.isfile() and re.fullmatch(r'(\./)?node_modules/(\.pnpm/[^/]+/node_modules/)?' + re.escape(UI_TEXTS % language), m.name):
+                    found[language] = json.loads(tar.extractfile(m).read().decode('utf-8'))
+            if len(found) == len(UI_LOCALES):
+                return {language: found[language] for language in UI_LOCALES}
+    raise ValueError('no texts of the Cloud UI in %s' % release)
+
+
+def package_texts(stage):
+    """The words a package has for texts of the platform; none when ui_problems() refuses the file."""
+    path = os.path.join(stage, *UI_PATHS['terms'].split('/'))
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        terms = json.load(f)
+    return {} if ui_terms_problem(terms) else terms.get('texts', {})
 
 
 def ui_contract_places():
@@ -2966,6 +3040,7 @@ def sign(package, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command')
+    ui_help = 'zstack_ui.tgz of each release the plugin is for; the texts ui/terms.json words anew are looked up there'
     b = sub.add_parser('build')
     b.add_argument('--plugin-dir', required=True)
     b.add_argument('--ui-dir')
@@ -2976,6 +3051,7 @@ def main():
     b.add_argument('--mvn-args', default='', help='more arguments of mvn, e.g. "-o -Dmaven.repo.local=DIR"')
     b.add_argument('--module-package', action='append', default=[],
                    help='a module package the plugin requires, installed on the platform builds; once for each')
+    b.add_argument('--ui', nargs='+', default=[], help=ui_help)
     c = sub.add_parser('check')
     c.add_argument('--plugin-dir', required=True)
     c.add_argument('--ui-dir')
@@ -2985,6 +3061,7 @@ def main():
     c.add_argument('--hot-list', default=HOTLOAD_LIST, help='platform classes hot loading is verified with')
     c.add_argument('--module-package', action='append', default=[],
                    help='a module package the plugin requires, installed on the platform builds; once for each')
+    c.add_argument('--ui', nargs='+', default=[], help=ui_help)
     p = sub.add_parser('pack')
     p.add_argument('--plugin-dir', required=True)
     p.add_argument('--ui-dir')
@@ -3071,7 +3148,15 @@ def main():
             problems, activation, reasons = check(stage, platforms, getattr(args, 'hot_list', None) or HOTLOAD_LIST,
                                                   dict((b, jdeps) for b in platforms) if jdeps else None,
                                                   args.module_package)
+            texts = package_texts(stage)
+            try:
+                for release in args.ui if texts else ():
+                    problems += ['%s (%s)' % (r, release) for r in ui_text_reasons(texts, release_texts(release))]
+            except (OSError, ValueError, tarfile.TarError) as e:
+                parser.error(str(e))
             print('activation: %s' % activation)
+            if texts and not args.ui:
+                print('ui/terms.json: text keys not checked, --ui names the zstack_ui.tgz they are for')
             for reason in reasons:
                 print('  %s' % reason)
             for problem in problems:

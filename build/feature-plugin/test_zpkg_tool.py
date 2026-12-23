@@ -2299,7 +2299,46 @@ class TestUiCheck(CheckCase):
                                    **{'ui/locale/zh-CN.json': '{"tpm.a": "x"}', 'ui/locale/en-US.json': '{"tpm.a": "x"}'}))
         self.assertEqual(['ui-missing: ui/terms.json'], check(None))
         self.assertTrue(check(terms, **{'ui/remote/app.js': 'x'}))
-        self.assertEqual(['ui/terms.json: invalid texts a.b'], check({'texts': {'a.b': {'zh-CN': 'x'}}}))
+        self.assertEqual(['ui/terms.json: invalid texts a.b en-US'], check({'texts': {'a.b': {'zh-CN': 'x'}}}))
+        self.assertEqual(['ui/terms.json: invalid texts project.login zh-CN, not a plain label of up to 48 characters'],
+                         check({'texts': {'project.login': dict(words, **{'zh-CN': '登录！'})}}))
+
+    def test_words_are_for_texts_every_named_release_has(self):
+        def release(name, **texts):
+            path = os.path.join(self.tmp, name)
+            with tarfile.open(path, 'w:gz') as tar:
+                for language, own in texts.items():
+                    # the folder of the modules holds a link to it
+                    info = tarfile.TarInfo('./node_modules/.pnpm/@zstack+i18n@file+..+packages+i18n/node_modules/'
+                                           + zpkg_tool.UI_TEXTS % language.replace('_', '-'))
+                    data = json.dumps(own).encode('utf-8')
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            return path
+
+        def run(texts, *releases):
+            self.ui_stage(ui={'terms': 'ui/terms.json'}, requires={'contract': '>=1.8'},
+                          files={'ui/terms.json': json.dumps(texts)})
+            argv = ['zpkg_tool.py', 'check', '--plugin-dir', os.path.join(self.tmp, 'ui-stage'), '--platform-war', self.tmp]
+            with mock.patch.object(sys, 'argv', argv + (['--ui'] + list(releases) if releases else [])), \
+                    mock.patch.object(zpkg_tool, 'platform_build_id', return_value=BUILD), \
+                    mock.patch.object(zpkg_tool, 'check', return_value=([], 'H', [])), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as end:
+                zpkg_tool.main()
+            return end.exception.code, out.getvalue().split('\n')[1:-1]
+        first = release('a.tgz', zh_CN={'a.b': '{n} 项', 'a.c': 'x'}, en_US={'a.b': '{n} items', 'a.c': 'x'})
+        second = release('b.tgz', zh_CN={'a.b': '项'}, en_US={'a.b': 'items'})
+        texts = {'texts': {'a.b': {'zh-CN': '{n} 个', 'en-US': '{n} pieces'}, 'a.c': {'zh-CN': 'x', 'en-US': 'y'}}}
+        self.assertEqual((0, []), run(texts, first))
+        self.assertEqual((1, ['ui/terms.json: a.b in %s has the placeholders {n}, the text of the Cloud UI none (%s)' % (language, second)
+                              for language in ('zh-CN', 'en-US')]
+                          + ['ui/terms.json: the Cloud UI has no text a.c in zh-CN, en-US (%s)' % second]), run(texts, first, second))
+        self.assertEqual((0, ['ui/terms.json: text keys not checked, --ui names the zstack_ui.tgz they are for']), run(texts))
+        words = {'zh-CN': 'x', 'en-US': 'y'}
+        self.assertEqual((0, []), run({'events': [{'namespace': 'ZStack/Host', 'name': 'Down', 'title': words, 'cause': words,
+                                                   'solution': words}]}))
+        with self.assertRaisesRegex(ValueError, 'no texts of the Cloud UI in .*c.tgz'):
+            zpkg_tool.release_texts(release('c.tgz', zh_CN={}))
 
     def test_console_action_only_selects_the_native_dialog(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}

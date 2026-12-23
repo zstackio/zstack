@@ -147,6 +147,9 @@ python3 build/feature-plugin/zpkg_tool.py build \
     --key <private key> --out <dir>
 ```
 
+For a package with `ui/terms.json` add `--ui <release>/zstack_ui.tgz …` to `build` or `check`, once with every release
+it is for: the texts it words anew are looked up there.
+
 For a UI-only plugin, put `plugin.yaml` in its own directory and pass the UI project separately. For example,
 use `--plugin-dir premium/feature-plugins/cluster-batch-l2` and
 `--ui-dir ../zstack-ui-next/packages/products/cloud/feature-plugins/cluster-batch-l2` with the same target WAR
@@ -267,13 +270,20 @@ beside pages.
 ```
 
 - `texts` names a text by its key in the locale files of the Cloud pages. Every text needs `zh-CN` and `en-US`; other
-  languages of the platform may follow. In a language without a text the platform's own stays. A text with placeholders
-  keeps the same ones.
+  languages of the platform may follow. In a language without a text the platform's own stays.
+- A text keeps the placeholders of the platform's one, such as `{count}` and `<link>`. zstack-ctl looks the keys and the
+  placeholders up in the installed Cloud UI and refuses the package when they differ. `zpkg_tool.py` does the same with
+  the releases `--ui` names, and says so when it did not. The keys are in the archive of a release, in
+  `node_modules/.pnpm/@zstack+i18n*/node_modules/@zstack/i18n/src/zstack/cloud/locale/<language>.json`.
+- A later release can lose a text or change its placeholders. The pages then show the platform's own, and the log of the
+  page server names the package and the key.
 - `events` names a built-in event by its namespace and name. With `labels` the texts stand only for events with these
-  label values. Title, cause and solution are all needed.
-- The pages and the files they export show the new texts. Stored events, texts the management node writes and the pages
-  of other products stay as they are. Before the login only `project.login` and `enterprise.management` change, so put
-  nothing private into these two.
+  label values; of several entries that fit, the one with the most labels counts. Title, cause and solution are all
+  needed.
+- The pages and the files they export show the new texts; an exported list of alarm messages keeps the platform's title
+  of an event. Stored events, texts the management node writes and the pages of other products stay as they are.
+- Before the login only `project.login` and `enterprise.management` change. Everybody can read these two: put nothing
+  private there. They are plain labels of up to 48 characters: letters, digits, spaces, parentheses, `-` and `_`.
 - One package holds a text or an event. The installation of a second one that names it is refused.
 - The texts leave with the package. Pages take a change up as they do for any other package part.
 
