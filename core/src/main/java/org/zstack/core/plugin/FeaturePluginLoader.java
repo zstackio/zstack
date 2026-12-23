@@ -182,7 +182,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
 
     private void ready(Plugin p) {
         for (ManagementNodeReadyExtensionPoint hook : p.readyHooks) {
-            limited(p, "managementNodeReady", hook.getClass().getName(), loadMillis, () -> {
+            limited(p, "managementNodeReady", p.dir, hook.getClass().getName(), loadMillis, () -> {
                 hook.managementNodeReady();
                 return null;
             });
@@ -193,12 +193,15 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
      * Runs a piece of the plugin's own code on another thread and waits for it up to the limit: the caller holds this
      * loader and, while the management node starts, the node. Code that does not come back is left alone; when it ends
      * one day, what it registered after its load was undone goes.
+     *
+     * @param key while a call with this key does not come back, another one is refused at once: the folder of the package
+     * for a load, which would hang again; each stop and each end of the beans has its own
      */
-    private void limited(Plugin p, String what, String where, long limitMillis, Callable<?> code) {
+    private void limited(Plugin p, String what, Object key, String where, long limitMillis, Callable<?> code) {
         AtomicBoolean givenUp = new AtomicBoolean();
         Throwable[] thrown = new Throwable[1];
         try {
-            ownCode.computeIfAbsent(what, FeaturePluginHookCalls::new).call(thdf, p.id, String.valueOf(p.dir), "in " + where,
+            ownCode.computeIfAbsent(what, FeaturePluginHookCalls::new).call(thdf, p.id, String.valueOf(key), "in " + where,
                     () -> true, limitMillis, () -> {
                         try {
                             code.call();
@@ -591,7 +594,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
                         properties, p.adoption.sharedResources);
             }
 
-            limited(p, "the construction of its beans", SPRING_FOLDER, loadMillis, () -> p.context = springContext(p, files));
+            limited(p, "the construction of its beans", p.dir, SPRING_FOLDER, loadMillis, () -> p.context = springContext(p, files));
             p.view = new LoadedFeaturePlugin(id, p.classLoader, p.classes, files, p.entities, p.context,
                     (String) desc.get("adopts"), licenseAddon, p.contractMinor);
             p.view.acceptCalls(false);
@@ -750,7 +753,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
             bus.registerService(s);
         }
         for (Object o : instancesOf(p, Component.class)) {
-            limited(p, "Component.start", o.getClass().getName(), loadMillis, () -> {
+            limited(p, "Component.start", p.dir, o.getClass().getName(), loadMillis, () -> {
                 if (!((Component) o).start()) {
                     throw new CloudRuntimeException(String.format("%s did not start", o.getClass().getName()));
                 }
@@ -901,7 +904,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
     }
 
     private void stopComponents(Plugin p) {
-        stopComponents(p, c -> limited(p, "Component.stop", c.getClass().getName(), unloadMillis, c::stop));
+        stopComponents(p, c -> limited(p, "Component.stop", p.dir + "@" + System.identityHashCode(c),
+                c.getClass().getName(), unloadMillis, c::stop));
     }
 
     // in the reverse order they started, then the periodic tasks they left
@@ -986,7 +990,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         GenericXmlApplicationContext context = p.context;
         if (context != null) {
             quietly("close the Spring context of feature plugin " + p.id, () ->
-                    limited(p, "the destruction of its beans", SPRING_FOLDER, unloadMillis, () -> {
+                    limited(p, "the destruction of its beans", p.dir + "@" + System.identityHashCode(p), SPRING_FOLDER,
+                            unloadMillis, () -> {
                         context.close();
                         return null;
                     }));
