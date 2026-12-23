@@ -2416,11 +2416,11 @@ retains native permission checks for every other action. Removing the package re
 buttons that the user could otherwise see. This presentation setting leaves sharing APIs, grants
 and existing shares unchanged. Install it only where this presentation is desired.
 
-Use the packages `vm-description-search`, `vm-name-setting` and `console-send-file` under
-`premium/feature-plugins` as working examples. An unknown key grants no capability. To support
-a new action, first determine whether it already exists in the host registry. If it does, use its
-key in the package. A new underlying operation needs a supported implementation and permission
-check in the host or a separate plugin API. Keep the decision to show the control in the package.
+Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
+working examples. An unknown key grants no capability. To support a new action, first determine
+whether it already exists in the host registry. If it does, use its key in the package. A new
+underlying operation needs a supported implementation and permission check in the host or a
+separate plugin API. Keep the decision to show the control in the package.
 
 Test before install, after install, with a denied or unsupported target and after removal. For
 `vm.uniqueVmName`, removal hides the switch and preserves the native setting's current value.
