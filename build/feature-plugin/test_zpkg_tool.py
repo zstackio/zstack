@@ -2403,8 +2403,17 @@ class TestUiCheck(CheckCase):
         self.assertIn('ui-shared: toolkit requires contract >=1.6', check([toolkit], '>=1.5'))
         self.assertIn('ui-shared: unsupported module @zstack/design-biz-cloud', check([legacy]))
         self.assertIn('ui-shared: unsupported module @zstack/private', check([dict(legacy, name='@zstack/private')]))
-        for private in ('@apollo/client', '@apollo/client/react', '@zstack/table'):
-            self.assertIn('ui-shared: unsupported module ' + private, check([toolkit, dict(react, name=private)]))
+        self.assertIn('ui-shared: unsupported module @zstack/table', check([toolkit, dict(react, name='@zstack/table')]))
+        # the queries of the platform's pages are no interface, whatever contract the package asks for
+        for version in ('>=1.4', '>=1.5', '>=1.6', '>=1.8'):
+            for inner, functions in (
+                    ('@apollo/client', 'gql, useFeaturePluginListQuery or useFeaturePluginListRead'),
+                    ('@apollo/client/react', 'gql, useFeaturePluginListQuery or useFeaturePluginListRead'),
+                    ('@zstack/gql-cloud', 'useFeaturePluginListRead or useFeaturePluginAccount'),
+                    ('@zstack/gql-cloud/virtual-shared', 'useFeaturePluginListRead or useFeaturePluginAccount')):
+                self.assertIn('ui-shared: the remote binds %s of the platform, use %s of %s' % (inner, functions, toolkit['name']),
+                              check([react, dict(legacy, name=inner)], version), (version, inner))
+        self.assertEqual([], check([dict(legacy, name='@zstack/gql-cloud-other')], '>=1.5'))
         for invalid in (None, 'react', [{}], [dict(toolkit, singleton=False)], [toolkit, toolkit]):
             self.assertIn('ui-shared: invalid shared modules', check(invalid))
 

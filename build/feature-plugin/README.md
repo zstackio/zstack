@@ -1909,6 +1909,10 @@ for periodic refresh. Neither read is answered from a cache; the function reject
 on failure. Validate page completeness before exporting. Keep the platform's existing permission
 declarations and visibility checks. Never share a whole Apollo client with the plugin.
 
+The queries of the platform's own pages are no interface. A remote that binds `@apollo/client` or `@zstack/gql-cloud` at
+run time is refused by the packer, whatever contract the package asks for; the message names the functions of the
+toolkit to use. A document that is copied from `@zstack/gql-cloud` when the remote is built stays allowed.
+
 The packer and zstack-ctl inspect the shared modules declared in `ui/remote/mf-manifest.json`.
 For 1.6 remotes only React (`react`, `react/jsx-runtime`, `react-dom`), react-intl and the v1 entry may be shared.
 `featurePluginShared` takes the three React entries from the shell with no bundled fallback, so the remote carries

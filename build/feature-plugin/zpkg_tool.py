@@ -95,6 +95,9 @@ SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashbo
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
 UI_OPEN_KINDS = SLOT_KINDS + ('console.action', 'list.toolbar', 'list.action', 'list.filter')
 UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
+# How the platform's own pages ask the page server, and what the toolkit has in its place.
+UI_INNER_MODULES = {'@apollo/client': 'gql, useFeaturePluginListQuery or useFeaturePluginListRead',
+                    '@zstack/gql-cloud': 'useFeaturePluginListRead or useFeaturePluginAccount'}
 # When a slot calls no interface of its plugin, its remote takes all of the toolkit but what calls that interface, and
 # what runs operations of the platform only beside platformActions. A remote of contract 1.7 takes nothing but what
 # only shows something.
@@ -2630,6 +2633,11 @@ def ui_export_problems(version, manifest, files, silent=False, operations=False)
 def _ui_shared_problems(version, manifest):
     # The shell provides the toolkit. Older remotes still use their original singletons.
     shared = manifest.get('shared') if isinstance(manifest, dict) else None
+    # a document copied from these modules when the remote is built is no entry here
+    for name in [m.get('name') for m in shared if isinstance(m, dict)] if isinstance(shared, list) else []:
+        for inner, functions in UI_INNER_MODULES.items():
+            if isinstance(name, str) and (name + '/').startswith(inner + '/'):
+                return ['ui-shared: the remote binds %s of the platform, use %s of %s' % (name, functions, UI_TOOLKIT)]
     if version < (1, 6):
         if isinstance(shared, list) and any(isinstance(m, dict) and m.get('name') == UI_TOOLKIT for m in shared):
             return ['ui-shared: toolkit requires contract >=1.6']
