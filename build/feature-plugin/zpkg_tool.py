@@ -1908,9 +1908,10 @@ UI_PUBLIC_TEXTS = ('project.login', 'enterprise.management')
 UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
                   'globalConfig.field', 'action.hide')
 # The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
-UI_PLACE_KEYS = {'action.hide': 'actions', 'list.filter': 'searchKeys'}
-# What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card.
-UI_LIST_FEATURES = ('export', 'filter', 'count')
+UI_PLACE_KEYS = {'action.hide': 'actions', 'list.filter': 'searchKeys', 'list.defaultOrder': 'sortKeys'}
+# What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card,
+# and to open in the order of a plugin's setting.
+UI_LIST_FEATURES = ('export', 'filter', 'count', 'list.defaultOrder')
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
 UI_KEY = r'[a-z][A-Za-z0-9]*'
 UI_LANGUAGES = ('zh-CN', 'en-US', 'de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
@@ -2030,20 +2031,32 @@ def ui_entry_places(entry):
     return places
 
 
+def ui_order_places(settings):
+    """The orders a package sets for lists: its settings list.defaultOrder.<list>, given with their fields by name, each
+    with the column the list opens by, or with the whole value when that is not <column>.asc or <column>.desc."""
+    orders = [(name.split('.', 2)[2], fields.get('defaultValue') or '') for name, fields in settings.items()
+              if (name or '').startswith('list.defaultOrder.')]
+    return [('list.defaultOrder', name, value.rsplit('.', 1)[0] if re.fullmatch(r'\w+\.(?:asc|desc)', value) else repr(value))
+            for name, value in orders]
+
+
 def ui_named_places(places):
     """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
-    for the native buttons a package may hide and the fields it may add to the search. Lists that one query fills have
-    these fields once, at the list the others name in keysOf."""
-    return ({(kind, name) for name, place in places.items()
-             for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+    for the native buttons a package may hide, the fields it may add to the search and the columns it may sort a list by.
+    Lists that one query fills have the fields of the search once, at the list the others name in keysOf."""
+    offered = {name: place['slots'] + [f for f in UI_LIST_FEATURES if place.get(UI_PLACE_KEYS.get(f, f))]
+               for name, place in places.items()}
+    return ({(kind, name) for name, kinds in offered.items() for kind in kinds}
             | {(kind, name, key) for name, place in places.items()
-               for kind, field in UI_PLACE_KEYS.items() if kind in place['slots']
+               for kind, field in UI_PLACE_KEYS.items() if kind in offered[name]
                for key in place.get(field) or places.get(place.get('keysOf'), {}).get(field, ())})
 
 
 def ui_places(named):
-    """The places of a page with these names; None as named: a page of before contract 1.8, which has none."""
-    return {slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
+    """The places of a page with these names; None as named: a page of before contract 1.8, which has none and knows an
+    order for the list of VMs only."""
+    return ({slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS}
+            | ({('list.defaultOrder', 'VmInstance')} if named is None else named))
 
 
 def ui_places_lacking(places, named, available):
@@ -2599,16 +2612,16 @@ def ui_contract_places():
     return {contract: named for contract, named in places.items() if named}
 
 
-def ui_place_problems(entries, module_slots, version):
-    """What the entries ask of the page and the page of their lowest contract does not have. A contract without names of
-    its own is held to those of the newest one before it."""
+def ui_place_problems(places, module_slots, version):
+    """Which of these places, see ui_entry_places() and ui_order_places(), the page of the lowest contract does not have.
+    A contract without names of its own is held to those of the newest one before it."""
     contracts = ui_contract_places()
     named = contracts.get(max((c for c in contracts if c <= version), default=None))
     available, problems = ui_places(named) | set(module_slots), []
-    for place in ui_places_lacking([p for entry in entries for p in ui_entry_places(entry)], named, available):
+    for place in ui_places_lacking(places, named, available):
         later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
-        problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
-                                       else ' '.join(place))
+        problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1]
+                                       if len(place) == 2 and place[0] in UI_LIST_FEATURES else ' '.join(place))
                         + (' requires contract >=%d.%d' % later[0] if later else
                            ': there is no such key at this place' if len(place) == 3 else ''))
     return problems
@@ -2813,6 +2826,7 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
     replaced = ui_replaced_forms(pid, slot_entries, messages, None)
     if replaced:
         return problems + replaced
+    own = {fields.get('name'): fields for _, fields in config_entries(stage) if fields.get('category') == pid}
     drawn = any(ui_platform_drawn(s) for s in slot_entries)
     # Contract 1.6: a package with remote modules may also declare native controls, each checked as below.
     beside_remote = not native and version >= (1, 6)
@@ -2820,9 +2834,6 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
         actions, titles, settings = set(), set(), set()
         if not (native or beside_remote) or not slot_entries:
             return problems + ['invalid native UI declaration']
-        own = {}
-        if any(s.get('slot') == 'globalConfig.field' for s in slot_entries):
-            own = {fields.get('name'): fields for _, fields in config_entries(stage) if fields.get('category') == pid}
         for entry in slot_entries:
             action, title = entry.get('module'), entry.get('title')
             kind, resource = entry.get('slot'), entry.get('resource')
@@ -2872,7 +2883,8 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
             not isinstance(m, dict) or any(not isinstance(m.get(t), str) or not m[t].strip() for t in titles)
             for m in messages):
         return problems + ['invalid native UI label']
-    problems += ui_place_problems([s for s in slot_entries if ui_platform_drawn(s) or 'count' not in s], slots, version)
+    asked = [p for s in slot_entries if ui_platform_drawn(s) or 'count' not in s for p in ui_entry_places(s)]
+    problems += ui_place_problems(asked + ui_order_places(own), slots, version)
     replacements = set()
     scoped_modules = set()
     # a column of the server part is one column on the page, drawn by the platform or by the package

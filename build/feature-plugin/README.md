@@ -120,7 +120,7 @@ release the reserved interfaces older than contract 1.8 have only been compiled 
 | read and write from a page, run operations of the platform | [Plugin pages call the management node](#plugin-pages-call-the-management-node) | `useFeaturePluginQuery`, `useFeaturePluginAction`, `platformActions` |
 | read what the pages of the platform show | [Public page toolkit v1](#public-page-toolkit-v1-contract-16) | `gql`, `useFeaturePluginListQuery`, `useFeaturePluginAccount` |
 | send a file as an image | [Sending a file as an image](#sending-a-file-as-an-image-contract-18) | `useFeaturePluginImageUpload` |
-| choose the order in which the VM list opens | [Contract mode](#contract-mode) | `list.defaultOrder.VmInstance` |
+| choose the order in which a list opens | [The order in which a list opens](#the-order-in-which-a-list-opens) | `list.defaultOrder.<list>` |
 | let a user enter the only project or zone at once | [Entry into the only project or zone](#entry-into-the-only-project-or-zone-contract-16) | `ui/defaults.json` |
 
 **License, installation and removal**
@@ -460,25 +460,6 @@ beside pages.
 
 The examples are `premium/feature-plugins/enterprise-terminology` (texts alone) and
 `premium/feature-plugins/kvm-agent-memory` (the texts of one event).
-
-For a Cloud list default, see `premium/feature-plugins/vm-list-order` (contract 1.4).
-Declare `list.defaultOrder.VmInstance` in the plugin's own global config category.
-The package sets the initial value and validates updates with the XML pattern. Allowed values
-combine `name`, `defaultIpv4`, `cpuNum` or `memorySize` with `.asc` or `.desc`.
-Provide the keys `<id>.list.defaultOrder.VmInstance.<suffix>` in both primary languages,
-where the suffix is `title`, `description` or one of the eight values. The English title key
-identifies a provider in the published UI index. Ship the complete set so the admin can edit
-the value in Basic Settings under Resource Center, Cloud Resource Pool, VM Instance.
-
-The authenticated `featurePluginListOrder(resource: "VmInstance")` query returns only the
-validated order. It uses the existing global config read policy. A missing or conflicting
-provider, invalid value, query failure or wait longer than 1.5 seconds leaves the original
-default in place. Removing a package stops even a retained setting from providing defaults.
-The main VM table applies a default at initialization. Existing table state, explicit orders,
-selectors and vCenter keep their behavior. A matching default gets a UUID tie-break before
-pagination. Name order uses UTF-8 bytes, so digits precede English letters and Han characters
-in ascending order. Embedded digits are compared as text. The IP choice uses the default
-network's IPv4 address and the existing numeric IP expression.
 
 Contract plugins take effect at runtime. The checker refuses references outside the contract
 (`contract-reference`) and classes the platform can only register at startup (`contract-startup-registration`).
@@ -2673,9 +2654,9 @@ Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugin
 that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, with `<name>/<key>` for the
 buttons and search fields of the platform `action.hide` and `list.filter` choose from, the lines `1.8 export` and
 `1.8 filter` which lists put a plugin's column into their export or their filters, the line `1.8 count` which lists a
-card can count. A name keeps its meaning; a later contract may add names. The build refuses a name that the UI of the
-lowest declared contract does not have,
-`ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
+card can count, the line `1.8 list.defaultOrder` which lists open in the order of a plugin's setting. A name keeps its
+meaning; a later contract may add names. The build refuses a name that the UI of the lowest declared contract does not
+have, `ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
 does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
 
 **Detail pages.** A `detail.tab` stands after the page's own tabs. It starts when the user opens it and ends when the
@@ -3287,6 +3268,47 @@ plugin's value of every setting. Other pages that read a setting themselves show
 An account or project member gets no setting of a plugin, except the default order of a list and what is set for a single
 resource that they own or that is shared with them. A platform before 1.8 answers an ordinary setting to every account that
 asks the management node, so a value that must stay hidden belongs into a secret setting.
+
+#### The order in which a list opens
+
+A setting of the package's own with the name `list.defaultOrder.<list>` says in which order this list opens. Its value
+is `<column>.asc` or `<column>.desc`. The example is `premium/feature-plugins/vm-list-order` (contract 1.4).
+
+```xml
+<config>
+    <category>sample</category>
+    <name>list.defaultOrder.Host</name>
+    <description>The order in which the list of hosts opens.</description>
+    <type>java.lang.String</type>
+    <defaultValue>managementIp.asc</defaultValue>
+    <validatorRegularExpression>^(name|managementIp)[.](asc|desc)$</validatorRegularExpression>
+</config>
+```
+
+- **Which lists.** Those with a page of their own. The line `1.8 list.defaultOrder` of `ui-exports.txt` has their names
+  and, as `<name>/<column>`, the columns: the ones a user can sort the list by. The build and the installation refuse a
+  default value with another list or column. An earlier contract has only `VmInstance`, with `name`, `defaultIpv4`,
+  `cpuNum` and `memorySize`. The package needs a UI part; its locale files alone are enough.
+- **When it applies.** When the list opens, for the administrator, accounts and project members. An order the user has
+  chosen stays, also when the user leaves the list and comes back to it. The lists among the details of an object, in a
+  dialog, a drawer or a selection keep the platform's order, and so do the VMs of vCenter.
+- **When it does not.** Without the package, also when its setting is still stored, with a list or a value the page does
+  not know, and when the page cannot read the orders or has no answer for ten seconds. The list then opens as the
+  platform has it. One package sets the order of a list: the installation of a second one is refused.
+- **When it changes.** The pages read the orders after a login, after a change of the project, when a package comes or
+  goes and when the administrator saves a setting on 全局设置. A changed order reaches other open sessions at their next
+  login or reload.
+
+Let the administrator change it by a `globalConfig.field` entry with the name of the list as `resource` and
+`<id>.list.defaultOrder.<list>` as `module`; the values are a choice with `validValues`, otherwise a text. For
+`VmInstance` there is an earlier form as well: with the keys `<id>.list.defaultOrder.VmInstance.<suffix>` in both
+primary languages, `<suffix>` being `title`, `description` and each of the eight values of the four columns above, the
+page shows the row without an entry. Use one of the two.
+
+In the list of VMs, rows that are equal in one of these four columns then follow by their UUID, so that no VM is on two
+pages. The order by name uses UTF-8 bytes: digits come before English letters and these before Han characters, digits
+inside a name are compared as text. The IP is the IPv4 address on the default network, compared as a number. In every
+other list the order is the one a click on the head of the column gives.
 
 ### Find plugin objects in the Cloud header (contract 1.6)
 
