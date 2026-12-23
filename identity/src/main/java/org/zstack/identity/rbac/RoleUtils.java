@@ -214,12 +214,12 @@ public class RoleUtils {
         }
         List<SharedResourceVO> shares = em.createQuery("from SharedResourceVO where resourceUuid = :uuid",
                 SharedResourceVO.class).setParameter("uuid", stored.getUuid()).getResultList();
-        if (shares.size() != 1 || !RoleVO.class.getSimpleName().equals(shares.get(0).getResourceType())
-                || !shares.get(0).isToPublic() || shares.get(0).getPermission() != SharedResourceVO.PERMISSION_READ
-                || !AccountConstant.INITIAL_SYSTEM_ADMIN_UUID.equals(shares.get(0).getOwnerAccountUuid())) {
-            return false;
-        }
-        return true;
+        // The account of each project that uses the role gets a share of its own next to the public one.
+        return shares.stream().filter(SharedResourceVO::isToPublic).count() == 1
+                && shares.stream().allMatch(share -> RoleVO.class.getSimpleName().equals(share.getResourceType())
+                && AccountConstant.INITIAL_SYSTEM_ADMIN_UUID.equals(share.getOwnerAccountUuid())
+                && (share.isToPublic() ? share.getPermission() == SharedResourceVO.PERMISSION_READ
+                        : share.getReceiverAccountUuid() != null));
     }
 
     private static boolean matches(EntityManager em, String id, SystemRoleVO stored, PolicyStatement expected) {
