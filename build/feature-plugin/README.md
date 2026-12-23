@@ -358,6 +358,7 @@ node refuse it otherwise, naming the interface.
 | `DeclaredDefault$KvmAgentMemory`, `$ByteThresholds` | `DeclaredDefault` for settings of any kind ("Another default for settings of the platform") |
 | `LoginResultHook` | `AuditRecordHook`, whose record has the `loginType` ("Peer changes and saved audits") |
 | `ListenerBackendPolicy` | `RouterFillIns` ("Router plugins") |
+| `NetworkLinkHealthPolicy` | `VmHealthCheck`, whose context has the links ("Ill VMs") |
 | `applicability.hostOs` with `arch` | `applicability.hosts` ("Limit a plugin to tested KVM hosts") |
 | `list.exportColumn`, `list.columnFilter` | `list.column` with `"export": true`, `"filter": true` ("Columns of a list") |
 | `form.requiredField` | `form.field` with `"required": true` ("Page slots") |
@@ -943,6 +944,44 @@ across nodes. Expunge, storage-driver-specific operations and direct database cl
 storage. A refusal stops either as a migration the platform refuses at that point: nothing has moved (no volume is
 created on the destination storage), the destination's reserved CPU and memory are returned, the platform's migrate
 extensions are told the migration failed (`failedToMigrateVm`), and the VM keeps running on its source host.
+
+### Ill VMs (contract 1.8)
+
+A bean of the plugin that implements `org.zstack.header.plugin.contract.VmHealthCheck` (no extension declaration is
+needed; at most one per plugin) says which running VMs of a host are ill there, and why. The platform's high
+availability decides what follows. For example:
+
+```java
+public Map<String, String> unhealthy(VmHealthContext context) {
+    return context.vmUuids().stream().filter(stalled::contains).collect(Collectors.toMap(vm -> vm, vm -> "DISK_STALL"));
+}
+```
+
+`vmUuids()` are the running user VMs on `hostUuid()` with high availability (`NeverStop` or `OnHostFailure`) that do
+not inhibit it at the moment; a host without one is not asked about. `nicLinks()` has those of them with SR-IOV NICs:
+VM uuid -> NIC uuid -> interface of the host -> whether it has a link, as the host has just reported it. It is empty
+when no VM has such a NIC, and a NIC whose interfaces are not known is not in it. The answer is VM uuid -> kind of the
+fault (`[A-Z][A-Z0-9_]*`, at most 64 characters), which the VM's history shows. A VM without an entry has no finding; an
+entry for another VM and a kind of another form are ignored.
+
+The management node that has the host asks its own copy of the plugin whenever it has read the state of the host's
+interfaces: every `host.networkStateSync.interval` seconds (category `mevoco`, 600 by default) and, with the host's
+next ping, after an event of one of its links and after a reconnect. Answer within 500 ms from what the plugin already
+knows. A call that throws or is late counts as no finding, and the findings of the other plugins stand. As long as a
+late call still runs, the plugin is not asked again. Calls for several hosts can overlap.
+
+A plugin is asked only while the administrator has its id in the global config `vm.health.providers` of category `ha`
+(ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the license is
+an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
+
+What follows a finding is a live migration inside the cluster; a VM that cannot be live-migrated gets nothing; a
+hanging guest is not cured by it (a plugin can restart it through the platform's own operations). Before it moves a VM
+the platform reads the host and asks the plugin again: within 5 seconds the VM must have the same kind of fault once
+more, and the same links. An event of one of the host's links in between withdraws the finding. The destination is a
+host that the platform's allocation offers, so a `HostCandidateFilter` ("Host candidates") keeps the VM off hosts with
+the same fault; the interfaces that the VM's SR-IOV NICs need there must have a link too. Over all plugins, at most
+three such migrations start in a cluster per minute, one per VM, and none while more than half of its connected hosts
+have findings.
 
 ### Steps in VM operations
 
@@ -1648,7 +1687,8 @@ cannot enforce this check. Test the installed page in the browser as well.
 The v1 entry exposes these runtime names. Keep feature-specific rendering and calculations in the package.
 
 - Layout and files use `FeaturePluginPageLayout`, `FeaturePluginToolbar`, `FeaturePluginStack`,
-  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`.
+  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`, for several files at once
+  `FeaturePluginMultiFileInput` (contract 1.8): it hands over every choice, the page keeps and shows the list.
 - `Progress` and the type `ProgressProps` use the Cloud design library. Older
   1.6 hosts may lack this optional export. Import the v1 namespace as `Toolkit`,
   keep the text summary visible and render the bar only when `Toolkit.Progress`
@@ -1690,6 +1730,7 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
   user's session and expires after an hour like the native exports. This needs toolkit 1.6.2:
   request it with `requiredVersion: ">=1.6.2 <2.0.0"` on the v1 entry of `featurePluginShared`.
   For CSV keep `formatCsv` and `downloadCsv` of `@zstack/utils` in the package.
+- `useFeaturePluginImageUpload` (contract 1.8) sends a file as an image: "Sending a file as an image" below.
 - Use type-only imports for `FeaturePluginTableColumn`, `FeaturePluginApiParams`,
   `FeaturePluginApiRequest`, `FeaturePluginFilterProps`, `InlineStatusSemantic`, `MultiSelectOption` and `TreeMoveEvent`.
 
@@ -1886,6 +1927,29 @@ UI nodes before installing a package that declares one of these slots. The norma
 rejects incompatible shells. A node syncing a desired version it cannot load can remove
 the previous local copy. Keep the previous package available and roll back the plugin
 before reverting the UI. Enforce business constraints on the server for all clients.
+
+A `console.action` with a module `./Name` (contract 1.8) draws its button with the given `trigger` and brings the window
+itself. `uuid` is the VM of this console.
+
+```tsx
+export default function SendDisc({ uuid, title, trigger }: {
+  uuid: string;
+  title: string;
+  trigger: (title: string, open: () => void, icon?: string) => ReactNode;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <>
+      {trigger(title, () => setVisible(true), "cd")}
+      {visible && <DiscWindow vmUuid={uuid} onClose={() => setVisible(false)} />}
+    </>
+  );
+}
+```
+
+`icon` is a name from the platform's icon set, `plugin` when it is left out. A click asks first whether the same version
+of the package is still installed and opens nothing otherwise. Unlike a native action, which needs its page right and a
+suitable guest, the button stands in the console of every VM; the window says when it cannot work on this one.
 
 Add `"required": true` to a `form.field` for an input the user must complete (contract 1.8). The field component owns
 the input and explains validation errors. It cannot stand beside `"requiredApis": []`, because such a part reports
@@ -2355,7 +2419,7 @@ Discard missing, ambiguous or stale data. Check the timestamp gauge's value in s
 Without usable observations, the example leaves the platform's host order unchanged. Online logical CPUs
 are a topology hint only. The plugin does not bind vCPUs, reserve memory or change running VMs.
 
-**Publishing host gauges in ZWatch (contract 1.5, M10).** A snapshot stays private by default.
+**Publishing gauges in ZWatch (contract 1.5, M10; labels and gauges of VMs since 1.8).** A snapshot stays private by default.
 To make a subscribed gauge available in the administrator's host metric list, charts and threshold
 rules, pass a second argument mapping its suffix to a platform unit. The following declaration belongs to `gauge-probe`.
 
@@ -2366,12 +2430,33 @@ rules, pass a second argument mapping its suffix to a platform unit. The followi
 </bean>
 ```
 
-The exporter supplies one gauge per host. Publish only values that need the `HostUuid` dimension.
+Charts and alarms tell the hosts apart by the label `HostUuid`. A third argument (1.8) lists at most 8 further
+labels of the exporter that the published gauges keep, for example `disk`: queries, charts and alarm rules choose by
+them. Every gauge of a subscription carries them, the timestamp too.
 The chart and alarm use namespace `ZStack/Host` and metric
 `zstack_feature_plugin_gauge_probe__latency_us`. Supported units are `TimeDuration` (microseconds),
-`Bytes`, `Count` and `Percent`. A localized label can use the full namespace and metric name as its
-key in the package's existing ZWatch translations. Otherwise the name is shown. The timestamp
-in this example stays private.
+`Bytes`, `Count` and `Percent`. The timestamp in this example stays private.
+
+The pages show a gauge only when the package names it in both languages, with the line
+`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_us: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
+`classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone.
+
+Gauges of VMs (1.8) take a subscription of their own, next to the one for hosts; a package has at most one of each.
+
+```xml
+<bean id="vmSubscription" class="org.zstack.zwatch.prometheus.HostMetricSubscription">
+    <constructor-arg value="VM"/>
+    <constructor-arg><list><value>vm_sample_time</value><value>steal_percent</value></list></constructor-arg>
+    <constructor-arg><map><entry key="steal_percent" value="Percent"/></map></constructor-arg>
+    <constructor-arg><list/></constructor-arg>
+</bean>
+```
+
+The collector names the VM in the label `vmUuid`. ZWatch and the points of `snapshot()` name it `VMUuid`; the snapshot
+stays keyed by host. The gauges stand in the namespace `ZStack/VM`. Whoever sees a VM reads its gauges and sets alarms
+on them. Gauges of hosts stay with administrators, and only administrators send gauges of either kind to an HTTP
+receiver, which gets them for all accounts. While a host still reports a VM that has moved away or is gone, that series
+is left out everywhere; what it reported before the VM moved stays in the VM's history.
 
 Queries read existing KVM exporter scrapes directly and require no recording rule reload. No plugin
 expression is accepted. After unloading, the gauge disappears from the catalog and its existing
@@ -2507,6 +2592,44 @@ itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and 
 call's operation that failed without a management node's error, carries no `code`. A page decides by `code`,
 `causes[].code` and `args`, and treats a failure without a code as an unknown one, never by the text, which changes
 with the console's language.
+
+#### Sending a file as an image (contract 1.8)
+
+`useFeaturePluginImageUpload()` returns a function that sends a file to an image storage as a new image: a file the user
+chose, or one the page makes itself, such as several files packed as a CD image. It is the upload of the image page:
+rights and quota of the user, the task in the task list with its progress and with 暂停 and 取消, and then an image like
+any other. The entry that uses it declares both operations; without one of them nothing is started.
+
+```json
+"platformActions": ["org.zstack.header.image.APIAddImageMsg", "org.zstack.header.longjob.APICancelLongJobMsg"]
+```
+
+```tsx
+const upload = useFeaturePluginImageUpload();
+
+const { done, cancel } = upload(
+  { pluginId: "my-plugin", blob: file, name: file.name, format: "iso", mediaType: "ISO", backupStorageUuid,
+    architecture, platform: "Linux", systemTags: [`my-plugin::disc::${vmUuid}`] },
+  ({ phase, sent, total }) => setProgress({ phase, sent, total }),
+);
+const { imageUuid } = await done;
+```
+
+`phase` is `adding`, `uploading`, `paused` (the connection broke, or somebody paused the task) or `confirming` (all is
+sent, the storage still works on it). After a broken connection the function goes on by itself. `done` rejects with an
+error named `AbortError` when the task was cancelled, by `cancel()` or in the task list, otherwise with a
+`FeaturePluginApiError`. What an author has to know:
+
+- **`done` means that the image is ready and as large as the file. For `qcow2` it means only that it is ready:** the
+  platform shows the size of the disk inside such a file, which says nothing about the size of the file.
+- **An upload cannot be continued after a reload of the page.** The browser gives the file to that page only. The upload
+  goes on when the user opens another page of the console in the same tab, and ends when the tab is reloaded or closed.
+  About 30 seconds later the platform pauses the task, and the unfinished image stays until the task is cancelled. Let
+  the browser ask before the page is left (`beforeunload`), and let the package clean up: with a tag of its own on the
+  image the page finds the task again (`operationLongjobList`), and a server part can cancel it (`CancelLongJobMsg`).
+- **`cancel()` may take up to a minute.** Shortly after a broken connection the storage still waits for the rest, and a
+  cancel at that moment could leave data behind, so the function waits first. **It may also find the image ready.** Then
+  `done` has the `imageUuid`, and the page deletes the image itself (declare `org.zstack.header.image.APIDeleteImageMsg`).
 
 ### Require an add-on for a package
 

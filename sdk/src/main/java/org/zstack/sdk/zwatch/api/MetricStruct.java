@@ -36,6 +36,14 @@ public class MetricStruct  {
         return this.labelNames;
     }
 
+    public java.lang.String unit;
+    public void setUnit(java.lang.String unit) {
+        this.unit = unit;
+    }
+    public java.lang.String getUnit() {
+        return this.unit;
+    }
+
     public java.lang.String driver;
     public void setDriver(java.lang.String driver) {
         this.driver = driver;
