@@ -1877,15 +1877,17 @@ def foreign_changes(stage):
     own = set(name for _, _, plain in scripts for name in CREATED_PROCEDURE.findall(plain))
     problems = []
     for name, text, plain in scripts:
-        tables = TABLE_CHANGE.findall(plain) + joined_tables(plain)
+        tables = TABLE_CHANGE.findall(plain)
         # the string literals are emptied in plain
         for procedure, table in CALLED.findall(text.upper().replace('`', '').replace('"', "'")) if CALLED.search(plain) else []:
             if procedure in TABLE_PROCEDURES and table:
                 tables.append(table)
             elif procedure not in own:
                 problems.append('foreign-procedure: %s: %s' % (name, text))
-        if any(re.sub(r'^ZSTACK\.', '', table) not in created for names in tables for table in names.replace(' ', '').split(',')):
-            problems.append('foreign-table: %s: %s' % (name, text))
+        for names, way in ((tables, ''), (joined_tables(plain), 'an UPDATE may read it only in a subquery in brackets: ')):
+            if any(re.sub(r'^ZSTACK\.', '', table) not in created for table in ','.join(names).replace(' ', '').split(',') if table):
+                problems.append('foreign-table: %s: %s%s' % (name, way, text))
+                break
     return problems
 
 
