@@ -1249,8 +1249,13 @@ and checks the receiving account for a matching change of ownership. An existing
 no stored limit uses the declared default. Setting its quota through the platform saves an override.
 Unloading withdraws the checks and usage entry. The stored override survives a reload.
 
-Quota declarations grant no API permissions. The platform's administrator exemption still applies,
-so an admin-only API cannot demonstrate enforcement for a tenant.
+Quota declarations grant no API permissions.
+
+**A counter does not hold a tenant back.** It counts a `ResourceVO` of the package, and a package with one keeps all its
+APIs to administrators ("Plugin resource types"), whom no quota limits. It counts only when an administrator gives such a
+resource to another owner: then the receiving account is checked. To limit what the users of an account or a project
+create themselves, keep the rows in a plain table with an owner and open the API to them ("Project access in contract
+1.5"), and declare the quota by amount, below. With an amount of one for each call it is a counter too.
 
 **By amount (contract 1.8).** A limit on gigabytes, or on a request that takes several units at once, needs two numbers
 from the plugin: what an account uses now, and what a call asks for on top. A call passes when both together stay
