@@ -24,12 +24,12 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
  */
 public class LongJobFactoryImpl implements LongJobFactory, Component {
     private static final CLogger logger = Utils.getLogger(LongJobFactoryImpl.class);
-    /**
-     * Key:LongJobName
-     */
     @Autowired
     private PluginLongJobs pluginJobs;
 
+    /**
+     * Key:LongJobName
+     */
     private TreeMap<String, LongJob> allLongJob = new TreeMap<>();
     private TreeMap<String, String> fullJobName = new TreeMap<>();
 
