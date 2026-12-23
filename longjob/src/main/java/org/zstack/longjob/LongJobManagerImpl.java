@@ -693,6 +693,7 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
                     logger.info(String.format("longjob [uuid:%s, name:%s] has been started", vo.getUuid(), vo.getName()));
                     bus.reply(msg, reply);
                 } catch (Exception e) {
+                    bus.logExceptionWithMessageDump(msg, e);
                     bus.replyErrorByMessageType(msg, e);
                 } finally {
                     chain.next();
