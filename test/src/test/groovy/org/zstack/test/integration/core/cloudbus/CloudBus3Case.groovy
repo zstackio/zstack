@@ -7,6 +7,7 @@ import org.apache.logging.log4j.core.Logger
 import org.apache.logging.log4j.core.appender.AbstractAppender
 import org.apache.logging.log4j.core.config.Property
 import org.apache.logging.log4j.core.layout.PatternLayout
+import org.springframework.aop.framework.Advised
 import org.springframework.http.HttpEntity
 import org.zstack.core.CoreGlobalProperty
 import org.zstack.core.Platform
@@ -46,6 +47,12 @@ import static org.mockito.Mockito.verify
 class CloudBus3Case extends SubCase {
     AbstractService service
     CloudBus bus
+
+    /** Who waits for the answer of an API message. The bean is a proxy, the field is its target's. */
+    Map apiListeners() {
+        CloudBusImpl3 target = ((Advised) bus).targetSource.target as CloudBusImpl3
+        return target.eventListeners[new APIEvent().type.toString()] ?: [:]
+    }
 
     @Override
     void clean() {
@@ -255,7 +262,6 @@ class CloudBus3Case extends SubCase {
         }
 
         APIEvent errorEvent
-        def apiListeners = { bus.eventListeners[new APIEvent().type.toString()] ?: [:] }
         Set listeners = apiListeners().keySet().toSet()
         APIStartVmInstanceMsg amsg = new APIStartVmInstanceMsg()
         bus.makeLocalServiceId(amsg, SERVICE_ID)
@@ -359,7 +365,6 @@ class CloudBus3Case extends SubCase {
             bus.call(qmsg)
         }
 
-        def apiListeners = { bus.eventListeners[new APIEvent().type.toString()] ?: [:] }
         Set listeners = apiListeners().keySet().toSet()
         APIStartVmInstanceMsg amsg = new APIStartVmInstanceMsg()
         bus.makeServiceIdByManagementNodeId(amsg, SERVICE_ID, "some-fake-uuid2")

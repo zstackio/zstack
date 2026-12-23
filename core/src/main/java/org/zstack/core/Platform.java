@@ -20,6 +20,7 @@ import org.zstack.core.db.DatabaseGlobalProperty;
 import org.zstack.core.encrypt.EncryptRSA;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.errorcode.GlobalErrorCodeI18nService;
+import org.zstack.core.plugin.DeclaredDefaults;
 import org.zstack.core.propertyvalidator.ValidatorTool;
 import org.zstack.core.search.SearchGlobalProperty;
 import org.zstack.core.search.SearchBackendConstant;
@@ -745,6 +746,12 @@ public class Platform {
         GlobalConfigFacade gcf = loader.getComponent(GlobalConfigFacade.class);
         if (gcf != null) {
             ((Component)gcf).start();
+        }
+
+        DeclaredDefaults declaredDefaults = loader.getComponentNoExceptionWhenNotExisting(DeclaredDefaults.class);
+        if (declaredDefaults != null) {
+            // before any component starts: some read a setting only then
+            declaredDefaults.readInstalled();
         }
 
         ThreadFacade thdf = loader.getComponent(ThreadFacade.class);

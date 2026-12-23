@@ -144,6 +144,7 @@ public class TestFeaturePluginCoordinator {
         loader = new StubLoader();
         coordinator = new FeaturePluginCoordinator();
         set("loader", loader);
+        set("declaredDefaults", new DeclaredDefaults());
         // no license checker
         set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
                 (proxy, method, args) -> method.getReturnType() == List.class ? new ArrayList<>() : null));
@@ -211,6 +212,7 @@ public class TestFeaturePluginCoordinator {
         Set<String> permitted = new HashSet<>();
         coordinator = current;
         set("loader", loader);
+        set("declaredDefaults", new DeclaredDefaults());
         setPermittedPlugins(permitted);
         File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
         String parts = "activation: R\nlicense:\n  addon: vtpm\n";
@@ -255,6 +257,7 @@ public class TestFeaturePluginCoordinator {
         ScriptedCoordinator current = new ScriptedCoordinator();
         coordinator = current;
         set("loader", loader);
+        set("declaredDefaults", new DeclaredDefaults());
         Set<String> permitted = new HashSet<>();
         setPermittedPlugins(permitted);
         File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
@@ -293,6 +296,7 @@ public class TestFeaturePluginCoordinator {
         ScriptedCoordinator current = new ScriptedCoordinator();
         coordinator = current;
         set("loader", loader);
+        set("declaredDefaults", new DeclaredDefaults());
         File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
         try {
             record(id, "1.0.0", SHA_OLD);
@@ -319,6 +323,7 @@ public class TestFeaturePluginCoordinator {
         ScriptedCoordinator current = new ScriptedCoordinator();
         coordinator = current;
         set("loader", loader);
+        set("declaredDefaults", new DeclaredDefaults());
         File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
         String addon = "license:\n  addon: vtpm\n";
         try {
@@ -371,6 +376,7 @@ public class TestFeaturePluginCoordinator {
             }
         };
         set("loader", loader);
+        set("declaredDefaults", new DeclaredDefaults());
         set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
                 (proxy, method, args) -> Collections.emptyList()));
         record(id, "1.0.0", SHA_OLD);
@@ -503,6 +509,7 @@ public class TestFeaturePluginCoordinator {
             }
         };
         set("loader", loader);
+        set("declaredDefaults", new DeclaredDefaults());
         set("thdf", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
                 (proxy, method, args) -> CompletableFuture.completedFuture(((Task<?>) args[0]).call())));
         RoleProvider provider = new RoleProvider();
@@ -559,6 +566,7 @@ public class TestFeaturePluginCoordinator {
             }
         };
         set("loader", busy);
+        set("declaredDefaults", new DeclaredDefaults());
         record("p", "1.0.0", SHA_OLD);
         assertTrue(coordinator.apply().isEmpty());
         busy.cannotUnload = "p";
@@ -625,6 +633,9 @@ public class TestFeaturePluginCoordinator {
             Field loader = FeaturePluginCoordinator.class.getDeclaredField("loader");
             loader.setAccessible(true);
             loader.set(this, stubLoader);
+            Field defaults = FeaturePluginCoordinator.class.getDeclaredField("declaredDefaults");
+            defaults.setAccessible(true);
+            defaults.set(this, new DeclaredDefaults());
             Field registry = FeaturePluginCoordinator.class.getDeclaredField("pluginRgty");
             registry.setAccessible(true);
             registry.set(this, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},

@@ -2526,6 +2526,10 @@ public class CloudOperationsErrorCode {
 
     public static final String ORG_ZSTACK_GUESTTOOLS_10034 = "ORG_ZSTACK_GUESTTOOLS_10034";
 
+    public static final String ORG_ZSTACK_GUESTTOOLS_10035 = "ORG_ZSTACK_GUESTTOOLS_10035";
+
+    public static final String ORG_ZSTACK_GUESTTOOLS_10036 = "ORG_ZSTACK_GUESTTOOLS_10036";
+
     public static final String ORG_ZSTACK_CORE_ERRORCODE_10000 = "ORG_ZSTACK_CORE_ERRORCODE_10000";
 
     public static final String ORG_ZSTACK_CORE_ERRORCODE_10001 = "ORG_ZSTACK_CORE_ERRORCODE_10001";
@@ -3597,6 +3601,8 @@ public class CloudOperationsErrorCode {
     public static final String ORG_ZSTACK_CORE_CONFIG_10004 = "ORG_ZSTACK_CORE_CONFIG_10004";
 
     public static final String ORG_ZSTACK_CORE_CONFIG_10005 = "ORG_ZSTACK_CORE_CONFIG_10005";
+
+    public static final String ORG_ZSTACK_CORE_CONFIG_10006 = "ORG_ZSTACK_CORE_CONFIG_10006";
 
     public static final String ORG_ZSTACK_ALIYUN_STORAGE_DISK_10000 = "ORG_ZSTACK_ALIYUN_STORAGE_DISK_10000";
 

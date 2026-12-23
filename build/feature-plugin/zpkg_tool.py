@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build, check, pack and sign ZStack feature plugin packages (.zpkg).
 
-  build --plugin-dir DIR [--ui-dir UI] --out DIR --platform-war WAR... [--key PRIVATE_KEY_PEM] [--mvn-args ARGS]
-  check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE]
+  build --plugin-dir DIR [--ui-dir UI] --out DIR --platform-war WAR... [--key PRIVATE_KEY_PEM] [--mvn-args ARGS] [--ui ZSTACK_UI_TGZ...]
+  check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE] [--ui ZSTACK_UI_TGZ...]
   gen-contract-list --platform-lib DIR [--out FILE]
   gen-metric-catalog --platform-lib DIR [--out FILE] [--baseline FILE]
   gen-ui-exports --contract X.Y --ui ZSTACK_UI_TGZ... [--out FILE]
@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -92,9 +93,16 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
-UI_OPEN_KINDS = SLOT_KINDS + ('console.action',)
+UI_OPEN_KINDS = SLOT_KINDS + ('console.action', 'list.toolbar', 'list.action', 'list.filter')
 UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
-# The toolkit's names that only show something: all a remote takes when one of its slots calls no interface.
+# How the platform's own pages ask the page server, and what the toolkit has in its place.
+UI_INNER_MODULES = {'@apollo/client': 'gql, useFeaturePluginListQuery or useFeaturePluginListRead',
+                    '@zstack/gql-cloud': 'useFeaturePluginListRead or useFeaturePluginAccount'}
+# When a slot calls no interface of its plugin, its remote takes all of the toolkit but what calls that interface, and
+# what runs operations of the platform only beside platformActions. A remote of contract 1.7 takes nothing but what
+# only shows something.
+UI_OWN_API_EXPORTS = frozenset(('FeaturePluginResourceFilter', 'useFeaturePluginQuery', 'useFeaturePluginRead'))
+UI_OPERATION_EXPORTS = frozenset(('useFeaturePluginAction', 'useFeaturePluginImageUpload'))
 UI_DISPLAY_EXPORTS = frozenset(('Alert', 'DetailLink', 'FeaturePluginStack', 'FeaturePluginText', 'HelperDoc', 'InlineStatus',
                                 'Label', 'Link', 'Loader', 'Progress', 'Spin', 'Text'))
 # where a module package carries the jars it puts in place of the platform's
@@ -1460,6 +1468,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         if not contract_16:
             problems.append('AddonResourceUsage requires contract >=1.6')
     mn = desc.get('mn') or {}
+    problems += ['%s in mn.%s is not in the package' % (name, key) for key in ('jars', 'config')
+                 for name in mn.get(key) or [] if not os.path.isfile(os.path.join(stage, name))]
     if 'longJobs' in mn and not contract_15:
         problems.append('mn.longJobs requires contract >=1.5')
     if 'gc' in mn and not contract_15:
@@ -1542,7 +1552,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     reasons = sorted(reasons)
     if contract_mode(desc):
         # no contract plugin takes effect with a restart: what would make it R is refused
-        problems += ['%s: %s' % (CONTRACT_REASONS[k], rest) for k, rest in (r.split(': ', 1) for r in reasons)]
+        problems += ['%s: %s' % (CONTRACT_REASONS[k], no_longer_supported(rest, REPLACED_TYPES[rest])
+                                 if rest in REPLACED_TYPES else rest) for k, rest in (r.split(': ', 1) for r in reasons)]
         reasons = []
     activation = 'R' if reasons else 'H'
     # drivers are loaded by the running management node only
@@ -1646,7 +1657,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     size = agent_archive_size(stage)
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
-    slots = set(UI_SLOTS)
+    slots = set()
     for m in modules:
         slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
     return problems + ui_problems(stage, desc, slots, api_platform_libs, mn_supers), activation, reasons
@@ -1870,13 +1881,24 @@ UI_REPLACED_SLOTS = {
     'form.requiredField': 'form.field with "required": true',
     'monitor.widget': 'dashboard.card on Tenant with the module count',
 }
+# The types contract 1.8 no longer has.
+REPLACED_TYPES = dict(('org.zstack.header.plugin.contract.' + former, now) for former, now in (
+    ('DeclaredDefault$ByteThresholds', 'DeclaredDefault'), ('DeclaredDefault$KvmAgentMemory', 'DeclaredDefault'),
+    ('ListenerBackendPolicy', 'RouterFillIns'), ('LoginResultHook', 'AuditRecordHook'),
+    ('NetworkLinkHealthPolicy', 'VmHealthCheck'), ('VmMigrationCheck', 'OperationCheck under the name vm.migrate')))
+# From contract 1.8 every list, detail page and heading of settings has a name; this file of the page server says what
+# each one takes. UI_SLOTS has the places of these kinds that earlier contracts knew, and all of the other kinds.
+UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
+# The texts of the platform by language, in the page server's folder of modules: it reads these files itself.
+UI_TEXTS = '@zstack/i18n/src/zstack/cloud/locale/%s.json'
+# Those of the login page, which everybody can read.
+UI_PUBLIC_TEXTS = ('project.login', 'enterprise.management')
+UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
+                  'globalConfig.field', 'action.hide')
+# The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
+UI_PLACE_KEYS = {'action.hide': 'actions', 'list.filter': 'searchKeys'}
 # What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card.
-UI_LIST_FEATURES = {
-    'export': ('VmInstance', 'Volume'),
-    'filter': ('VmInstance', 'Volume'),
-    'count': ('VmInstance', 'Volume', 'Image', 'FlatNetwork', 'VpcNetwork', 'Vip', 'Eip', 'SecurityGroup', 'LoadBalancer',
-              'VpcVrouter'),
-}
+UI_LIST_FEATURES = ('export', 'filter', 'count')
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
 UI_KEY = r'[a-z][A-Za-z0-9]*'
 UI_LANGUAGES = ('zh-CN', 'en-US', 'de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
@@ -1896,6 +1918,11 @@ def ui_own_code(entry):
 def ui_platform_drawn(entry):
     return entry.get('slot') in ('globalConfig.field', 'list.filter', 'action.hide') or \
         entry.get('slot') in ('console.action', 'list.column', 'dashboard.card') and not ui_own_code(entry)
+
+
+def ui_server_column(entry):
+    """The column of the plugin's server part a list.column shows, None when it is all page code of the package."""
+    return entry.get('column') if ui_own_code(entry) else entry.get('module')
 
 
 def ui_form_of_18(entry):
@@ -1939,16 +1966,14 @@ def ui_form_reasons(entry, version):
     if version < (1, 8):
         return ['ui slot %s %s in this form requires contract >=1.8' % (kind, entry['resource'])]
     if kind == 'list.column':
-        layout, named = entry.get('columnLayout', {'size': 80}), entry.get('column') if own else entry.get('module')
+        layout, named = entry.get('columnLayout', {'size': 80}), ui_server_column(entry)
         right = (all(type(entry.get(k, False)) is bool for k in ('export', 'filter'))
                  and isinstance(layout, dict) and set(layout) == {'size'} and type(layout['size']) is int
                  and 80 <= layout['size'] <= 480 and (own or 'column' not in entry)
                  and (isinstance(named, str) and bool(re.fullmatch(UI_KEY, named))
                       or own and 'column' not in entry and not entry.get('export') and not entry.get('filter')))
     elif kind == 'form.field':
-        # a part that calls no interface reports nothing, the form would wait for it for ever
-        required = entry.get('required', False)
-        right = type(required) is bool and not (required and entry.get('requiredApis') == [])
+        right = type(entry.get('required', False)) is bool
     elif kind == 'dashboard.card':
         right = 'count' not in entry if own else entry.get('module') == 'count' and _ui_count(entry.get('count'))
     else:
@@ -1964,7 +1989,11 @@ def ui_replaced_forms(plugin_id, slots, texts, defaults):
         forms.append(('ui texts %s.term.*' % plugin_id, 'ui/terms.json'))
     if isinstance(defaults, dict) and 'sso.landingProject' in defaults:
         forms.append(('ui default sso.landingProject', 'iam2.uniqueContext'))
-    return ['%s is no longer supported, declare %s' % form for form in forms]
+    return [no_longer_supported(*form) for form in forms]
+
+
+def no_longer_supported(former, now):
+    return '%s is no longer supported, declare %s' % (former, now)
 
 
 def ui_entry_titles(entry):
@@ -1989,12 +2018,35 @@ def ui_entry_places(entry):
     return places
 
 
+def ui_named_places(places):
+    """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
+    for the native buttons a package may hide and the fields it may add to the search."""
+    return ({(kind, name) for name, place in places.items()
+             for kind in place['slots'] + [feature for feature in UI_LIST_FEATURES if place.get(feature)]}
+            | {(kind, name, key) for name, place in places.items()
+               for kind, field in UI_PLACE_KEYS.items() if kind in place['slots'] for key in place.get(field, ())})
+
+
+def ui_places(named):
+    """The places of a page with these names; None as named: a page of before contract 1.8, which has none."""
+    return {slot for slot in UI_SLOTS if named is None or slot[0] not in UI_NAMED_KINDS} | (named or set())
+
+
+def ui_places_lacking(places, named, available):
+    """Which of these places, see ui_entry_places(), a page does not have: (kind, name), or with the key when the name is
+    there without it. named: what the page calls its places; one of before contract 1.8 has no list of the keys."""
+    named = named or ()
+    return list(dict.fromkeys(place if place[:2] in named else place[:2] for place in places if place[:2] not in available
+                              or place[0] in UI_PLACE_KEYS and place[:2] in named and place not in named))
+
+
 def ui_platform_action_reason(name):
     """Why a page of a plugin may not name this API of the platform, None when it may."""
     simple = name.rsplit('.', 1)[-1]
     if simple in ('APISubmitLongJobMsg', 'APIRerunLongJobMsg'):
         return 'name the operation itself, it may also run as a long job'
-    if simple in ('APIUpdateGlobalConfigMsg', 'APIUpdateResourceConfigMsg', 'APIUpdateResourceConfigsMsg'):
+    if simple in ('APIUpdateGlobalConfigMsg', 'APIResetGlobalConfigMsg', 'APIUpdateResourceConfigMsg',
+                  'APIUpdateResourceConfigsMsg', 'APIDeleteResourceConfigMsg'):
         return 'use resourceConfigs for one resource, globalConfig.field for the global value'
     if (not name.startswith('org.zstack.') or name.startswith(('org.zstack.plugin.', 'org.zstack.header.core.external.plugin.'))
             or re.fullmatch(r'API(?:LogIn|Login|LogOut|RenewSession|ValidateSession)\w*Msg', simple)):
@@ -2005,17 +2057,24 @@ def ui_platform_action_reason(name):
 def ui_terms_problem(terms):
     """The first place of ui/terms.json that is wrong, None when it is right: texts of the platform by their key, and
     title, cause and solution of its events, each in Chinese and English at least."""
-    def words(value):
-        return (isinstance(value, dict) and {'zh-CN', 'en-US'} <= set(value) <= set(UI_LANGUAGES)
-                and all(isinstance(text, str) and text.strip() for text in value.values()))
+    def lacking(value):
+        """The language without a text or unknown to the platform, '' where no texts are, None when all is right."""
+        if not isinstance(value, dict):
+            return ''
+        return next((language for language in ['zh-CN', 'en-US'] + sorted(value) if language not in UI_LANGUAGES
+                     or not isinstance(value.get(language), str) or not value[language].strip()), None)
     if not isinstance(terms, dict) or not terms or not set(terms) <= {'texts', 'events'}:
         return 'terms'
     texts, events = terms.get('texts'), terms.get('events')
     if 'texts' in terms and (not isinstance(texts, dict) or not texts):
         return 'texts'
     for key, value in (texts or {}).items():
-        if not key.strip() or not words(value):
-            return 'texts ' + key
+        language = lacking(value)
+        if not key.strip() or language is not None:
+            return ('texts %s %s' % (key, language or '')).strip()
+        for language, text in value.items() if key in UI_PUBLIC_TEXTS else ():
+            if len(text) > 48 or not all(c in ' ()_-' or unicodedata.category(c)[0] in 'LMN' for c in text):
+                return 'texts %s %s, not a plain label of up to 48 characters' % (key, language)
     if 'events' in terms and (not isinstance(events, list) or not events):
         return 'events'
     seen = []
@@ -2024,13 +2083,51 @@ def ui_terms_problem(terms):
                                               for k in ('namespace', 'name')):
             return 'events'
         labels = event.get('labels', {})
-        identity = (event['namespace'], event['name'], labels)
+        where, identity = 'events %s/%s' % (event['namespace'], event['name']), (event['namespace'], event['name'], labels)
         if (set(event) - {'labels'} != {'namespace', 'name', 'title', 'cause', 'solution'} or not isinstance(labels, dict)
-                or any(not isinstance(v, str) for v in labels.values()) or identity in seen
-                or not all(words(event[k]) for k in ('title', 'cause', 'solution'))):
-            return 'events %s/%s' % (event['namespace'], event['name'])
+                or any(not isinstance(v, str) for v in labels.values()) or identity in seen):
+            return where
+        for part in ('title', 'cause', 'solution'):
+            language = lacking(event[part])
+            if language is not None:
+                return ('%s %s %s' % (where, part, language)).strip()
         seen.append(identity)
     return None
+
+
+def text_placeholders(text):
+    """The arguments and the tags of a text of the platform: {name}, {count, plural, other {# 行}}, <link>…</link>."""
+    names, inside = {'<%s>' % tag for tag in re.findall(r'</?([A-Za-z][A-Za-z0-9_-]*)\s*/?>', text)}, ['text']
+    for name, end, brace in re.findall(r'\{\s*([^\s,{}]+)\s*([,}])|([{}])', text):
+        # the branches of plural and select hold words in braces that are no arguments
+        branch = inside[-1] == 'choice'
+        if name and not branch:
+            names.add('{%s}' % name)
+        if end == ',':
+            inside.append('text' if branch else 'choice')
+        elif brace == '{':
+            inside.append('text')
+        elif brace and len(inside) > 1:
+            inside.pop()
+    return names
+
+
+def ui_text_reasons(texts, platform):
+    """Why these words of ui/terms.json cannot stand for texts of the platform. platform: its Chinese and its English
+    texts by language and key; where the placeholders of the two differ, either will do."""
+    def shown(names):
+        return ' '.join(sorted(names)) or 'none'
+    reasons = []
+    for key, words in texts.items():
+        absent = [language for language, own in platform.items() if key not in own]
+        if absent:
+            reasons.append('ui/terms.json: the Cloud UI has no text %s in %s' % (key, ', '.join(absent)))
+            continue
+        needed = [text_placeholders(own[key]) for own in platform.values()]
+        reasons += ['ui/terms.json: %s in %s has the placeholders %s, the text of the Cloud UI %s'
+                    % (key, language, shown(text_placeholders(text)), ' or '.join(dict.fromkeys(map(shown, needed))))
+                    for language, text in words.items() if text_placeholders(text) not in needed]
+    return reasons
 
 
 def setting_reason(pid, module, own, version):
@@ -2077,8 +2174,10 @@ def _required_api_problems(entry, where, contract, api_classes, slot=False):
         return ['ui-required-apis: %s requires contract >=1.5' % where]
     names = entry['requiredApis']
     # Contract 1.7: the part calls no interface, every signed-in user who can open the page sees it.
-    # From 1.8 it may call operations of the platform, in the rights of that user.
+    # From 1.8 it may call operations of the platform, in the rights of that user. The texts of a column of the server
+    # part come through the plugin's own interface.
     if (names == [] and slot and version[1] >= 7 and entry.get('slot') in (UI_OPEN_KINDS if version[1] >= 8 else SLOT_KINDS)
+            and not (entry['slot'] == 'list.column' and ui_server_column(entry))
             and 'resourceConfigs' not in entry and ('platformActions' not in entry or version[1] >= 8)):
         return []
     if not isinstance(names, list) or not names or any(not isinstance(n, str) or not re.fullmatch(
@@ -2167,10 +2266,13 @@ def _platform_action_problems(entry, where, contract, unusable):
     return problems
 
 
-def _static_action_route(slot, routes, pid):
-    # A list action or search result may only navigate to its own, unambiguous page.
+def _static_action_route(slot, routes, pid, version):
+    # A list action or search result may only navigate to its own, unambiguous page. From contract 1.8 a list action
+    # whose module has no page opens in place. A page opens through a role, so its button cannot do without one.
     matches = [r for r in routes if isinstance(r, dict) and r.get('module') == slot['module']]
-    if len(matches) != 1:
+    if not matches and slot['slot'] == 'list.action' and version >= (1, 8):
+        return True
+    if len(matches) != 1 or slot.get('requiredApis') == []:
         return False
     route = matches[0]
     path = route.get('path')
@@ -2413,13 +2515,17 @@ def write_ui_exports(path, contract, modules):
 
 
 def shell_exports(releases):
-    """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares. A module that
-    re-exports a computed list is left out."""
+    """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares, and {kind: names}
+    of the places its page server has. A module that re-exports a computed list is left out."""
     result = None
     for release in releases:
+        texts, places = [], {}
         with tarfile.open(release, 'r:gz') as tar:
-            texts = [tar.extractfile(m).read().decode('utf-8', 'replace') for m in tar
-                     if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name)]
+            for m in tar:
+                if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name):
+                    texts.append(tar.extractfile(m).read().decode('utf-8', 'replace'))
+                elif re.fullmatch(r'(\./)?' + re.escape(UI_PLACES), m.name):
+                    places = json.loads(tar.extractfile(m).read().decode('utf-8'))
         ids = {}
         for text in texts:
             for name, module_id in re.findall(r'\{name:"(@zstack/[^"]+)",version:"[^"]*",factory:\(\)=>'
@@ -2435,17 +2541,64 @@ def shell_exports(releases):
                     if names:
                         found[name] = names
                         break
+        if not found:
+            raise ValueError('no shared @zstack module found in the shell')
+        for kind, *name in ui_named_places(places):
+            found.setdefault(kind, set()).add('/'.join(name))
         result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
-    if not result:
-        raise ValueError('no shared @zstack module found in the shell')
     return result
 
 
-def ui_export_problems(version, manifest, files, display_only=False, operations=False):
+def release_texts(release):
+    """The Chinese and the English texts of the platform in a zstack_ui.tgz, {language: {key: text}}."""
+    found = {}
+    with tarfile.open(release, 'r:gz') as tar:
+        for m in tar:
+            for language in UI_LOCALES:
+                # the folder of the modules has a link to the file
+                if m.isfile() and re.fullmatch(r'(\./)?node_modules/(\.pnpm/[^/]+/node_modules/)?' + re.escape(UI_TEXTS % language), m.name):
+                    found[language] = json.loads(tar.extractfile(m).read().decode('utf-8'))
+            if len(found) == len(UI_LOCALES):
+                return {language: found[language] for language in UI_LOCALES}
+    raise ValueError('no texts of the Cloud UI in %s' % release)
+
+
+def package_texts(stage):
+    """The words a package has for texts of the platform; none when ui_problems() refuses the file."""
+    path = os.path.join(stage, *UI_PATHS['terms'].split('/'))
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        terms = json.load(f)
+    return {} if ui_terms_problem(terms) else terms.get('texts', {})
+
+
+def ui_contract_places():
+    """{contract: what its page calls its lists, pages and headings, and what the lists can do}, from contract 1.8 on."""
+    places = {contract: {(kind, *name.split('/')) for kind in UI_NAMED_KINDS + UI_LIST_FEATURES for name in lists.get(kind, ())}
+              for contract, lists in load_ui_exports(UI_EXPORTS).items()}
+    return {contract: named for contract, named in places.items() if named}
+
+
+def ui_place_problems(entries, module_slots, version):
+    """What the entries ask of the page and the page of their lowest contract does not have. A contract without names of
+    its own is held to those of the newest one before it."""
+    contracts = ui_contract_places()
+    named = contracts.get(max((c for c in contracts if c <= version), default=None))
+    available, problems = ui_places(named) | set(module_slots), []
+    for place in ui_places_lacking([p for entry in entries for p in ui_entry_places(entry)], named, available):
+        later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
+        problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1] if place[0] in UI_LIST_FEATURES
+                                       else ' '.join(place))
+                        + (' requires contract >=%d.%d' % later[0] if later else
+                           ': there is no such key at this place' if len(place) == 3 else ''))
+    return problems
+
+
+def ui_export_problems(version, manifest, files, silent=False, operations=False):
     """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
     A contract without a list of its own is held to the newest list before it, or to the oldest one.
-    display_only: a slot calls no interface, so the remote may take only UI_DISPLAY_EXPORTS from the toolkit;
-    operations: and what calls the operations of the platform the slot names."""
+    silent: a slot calls no interface of the plugin; operations: such a slot names operations of the platform."""
     lists = load_ui_exports(UI_EXPORTS)
     contract = max((c for c in lists if c <= version), default=min(lists))
     scripts = [(name, data.decode('utf-8', 'replace')) for name, data in files if name.endswith('.js')]
@@ -2469,8 +2622,9 @@ def ui_export_problems(version, manifest, files, display_only=False, operations=
             module = ids[module_id]
             if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
                 missing.setdefault((module, member), name)
-            if (display_only and module == UI_TOOLKIT and member not in UI_DISPLAY_EXPORTS | {'__esModule'}
-                    and not (operations and member == 'useFeaturePluginAction')):
+            if silent and module == UI_TOOLKIT and (
+                    member not in UI_DISPLAY_EXPORTS | {'__esModule'} if version < (1, 8) else
+                    member in UI_OWN_API_EXPORTS or member in UI_OPERATION_EXPORTS and not operations):
                 calling.setdefault(member, name)
     problems += ['ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)' % taken
                  for taken in sorted(calling.items())]
@@ -2481,6 +2635,11 @@ def ui_export_problems(version, manifest, files, display_only=False, operations=
 def _ui_shared_problems(version, manifest):
     # The shell provides the toolkit. Older remotes still use their original singletons.
     shared = manifest.get('shared') if isinstance(manifest, dict) else None
+    # a document copied from these modules when the remote is built is no entry here
+    for name in [m.get('name') for m in shared if isinstance(m, dict)] if isinstance(shared, list) else []:
+        for inner, functions in UI_INNER_MODULES.items():
+            if isinstance(name, str) and (name + '/').startswith(inner + '/'):
+                return ['ui-shared: the remote binds %s of the platform, use %s of %s' % (name, functions, UI_TOOLKIT)]
     if version < (1, 6):
         if isinstance(shared, list) and any(isinstance(m, dict) and m.get('name') == UI_TOOLKIT for m in shared):
             return ['ui-shared: toolkit requires contract >=1.6']
@@ -2510,9 +2669,9 @@ def _ui_shared_problems(version, manifest):
     return []
 
 
-def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
+def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
     """Format problems of the ui part, the same rules zstack-ctl applies before installing. slots: the page slots
-    the plugin may use, the platform's and those of the module packages it is checked with."""
+    of the module packages it is checked with, which the plugin may use beside those of the platform."""
     ui = desc.get('ui') or {}
     if not ui:
         # zstack-ctl deploys ui/ files by their path, undeclared they would skip every check below
@@ -2593,7 +2752,8 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
         problems += ['ui/terms.json: invalid ' + problem] if problem else []
     routes = load('ui/routes.json', [])
     slot_entries = load('ui/slots.json', [])
-    silent = [s for s in slot_entries if isinstance(s, dict) and s.get('requiredApis') == []] \
+    # a part the platform draws has no code in the remote
+    silent = [s for s in slot_entries if isinstance(s, dict) and s.get('requiredApis') == [] and not ui_platform_drawn(s)] \
         if isinstance(slot_entries, list) else []
     problems += ui_export_problems(version, shared, remote_files(), bool(silent),
                                    any(s.get('platformActions') for s in silent))
@@ -2649,7 +2809,8 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             kind, resource = entry.get('slot'), entry.get('resource')
             if not native and not ui_platform_drawn(entry):
                 continue  # the remote module slots are checked below
-            binding = (kind, action)
+            # a button or a search field is the one of its list, all others are there once
+            binding = (kind, resource, action) if kind in UI_PLACE_KEYS else (kind, action)
             fields, optional = {'slot', 'resource', 'module', 'title'}, set()
             if ui_platform_drawn(entry) and ui_form_of_18(entry):
                 form = ui_form_reasons(entry, version)
@@ -2658,9 +2819,10 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                 # columns are compared below with those of the drawn cells, every card has the same module
                 binding = (kind, resource, title if kind == 'dashboard.card' else action)
                 optional = {'columnLayout', 'export', 'filter', 'requiredApis', 'iam2Identities'} if kind == 'list.column' else {'count'}
+            elif kind == 'list.filter' and version >= (1, 8):
+                optional = {'requiredApis'}
             if (not fields <= set(entry) <= fields | optional
-                    or not ui_platform_drawn(entry) or (kind, resource) not in UI_SLOTS
-                    or not isinstance(action, str) or binding in actions
+                    or not ui_platform_drawn(entry) or not isinstance(action, str) or binding in actions
                     or not isinstance(title, str)
                     or not re.fullmatch(re.escape(pid) + r'\.[A-Za-z][A-Za-z0-9_-]*', title)):
                 return problems + ['invalid native UI declaration']
@@ -2673,7 +2835,8 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
                     return problems + ['invalid native UI declaration']
                 titles.update(ui_entry_titles(entry))
             elif kind == 'action.hide':
-                if action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
+                # the page has a list of them from contract 1.8 on
+                if version < (1, 8) and action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
                     return problems + ['unpublished action.hide binding']
             elif kind == 'list.filter':
                 if not re.fullmatch(UI_KEY, action):
@@ -2690,10 +2853,11 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             not isinstance(m, dict) or any(not isinstance(m.get(t), str) or not m[t].strip() for t in titles)
             for m in messages):
         return problems + ['invalid native UI label']
+    problems += ui_place_problems([s for s in slot_entries if ui_platform_drawn(s) or 'count' not in s], slots, version)
     replacements = set()
     scoped_modules = set()
     # a column of the server part is one column on the page, drawn by the platform or by the package
-    columns = [(s['resource'], s.get('column') if ui_own_code(s) else s.get('module')) for s in slot_entries
+    columns = [(s['resource'], ui_server_column(s)) for s in slot_entries
                if s['slot'] == 'list.column' and ('column' in s or not ui_own_code(s))]
     problems += ['invalid or duplicate list.column: %s' % resource for n, (resource, column) in enumerate(columns)
                  if (resource, column) in columns[:n]]
@@ -2716,19 +2880,16 @@ def ui_problems(stage, desc, slots=UI_SLOTS, platform_libs=(), mn_supers=None):
             resource, module = slot['resource'], slot['module']
             title = slot.get('title')
             if (version[0] != 1 or version[1] < (5 if kind in ('wizard.step', 'list.toolbar', 'list.action') else 6)
-                    or (kind, resource) not in UI_SLOTS
                     or not isinstance(module, str) or not re.fullmatch(r'[.]/[A-Za-z][A-Za-z0-9_]*', module)
                     or not isinstance(title, str) or not title.startswith(pid + '.')
                     or any(not isinstance(m, dict) or not isinstance(m.get(title), str)
                            or not m[title].strip() for m in messages)
-                    or (kind in ('list.action', 'search.resource') and not _static_action_route(slot, routes, pid))
+                    or (kind in ('list.action', 'search.resource') and not _static_action_route(slot, routes, pid, version))
                     or (kind == 'search.resource' and any(key[0] == kind for key in scoped_modules))
                     or (kind, resource, module) in scoped_modules):
                 problems.append('invalid or duplicate %s: %s' % (kind, resource))
             else:
                 scoped_modules.add((kind, resource, module))
-        elif (slot.get('slot'), slot.get('resource')) not in slots:
-            problems.append('ui-slot: %s' % where)
         problems += _required_api_problems(slot, where, spec, api_classes, slot=True)
         problems += _resource_config_problems(slot, where, spec)
         problems += _platform_action_problems(slot, where, spec, unusable)
@@ -2889,6 +3050,7 @@ def sign(package, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command')
+    ui_help = 'zstack_ui.tgz of each release the plugin is for; the texts ui/terms.json words anew are looked up there'
     b = sub.add_parser('build')
     b.add_argument('--plugin-dir', required=True)
     b.add_argument('--ui-dir')
@@ -2899,6 +3061,7 @@ def main():
     b.add_argument('--mvn-args', default='', help='more arguments of mvn, e.g. "-o -Dmaven.repo.local=DIR"')
     b.add_argument('--module-package', action='append', default=[],
                    help='a module package the plugin requires, installed on the platform builds; once for each')
+    b.add_argument('--ui', nargs='+', default=[], help=ui_help)
     c = sub.add_parser('check')
     c.add_argument('--plugin-dir', required=True)
     c.add_argument('--ui-dir')
@@ -2908,6 +3071,7 @@ def main():
     c.add_argument('--hot-list', default=HOTLOAD_LIST, help='platform classes hot loading is verified with')
     c.add_argument('--module-package', action='append', default=[],
                    help='a module package the plugin requires, installed on the platform builds; once for each')
+    c.add_argument('--ui', nargs='+', default=[], help=ui_help)
     p = sub.add_parser('pack')
     p.add_argument('--plugin-dir', required=True)
     p.add_argument('--ui-dir')
@@ -2994,7 +3158,15 @@ def main():
             problems, activation, reasons = check(stage, platforms, getattr(args, 'hot_list', None) or HOTLOAD_LIST,
                                                   dict((b, jdeps) for b in platforms) if jdeps else None,
                                                   args.module_package)
+            texts = package_texts(stage)
+            try:
+                for release in args.ui if texts else ():
+                    problems += ['%s (%s)' % (r, release) for r in ui_text_reasons(texts, release_texts(release))]
+            except (OSError, ValueError, tarfile.TarError) as e:
+                parser.error(str(e))
             print('activation: %s' % activation)
+            if texts and not args.ui:
+                print('ui/terms.json: text keys not checked, --ui names the zstack_ui.tgz they are for')
             for reason in reasons:
                 print('  %s' % reason)
             for problem in problems:

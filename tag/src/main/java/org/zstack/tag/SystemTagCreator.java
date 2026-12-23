@@ -1,5 +1,6 @@
 package org.zstack.tag;
 
+import org.zstack.header.plugin.sdk.PluginSdk;
 import org.zstack.header.tag.SystemTagInventory;
 
 import java.util.Map;
@@ -7,6 +8,7 @@ import java.util.Map;
 /**
  * Created by xing5 on 2016/12/3.
  */
+@PluginSdk(since = "1.8")
 public abstract class SystemTagCreator {
     protected String resourceUuid;
     public Class resourceClass;

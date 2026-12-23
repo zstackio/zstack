@@ -330,6 +330,8 @@ org.zstack.header.plugin.contract.DeclaredDefault
 # findings about the VMs of a host, which the platform's high availability acts on
 org.zstack.header.plugin.contract.VmHealthCheck
 org.zstack.header.plugin.contract.VmHealthContext
+# asks for such findings before the host's next sync
+org.zstack.header.plugin.contract.VmHealthReview
 # where the plugin itself runs
 org.zstack.header.plugin.contract.PluginDeploymentQuery
 # metrics about VMs
@@ -337,3 +339,84 @@ org.zstack.zwatch.prometheus.HostMetricSubscription$Target
 # requests of one kind that arrive while a batch of them runs, handed over as the next batch
 org.zstack.core.thread.CoalesceQueue
 org.zstack.core.thread.ReturnValueCoalesceQueue
+# what SystemTag.newSystemTagCreator() returns: a plugin writes a tag of its own with it
+org.zstack.tag.SystemTagCreator
+# What the services above take and return, until 1.8 a gap: each belongs to one call or to an object of the plugin.
+# Joined queries (Q.New of several entities), a query in pages, messages sent so many at a time, tasks, HTTP calls
+org.zstack.core.db.QueryMore
+org.zstack.core.db.QueryMore$TableOption
+org.zstack.core.db.SQL$Do
+org.zstack.core.cloudbus.CloudBusSteppingCallback
+org.zstack.core.cloudbus.ResourceDestinationMaker$NodeInfo
+org.zstack.core.thread.SyncTask
+org.zstack.core.thread.CancelablePeriodicTask
+org.zstack.core.thread.SingleFlightTask
+org.zstack.core.thread.SingleFlightTask$SingleFlightDone
+org.zstack.core.thread.SingleFlightTaskResult
+org.zstack.header.rest.AsyncRESTCallback
+org.zstack.header.rest.RestHttp
+# the stages of a long job's progress, and the texts of an error in the languages of the platform
+org.zstack.header.core.progress.TaskProgressRange
+org.zstack.core.progress.ParallelTaskStage
+org.zstack.utils.string.ErrorCodeElaboration
+org.zstack.utils.data.Pair
+# callbacks on the plugin's own settings, as GlobalConfigUpdateExtensionPoint above, and the choices of a setting
+org.zstack.core.config.GlobalConfigBeforeUpdateExtensionPoint
+org.zstack.core.config.GlobalConfigBeforeResetExtensionPoint
+org.zstack.core.config.GlobalConfigQueryExtensionPoint
+org.zstack.core.config.GlobalConfigOptions
+# what a storage of a vendor reports (org.zstack.header.storage.addon)
+org.zstack.header.storage.addon.StorageCapacity$Capacity
+org.zstack.header.storage.primary.VolumeSnapshotCapability
+org.zstack.header.volume.VolumeQos
+# The data that messages and inventories of the platform carry in classes of their own; the classes nested in a message
+# are listed by category
+org.zstack.core.errorcode.ElaborationCategory
+org.zstack.core.errorcode.ElaborationCheckResult
+org.zstack.core.errorcode.ElaborationContent
+org.zstack.header.allocator.RequiredDiskCapacity
+org.zstack.header.allocator.datatypes.CpuMemoryCapacityData
+org.zstack.header.core.external.plugin.FeaturePluginApplyResult
+org.zstack.header.core.external.plugin.FeaturePluginUninstallCheck
+org.zstack.header.core.external.service.ExternalServiceCapabilities
+org.zstack.header.core.progress.ChainInfo
+org.zstack.header.core.progress.LongJobProgressDetail
+org.zstack.header.core.progress.PendingTaskInfo
+org.zstack.header.core.progress.RunningTaskInfo
+org.zstack.header.core.progress.SingleFlightChainInfo
+org.zstack.header.core.trash.CleanTrashResult
+org.zstack.header.core.trash.TrashCleanupResult
+org.zstack.header.host.HostNUMANode
+org.zstack.header.host.VmNicRedirectConfig
+org.zstack.header.identity.PolicyStatement
+org.zstack.header.identity.PolicyStatement$PolicyStatementBuilder
+org.zstack.header.identity.login.LoginAuthenticationProcedureDesc
+org.zstack.header.network.NetworkOperationContext
+org.zstack.header.network.l2.L2NetworkData
+org.zstack.header.network.l3.SdnDhcpServiceSnapshot
+org.zstack.header.network.l3.SdnDhcpServiceSnapshot$Config
+org.zstack.header.network.l3.datatypes.IpCapacityData
+org.zstack.header.query.QueryOp
+org.zstack.header.storage.primary.UsageReport
+org.zstack.header.storage.snapshot.ShrinkResult
+org.zstack.header.storage.snapshot.VolumeSnapshotTree
+org.zstack.header.storage.snapshot.VolumeSnapshotTree$SnapshotLeaf
+org.zstack.header.storage.snapshot.VolumeSnapshotTree$SnapshotLeafInventory
+org.zstack.header.storage.snapshot.group.DeleteSnapshotGroupResult
+org.zstack.header.storage.snapshot.group.RevertSnapshotGroupResult
+org.zstack.header.storage.snapshot.group.VmNicConflictEntry
+org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupAvailability
+org.zstack.header.tpm.entity.TpmCapabilityView
+org.zstack.header.vm.VdiPortInfo
+org.zstack.header.vm.VmCapabilities
+org.zstack.header.vm.VmDeviceAddress
+org.zstack.header.vm.VmInstanceDeletionPolicyManager
+org.zstack.header.vm.VmInstanceDeletionPolicyManager$VmInstanceDeletionPolicy
+org.zstack.header.vm.VmNicParam
+org.zstack.header.vm.additions.VmHostFileBackupJob
+org.zstack.header.vm.devices.DeviceAddress
+org.zstack.header.vm.devices.VirtualDeviceInfo
+org.zstack.header.volume.block.AccessPathInfo
+org.zstack.header.volumeCache.HostCacheStoreDeviceRef
+org.zstack.utils.network.NicIpAddressInfo
+org.zstack.zql.ZQLQueryReturn

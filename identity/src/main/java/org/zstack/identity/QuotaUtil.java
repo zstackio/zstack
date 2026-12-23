@@ -18,6 +18,7 @@ import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.*;
 import org.zstack.header.identity.quota.FixedSizeRequiredRequest;
 import org.zstack.header.identity.quota.FunctionalSizeRequiredRequest;
+import org.zstack.header.identity.quota.QuotaDefinition;
 import org.zstack.header.identity.quota.QuotaMessageHandler;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
@@ -286,7 +287,12 @@ public class QuotaUtil {
                                             String targetAccountUuid,
                                             Map<String, Quota.QuotaPair> pairs) {
         Long asked = (Long) requiredRequest.getFunction().call(msg);
-        Long used = acntMgr.getQuotasDefinitions().get(requiredRequest.getQuotaName()).getQuotaUsage(targetAccountUuid);
+        QuotaDefinition quota = acntMgr.getQuotasDefinitions().get(requiredRequest.getQuotaName());
+        if (quota == null) {
+            // of a feature plugin that was unloaded since the check began
+            return false;
+        }
+        Long used = quota.getQuotaUsage(targetAccountUuid);
 
         if (used == null) {
             used = 0L;
@@ -318,7 +324,12 @@ public class QuotaUtil {
     @Transactional(readOnly = true)
     private boolean checkFixedSizeRequest(FixedSizeRequiredRequest fixedSizeRequiredRequest, String currentAccountUuid, String targetAccountUuid, Map<String, Quota.QuotaPair> pairs) {
         Long asked = fixedSizeRequiredRequest.getValue();
-        Long used = acntMgr.getQuotasDefinitions().get(fixedSizeRequiredRequest.getQuotaName()).getQuotaUsage(targetAccountUuid);
+        QuotaDefinition quota = acntMgr.getQuotasDefinitions().get(fixedSizeRequiredRequest.getQuotaName());
+        if (quota == null) {
+            // of a feature plugin that was unloaded since the check began
+            return false;
+        }
+        Long used = quota.getQuotaUsage(targetAccountUuid);
         if (asked == 0) {
             return false;
         }

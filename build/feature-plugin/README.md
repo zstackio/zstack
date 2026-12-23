@@ -17,7 +17,7 @@ when it builds the package and writes to `plugin.yaml` as `activation`:
 | `zpkg_tool.py` | builds, checks, packs and signs a plugin; `gen-contract-list` lists a platform's contract classes (`zpkg_tool.py --help`) |
 | `hotload-v2.txt` | the platform classes hot loading is verified with |
 | `contract-services.txt` | the platform services and extension interfaces of the plugin contract, kept by hand |
-| `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules, generated |
+| `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules and, from 1.8, the names of its lists and pages, generated |
 | `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` |
 | `examples/net-probe/` | a complete plugin: management node and kvmagent parts here, the UI part in zstack-ui-next `packages/products/cloud/feature-plugins/net-probe` |
 
@@ -147,6 +147,9 @@ python3 build/feature-plugin/zpkg_tool.py build \
     --key <private key> --out <dir>
 ```
 
+For a package with `ui/terms.json` add `--ui <release>/zstack_ui.tgz …` to `build` or `check`, once with every release
+it is for: the texts it words anew are looked up there.
+
 For a UI-only plugin, put `plugin.yaml` in its own directory and pass the UI project separately. For example,
 use `--plugin-dir premium/feature-plugins/cluster-batch-l2` and
 `--ui-dir ../zstack-ui-next/packages/products/cloud/feature-plugins/cluster-batch-l2` with the same target WAR
@@ -267,13 +270,20 @@ beside pages.
 ```
 
 - `texts` names a text by its key in the locale files of the Cloud pages. Every text needs `zh-CN` and `en-US`; other
-  languages of the platform may follow. In a language without a text the platform's own stays. A text with placeholders
-  keeps the same ones.
+  languages of the platform may follow. In a language without a text the platform's own stays.
+- A text keeps the placeholders of the platform's one, such as `{count}` and `<link>`. zstack-ctl looks the keys and the
+  placeholders up in the installed Cloud UI and refuses the package when they differ. `zpkg_tool.py` does the same with
+  the releases `--ui` names, and says so when it did not. The keys are in the archive of a release, in
+  `node_modules/.pnpm/@zstack+i18n*/node_modules/@zstack/i18n/src/zstack/cloud/locale/<language>.json`.
+- A later release can lose a text or change its placeholders. The pages then show the platform's own, and the log of the
+  page server names the package and the key.
 - `events` names a built-in event by its namespace and name. With `labels` the texts stand only for events with these
-  label values. Title, cause and solution are all needed.
-- The pages and the files they export show the new texts. Stored events, texts the management node writes and the pages
-  of other products stay as they are. Before the login only `project.login` and `enterprise.management` change, so put
-  nothing private into these two.
+  label values; of several entries that fit, the one with the most labels counts. Title, cause and solution are all
+  needed.
+- The pages and the files they export show the new texts; an exported list of alarm messages keeps the platform's title
+  of an event. Stored events, texts the management node writes and the pages of other products stay as they are.
+- Before the login only `project.login` and `enterprise.management` change. Everybody can read these two: put nothing
+  private there. They are plain labels of up to 48 characters: letters, digits, spaces, parentheses, `-` and `_`.
 - One package holds a text or an event. The installation of a second one that names it is refused.
 - The texts leave with the package. Pages take a change up as they do for any other package part.
 
@@ -326,6 +336,13 @@ class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`), and a `!
 file does not name are refused: a plugin carries its own copy. `org.springframework.*` is admitted whole, so a
 bean looked up through `ApplicationContext.getBean`, like a class reached by reflection, is a way around the list
 the check cannot see.
+
+Contract 1.8 closes the gaps between an open class and the types in its methods: a plugin can read the data every open
+message and inventory carries (`HostNUMANode` in `GetHostNumaTopologyReply`), set it (`VmInstanceDeletionPolicy` in
+`DestroyVmInstanceMsg`) and use what the services take and return (`Q.New` of several entities, `CloudBus.send` with a
+limit of messages at a time, `ThreadFacade.singleFlightSubmit`). What stays closed is closed on purpose: interceptors
+and hooks that would outlive the plugin, registries of types, `VmInstanceSpec`, and the quota classes, for which
+`ResourceQuota` stands.
 
 Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
 (`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
@@ -437,14 +454,20 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    authorize requests. Recheck API access on each request even if a previously opened page is visible.
 
    From contract 1.7 a slot of the kinds `detail.tab`, `detail.field`, `list.column`, `dashboard.card` and
-   `form.field`, from contract 1.8 also of `console.action`, may declare `"requiredApis": []`: the part calls no
-   interface of the plugin, and every signed-in user who can open the page sees it. A place that the table of slots limits to administrators keeps that limit. In a form the
-   part gets neither `onChange` nor `onSubmitted`, so it cannot add tags. The packer refuses the package if its
-   remote takes more from the toolkit than `Alert`, `DetailLink`, `FeaturePluginStack`, `FeaturePluginText`,
-   `HelperDoc`, `InlineStatus`, `Label`, `Link`, `Loader`, `Progress`, `Spin` and `Text`. It cannot find a
-   hand-written `fetch`: such a request runs in the user's own session and the platform's permission check decides.
-   From contract 1.8 the empty list may stand beside `platformActions` ("Calling operations of the platform"); then the
-   remote may take `useFeaturePluginAction` too. Do not combine it with `resourceConfigs`.
+   `form.field`, from contract 1.8 also of `list.toolbar`, `list.action`, `list.filter` and `console.action`, may
+   declare `"requiredApis": []`: the part calls no interface of the plugin, and every signed-in user who can open the
+   page sees it. Two entries cannot: a `list.action` that opens a page of the plugin, because a page opens through a
+   role, and a `list.column` with texts of the plugin's server part, because the platform reads them through the
+   plugin's interface. From contract 1.8 the part may take input, in a form report it like any
+   other field, and read the platform in the session of the user (`useFeaturePluginListQuery`,
+   `useFeaturePluginListRead`, `useFeaturePluginAccount`). The packer refuses the package if its remote takes
+   `useFeaturePluginQuery`, `useFeaturePluginRead` or `FeaturePluginResourceFilter`, which can call the plugin's own interface;
+   `useFeaturePluginAction` and `useFeaturePluginImageUpload` need `platformActions` beside the empty list ("Calling
+   operations of the platform"). With contract 1.7 the part only shows something: the remote may take no more from
+   the toolkit than `Alert`, `DetailLink`, `FeaturePluginStack`, `FeaturePluginText`, `HelperDoc`, `InlineStatus`,
+   `Label`, `Link`, `Loader`, `Progress`, `Spin` and `Text`. The packer cannot find a hand-written `fetch`: such a
+   request runs in the user's own session and the platform's permission check decides. Do not combine the empty list
+   with `resourceConfigs`.
 
    To restrict an entry to specific IAM2 identities, add `iam2Identities` on that route or slot
    alongside `requiredApis`. Use one or both of `ProjectNormalUser` and `OrganizationOperator`,
@@ -970,9 +993,22 @@ next ping, after an event of one of its links and after a reconnect. Answer with
 knows. A call that throws or is late counts as no finding, and the findings of the other plugins stand. As long as a
 late call still runs, the plugin is not asked again. Calls for several hosts can overlap.
 
-A plugin is asked only while the administrator has its id in the global config `network.health.providers` of category
-`ha` (ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the
-license is an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
+A plugin that learns of a fault in between need not wait for that: `VmHealthReview` of the same package, which it gets
+by `@Autowired`, has the host read, and the plugins asked, at once:
+
+```java
+review.checkHost(vm.getHostUuid());
+```
+
+It can be called on any management node. The copy of the plugin on the node that has the host is the one asked, so a
+fault that another node found must be where that copy sees it, in a table of the plugin, before the call. A host is read
+like this at most once in 30 seconds: the calls in that time and those made while the host is being read count as one,
+which the host's next ping after it serves (`ping.interval` of category `host`, 60 seconds by default). A host that is
+not connected is left alone, without an error; its reconnect brings a check anyway.
+
+A plugin is asked only while the administrator has its id in the global config `vm.health.providers` of category `ha`
+(ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the license is
+an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
 
 What follows a finding is a live migration inside the cluster; a VM that cannot be live-migrated gets nothing; a
 hanging guest is not cured by it (a plugin can restart it through the platform's own operations). Before it moves a VM
@@ -1085,7 +1121,46 @@ them as a bean under `classes/pluginSpringConfigXml/`, which needs no plugin jar
 A key is the setting's category, a dot and its name. The values are in effect while every setting of the group still has
 the platform's default: an administrator who changes one of them selects the platform's values for the whole group, and
 resetting it brings the plugin's back. What is stored in the database is never touched, and unloading the plugin ends
-the effect. One setting takes a default from one plugin only; a second plugin that names it fails to load.
+the effect. Each value passes the check of its setting when the package loads. One setting takes a default from one
+plugin only; a second plugin that names it fails to load. Settings that the platform checks against each other, such as
+`mevoco.aio.native` and `kvm.vm.cacheMode`, belong into one group, also one that keeps the platform's value: an
+administrator's change of either then ends the group and is not refused because of the plugin's value of the other.
+
+The listeners that the platform's modules install for a setting run on every management node when its value in effect
+changes: after the plugin has started, when it is unloaded, and for the whole group when an administrator changes or
+resets one of its settings. In an upgrade of the package they run for the values that differ; the platform's value is
+not in effect in between.
+
+**When the package is removed, or cannot be loaded when a node starts, the platform's value is back and its listeners
+run at once.** Some delete then what the platform keeps no longer: with `prometheus.storage.local.retention` at 12, the
+monitoring data older than the platform's 6 months. A package that keeps something longer than the platform says so in
+its `description`.
+
+When a node starts, the values are in effect before the platform's components start, so a setting that is read only at
+the start has the plugin's value too; after the installation on running nodes it needs a restart, which the author finds
+out by trying. This holds for a map as above: write the values as literals. A value with a placeholder (`${...}`) or a
+map given by a reference is in effect when the package has loaded, which is after the platform's components started.
+
+These settings take no other default, the load fails naming the setting and the reason:
+
+- a plugin's own (also its `list.defaultOrder.<list>`), and one the platform does not have;
+- the category `quota`: each account copies the stored value; the category `encrypt`: it says how stored data is
+  encrypted;
+- one that holds a secret: its name ends with `password`, `secret` or `token`;
+- those whose change is carried out by one management node only: `billing.billing.enable`,
+  `console.agent.ping.interval`, `cryptoAuthentication.crypto.authLogin.enable`, `ha.enable`, `ha.network.group.enable`,
+  `ha.self.fencer.strategy`, `ha.vm.ha.strategy`, `keyProvider.default.keyProviderUuid`, `kvm.host.ksm`,
+  `kvm.memory.ksm.*`, `kvm.memory.writeback.*`, `kvm.memory.zram.*`, `mevoco.enableSpiceChannelSupportTLS`,
+  `mevoco.overProvisioning.memory`, `mevoco.overProvisioning.primaryStorage`, `networkPlugin.gratuitousARP.interval`,
+  `scim.receiver.enabled`, `twofa.twofa.enable`.
+
+A query of the global settings, `zstack-ctl` and anything else that reads the database show the stored value, the
+platform's default. The list of plugins has the values in `declaredDefaults` (`category`, `name`, `value`, `inEffect`).
+`inEffect` is `false` while an administrator's value counts, and for a setting that needs the enterprise licence on a
+platform without it: such a setting keeps the platform's default. While the plugin's value is in effect, an
+`UpdateGlobalConfig` call with the platform's default is refused (`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored
+already and the plugin's would stay. A caller that sends unchanged values back gets this error as well: send only what
+changes.
 
 ### System tags on existing operations
 
@@ -1104,6 +1179,15 @@ platform checks no system tags of calls that do not create a resource: on such a
 plugin checks its own option, its value and who may give it, in a `GlobalApiMessageInterceptor` of its own. Tags
 given stay in `SystemTagVO` with their resources after an uninstall, unless the plugin's `lifecycle.cleanup` deletes
 them.
+
+A plugin's own code writes such a tag through its field, with `org.zstack.tag.SystemTagCreator` (contract 1.8):
+
+```java
+SystemTagCreator creator = REMINDER.newSystemTagCreator(vmUuid);
+creator.setTagByTokens(Collections.singletonMap("time", time));
+creator.recreate = true; // the new value takes the place of the earlier one
+creator.create();
+```
 
 A tag carrying a secret is marked `@SensitiveTag(tokens = {"<token>"})` (`org.zstack.tag.SensitiveTag`, contract
 1.3) on its `PatternedSystemTag` field. While the plugin is loaded, the values of those tokens are printed `*****`
@@ -1150,7 +1234,7 @@ draining the plugin. Unloading keeps stored rows for reinstall. A rollback that 
 permanent uninstall with data deletion need separate verification. This scope does not establish
 tenant visibility, sharing or support for arbitrary cross-unit joins.
 
-### Counting resources per account (contract 1.5, M8)
+### Limits per account (contract 1.5, M8)
 
 For a package named `quota-probe`, declare the following bean in its Spring XML. The bean id is
 the platform quota name. Replace hyphens in the package id with underscores and append a dot and
@@ -1175,9 +1259,44 @@ and checks the receiving account for a matching change of ownership. An existing
 no stored limit uses the declared default. Setting its quota through the platform saves an override.
 Unloading withdraws the checks and usage entry. The stored override survives a reload.
 
-Quota declarations grant no API permissions. The platform's administrator exemption still applies,
-so an admin-only API cannot demonstrate enforcement for a tenant. Batch operations, usage in bytes
-and costs based on request parameters need different counters.
+Quota declarations grant no API permissions.
+
+**A counter does not hold a tenant back.** It counts a `ResourceVO` of the package, and a package with one keeps all its
+APIs to administrators ("Plugin resource types"), whom no quota limits. It counts only when an administrator gives such a
+resource to another owner: then the receiving account is checked. To limit what the users of an account or a project
+create themselves, keep the rows in a plain table with an owner and open the API to them ("Project access in contract
+1.5"), and declare the quota by amount, below. With an amount of one for each call it is a counter too.
+
+**By amount (contract 1.8).** A limit on gigabytes, or on a request that takes several units at once, needs two numbers
+from the plugin: what an account uses now, and what a call asks for on top. A call passes when both together stay
+within the limit.
+
+```java
+public static ResourceQuota size() {
+    Map<Class<? extends APIMessage>, ToLongFunction<APIMessage>> requested = new HashMap<>();
+    requested.put(APICreateBackupMsg.class, msg -> ((APICreateBackupMsg) msg).getSizeInGb());
+    requested.put(APIImportBackupsMsg.class, msg -> ((APIImportBackupsMsg) msg).getTotalInGb());
+    return new ResourceQuota(500, Backups::usedGb, requested);
+}
+```
+
+```xml
+<bean id="quota_probe.size" class="org.zstack.plugin.t11.Backups" factory-method="size"/>
+```
+
+The name, the default and the administrator's own value work as for a counter. The rest differs:
+
+- All numbers of a quota have one unit, the default's too. A number below zero counts as zero.
+- The calls can be the package's own APIs and the platform's (`APICreateDataVolumeMsg`), each a class that is not
+  abstract.
+- Both functions run for every checked call, on a thread of the platform and for at most 10 seconds each. Let them read
+  the database only. One that throws or takes longer refuses the call with an error that names the plugin, and the list
+  of an account's quotas leaves the quota out.
+- A change of ownership is not checked: the platform does not know what the resource amounts to.
+
+Two calls at the same moment can both pass a quota of either kind. A limit that must hold exactly is checked once more
+where the plugin stores the row. The quota pages of the Cloud UI show the platform's quotas only; an administrator reads
+a plugin's with `GetAccountQuotaUsage` and sets it with `UpdateQuota`.
 
 ### Query APIs of a plugin
 
@@ -1237,6 +1356,11 @@ caller's `Accept-Language`, as the answer's own error has, where it was in the n
 A caller without `Accept-Language` gets the `en_US` text, which an error made by `Platform.operr` already carried; an
 error without a code gets its `details` as its `message`. `APIKvmRunShellEvent`'s `ShellResult` errors sit in a map
 and keep their text.
+
+A failed task keeps a plugin's error for its reader too (platforms with contract 1.8). It can be a task of the platform,
+a live migration that a check or a host filter of the plugin refuses, or one of the plugin's own. The task's `message` has
+the plugin's text in Chinese and in English, also when the platform names the error only as the cause of its own. Its
+`detail` stays the English text, and a page in another language shows that.
 
 #### Validating a plugin's query filters (contract 1.6)
 
@@ -1376,6 +1500,23 @@ much. An auditor reads its message and event only: it must not wait on anything 
 auditor class needs a public no-argument constructor, else the load fails. `APIMultiAuditor` and `APILongJobAuditor`
 are not in the contract.
 
+### A guest command without a guest file (contract 1.8)
+
+`GuestToolsExecuteCommandMsg` runs a command in a VM through its guest agent. The platform writes the command into a
+script file in the guest first, so it cannot run while the disk of the guest is full or read-only. With
+`setWithoutGuestFile(true)` it becomes an argument of the guest's bash and nothing is written into the guest. The
+answer has the form it has with a file. What differs:
+
+- Before anything is sent it is refused for a Windows guest (`ORG_ZSTACK_GUESTTOOLS_10035`), for more than 131,071
+  bytes in UTF-8 (`ORG_ZSTACK_GUESTTOOLS_10036`) and when the agent of the VM's host is too old for it
+  (`ORG_ZSTACK_GUESTTOOLS_10034`; reconnecting the host upgrades its agent).
+- It is always bash that runs it: a first line such as `#!/usr/bin/python3` is a comment.
+- While it runs, the process list of the guest shows its text, a `secretCommand` too.
+- The guest agent keeps what it prints in memory and answers with all of it at the end. Keep it below 1 MiB: libvirt
+  takes no answer above 4 MiB, and the command has run all the same.
+- It has ended when its output is closed. Redirect the output of a process it leaves running, or the answer comes at
+  the timeout, as a failure.
+
 ### Secrets
 
 A plugin that keeps a secret a user gives it (a password, a key) keeps it in four ways (the first three from
@@ -1456,11 +1597,13 @@ contract 1.2, the fourth from contract 1.3):
    transcription when the guest's policy enables them, a shell's history if the script starts one, the qemu guest
    agent's own log at a verbose level); what the command prints, which returns to the plugin in clear (below); a
    crash between the upload and the deletion (the next marked command of the VM
-   overwrites the same file and deletes it). The platform's own API `APIExecuteGuestVmCommandMsg` is not changed: its
-   command text is still in the REST request log and its bus log (ZSTAC-93560). For a secret the guest must keep, or
-   that must not be on its disk even for the run, use the key exchange: the guest creates a key pair and returns its
-   public key (the private key never leaves the guest), the plugin encrypts the secret on the management node with
-   it and sends only the ciphertext, and the guest decrypts it where it is used, then destroys the key.
+   overwrites the same file and deletes it). With `withoutGuestFile` ("A guest command without a guest file") the
+   script is on no disk of the guest, but in its process list. The platform's own API `APIExecuteGuestVmCommandMsg`
+   is not changed: its command text is still in the REST request log and its bus log (ZSTAC-93560). For a secret the
+   guest must keep, or that must not be on its disk even for the run, use the key exchange: the guest creates a key
+   pair and returns its public key (the private key never leaves the guest), the plugin encrypts the secret on the
+   management node with it and sends only the ciphertext, and the guest decrypts it where it is used, then destroys
+   the key.
 
    The management node's TRACE line of a call to a KVM host's agent (`json POST [<url>], <body>`, logger
    `RESTFacadeImpl`, whose package ships at TRACE in `conf/log4j2.xml`, so the line is written by default) and the
@@ -1687,7 +1830,8 @@ cannot enforce this check. Test the installed page in the browser as well.
 The v1 entry exposes these runtime names. Keep feature-specific rendering and calculations in the package.
 
 - Layout and files use `FeaturePluginPageLayout`, `FeaturePluginToolbar`, `FeaturePluginStack`,
-  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`.
+  `FeaturePluginText`, `FeaturePluginTable` and `FeaturePluginFileInput`, for several files at once
+  `FeaturePluginMultiFileInput` (contract 1.8): it hands over every choice, the page keeps and shows the list.
 - `Progress` and the type `ProgressProps` use the Cloud design library. Older
   1.6 hosts may lack this optional export. Import the v1 namespace as `Toolkit`,
   keep the text summary visible and render the bar only when `Toolkit.Progress`
@@ -1729,14 +1873,18 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
   user's session and expires after an hour like the native exports. This needs toolkit 1.6.2:
   request it with `requiredVersion: ">=1.6.2 <2.0.0"` on the v1 entry of `featurePluginShared`.
   For CSV keep `formatCsv` and `downloadCsv` of `@zstack/utils` in the package.
+- `useFeaturePluginImageUpload` (contract 1.8) sends a file as an image: "Sending a file as an image" below.
 - Use type-only imports for `FeaturePluginTableColumn`, `FeaturePluginApiParams`,
   `FeaturePluginApiRequest`, `FeaturePluginFilterProps`, `InlineStatusSemantic`, `MultiSelectOption` and `TreeMoveEvent`.
 
-- For Cloud list projections use `gql`, `useFeaturePluginListQuery` and `useFeaturePluginListRead`.
-  Keep the document in the plugin. It must contain a single query with one root field ending
-  in `List` and select `list` with optional `total`. Row fragments are supported. The existing
-  session and server permissions apply. This shape check cannot grant access.
-  Use the existing `useFeaturePluginQuery` and `useFeaturePluginRead` for REST reads.
+- For what the platform's own pages show use `gql`, `useFeaturePluginListQuery` and `useFeaturePluginListRead`.
+  Keep the document in the plugin. From contract 1.8 it is a query with any one field of the platform's page server,
+  a list, `vmInstance(uuid: …)` or `CPUList(hostUuid: …)` for example, and any selection of that field, fragments
+  included. The fields `featurePlugin…` have functions of their own. Before contract 1.8 the field ends in `List` and
+  the selection is `list` with an optional `total`. The session of the user answers: a tenant reads what a page of the
+  platform would show them. Use the existing `useFeaturePluginQuery` and `useFeaturePluginRead` for REST reads.
+- `useFeaturePluginAccount()` (contract 1.8) returns `{ accountUuid }`: the account the signed-in user works with, in a
+  project that of the project, for a list that takes it as a condition. It is empty as long as nobody is signed in.
 
 ```tsx
 import { gql, useFeaturePluginListQuery, useFeaturePluginListRead }
@@ -1762,9 +1910,13 @@ function useMachines() {
 ```
 
 The page exposes `data`, `loading`, `error` and `refetch()`. Supply `pollInterval` in milliseconds
-for periodic refresh. An imperative read skips the cache and rejects with `FeaturePluginApiError`
+for periodic refresh. Neither read is answered from a cache; the function rejects with `FeaturePluginApiError`
 on failure. Validate page completeness before exporting. Keep the platform's existing permission
 declarations and visibility checks. Never share a whole Apollo client with the plugin.
+
+The queries of the platform's own pages are no interface. A remote that binds `@apollo/client` or `@zstack/gql-cloud` at
+run time is refused by the packer, whatever contract the package asks for; the message names the functions of the
+toolkit to use. A document that is copied from `@zstack/gql-cloud` when the remote is built stays allowed.
 
 The packer and zstack-ctl inspect the shared modules declared in `ui/remote/mf-manifest.json`.
 For 1.6 remotes only React (`react`, `react/jsx-runtime`, `react-dom`), react-intl and the v1 entry may be shared.
@@ -1865,7 +2017,8 @@ python3 build/feature-plugin/zpkg_tool.py gen-ui-exports --contract 1.6 \
   --ui <850 release>/zstack_ui.tgz <880 release>/zstack_ui.tgz
 ```
 
-The command replaces the lines of that contract. A removed name in the diff breaks installed plugins.
+The command replaces the lines of that contract, with those of the names of lists and pages. A removed name in the diff
+breaks installed plugins.
 
 Check that every serving shell provides these exports before upgrading the package. A management
 node contract check alone does not establish UI compatibility. On rollback restore dependent packages
@@ -1882,8 +2035,8 @@ load-failed text. The platform's slots (a module package adds those its module d
 | --- | --- | --- | --- | --- |
 | `detail.tab` | `Host`, `VmInstance`, `IAM2Project` | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
-| `list.column` | `Host.VmInstance` | host detail, related virtual machines (administrators only) | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
-| `list.column` | `VmInstance` | main VM list (administrators only, excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
+| `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
+| `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | `Volume` | main volume list (1.8) | the same | the same |
 | `list.column` with the name of a column as `module` | `VmInstance`, `Volume` (1.8) | the same lists, their export and their filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
 | `detail.field` | `VmInstance` | VM detail, basic information | `{resourceUuid, resource}` | appends one item per slot, labelled `title` |
@@ -1900,11 +2053,23 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `wizard.step` | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
 | `wizard.step` | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
 | `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance` | snapshots or main lists of local backup servers, hosts, VIPs, public networks VM backup jobs and VMs | `{ query, loading }` | adds a control alongside the native tools |
+| `list.action` | `VmInstance` | main VM list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
-| `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds a card with the title |
+| `dashboard.card` | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
+
+**Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
+`detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
+`resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
+that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, with `<name>/<key>` for the
+buttons and search fields of the platform `action.hide` and `list.filter` choose from, the lines `1.8 export` and
+`1.8 filter` which lists put a plugin's column into their export or their filters, the line `1.8 count` which lists a
+card can count. A name keeps its meaning; a later contract may add names. The build refuses a name that the UI of the
+lowest declared contract does not have,
+`ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
+does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
 
 A `BackupJob` detail field receives only `uuid`, `name`, `state` and `status` on its resource.
 The platform keeps the underlying job configuration private. Apply the usual permission checks in any plugin API.
@@ -1916,9 +2081,31 @@ rejects incompatible shells. A node syncing a desired version it cannot load can
 the previous local copy. Keep the previous package available and roll back the plugin
 before reverting the UI. Enforce business constraints on the server for all clients.
 
+A `console.action` with a module `./Name` (contract 1.8) draws its button with the given `trigger` and brings the window
+itself. `uuid` is the VM of this console.
+
+```tsx
+export default function SendDisc({ uuid, title, trigger }: {
+  uuid: string;
+  title: string;
+  trigger: (title: string, open: () => void, icon?: string) => ReactNode;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <>
+      {trigger(title, () => setVisible(true), "cd")}
+      {visible && <DiscWindow vmUuid={uuid} onClose={() => setVisible(false)} />}
+    </>
+  );
+}
+```
+
+`icon` is a name from the platform's icon set, `plugin` when it is left out. A click asks first whether the same version
+of the package is still installed and opens nothing otherwise. Unlike a native action, which needs its page right and a
+suitable guest, the button stands in the console of every VM; the window says when it cannot work on this one.
+
 Add `"required": true` to a `form.field` for an input the user must complete (contract 1.8). The field component owns
-the input and explains validation errors. It cannot stand beside `"requiredApis": []`, because such a part reports
-nothing to the form.
+the input and explains validation errors.
 For example, a resize confirmation can report the current checkbox state.
 
 ```tsx
@@ -2033,6 +2220,23 @@ selected, call `onChange({valid: true, systemTags: []})`. While an entry needs c
 The host drops a failed or unresponsive step and discards its tags. Uninstalling the plugin also removes
 its step and tags. A backend must enforce any required validation independently of the page.
 
+**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, and a `wizard.step` can hand `onChange`
+a second argument: what the user entered, for the step in which the page shows everything before the submit.
+
+```tsx
+onChange({ valid: true, systemTags }, [
+  { label: t("sample.domain"), value: domain },
+  { label: t("sample.unit"), value: unit },
+]);
+```
+
+Each line is a `label` and a `value`, plain texts in the language of the user. A page shows at most 20 lines of a part
+and 200 characters of each text; a longer one ends with `…`. The lines belong to the call: a later one without them
+shows none, nor does an answer that is not valid. In the VM creation the lines of a `form.field` stand at the end of
+the group of the step that has the field, those of a `wizard.step` in a group of its own under the title of the step.
+Without lines there is no group. A page without a confirm step, and the pages of an earlier contract, ignore them.
+Never put a secret into a line.
+
 In contract 1.4, a `detail.tab`, `detail.field` or `list.column` with a host refresh handler also gets
 `refresh?: () => Promise<void>`. After a successful change, call `await props.refresh?.()` to request a refresh
 of that detail or that table using the page's current query. A table can return as soon as it starts the refresh.
@@ -2074,10 +2278,14 @@ The names are lower camel case. The field of a column is `plugin.export.<id>.<co
 `plugin.export.metrics.rate`. The platform supplies the translated CSV header and handles the existing list filters,
 pagination, and user selection.
 
-Provide an administrator-only synchronous GET at `/<plugin-id>/export-columns`. The query parameters
+Provide a synchronous GET at `/<plugin-id>/export-columns`. The query parameters
 are `resource`, `column` (the module identifier), and `resourceUuids` (up to 50 comma-separated UUIDs).
 Return `values` as an object keyed by exactly these UUIDs. Each value is plain text. Use an empty string
 when the resource has no related data. Validate the resource, field and identifiers in the plugin.
+The page and the export call it in the session of the user. The column is the administrator's unless its entry names the
+message of this GET in `requiredApis`; members of a project whose role allows the message then have the column too. The
+platform does not check the UUIDs of this call: answer them only for resources the caller may read. The filter by a
+column stays the administrator's.
 An unavailable provider, failed lookup, changed package or incomplete reply fails the export.
 The built-in list and exports without the plugin field make no requests to that provider.
 
@@ -2106,7 +2314,8 @@ On `CreateVmInstance` the field gets empty `resourceUuids` and `resources` (the 
 which follow the wizard's form as the user changes it: `imageUuid` and `platform` of the image chosen (absent until
 one is), and `count`, the number of VMs to create. The tags it reports are added after the platform's own
 `systemTags` of the create call, once for the whole call: a count of three creates three VMs with the same tags.
-The confirmation step does not show them. The field's own input is not in the wizard's cached step data, so after
+The confirmation step does not show the tags, but the lines the field reports with them ("Lines for the confirm step").
+The field's own input is not in the wizard's cached step data, so after
 a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
 password) is gone. The same happens on a change between the standard and the quick tab: each tab has its own fields,
 the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The
@@ -2168,13 +2377,13 @@ prefix. The installer refuses a second package claiming the same slot, resource 
 
 | Slot on `VmInstance` | What the package selects | What Cloud checks |
 | --- | --- | --- |
-| `list.filter` | A searchable key such as `description` | The administrator's main VM list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. |
+| `list.filter` | A searchable key such as `description` | The list permits only keys in its search allowlist. Selectors and vCenter retain their native choices. The existing table builds the query. From contract 1.8 `"requiredApis": []` gives the field to every user who has the column in the list; without it the field is the administrator's. |
 | `globalConfig.field` | `<category>.<name>` of a setting: one of the platform such as `vm.uniqueVmName`, or one the package declares in its global config XML | The admin UI shows the setting with the control for its kind, see "Settings on the global settings page". Supply both the title and `<title>.description`. The platform updates the setting through its existing API. |
 | `console.action` | An action registered in `guestActions`, such as `send.file` (a window of one's own: "Page slots") | The console checks the action grant and guest eligibility, then checks again on open. A VM without running QGA gets no file transfer button. |
 
 The main VM list's `list.filter` allowlist (contract 1.6, UI95 host) names native columns and how each is
-searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host
-ignores a key that its list does not have yet, so one package can serve hosts of different age.
+searched. A declared key adds that column to the search field menu; an undeclared column stays as it is. A host of
+before contract 1.8 ignores a key that its list does not have yet; from 1.8 on the build and the installation refuse it.
 
 | Key | Column | Search |
 | --- | --- | --- |
@@ -2210,36 +2419,48 @@ without page code. The platform counts in the session of the user, with one requ
            "groups": [{"title": "metrics.enabled", "conditions": [{"key": "state", "op": "=", "value": "Enabled"}]}]}}
 ```
 
-- `lists`: one to three lists, whose numbers are added: `VmInstance`, `Volume`, `Image`, `FlatNetwork`, `VpcNetwork`,
-  `Vip`, `Eip`, `SecurityGroup`, `LoadBalancer`, `VpcVrouter`. A user without the right to see a list gets no number of
-  it, and no card when none is left.
-- `conditions` limit the total. `groups`, up to four, are further counts of the same rows, each with a title.
+- `lists`: one to three lists, whose numbers are added. The line `1.8 count` of `ui-exports.txt` has the lists that can
+  be counted, those whose rows are one kind of resource. A user without the right to see a list gets no number of it,
+  and no card when none is left.
+- A card counts the kind of rows the list shows (`FlatNetwork` no public network, `Image` no image of the platform's
+  own), in all zones and in every state, the recycle bin included. `VpcVrouter` also counts the routers of the HA
+  groups, which have a page of their own.
+- `conditions` limit the total further. `groups`, up to four, are further counts of the same rows, each with a title.
 - A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
-  `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50.
-- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user's own list shows.
+  `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50,
+  `like` finds the value anywhere in the field.
+- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user may read.
   `Tenant` keeps the licence and the right the monitor screen has. A number that cannot be read leaves its card out.
+- The monitor screen draws the groups as parts of the total, with the rest as 其它. Groups that count a row twice are
+  shown as numbers without a rest.
 - Cards of several packages stand in the order of their ids, then of their files.
 
-For a resource that publishes hideable actions, use the same file layout with an `action.hide` slot.
-The `l3-sharing-visibility` package selects `set.share.mode` and `cancel.share` on `L3Network` lists
-and `share` and `revoke` on the corresponding sharing detail panel.
-For example, one entry is
+**Hiding native buttons.** Use the same file layout with an `action.hide` slot. `resource` is the name of a list or
+detail page, `module` the key of one of its buttons:
 
 ```json
-{"slot":"action.hide","resource":"L3Network","module":"set.share.mode","title":"l3-sharing-visibility.setMode"}
+{"slot":"action.hide","resource":"PublicNetwork","module":"set.share.mode","title":"l3-sharing-visibility.setMode"}
 ```
 
-The packer and installer check the resource and native key against `UI_HIDEABLE_ACTIONS`.
-Cloud reads only the keys for the requested resource. The page omits the selected buttons and
-retains native permission checks for every other action. Removing the package restores the native
-buttons that the user could otherwise see. This presentation setting leaves sharing APIs, grants
-and existing shares unchanged. Install it only where this presentation is desired.
+A name stands for the toolbar and the menus of its list and for the menu in the header of its detail page. The same
+objects listed inside another page have a name of their own: `L2Network.PublicNetwork` are the public networks of an L2
+network, `PublicNetwork.Owner` those a public network is shared with. Declare one entry for each place. The line
+`1.8 action.hide` of `ui-exports.txt` has every name and `<name>/<key>` for each of its buttons, the entries of a sub menu
+among them; a sub menu goes when none of its entries is left. The build and the installation refuse a key that the place
+does not have. The headers of the detail pages `AccountThirdPartyAuth` and `SmsGatewayServer` have no such menu.
 
-Use the packages `vm-description-search`, `vm-name-setting` and `console-send-file` under
-`premium/feature-plugins` as working examples. An unknown key grants no capability. To support
-a new action, first determine whether it already exists in the host registry. If it does, use its
-key in the package. A new underlying operation needs a supported implementation and permission
-check in the host or a separate plugin API. Keep the decision to show the control in the package.
+The button goes for every signed-in user, and only from the page: native permission checks, the API behind the button,
+grants and existing shares stay as they are, and so do other pages that start the same operation. Removing the package
+restores the native buttons that the user could otherwise see. Install it only where this presentation is desired.
+
+A package of contract 1.5 to 1.7 names `L3Network` and `set.share.mode`, `cancel.share`, `share` or `revoke`, for the
+networks of all kinds. A later platform still follows such a package that is installed, a new one names each list.
+
+Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
+working examples. An unknown key grants no capability. To support a new action, first determine
+whether it already exists in the host registry. If it does, use its key in the package. A new
+underlying operation needs a supported implementation and permission check in the host or a
+separate plugin API. Keep the decision to show the control in the package.
 
 Test before install, after install, with a denied or unsupported target and after removal. For
 `vm.uniqueVmName`, removal hides the switch and preserves the native setting's current value.
@@ -2263,7 +2484,7 @@ looks, the entry has no field for it.
 | type `java.lang.Boolean` | switch |
 | `validValues` in `@GlobalConfigValidation` | choice of these values |
 | `inNumberRange`, `numberGreaterThan` or `numberLessThan` in `@GlobalConfigValidation` | number with a unit; the dialog refuses one outside the bounds, which are allowed values themselves |
-| `<secret>true</secret>` | password input; the row shows `******` or 未设置, never the value |
+| `<secret>true</secret>` | password input, which sets and changes the value but does not clear it; the row shows `******` or 未设置, never the value |
 | anything else | text; it may be emptied when its default is empty |
 
 A number without a bound is shown as text, so give every number one. Texts in the locale files beside the title and
@@ -2277,14 +2498,19 @@ A number without a bound is shown as text, so give every number one. Texts in th
 
 A switch of the package's own needs contract 1.5, every other kind `requires.contract` `>=1.8`. Name a setting of the
 platform with `>=1.8` too: an earlier control tool takes only `vm.uniqueVmName`. A setting of the platform that holds a
-secret (its name ends with `password`, `secret` or `token`) is refused. The row of a setting the package declares is there
-while the plugin is loaded; a setting of the platform keeps its value when the package is removed.
+secret (its name ends with `password`, `secret` or `token`) is refused, and a setting of another plugin gets no row: a
+package depends on the contract, never on a second plugin. The row of a setting the package declares is there while the
+plugin is loaded; a setting of the platform keeps its value when the package is removed.
 
-A value that a plugin declares for a setting of the platform is shown as the value in effect, marked 由插件 {name} 设定.
+A value that a plugin gives a setting of the platform ("Another default for settings of the platform") is shown as the
+value in effect, marked 由插件 {name} 设定, on 全局设置 and on the pages of 高可用策略. The pages do not send such a value
+when the administrator left it as it was, so it stays the plugin's. The platform's default, chosen while the plugin's
+is in effect, is refused by the management node with a sentence that names the plugin; 恢复全局设置 brings back the
+plugin's value of every setting. Other pages that read a setting themselves show what is stored, the platform's default.
 
-An account or project member gets no setting of a plugin, except the default order of a list. A platform before 1.8
-answers an ordinary setting to every account that asks the management node, so a value that must stay hidden belongs into
-a secret setting.
+An account or project member gets no setting of a plugin, except the default order of a list and what is set for a single
+resource that they own or that is shared with them. A platform before 1.8 answers an ordinary setting to every account that
+asks the management node, so a value that must stay hidden belongs into a secret setting.
 
 ### Find plugin objects in the Cloud header (contract 1.6)
 
@@ -2390,8 +2616,8 @@ rules, pass a second argument mapping its suffix to a platform unit. The followi
 
 ```xml
 <bean id="subscription" class="org.zstack.zwatch.prometheus.HostMetricSubscription">
-    <constructor-arg><list><value>sample_time</value><value>latency_us</value></list></constructor-arg>
-    <constructor-arg><map><entry key="latency_us" value="TimeDuration"/></map></constructor-arg>
+    <constructor-arg><list><value>sample_time</value><value>latency_ms</value></list></constructor-arg>
+    <constructor-arg><map><entry key="latency_ms" value="TimeDuration"/></map></constructor-arg>
 </bean>
 ```
 
@@ -2399,11 +2625,11 @@ Charts and alarms tell the hosts apart by the label `HostUuid`. A third argument
 labels of the exporter that the published gauges keep, for example `disk`: queries, charts and alarm rules choose by
 them. Every gauge of a subscription carries them, the timestamp too.
 The chart and alarm use namespace `ZStack/Host` and metric
-`zstack_feature_plugin_gauge_probe__latency_us`. Supported units are `TimeDuration` (microseconds),
+`zstack_feature_plugin_gauge_probe__latency_ms`. Supported units are `TimeDuration` (milliseconds),
 `Bytes`, `Count` and `Percent`. The timestamp in this example stays private.
 
 The pages show a gauge only when the package names it in both languages, with the line
-`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_us: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
+`ZStack/Host/zstack_feature_plugin_gauge_probe__latency_ms: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
 `classes/zwatch/<id>.zwatch_i18n_en`. A gauge without a name is there for the API alone.
 
 Gauges of VMs (1.8) take a subscription of their own, next to the one for hosts; a package has at most one of each.
@@ -2508,9 +2734,12 @@ any other API. Without a declaration the page server refuses the call.
 
 An operation may also run as a long job, with `POST /longjobs` and the simple name of the declared class as `jobName`. The
 operation record follows that job to its end. The packer and `zstack-ctl` refuse `APISubmitLongJobMsg` and
-`APIRerunLongJobMsg` (name the operation itself), the update of a global setting or of a setting of one resource (use
-`globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session. `zstack-ctl` and the page 插件和模块
-show the declared operations to the administrator before the installation.
+`APIRerunLongJobMsg` (name the operation itself), what changes, resets or removes a setting, global or of one resource
+(use `globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session.
+
+An administrator sees the declared operations before the installation. `zstack-ctl plugin check` and `zstack-ctl plugin
+install` print their class names. The page 插件和模块 shows them under 使用的平台操作 in the list of packages and in the
+confirmation of an installation or an upgrade, with the names the audit page has for them.
 
 Contracts 1.5 to 1.7 know one operation, the example above, on the entry above alone.
 
@@ -2557,6 +2786,44 @@ itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and 
 call's operation that failed without a management node's error, carries no `code`. A page decides by `code`,
 `causes[].code` and `args`, and treats a failure without a code as an unknown one, never by the text, which changes
 with the console's language.
+
+#### Sending a file as an image (contract 1.8)
+
+`useFeaturePluginImageUpload()` returns a function that sends a file to an image storage as a new image: a file the user
+chose, or one the page makes itself, such as several files packed as a CD image. It is the upload of the image page:
+rights and quota of the user, the task in the task list with its progress and with 暂停 and 取消, and then an image like
+any other. The entry that uses it declares both operations; without one of them nothing is started.
+
+```json
+"platformActions": ["org.zstack.header.image.APIAddImageMsg", "org.zstack.header.longjob.APICancelLongJobMsg"]
+```
+
+```tsx
+const upload = useFeaturePluginImageUpload();
+
+const { done, cancel } = upload(
+  { pluginId: "my-plugin", blob: file, name: file.name, format: "iso", mediaType: "ISO", backupStorageUuid,
+    architecture, platform: "Linux", systemTags: [`my-plugin::disc::${vmUuid}`] },
+  ({ phase, sent, total }) => setProgress({ phase, sent, total }),
+);
+const { imageUuid } = await done;
+```
+
+`phase` is `adding`, `uploading`, `paused` (the connection broke, or somebody paused the task) or `confirming` (all is
+sent, the storage still works on it). After a broken connection the function goes on by itself. `done` rejects with an
+error named `AbortError` when the task was cancelled, by `cancel()` or in the task list, otherwise with a
+`FeaturePluginApiError`. What an author has to know:
+
+- **`done` means that the image is ready and as large as the file. For `qcow2` it means only that it is ready:** the
+  platform shows the size of the disk inside such a file, which says nothing about the size of the file.
+- **An upload cannot be continued after a reload of the page.** The browser gives the file to that page only. The upload
+  goes on when the user opens another page of the console in the same tab, and ends when the tab is reloaded or closed.
+  About 30 seconds later the platform pauses the task, and the unfinished image stays until the task is cancelled. Let
+  the browser ask before the page is left (`beforeunload`), and let the package clean up: with a tag of its own on the
+  image the page finds the task again (`operationLongjobList`), and a server part can cancel it (`CancelLongJobMsg`).
+- **`cancel()` may take up to a minute.** Shortly after a broken connection the storage still waits for the rest, and a
+  cancel at that moment could leave data behind, so the function waits first. **It may also find the image ready.** Then
+  `done` has the `imageUuid`, and the page deletes the image itself (declare `org.zstack.header.image.APIDeleteImageMsg`).
 
 ### Require an add-on for a package
 

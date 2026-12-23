@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import unittest.mock as mock
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -450,6 +451,12 @@ DROP PROCEDURE IF EXISTS addTpm;
     def test_the_tables_that_kept_a_package_installed_are_named_as_gone(self):
         self.assertEqual(['lifecycle.inUse is no longer supported, declare lifecycle.inUseQueries'],
                          self.run_check(desc={'lifecycle': {'inUse': ['TpmVO']}}))
+
+    def test_the_files_plugin_yaml_names_are_in_the_package(self):
+        jar, config = 'lib/tpm-1.0.0.jar', 'classes/pluginSpringConfigXml/tpm.xml'
+        self.assertEqual([], self.run_check(desc={'mn': {'jars': [jar]}}))
+        self.assertEqual(['lib/gone.jar in mn.jars is not in the package', config + ' in mn.config is not in the package'],
+                         self.run_check(desc={'mn': {'jars': [jar, 'lib/gone.jar'], 'config': [config]}}))
 
     def test_error_code_prefix_of_hyphenated_id(self):
         classes = {'org.zstack.fm.Errors': ('ORG_ZSTACK_PLUGIN_FLOW_METER_10000',)}
@@ -1342,14 +1349,25 @@ class TestContractList(CheckCase):
     def test_vm_health_check_contract_floor(self):
         check = 'org.zstack.header.plugin.contract.VmHealthCheck'
         context = 'org.zstack.header.plugin.contract.VmHealthContext'
-        self.platform_classes({check: ((), (), INTERFACE), context: ((), (), 0)})
-        refs = [check, context]
+        review = 'org.zstack.header.plugin.contract.VmHealthReview'
+        self.platform_classes({check: ((), (), INTERFACE), context: ((), (), 0), review: ((), (), INTERFACE)})
+        refs = [check, context, review]
         desc = dict(CONTRACT_DESC, requires={'contract': '>=1.7'})
         self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
         desc['requires']['contract'] = '>=1.8'
         self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
-        former = 'org.zstack.header.plugin.contract.NetworkLinkHealthPolicy'
-        self.assertEqual(['contract-reference: ' + former], self.run_check(refs=[former], desc=desc))
+
+    def test_types_the_contract_no_longer_has_are_refused_with_what_took_their_place(self):
+        package = 'org.zstack.header.plugin.contract.'
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.8'})
+        self.assertEqual(['contract-reference: %sNetworkLinkHealthPolicy is no longer supported, declare VmHealthCheck' % package],
+                         self.run_check(refs=[package + 'NetworkLinkHealthPolicy'], desc=desc))
+        self.assertEqual(['contract-reference: %sNeverThere' % package], self.run_check(refs=[package + 'NeverThere'], desc=desc))
+        with open(zpkg_tool.CONTRACT_SERVICES, encoding='utf-8') as f:
+            contract = set(line.strip() for line in f)
+        for former, now in zpkg_tool.REPLACED_TYPES.items():
+            self.assertNotIn(former, contract)
+            self.assertIn(package + now.split()[0], contract)
 
     def test_addon_resource_usage_requires_addon_and_contract_16(self):
         usage = 'org.zstack.header.plugin.contract.AddonResourceUsage'
@@ -1805,7 +1823,11 @@ class TestAgentCheck(CheckCase):
                      'org.zstack.header.plugin.contract.VmHealthCheck',
                      'org.zstack.header.plugin.contract.PluginDeploymentQuery',
                      'org.zstack.core.thread.CoalesceQueue',
-                     'org.zstack.core.thread.ReturnValueCoalesceQueue'):
+                     'org.zstack.core.thread.ReturnValueCoalesceQueue',
+                     'org.zstack.tag.SystemTagCreator',
+                     'org.zstack.core.db.QueryMore',
+                     'org.zstack.header.host.HostNUMANode',
+                     'org.zstack.header.vm.VmInstanceDeletionPolicyManager$VmInstanceDeletionPolicy'):
             self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
 
@@ -2117,6 +2139,14 @@ class TestUiCheck(CheckCase):
                         [dict(slot, module='./Other')], [dict(slot, module='name\n')],
                         [dict(slot, title='tpm.absent')], [dict(slot, handler='run')]):
             self.assertTrue(check(entries), entries)
+        # from contract 1.8 a list or detail page has a name, and the names file knows its buttons
+        public = dict(slot, resource='PublicNetwork')
+        self.assertEqual([], check([public, dict(public, module='delete'), dict(slot, resource='FlatNetwork'),
+                                    dict(slot, resource='PublicNetwork.Owner', module='share')], '>=1.8'))
+        self.assertEqual(['ui-slot: action.hide PublicNetwork share: there is no such key at this place', 'ui-slot: action.hide L3Network'],
+                         check([public, dict(public, module='share'), slot], '>=1.8'))
+        self.assertEqual(['invalid native UI declaration'], check([public, public], '>=1.8'))
+        self.assertEqual(['unpublished action.hide binding'], check([public], '>=1.7'))
 
     def test_a_card_that_counts_names_lists_and_conditions_only(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
@@ -2132,6 +2162,9 @@ class TestUiCheck(CheckCase):
 
         self.assertEqual([], check([card]))
         self.assertEqual([], check([card, dict(card, resource='Dashboard')]))
+        self.assertEqual([], check([dict(card, count=dict(count, lists=['RouteTable']))]))
+        # the rows of this list are not one inventory
+        self.assertEqual(['ui-slot: list Host does not support "count"'], check([dict(card, count=dict(count, lists=['Vip', 'Host']))]))
         self.assertEqual(['ui slot dashboard.card Tenant in this form requires contract >=1.8'], check([card], '>=1.7'))
         for entries in ([card, card], [dict(card, module='vmState')], [dict(card, count={})], [dict(card, resource='Host')],
                         [dict(card, title='tpm.absent')], [dict(card, accountUuid='other')]):
@@ -2159,13 +2192,16 @@ class TestUiCheck(CheckCase):
                                  requires={'contract': version})
 
         self.assertEqual([], check([toolbar] + native))
-        self.assertEqual([], check([toolbar, column, card] + native, '>=1.8'))
+        # the networks have a name for each of their lists from 1.8 on
+        self.assertEqual(['ui-slot: action.hide L3Network'], check([toolbar, column, card] + native, '>=1.8'))
+        native_18 = [e for e in native if e['slot'] != 'action.hide']
+        self.assertEqual([], check([toolbar, column, card] + native_18, '>=1.8'))
         for entry in native:
             self.assertTrue(check([toolbar, entry], '>=1.5'), entry)
         for entry in (column, card):
             self.assertTrue(check([toolbar, entry], '>=1.7'), entry)
         for title in ('tpm.cpu', 'tpm.vms', 'tpm.metrics', 'tpm.flag.description'):
-            self.assertTrue(check([toolbar, column, card] + native, '>=1.8',
+            self.assertTrue(check([toolbar, column, card] + native_18, '>=1.8',
                                   dict((k, v) for k, v in texts.items() if k != title)), title)
         for entries in ([toolbar, cpu, cpu], [toolbar, dict(cpu, module='./Cpu')], [toolbar, dict(cpu, title='other.cpu')],
                         [toolbar, dict(native[-1], module='share.other')],
@@ -2210,7 +2246,11 @@ class TestUiCheck(CheckCase):
             labels = dict(texts, **{'tpm.flag.' + key: text for key, text in more.items()})
             self.assertEqual([reason] if reason else [], check([dict(slot, module=module)], contract, labels), (module, contract, more))
         self.assertTrue(check([slot], '>=1.4'))
-        for entries in ([slot, slot], [dict(slot, resource='NoSuchPage')], [dict(slot, title='tpm.other')],
+        self.assertEqual(['ui-slot: globalConfig.field NoSuchPage'], check([dict(slot, resource='NoSuchPage')]))
+        self.assertEqual([], check([dict(slot, resource='SecurityGroup')]))
+        self.assertEqual(['ui-slot: globalConfig.field SecurityGroup requires contract >=1.8'],
+                         check([dict(slot, resource='SecurityGroup')], '>=1.7'))
+        for entries in ([slot, slot], [dict(slot, title='tpm.other')],
                         [dict(slot, requiredApis=['a.b'])], [dict(slot, title='other.flag')], [dict(slot, unit='days')]):
             self.assertTrue(check(entries), entries)
         self.assertTrue(check([slot], labels={'tpm.flag': 'Flag'}))
@@ -2265,7 +2305,46 @@ class TestUiCheck(CheckCase):
                                    **{'ui/locale/zh-CN.json': '{"tpm.a": "x"}', 'ui/locale/en-US.json': '{"tpm.a": "x"}'}))
         self.assertEqual(['ui-missing: ui/terms.json'], check(None))
         self.assertTrue(check(terms, **{'ui/remote/app.js': 'x'}))
-        self.assertEqual(['ui/terms.json: invalid texts a.b'], check({'texts': {'a.b': {'zh-CN': 'x'}}}))
+        self.assertEqual(['ui/terms.json: invalid texts a.b en-US'], check({'texts': {'a.b': {'zh-CN': 'x'}}}))
+        self.assertEqual(['ui/terms.json: invalid texts project.login zh-CN, not a plain label of up to 48 characters'],
+                         check({'texts': {'project.login': dict(words, **{'zh-CN': '登录！'})}}))
+
+    def test_words_are_for_texts_every_named_release_has(self):
+        def release(name, **texts):
+            path = os.path.join(self.tmp, name)
+            with tarfile.open(path, 'w:gz') as tar:
+                for language, own in texts.items():
+                    # the folder of the modules holds a link to it
+                    info = tarfile.TarInfo('./node_modules/.pnpm/@zstack+i18n@file+..+packages+i18n/node_modules/'
+                                           + zpkg_tool.UI_TEXTS % language.replace('_', '-'))
+                    data = json.dumps(own).encode('utf-8')
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            return path
+
+        def run(texts, *releases):
+            self.ui_stage(ui={'terms': 'ui/terms.json'}, requires={'contract': '>=1.8'},
+                          files={'ui/terms.json': json.dumps(texts)})
+            argv = ['zpkg_tool.py', 'check', '--plugin-dir', os.path.join(self.tmp, 'ui-stage'), '--platform-war', self.tmp]
+            with mock.patch.object(sys, 'argv', argv + (['--ui'] + list(releases) if releases else [])), \
+                    mock.patch.object(zpkg_tool, 'platform_build_id', return_value=BUILD), \
+                    mock.patch.object(zpkg_tool, 'check', return_value=([], 'H', [])), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as end:
+                zpkg_tool.main()
+            return end.exception.code, out.getvalue().split('\n')[1:-1]
+        first = release('a.tgz', zh_CN={'a.b': '{n} 项', 'a.c': 'x'}, en_US={'a.b': '{n} items', 'a.c': 'x'})
+        second = release('b.tgz', zh_CN={'a.b': '项'}, en_US={'a.b': 'items'})
+        texts = {'texts': {'a.b': {'zh-CN': '{n} 个', 'en-US': '{n} pieces'}, 'a.c': {'zh-CN': 'x', 'en-US': 'y'}}}
+        self.assertEqual((0, []), run(texts, first))
+        self.assertEqual((1, ['ui/terms.json: a.b in %s has the placeholders {n}, the text of the Cloud UI none (%s)' % (language, second)
+                              for language in ('zh-CN', 'en-US')]
+                          + ['ui/terms.json: the Cloud UI has no text a.c in zh-CN, en-US (%s)' % second]), run(texts, first, second))
+        self.assertEqual((0, ['ui/terms.json: text keys not checked, --ui names the zstack_ui.tgz they are for']), run(texts))
+        words = {'zh-CN': 'x', 'en-US': 'y'}
+        self.assertEqual((0, []), run({'events': [{'namespace': 'ZStack/Host', 'name': 'Down', 'title': words, 'cause': words,
+                                                   'solution': words}]}))
+        with self.assertRaisesRegex(ValueError, 'no texts of the Cloud UI in .*c.tgz'):
+            zpkg_tool.release_texts(release('c.tgz', zh_CN={}))
 
     def test_console_action_only_selects_the_native_dialog(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
@@ -2330,8 +2409,17 @@ class TestUiCheck(CheckCase):
         self.assertIn('ui-shared: toolkit requires contract >=1.6', check([toolkit], '>=1.5'))
         self.assertIn('ui-shared: unsupported module @zstack/design-biz-cloud', check([legacy]))
         self.assertIn('ui-shared: unsupported module @zstack/private', check([dict(legacy, name='@zstack/private')]))
-        for private in ('@apollo/client', '@apollo/client/react', '@zstack/table'):
-            self.assertIn('ui-shared: unsupported module ' + private, check([toolkit, dict(react, name=private)]))
+        self.assertIn('ui-shared: unsupported module @zstack/table', check([toolkit, dict(react, name='@zstack/table')]))
+        # the queries of the platform's pages are no interface, whatever contract the package asks for
+        for version in ('>=1.4', '>=1.5', '>=1.6', '>=1.8'):
+            for inner, functions in (
+                    ('@apollo/client', 'gql, useFeaturePluginListQuery or useFeaturePluginListRead'),
+                    ('@apollo/client/react', 'gql, useFeaturePluginListQuery or useFeaturePluginListRead'),
+                    ('@zstack/gql-cloud', 'useFeaturePluginListRead or useFeaturePluginAccount'),
+                    ('@zstack/gql-cloud/virtual-shared', 'useFeaturePluginListRead or useFeaturePluginAccount')):
+                self.assertIn('ui-shared: the remote binds %s of the platform, use %s of %s' % (inner, functions, toolkit['name']),
+                              check([react, dict(legacy, name=inner)], version), (version, inner))
+        self.assertEqual([], check([dict(legacy, name='@zstack/gql-cloud-other')], '>=1.5'))
         for invalid in (None, 'react', [{}], [dict(toolkit, singleton=False)], [toolkit, toolkit]):
             self.assertIn('ui-shared: invalid shared modules', check(invalid))
 
@@ -2395,7 +2483,7 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.export_problems(known, '>=1.6'))
         # a contract newer than every list is held to the newest one
         toolkit = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable,n.NotYetThere}}'
-        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.7')):
+        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.8'), ('>=1.9', '1.8')):
             self.assertEqual([missing % ('NotYetThere', '@zstack/design-biz-cloud/feature-plugin-v1', held_to, chunk)],
                              self.export_problems(toolkit, contract))
         help_link = '{Pg(t,e,i){var n=i("cLM");n.HelperDoc}}'
@@ -2426,25 +2514,72 @@ class TestUiCheck(CheckCase):
                          self.export_problems('i("aD")}', '>=1.5'))
 
     def test_ui_export_list_is_read_from_the_shell(self):
-        def release(name, exports):
+        def release(name, exports, places):
             path = os.path.join(self.tmp, name)
             shell = ('[{name:"@zstack/design-biz-cloud",version:"1.2.2",factory:()=>Promise.all([__webpack_require__.e("c9")])'
                      '.then(()=>()=>__webpack_require__("ty"))}]')
             with tarfile.open(path, 'w:gz') as tar:
-                for n, text in (('index.js', shell), ('ty.js', '{ty(e,t,r){r.r(t),r.d(t,{%s});let n=1}}' % exports)):
-                    info = tarfile.TarInfo('./zstack-ui/' + n)
+                for n, text in (('zstack-ui/index.js', shell),
+                                ('zstack-ui/ty.js', '{ty(e,t,r){r.r(t),r.d(t,{%s});let n=1}}' % exports),
+                                ('zstack-ui-server/ui-config/plugin-places.json', json.dumps(places))):
+                    info = tarfile.TarInfo('./' + n)
                     info.size = len(text)
                     tar.addfile(info, io.BytesIO(text.encode()))
             return path
-        first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})')
-        second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c')
-        self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}}, zpkg_tool.shell_exports([first, second]))
+        host = {'slots': ['list.toolbar', 'detail.tab', 'action.hide'], 'type': 'Host', 'actions': ['delete', 'start'],
+                'count': {'inventory': 'host', 'resourceType': 'HostVO'}}
+        first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})',
+                        {'Host': dict(host, export=True), 'Zone': {'slots': ['list.toolbar']}})
+        second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c',
+                         {'Host': dict(host, export=True, filter=True, actions=['delete', 'stop'])})
+        self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}, 'list.toolbar': {'Host'}, 'detail.tab': {'Host'},
+                          'action.hide': {'Host', 'Host/delete'}, 'export': {'Host'}, 'count': {'Host'}},
+                         zpkg_tool.shell_exports([first, second]))
         out = os.path.join(self.tmp, 'exports.txt')
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'b', 'a'}})
         zpkg_tool.write_ui_exports(out, '1.6', {'@zstack/utils': {'a'}})
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'c', 'a'}})
         self.assertEqual({(1, 5): {'@zstack/utils': {'a', 'c'}}, (1, 6): {'@zstack/utils': {'a'}}},
                          zpkg_tool.load_ui_exports(out))
+
+    def test_places_have_the_names_of_the_page_of_the_lowest_contract(self):
+        exports = os.path.join(self.tmp, 'ui-exports.txt')
+        names = {'list.toolbar': {'Cluster', 'VmInstance'}, 'list.column': {'Cluster', 'VmInstance'}, 'export': {'Cluster'},
+                 'detail.tab': {'VpcFirewall'}, 'detail.field': {'VpcFirewall'}, 'globalConfig.field': {'VpcFirewall'},
+                 'action.hide': {'Cluster', 'Cluster/delete'}, 'list.filter': {'VmInstance', 'VmInstance/cpuNum'}}
+        zpkg_tool.write_ui_exports(exports, '1.7', {'@zstack/utils': {'a'}})
+        zpkg_tool.write_ui_exports(exports, '1.8', dict(names, **{'@zstack/utils': {'a'}}))
+        zpkg_tool.write_ui_exports(exports, '1.9', dict(
+            names, **{'@zstack/utils': {'a'}, 'detail.tab': {'VpcFirewall', 'Zone'}, 'action.hide': {'Cluster', 'Cluster/delete', 'Cluster/stop'}}))
+
+        def check(slot, resource, contract='>=1.8', module='./Part', **more):
+            entry = dict({'slot': slot, 'resource': resource, 'module': module, 'title': 'tpm.tab'}, **more)
+            with mock.patch.object(zpkg_tool, 'UI_EXPORTS', exports):
+                return self.ui_stage(files={'ui/slots.json': json.dumps([entry]), 'ui/remote/mf-manifest.json': json.dumps(
+                    {'shared': [{'name': zpkg_tool.UI_TOOLKIT, 'singleton': True}]})}, requires={'contract': contract})
+        for slot, resource in (('list.toolbar', 'Cluster'), ('list.column', 'Cluster'), ('detail.tab', 'VpcFirewall'),
+                               ('detail.field', 'VpcFirewall')):
+            self.assertEqual([], check(slot, resource), slot)
+            self.assertEqual(['ui-slot: %s %s requires contract >=1.8' % (slot, resource)], check(slot, resource, '>=1.7'))
+        self.assertEqual(['ui-slot: detail.tab Zone requires contract >=1.9'], check('detail.tab', 'Zone'))
+        # a contract without a list of its own is held to the newest one before it
+        self.assertEqual([], check('detail.tab', 'Zone', '>=1.10'))
+        self.assertEqual(['ui-slot: list.toolbar NoSuchList'], check('list.toolbar', 'NoSuchList'))
+        # what earlier contracts had counts only for them; the kinds without such a name are always the same
+        self.assertEqual([], check('list.toolbar', 'Vip', '>=1.7'))
+        self.assertEqual(['ui-slot: list.toolbar Vip'], check('list.toolbar', 'Vip'))
+        self.assertEqual([], check('form.field', 'CreateVmInstance'))
+        self.assertEqual(['ui-slot: form.field VpcFirewall'], check('form.field', 'VpcFirewall'))
+        # the keys of the things of the platform at a place
+        for slot, resource, key in (('action.hide', 'Cluster', 'delete'), ('list.filter', 'VmInstance', 'cpuNum')):
+            self.assertEqual([], check(slot, resource, module=key), slot)
+            self.assertEqual(['ui-slot: %s %s absent: there is no such key at this place' % (slot, resource)],
+                             check(slot, resource, module='absent'), slot)
+        self.assertEqual(['ui-slot: action.hide Cluster stop requires contract >=1.9'], check('action.hide', 'Cluster', module='stop'))
+        # what a list can do beside
+        self.assertEqual([], check('list.column', 'Cluster', column='rate', export=True))
+        self.assertEqual(['ui-slot: list Cluster does not support "filter"'],
+                         check('list.column', 'Cluster', column='rate', export=True, filter=True))
 
     def test_valid_ui_part(self):
         self.assertEqual([], self.ui_stage())
@@ -2529,8 +2664,9 @@ class TestUiCheck(CheckCase):
         field = required[0]
         for invalid in ([field, field], [dict(field, resource='CreateOtherNetwork')], [dict(field, required='true')],
                         [dict(field, module='../Setup')], [dict(field, title='tpm.missing')],
-                        [dict(field, requiredApis=[])], [dict(field, slot='list.toolbar', resource='Host', required='x', module='x')]):
+                        [dict(field, slot='list.toolbar', resource='Host', required='x', module='x')]):
             self.assertTrue(check(invalid, '>=1.8'))
+        self.assertEqual([], check([dict(field, requiredApis=[])], '>=1.8'))
         variant = dict(other, slot='form.variant')
         self.assertEqual([], check([variant, other], '>=1.6'))
         self.assertTrue(check([variant]))
@@ -2684,6 +2820,18 @@ class TestUiCheck(CheckCase):
         configs = dict(note, resourceConfigs=[dict(category='vm', name='bootMenuSplashTimeout')])
         for contract in ('>=1.7', '>=1.8'):
             self.assertIn(refused % 'form.field CreateVmInstance', check([configs], contract))
+        # from 1.8 the parts of a list may too, but not the button to a page of the plugin, which opens through a role
+        toolbar, action = (dict(note, slot='list.' + kind, resource='VmInstance') for kind in ('toolbar', 'action'))
+        self.assertEqual([], check([toolbar, action], '>=1.8'))
+        page = {'path': '/plugin/tpm/x', 'module': './Note'}
+        self.assertEqual(['invalid or duplicate list.action: VmInstance'], check([toolbar, action], '>=1.8', [page]))
+        del action['requiredApis']
+        self.assertEqual([], check([toolbar, action], '>=1.8', [page]))
+        self.assertEqual(['invalid or duplicate list.action: VmInstance'], check([action]))
+        # nor a column whose texts come from the plugin's server part
+        for column in (dict(note, slot='list.column', resource='VmInstance', module='rate'),
+                       dict(note, slot='list.column', resource='VmInstance', column='rate', export=True)):
+            self.assertEqual([refused % 'list.column VmInstance'], check([column], '>=1.8'))
         # from 1.8 it may call operations of the platform
         self.platform_operations()
         attach = dict(note, slot='detail.field', resource='Cluster', platformActions=[self.ATTACH])
@@ -2703,11 +2851,22 @@ class TestUiCheck(CheckCase):
 
         silent = dict(note, requiredApis=[])
         self.assertEqual([], check(['Alert', 'HelperDoc', '__esModule'], silent))
-        self.assertEqual([], check(['Alert', 'useFeaturePluginAction'], dict(silent, platformActions=[self.ATTACH]), '>=1.8'))
         refused = 'ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)'
-        for name in ('useFeaturePluginQuery', 'gql', 'Input', 'NotYetThere'):
+        for name in ('useFeaturePluginQuery', 'useFeaturePluginListRead', 'gql', 'Input', 'NotYetThere'):
             self.assertEqual([refused % (name, chunk)], check(['Alert', name], silent))
             self.assertEqual([], check(['Alert', name], note))
+        # from 1.8 it takes input and reads the platform as its user; the interface of the plugin stays closed
+        self.assertEqual([], check(['Input', 'gql', 'useFeaturePluginListQuery', 'useFeaturePluginAccount'], silent, '>=1.8'))
+        operations = dict(silent, platformActions=[self.ATTACH])
+        for name in ('useFeaturePluginQuery', 'useFeaturePluginRead', 'FeaturePluginResourceFilter'):
+            for slot in (silent, operations):
+                self.assertEqual([refused % (name, chunk)], check(['Input', name], slot, '>=1.8'))
+        for name in ('useFeaturePluginAction', 'useFeaturePluginImageUpload'):
+            self.assertEqual([refused % (name, chunk)], check(['Input', name], silent, '>=1.8'))
+            self.assertEqual([], check(['Input', name], operations, '>=1.8'))
+        # a search field has no code of its own
+        field = dict(silent, slot='list.filter', resource='VmInstance', module='description')
+        self.assertEqual([], check(['FeaturePluginResourceFilter'], field, '>=1.8'))
 
     def test_menu_cannot_declare_required_apis_separately(self):
         files = {'ui/menus.json': '[{"key":"tpm.x","parent":"network.service",'
@@ -2754,8 +2913,10 @@ class TestUiCheck(CheckCase):
             self.assertIn('ui-platform-actions: detail.tab Host requires contract >=1.5', check(slot, contract))
         for name, reason in (('org.zstack.header.vm.APINotThereMsg', ' is not a class of the platform'),
                              ('org.zstack.header.longjob.APISubmitLongJobMsg', ': name the operation itself, it may also run as a long job'),
-                             ('org.zstack.core.config.APIUpdateGlobalConfigMsg',
-                              ': use resourceConfigs for one resource, globalConfig.field for the global value'),
+                             *((setting, ': use resourceConfigs for one resource, globalConfig.field for the global value')
+                               for setting in ('org.zstack.core.config.APIUpdateGlobalConfigMsg',
+                                               'org.zstack.core.config.APIResetGlobalConfigMsg',
+                                               'org.zstack.resourceconfig.APIDeleteResourceConfigMsg')),
                              (own, ': it is not an operation of the platform for plugins')):
             self.assertEqual(['ui-platform-actions: ' + name + reason], check(dict(slot, platformActions=[name])))
         for name in ('vm.APIQueryVmInstanceMsg', 'vm.APIInternalMsg', 'vm.VmInstanceVO'):
@@ -2828,7 +2989,7 @@ class TestUiCheck(CheckCase):
             self.assertEqual([], check(entries), entries)
         self.assertEqual(['ui slot list.column VmInstance in this form requires contract >=1.8'], check([column], '>=1.7'))
         for entries in ([column, both], [dict(column, export='true')], [dict(column, module='../other')], [dict(column, path='/x')],
-                        [dict(column, title='foreign.title')], [dict(column, title='tpm.absent')], [dict(column, resource='Zone')],
+                        [dict(column, title='foreign.title')], [dict(column, title='tpm.absent')], [dict(column, resource='NoSuchList')],
                         [dict(both, columnLayout={'size': 79})]):
             self.assertTrue(check(entries), entries)
 
@@ -2853,7 +3014,7 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.ui_stage(files={'ui/slots.json': '[%s]' % ', '.join(
             '{"slot": "%s", "resource": "%s", "module": "./T", "title": "tpm.tab"}' % s for s in slots)}))
         # another resource of these kinds is still refused
-        self.assertEqual(['ui-slot: list.column Zone'], self.ui_stage(files={
+        self.assertEqual(['ui-slot: list.column Zone requires contract >=1.8'], self.ui_stage(files={
             'ui/slots.json': '[{"slot": "list.column", "resource": "Zone", "module": "./T", "title": "tpm.tab"}]'}))
 
     def test_stage_3_slots_are_platform_slots(self):
@@ -3296,11 +3457,28 @@ class TestOneListOfPageSlots(unittest.TestCase):
                      'UI_TOOLKIT_SLOTS', 'UI_TOOLKIT_18', 'UI_SLOTS', 'SLOT_KINDS', 'UI_OPEN_KINDS'):
             self.assertEqual(getattr(installer, name), getattr(zpkg_tool, name), name)
 
-    def test_the_page_has_the_same_slots(self):
-        path = os.path.join(self.beside('ZPKG_TEST_UI_REPO', 'zstack-ui-next', 'ui-next'), 'packages', 'products', 'cloud',
-                            'shared', 'design-biz', 'src', 'feature-plugin', 'slots.ts')
+    def page(self, *names):
+        path = os.path.join(self.beside('ZPKG_TEST_UI_REPO', 'zstack-ui-next', 'ui-next'), 'packages', 'products', 'cloud', *names)
         with open(path, encoding='utf-8') as f:
-            table = re.search(r'FEATURE_PLUGIN_SLOTS = (\{.*?\n\}) as const;', f.read(), re.S).group(1)
+            return f.read()
+
+    def toolkit(self, name):
+        return self.page('shared', 'design-biz', 'src', 'feature-plugin', name)
+
+    def test_the_page_has_every_name_of_the_packer(self):
+        # the page may be ahead by the names of its next release; one that it lost would break installed plugins
+        page = zpkg_tool.ui_named_places(json.loads(self.page('bff', 'src', 'ui-config', 'plugin-places.json')))
+        packer = zpkg_tool.ui_contract_places()
+        self.assertEqual([], sorted(packer[max(packer)] - page))
+
+    def test_every_call_of_the_toolkit_is_sorted(self):
+        """What a part that calls no interface of its plugin may take: a new hook of the toolkit needs a decision."""
+        reads_the_platform = {'useFeaturePluginListQuery', 'useFeaturePluginListRead', 'useFeaturePluginAccount'}
+        calls = set(re.findall(r'\buseFeaturePlugin\w+|\bFeaturePluginResourceFilter\b', self.toolkit('toolkit-v1.ts')))
+        self.assertEqual(sorted(calls), sorted(reads_the_platform | zpkg_tool.UI_OWN_API_EXPORTS | zpkg_tool.UI_OPERATION_EXPORTS))
+
+    def test_the_page_has_the_same_slots(self):
+        table = re.search(r'FEATURE_PLUGIN_SLOTS = (\{.*?\n\}) as const;', self.toolkit('slots.ts'), re.S).group(1)
         page = json.loads(re.sub(r',(\s*[\]}])', r'\1', table))
         self.assertEqual(sorted(zpkg_tool.UI_SLOTS), sorted((kind, name) for kind in page for name in page[kind]))
 
