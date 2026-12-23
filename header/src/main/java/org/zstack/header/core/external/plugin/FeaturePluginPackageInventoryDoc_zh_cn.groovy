@@ -120,4 +120,10 @@ doc {
 		type "String"
 		since "5.7.0"
 	}
+	field {
+		name "platformActions"
+		desc "插件页面声明调用的平台操作，为API类的全名"
+		type "List"
+		since "5.7.0"
+	}
 }

@@ -147,6 +147,9 @@ python3 build/feature-plugin/zpkg_tool.py build \
     --key <private key> --out <dir>
 ```
 
+For a package with `ui/terms.json` add `--ui <release>/zstack_ui.tgz …` to `build` or `check`, once with every release
+it is for: the texts it words anew are looked up there.
+
 For a UI-only plugin, put `plugin.yaml` in its own directory and pass the UI project separately. For example,
 use `--plugin-dir premium/feature-plugins/cluster-batch-l2` and
 `--ui-dir ../zstack-ui-next/packages/products/cloud/feature-plugins/cluster-batch-l2` with the same target WAR
@@ -267,13 +270,20 @@ beside pages.
 ```
 
 - `texts` names a text by its key in the locale files of the Cloud pages. Every text needs `zh-CN` and `en-US`; other
-  languages of the platform may follow. In a language without a text the platform's own stays. A text with placeholders
-  keeps the same ones.
+  languages of the platform may follow. In a language without a text the platform's own stays.
+- A text keeps the placeholders of the platform's one, such as `{count}` and `<link>`. zstack-ctl looks the keys and the
+  placeholders up in the installed Cloud UI and refuses the package when they differ. `zpkg_tool.py` does the same with
+  the releases `--ui` names, and says so when it did not. The keys are in the archive of a release, in
+  `node_modules/.pnpm/@zstack+i18n*/node_modules/@zstack/i18n/src/zstack/cloud/locale/<language>.json`.
+- A later release can lose a text or change its placeholders. The pages then show the platform's own, and the log of the
+  page server names the package and the key.
 - `events` names a built-in event by its namespace and name. With `labels` the texts stand only for events with these
-  label values. Title, cause and solution are all needed.
-- The pages and the files they export show the new texts. Stored events, texts the management node writes and the pages
-  of other products stay as they are. Before the login only `project.login` and `enterprise.management` change, so put
-  nothing private into these two.
+  label values; of several entries that fit, the one with the most labels counts. Title, cause and solution are all
+  needed.
+- The pages and the files they export show the new texts; an exported list of alarm messages keeps the platform's title
+  of an event. Stored events, texts the management node writes and the pages of other products stay as they are.
+- Before the login only `project.login` and `enterprise.management` change. Everybody can read these two: put nothing
+  private there. They are plain labels of up to 48 characters: letters, digits, spaces, parentheses, `-` and `_`.
 - One package holds a text or an event. The installation of a second one that names it is refused.
 - The texts leave with the package. Pages take a change up as they do for any other package part.
 
@@ -1904,6 +1914,10 @@ for periodic refresh. Neither read is answered from a cache; the function reject
 on failure. Validate page completeness before exporting. Keep the platform's existing permission
 declarations and visibility checks. Never share a whole Apollo client with the plugin.
 
+The queries of the platform's own pages are no interface. A remote that binds `@apollo/client` or `@zstack/gql-cloud` at
+run time is refused by the packer, whatever contract the package asks for; the message names the functions of the
+toolkit to use. A document that is copied from `@zstack/gql-cloud` when the remote is built stays allowed.
+
 The packer and zstack-ctl inspect the shared modules declared in `ui/remote/mf-manifest.json`.
 For 1.6 remotes only React (`react`, `react/jsx-runtime`, `react-dom`), react-intl and the v1 entry may be shared.
 `featurePluginShared` takes the three React entries from the shell with no bundled fallback, so the remote carries
@@ -2721,8 +2735,11 @@ any other API. Without a declaration the page server refuses the call.
 An operation may also run as a long job, with `POST /longjobs` and the simple name of the declared class as `jobName`. The
 operation record follows that job to its end. The packer and `zstack-ctl` refuse `APISubmitLongJobMsg` and
 `APIRerunLongJobMsg` (name the operation itself), what changes, resets or removes a setting, global or of one resource
-(use `globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session. `zstack-ctl` and the page
-插件和模块 show the declared operations to the administrator before the installation.
+(use `globalConfig.field` and `resourceConfigs`), and the APIs of plugins, login and session.
+
+An administrator sees the declared operations before the installation. `zstack-ctl plugin check` and `zstack-ctl plugin
+install` print their class names. The page 插件和模块 shows them under 使用的平台操作 in the list of packages and in the
+confirmation of an installation or an upgrade, with the names the audit page has for them.
 
 Contracts 1.5 to 1.7 know one operation, the example above, on the entry above alone.
 

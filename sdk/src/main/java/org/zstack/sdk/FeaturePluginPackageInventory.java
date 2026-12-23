@@ -157,4 +157,12 @@ public class FeaturePluginPackageInventory  {
         return this.routerContract;
     }
 
+    public java.util.List platformActions;
+    public void setPlatformActions(java.util.List platformActions) {
+        this.platformActions = platformActions;
+    }
+    public java.util.List getPlatformActions() {
+        return this.platformActions;
+    }
+
 }

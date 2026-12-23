@@ -28,6 +28,8 @@ public class FeaturePluginPackageInventory {
     private List<String> routerArchitectures;
     private List<String> routerGuestOsTypes;
     private String routerContract;
+    // the operations of the platform the plugin's pages declare, as full class names
+    private List<String> platformActions;
 
     public List<String> getRouterArchitectures() {
         return routerArchitectures;
@@ -53,6 +55,13 @@ public class FeaturePluginPackageInventory {
         this.routerContract = routerContract;
     }
 
+    public List<String> getPlatformActions() {
+        return platformActions;
+    }
+
+    public void setPlatformActions(List<String> platformActions) {
+        this.platformActions = platformActions;
+    }
 
     public String getActivation() {
         return activation;
