@@ -358,6 +358,7 @@ node refuse it otherwise, naming the interface.
 | `DeclaredDefault$KvmAgentMemory`, `$ByteThresholds` | `DeclaredDefault` for settings of any kind ("Another default for settings of the platform") |
 | `LoginResultHook` | `AuditRecordHook`, whose record has the `loginType` ("Peer changes and saved audits") |
 | `ListenerBackendPolicy` | `RouterFillIns` ("Router plugins") |
+| `NetworkLinkHealthPolicy` | `VmHealthCheck`, whose context has the links ("Ill VMs") |
 | `applicability.hostOs` with `arch` | `applicability.hosts` ("Limit a plugin to tested KVM hosts") |
 | `list.exportColumn`, `list.columnFilter` | `list.column` with `"export": true`, `"filter": true` ("Columns of a list") |
 | `form.requiredField` | `form.field` with `"required": true` ("Page slots") |
@@ -943,6 +944,44 @@ across nodes. Expunge, storage-driver-specific operations and direct database cl
 storage. A refusal stops either as a migration the platform refuses at that point: nothing has moved (no volume is
 created on the destination storage), the destination's reserved CPU and memory are returned, the platform's migrate
 extensions are told the migration failed (`failedToMigrateVm`), and the VM keeps running on its source host.
+
+### Ill VMs (contract 1.8)
+
+A bean of the plugin that implements `org.zstack.header.plugin.contract.VmHealthCheck` (no extension declaration is
+needed; at most one per plugin) says which running VMs of a host are ill there, and why. The platform's high
+availability decides what follows. For example:
+
+```java
+public Map<String, String> unhealthy(VmHealthContext context) {
+    return context.vmUuids().stream().filter(stalled::contains).collect(Collectors.toMap(vm -> vm, vm -> "DISK_STALL"));
+}
+```
+
+`vmUuids()` are the running user VMs on `hostUuid()` with high availability (`NeverStop` or `OnHostFailure`) that do
+not inhibit it at the moment; a host without one is not asked about. `nicLinks()` has those of them with SR-IOV NICs:
+VM uuid -> NIC uuid -> interface of the host -> whether it has a link, as the host has just reported it. It is empty
+when no VM has such a NIC, and a NIC whose interfaces are not known is not in it. The answer is VM uuid -> kind of the
+fault (`[A-Z][A-Z0-9_]*`, at most 64 characters), which the VM's history shows. A VM without an entry has no finding; an
+entry for another VM and a kind of another form are ignored.
+
+The management node that has the host asks its own copy of the plugin whenever it has read the state of the host's
+interfaces: every `host.networkStateSync.interval` seconds (category `mevoco`, 600 by default) and, with the host's
+next ping, after an event of one of its links and after a reconnect. Answer within 500 ms from what the plugin already
+knows. A call that throws or is late counts as no finding, and the findings of the other plugins stand. As long as a
+late call still runs, the plugin is not asked again. Calls for several hosts can overlap.
+
+A plugin is asked only while the administrator has its id in the global config `network.health.providers` of category
+`ha` (ids separated by commas, empty by default), high availability is on (`enable` of the same category) and the
+license is an enterprise one. The management nodes that take part must have the same package of the plugin loaded.
+
+What follows a finding is a live migration inside the cluster; a VM that cannot be live-migrated gets nothing; a
+hanging guest is not cured by it (a plugin can restart it through the platform's own operations). Before it moves a VM
+the platform reads the host and asks the plugin again: within 5 seconds the VM must have the same kind of fault once
+more, and the same links. An event of one of the host's links in between withdraws the finding. The destination is a
+host that the platform's allocation offers, so a `HostCandidateFilter` ("Host candidates") keeps the VM off hosts with
+the same fault; the interfaces that the VM's SR-IOV NICs need there must have a link too. Over all plugins, at most
+three such migrations start in a cluster per minute, one per VM, and none while more than half of its connected hosts
+have findings.
 
 ### Steps in VM operations
 

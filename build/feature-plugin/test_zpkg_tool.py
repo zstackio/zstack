@@ -1339,14 +1339,17 @@ class TestContractList(CheckCase):
         desc['requires']['contract'] = '>=1.6'
         self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
 
-    def test_network_link_health_contract_floor(self):
-        policy = 'org.zstack.header.plugin.contract.NetworkLinkHealthPolicy'
-        self.platform_classes({policy: ((), (), INTERFACE)})
-        refs = [policy]
-        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.5'})
-        self.assertEqual(['contract-reference: ' + policy], self.run_check(refs=refs, desc=desc))
-        desc['requires']['contract'] = '>=1.6'
+    def test_vm_health_check_contract_floor(self):
+        check = 'org.zstack.header.plugin.contract.VmHealthCheck'
+        context = 'org.zstack.header.plugin.contract.VmHealthContext'
+        self.platform_classes({check: ((), (), INTERFACE), context: ((), (), 0)})
+        refs = [check, context]
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.7'})
+        self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
+        desc['requires']['contract'] = '>=1.8'
         self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
+        former = 'org.zstack.header.plugin.contract.NetworkLinkHealthPolicy'
+        self.assertEqual(['contract-reference: ' + former], self.run_check(refs=[former], desc=desc))
 
     def test_addon_resource_usage_requires_addon_and_contract_16(self):
         usage = 'org.zstack.header.plugin.contract.AddonResourceUsage'
