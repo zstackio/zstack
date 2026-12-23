@@ -149,8 +149,10 @@ public class PluginRegistryImpl implements PluginRegistryIN, BannedModule {
 
     @Override
     public <T> List<T> getExtensionList(Class<T> clazz) {
+        // computeIfAbsent of Java 8 locks also for a key that is there, and most operations ask here
+        List<T> extensions = extensionsByInterfaceClass.get(clazz);
         // kept even when empty, so that a caller holding the list sees extensions feature plugins add later
-        return extensionsByInterfaceClass.computeIfAbsent(clazz, k -> new CopyOnWriteArrayList());
+        return extensions != null ? extensions : extensionsByInterfaceClass.computeIfAbsent(clazz, k -> new CopyOnWriteArrayList());
     }
 
     /**
