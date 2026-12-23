@@ -940,8 +940,9 @@ public class KVMHost extends HostBase implements Host {
     }
 
     void noRunningTaskOnHost(ReturnValueCompletion<Boolean> completion) {
-        // snapshots are taken in a queue of their own
-        List<String> syncSignatures = Arrays.asList(Host.buildId(self.getUuid()), String.format("take-snapshot-on-kvm-%s", self.getUuid()));
+        // snapshots and the pushes of feature plugins have queues of their own
+        List<String> syncSignatures = Arrays.asList(Host.buildId(self.getUuid()), String.format("take-snapshot-on-kvm-%s", self.getUuid()),
+                KvmFeaturePluginAgentDeployer.pushQueue(self.getUuid()));
         List<String> nodeUuids = destMaker.getAllNodeInfo().stream().map(ResourceDestinationMaker.NodeInfo::getNodeUuid)
                 .collect(Collectors.toList());
 

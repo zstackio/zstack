@@ -23,7 +23,6 @@ import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.core.NopeWhileDoneCompletion;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.core.WhileDoneCompletion;
-import org.zstack.header.core.progress.ChainInfo;
 import org.zstack.header.core.workflow.Flow;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.core.workflow.NoRollbackFlow;
@@ -117,6 +116,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
 
     // the hosts being asked for running tasks or reconnected because of a push
     private final Set<String> reconnecting = ConcurrentHashMap.newKeySet();
+    // {host uuid, plugin id} of each push without an answer, also of those still in line; the arrays themselves
+    private final Set<String[]> unanswered = ConcurrentHashMap.newKeySet();
     // plugin ids whose agent parts changed while a host was connecting, after its playbook may have deployed the old ones
     private final Map<String, Set<String>> missedByConnectingHosts = new ConcurrentHashMap<>();
     // Latest health per host, captured only when its agent reports the package on connect.
@@ -296,17 +297,15 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
      */
     void pushAndWait(List<String[]> pushes, Map<String, String> index, Map<String, String> archives, int parallelism,
                      long waitMillis) {
-        // the arrays themselves, each is one push
-        Set<String[]> unanswered = ConcurrentHashMap.newKeySet();
         unanswered.addAll(pushes);
         CountDownLatch answered = new CountDownLatch(pushes.size());
         new While<>(pushes).step((push, completion) -> push(push[0], applyCmd(push[1], index, archives), completion, answer -> {
             // after the waiting mark, if the wait wrote it
             synchronized (push) {
-                unanswered.remove(push);
                 if (answer != null) {
                     markAnswered(push[0], push[1], answer, index);
                 }
+                unanswered.remove(push);
             }
             answered.countDown();
         }), parallelism).run(new WhileDoneCompletion(null) {
@@ -323,7 +322,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        for (String[] p : unanswered) {
+        for (String[] p : pushes) {
             synchronized (p) {
                 // an uninstalled plugin is marked only when a host answers that it could not remove it
                 if (unanswered.contains(p) && index.containsKey(p[1])) {
@@ -335,7 +334,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         }
     }
 
-    private static String pushQueue(String hostUuid) {
+    static String pushQueue(String hostUuid) {
         return String.format("push-feature-plugins-to-host-%s", hostUuid);
     }
 
@@ -360,27 +359,24 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             }
 
             private void call(SyncTaskChain chain, boolean again) {
-                if (!Objects.equals(cmd.sha256, currentIndex().get(cmd.pluginId))) {
-                    end(chain, null);
-                    return;
-                }
-                String url;
                 try {
-                    url = factory.getHostContext(hostUuid).buildUrl(KVMConstant.FEATURE_PLUGIN_APPLY_PATH);
-                } catch (Throwable t) {
-                    // the host was deleted meanwhile
-                    end(chain, new String[]{STATE_WAITING, null, t.toString()});
-                    return;
-                }
-                apply(url, cmd, PUSH_TIMEOUT, chain, (rsp, err) -> {
-                    if (rsp == null && again) {
-                        logger.warn(String.format("host[uuid:%s] gave no answer to the push of feature plugin %s, it is pushed once more: %s",
-                                hostUuid, cmd.pluginId, err));
-                        call(chain, false);
-                    } else {
-                        end(chain, answer(rsp, err));
+                    if (!Objects.equals(cmd.sha256, currentIndex().get(cmd.pluginId))) {
+                        end(chain, null);
+                        return;
                     }
-                });
+                    apply(factory.getHostContext(hostUuid).buildUrl(KVMConstant.FEATURE_PLUGIN_APPLY_PATH), cmd, PUSH_TIMEOUT, chain, (rsp, err) -> {
+                        if (rsp == null && again) {
+                            logger.warn(String.format("host[uuid:%s] gave no answer to the push of feature plugin %s, it is pushed once more: %s",
+                                    hostUuid, cmd.pluginId, err));
+                            call(chain, false);
+                        } else {
+                            end(chain, answer(rsp, err));
+                        }
+                    });
+                } catch (Throwable t) {
+                    // the host was deleted meanwhile, for one
+                    end(chain, new String[]{STATE_WAITING, null, t.toString()});
+                }
             }
 
             private void end(SyncTaskChain chain, String[] answer) {
@@ -890,16 +886,15 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             // no agent part ever came to this node
             return;
         }
-        Set<String> waiting = deployingHosts().values().stream().flatMap(List::stream)
-                .filter(mark -> reconnects(mark.get("state"))).map(mark -> mark.get("hostUuid")).collect(Collectors.toSet());
+        // read before the marks, which an answer changes before its push leaves the set
+        Set<String> open = unanswered.stream().map(push -> push[0]).collect(Collectors.toSet());
+        Set<String> waiting = deployingHosts().values().stream().flatMap(List::stream).filter(mark -> reconnects(mark.get("state")))
+                .map(mark -> mark.get("hostUuid")).filter(host -> !open.contains(host)).collect(Collectors.toSet());
         if (waiting.isEmpty()) {
             return;
         }
         List<HostVO> hosts = connectedHosts(waiting);
-        hosts.removeIf(host -> {
-            ChainInfo pushes = thdf.getChainTaskInfo(pushQueue(host.getUuid()));
-            return !destMaker.isManagedByUs(host.getUuid()) || !pushes.getRunningTask().isEmpty() || !pushes.getPendingTask().isEmpty();
-        });
+        hosts.removeIf(host -> !destMaker.isManagedByUs(host.getUuid()));
         new While<>(hosts).step((host, completion) -> {
             if (!reconnecting.add(host.getUuid())) {
                 completion.done();
