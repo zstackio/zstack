@@ -33,6 +33,7 @@ import zipfile
 import yaml
 
 import zpkg_tool
+from zpkg_tool import non_idempotent_statements
 
 RELEASE_ONLY = 'release-only'
 UI_SHARED = 'ui-shared'
@@ -218,18 +219,6 @@ def change_ids(repo_dir, base, head):
         show.wait()
         ids.append('patch:' + patch.decode('utf-8').split()[0])
     return ids
-
-
-def non_idempotent_statements(sql):
-    """Statements that fail when run again: a module's migration runs when its package is installed and again when
-    the next platform release brings the same statements in its upgrade script. Tables are created with IF NOT
-    EXISTS, columns and indexes added with CALL ADD_COLUMN / CALL CREATE_INDEX (conf/db/upgrade/beforeMigrate.sql)."""
-    bad = []
-    for text, plain in zpkg_tool.sql_statements(sql):
-        if re.match(r'CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)', plain) or re.match(r'ALTER\s+TABLE\b', plain) \
-                or re.match(r'CREATE\s+(UNIQUE\s+)?INDEX\b', plain):
-            bad.append(text)
-    return bad
 
 
 def _affected_apps(workspace, path):
