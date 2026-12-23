@@ -3866,6 +3866,9 @@ skipped. The hook versions so far (`5.5.48.157.1`):
 | iam2-module | page slot `detail.tab` of `IAM2Project` | none |
 | zwatch-module | `EventFamily.Event` owner account; `NamespaceEventExtensionPoint` adds plugin events to existing namespaces | none |
 
+`VmNicCleanTrafficIpExtensionPoint` has 5 seconds. Without an answer, or when it throws, the NIC keeps the addresses it
+has and the VM starts. The log names the class, and a missing answer raises the alarm (see "A call that does not end").
+
 ## Uninstall, upgrade and the plugin's data
 
 - Uninstalling a hot loaded (`H`) plugin deletes its data: the tables its schema files (`db/*.sql`) create, its
