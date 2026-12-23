@@ -60,6 +60,7 @@ packed, not run.
 | do something while a VM is created or started | [Steps in VM operations](#steps-in-vm-operations) | `VmOperationStep` (reserved) |
 | have ill VMs moved to another host | [Ill VMs](#ill-vms-contract-18) | `VmHealthCheck`; `VmHealthReview` (reserved) |
 | check a host when it connects | [Host connect check](#host-connect-check) | `HostConnectHook` |
+| know what the platform does when one of these calls hangs | [A call that does not end](#a-call-that-does-not-end) | |
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
 | give texts and built-in events of the platform other words | [Contract mode](#contract-mode), "Texts of the platform" | `ui/terms.json` |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
@@ -236,6 +237,12 @@ in `onPoll` and whenever the plugin's data changes, and use `postWithPeer`/`setW
 the router already has is sent again only after a reconnect and every five minutes, so a plugin keeps no record of
 what it has sent, and a set lost on the way goes out with the next poll. A set takes at most 128 files of up to
 64 KiB, 4 MiB in total; the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
+Server options that two plugins give one listener are joined in the order of the plugin ids; where they contradict each
+other, the last one counts and both plugins show Running.
+
+Before a platform goes back to a version without router plugins, uninstall the plugins with a router part. The older
+router agent writes firewall rules again that it cannot read in full, and leaves out the conditions it does not know: a
+rule that drops the traffic above a limit then drops all of it.
 
 Autowire `RouterPluginCommands` and `RouterFillIns` into the plugin's own beans (`@Autowired`): each injection gets
 an instance bound to the plugin that defined the bean's class, so no call names a plugin and a plugin reaches only its
@@ -381,7 +388,8 @@ operations"); secrets: an encrypted column of a plugin's own table, and the rule
 in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"); and the public data
 classes whose outermost class is a message, so that a plugin guarding its own setting reads every API that writes it, a
 batch one too. With it comes one platform behaviour: a host whose kvmagent provides contract 1.2 keeps packet-filter
-rule counters across the agent's own restores of its tables.
+rule counters across the agent's own restores of its tables, while a plugin on it is registered with
+`sdk.register_firewall_refresh_event`.
 
 Contract 1.3 adds what a plugin needs to protect the secrets it is given and to talk to its pages: system tags of a
 plugin marked sensitive (`@SensitiveTag`, "System tags on existing operations"); a plugin's setting declared secret
@@ -966,6 +974,19 @@ disabled and closed. Never log credentials or raw command bodies.
 These timeouts accept 1 to 60 seconds. A timeout releases the waiting caller but cannot terminate a worker that
 has entered a native call. Use the SDK only on VMs the management node authorized for the plugin operation.
 
+### A call that does not end
+
+A host connect, a host allocation and an operation do not wait for a plugin longer than its bound (30, 5 and 30
+seconds) and then go on without its answer: silence refuses nothing, only a refusal, a failure or an exception does.
+What must hold in any case does not belong in these hooks alone. A field a plugin adds to the start of a VM stays
+required: without the answer the VM does not start.
+
+The log names each operation that went on this way. While a call hangs, the plugin stays `Loaded` and the plugin list
+marks it as not responding, with the node, the hook and the time. The event `FeaturePluginNotResponding` of `ZStack/MN`
+is sent once for a call that hangs, at most once in ten minutes for a plugin on a node; an alarm for it comes with the
+platform. A hook that hangs for one VM or host is still asked about the others. Only when four calls of it hang, all
+the places it has, is it left out at once, until one of them ends.
+
 ### Host connect check
 
 A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (contract 1.0, bounded from 1.2;
@@ -976,11 +997,10 @@ the status of its kvmagent part there (`ctx.agentPluginStatus(id)`). The hooks o
 in the order of their class names. A hook that fails its completion or throws fails the connect with `feature
 plugin[<id>] failed in HostConnectHook: <cause>` (for a throw the exception as its `toString()` reads, as for every
 Java hook of the contract), and the hooks after it are not called: a new host is not added, a
-host already added stays disconnected. A hook that has not answered after 30 seconds fails the connect the same way,
-the cause `did not finish in 30 s`; its later answer is ignored and logged, and until it comes every further connect
-fails at once at that hook with the cause `an earlier call has not finished`. A hook is called on a thread of the
-platform, at most four calls of one hook at a time (the connects of several hosts); a further call waits for its turn
-within its own bound, and one whose bound passes while it waits fails the same way and is not made. The connect runs
+host already added stays disconnected. Silence is no refusal: when a hook has not answered after 30 seconds, the host
+connects without its answer (see "A call that does not end"), and a later answer is ignored and logged. A hook is
+called on a thread of the platform, at most four calls of one hook at a time (the connects of several hosts); a further
+call waits for its turn within its own bound, and one whose bound passes while it waits is not made. The connect runs
 in the host's queue, so a hook delays every operation on the host while it runs: answer quickly.
 
 ### Data for the agent part
@@ -1038,6 +1058,12 @@ helpers. A plugin worker should reconcile once at startup, then wait, clear the 
 Several restores can share one wakeup. No plugin callback runs under the restoring thread's xtables lock.
 External tools are outside this signal. Keep a periodic check and use `hasattr` for older agents. Unload and
 failed startup remove the subscription. The plugin must stop its own worker.
+
+The agent keeps the counters of packet-filter rules across its own changes only while a plugin on that host is
+registered here. A part that reads rule counters registers in `start()`, even if it has no other use for the event.
+Without such a plugin a change by the agent sets the counters of the IPv4 rules in the tables it writes back to zero,
+as it does without plugins. Counters from before the registration may have been set back: take the first reading after
+`start()` as the starting point.
 
 The agent part answers the management node through a path of the plugin's own: a bean of the plugin registers it with
 `RESTFacade.registerSyncHttpCallHandler(path, type, handler)` (or `registerSyncHttpStatusBodyCallHandler`), and the
@@ -1167,13 +1193,11 @@ management node allocates hosts one allocation after another in a single queue, 
 filter on that queue's thread: a filter's time is added to every VM create, start and migration waiting behind it on
 that node, and to the lists of candidate hosts. The bound is 5 seconds per call, counted from the allocation's call;
 with the global config `hostAllocator.usePagination` on, the allocation calls the filter once per page of hosts and
-the bound applies to each page. A filter that throws or does not return within its bound fails the allocation with
-`feature plugin[<id>] failed in HostCandidateFilter: <cause>` (the cause `did not finish in 5 s` for the bound). A
-call past the bound is not interrupted; its late answer is ignored and logged, and until it ends every further call of
-that filter fails at once with the cause `an earlier call has not finished`: while that lasts, every allocation that
-reaches the filter fails. With `hostAllocator.concurrent` on, at most four calls of one filter run at a time and a
-further call waits for its turn within its own bound; one whose bound passes while it waits fails the same way and the
-filter is not called for it.
+the bound applies to each page. A filter that throws fails the allocation with `feature plugin[<id>] failed in
+HostCandidateFilter: <cause>`. One that does not return within its bound refuses no host: the allocation goes on with
+the hosts it was asked about (see "A call that does not end"). The call is not interrupted, its late answer is ignored
+and logged. With `hostAllocator.concurrent` on, at most four calls of one filter run at a time and a further call waits
+for its turn within its own bound; one whose bound passes while it waits is not made and refuses no host either.
 
 A filter that refuses every candidate left fails the allocation with `feature plugin[<id>] failed in
 HostCandidateFilter: left no host: <host uuid>: <reason>; ...`, at most five hosts listed and the rest counted (`and
@@ -1253,8 +1277,9 @@ The plugin owns the protection data and the reason. The operation fails with the
 the text the plugin ships for its code, in their language; the log names the plugin. A null answer continues the
 native path with all its checks. Several plugins can refuse the same operation. Each has at most one bean for that
 name. An unknown operation fails registration. Checks run in plugin ID order until the first refusal. A thrown
-`OperationFailureException` refuses the operation with its error. Any other exception and a timeout (30 seconds per
-check, four concurrent calls per bean) refuse it with `feature plugin[<id>] failed in OperationCheck: <cause>`. A
+`OperationFailureException` refuses the operation with its error. Any other exception refuses it with `feature
+plugin[<id>] failed in OperationCheck: <cause>`. A check without an answer after 30 seconds, the wait for one of the
+four places of its bean included, refuses nothing and the operation goes on (see "A call that does not end"). A
 timeout does not interrupt a running check. An unloaded check cannot refuse through a late reply. Use local reads,
 avoid side effects and do not assume a session or a single call per request.
 
@@ -2350,7 +2375,8 @@ Treat parameters as user input. Validate each id and enforce resource access on 
 An open page stays mounted, with what the user typed, while another plugin is installed, upgraded or removed (contract
 1.7; an earlier Cloud UI mounts it anew). A new package of its own plugin mounts the page anew, and the page goes away
 with its package or its route. A change of the license, of the user's rights or of the session takes every plugin
-page away until the new state is known.
+page away until the new state is known. A timer or listener that a part started ends only when the part ends it: do so
+when the component unmounts, or it runs on in the browser until the page is loaded again.
 
 ### Cloud page components
 
@@ -2545,9 +2571,11 @@ Existing remotes targeting 1.5 or earlier keep their shared configuration, as in
 `@zstack/design-biz-cloud` on shells with the required exports. A package using the new v1 entry
 must declare the new minimum contract. Upgrade all serving shells first.
 
-The shell builds the styles before the package is installed, so it cannot scan utility classes added by a new package.
-The changed-source check flags arbitrary grid templates such as `grid-cols-[1fr_auto]` in literal JSX
-`className` strings. A matching rule from another page can disappear when that page changes.
+A style file of the package applies to the whole page, the platform's own parts included: start each of its selectors
+with a class of the plugin's own. The shell builds the styles before the package is installed, so it cannot scan
+utility classes added by a new package. The changed-source check flags arbitrary grid templates such as
+`grid-cols-[1fr_auto]` in literal JSX `className` strings. A matching rule from another page can disappear when that
+page changes.
 Prefer `FeaturePluginToolbar` or `FeaturePluginStack`. If a grid is needed, use the existing grid
 layout with an explicit `gridTemplateColumns` or `gridTemplateRows` style. Verify the page using
 the released shell CSS without any extra styles from the test harness.
@@ -3408,7 +3436,10 @@ keeps an unfinished create form open when the selection changes.
 A plugin page calls the management node's REST API with `useFeaturePluginQuery` (GET) and `useFeaturePluginAction`
 (POST, PUT, DELETE, shown in the operation history) of `@zstack/design-biz-cloud`, on the session of the user. Each
 call names a plugin id, which must be that of a loaded plugin, and the path is checked against that id: a page reads
-any GET path. By default it writes only the APIs under `/<id>/` and, from contract 1.1, the per-resource settings of category
+any GET path. Only `/global-configurations`, `/zql`, `/batch-queries` and `/vm/sched-history`, with everything below them,
+stay with administrators: the management node answers them for every account and the platform's own pages narrow them down
+for a tenant, so the page server refuses them to one ("feature plugin <id> can read <path> only for an administrator").
+By default a page writes only the APIs under `/<id>/` and, from contract 1.1, the per-resource settings of category
 `<id>`, in exactly two forms: `PUT /resource-configurations/<id>/<name>/<resourceUuid>/actions` (body
 `{updateResourceConfig: {value}}`) and `DELETE /resource-configurations/<id>/<name>/<resourceUuid>` (back to the
 default). Except for the declared platform actions and resource settings below, other writes are refused by the BFF ("feature plugin <id> can only change
@@ -3443,6 +3474,9 @@ queries five minutes of data at 30-second intervals using the current administra
 hyphens in the plugin id with underscores). The agent drops a collector's whole answer, with a log line that
 names the plugin and the metric, if a name is not of this form or occurs twice, if it holds a summary or
 histogram, or if the exporter or Prometheus cannot read it. The next good answer is exported again.
+A collector exports at most 10,000 metric lines (samples) at one scrape, in the order it gives them. The rest is left
+out, and the agent's log says `feature plugin <id>: <n> metric lines beyond the limit of 10000 are not exported`.
+Export sums or the largest few instead of one line for each connection, process or address.
 Declare one `org.zstack.zwatch.prometheus.HostMetricSubscription`
 Spring singleton with a list of 1–32 suffixes. Use lowercase letters, digits and single underscores,
 beginning with a letter. All gauges must have the same labels. Put a sample timestamp gauge first.
@@ -3880,9 +3914,12 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   warning names each statement's table with the count of its
   rows and of the rows
   its cascade reaches. Not covered: rows an `ON DELETE SET NULL` or `SET DEFAULT` key changes (they stay, changed,
-  out of the backup), a `RESTRICT` or `NO ACTION` key (the statement fails, is logged, and the removal goes on: the
-  rows stay), triggers, a non-deterministic condition (`NOW()` and the like, `RAND()`, `UUID()`, a user variable),
-  and rows a condition matches that are inserted between the backup and the delete. A package stored before this
+  out of the backup), a `RESTRICT` or `NO ACTION` key (the statement fails and the removal stops before the plugin's
+  tables are dropped, naming the backup and the database's reason with the table that refers: delete the referring
+  rows, then run the same command again), triggers, a non-deterministic condition (`NOW()` and the like, `RAND()`,
+  `UUID()`, a user variable), and rows a condition matches that are inserted between the backup and the delete. A
+  statement on a table the platform no longer has is left out, one on a column it no longer has deletes nothing and is
+  only warned of; the removal goes on. A package stored before this
   rule whose statements are of another form is refused at its
   removal: upgrade the plugin to a package in the form and uninstall it then, or, while it is installed, to keep
   its data, stop every management node, run `zstack-ctl plugin uninstall <id> --rollback`, then start them.
@@ -4012,8 +4049,10 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   database, a name that is not a table name, a statement renaming a table), or that create a table of the platform
   (the `CREATE TABLE` and `CREATE VIEW` names of the platform's own schema files in the war, `FeaturePluginVO`,
   `schema_version`) or of another installed plugin, or a table that exists and is not left by an earlier install
-  of the same plugin (its schema history marks those). A schema file that alters a platform table is not refused;
-  an uninstall does not undo it.
+  of the same plugin (its schema history marks those). A schema file may change only tables the package itself
+  creates: the packer (`foreign-table`) and the install refuse a statement that changes any other table or its rows.
+  Reading a platform table is allowed.
+- A version has only letters, digits, dots and hyphens; the packer and the install refuse any other.
 - A plugin's table may carry a foreign key only onto the primary key of a platform resource table whose entity the
   contract lists, with `ON DELETE CASCADE`, the platform's own way to remove dependent rows (as `security-group-hits`
   does onto `SecurityGroupRuleVO` and `guest-partition-grow` onto `VmInstanceEO`): no foreign key onto another plugin's
@@ -4113,6 +4152,22 @@ skipped. The hook versions so far (`5.5.48.157.1`):
   a reconnect would not change its answer.
 - A host the push did not reach (no answer, or it could not take the archive, e.g. dependency packages not
   installed at upload) is reconnected once and gets the plugin from the kvm playbook (`Waiting` until then).
+- A host part has 6 seconds to load, for its imports and the `start()` of all its agents together, when the agent
+  starts and when a plugin is pushed. A part that needs longer is `Failed` on that host with the reason
+  `TimeoutError('the agent part did not load in 6 s')`: the host runs the version before again, or nothing of the
+  plugin after a first install, and the other plugins load as usual. A load that was given up cannot be ended. It
+  keeps one thread of the agent until it returns; the agent then calls the part's `stop()`, takes its paths off, and
+  stops and loads the running version once more, because both versions may use the same rules or files on the host. So
+  `start()` and `stop()` of a running version must be able to run again at any time.
+- `start()` therefore only registers paths, hooks and collectors and starts a daemon thread of its own. Everything
+  that can wait belongs in that thread: a service that starts, a lock, the network, libvirt.
+- A host part has 10 seconds to stop, for the `stop()` of all its agents together. Let `stop()` set the event its
+  thread waits on, join the thread with a limit of its own, and take the part's rules out of the host. If the part
+  needs longer at an upgrade or uninstall, the host reports `the agent part loaded before did not stop in 10 s`
+  (upgrade) or `the agent part did not stop in 10 s` (uninstall). The host is then connected again as soon as no task
+  runs on it, which deploys its plugins anew and restarts the agent. Until then the new version runs after an upgrade;
+  after an uninstall nothing of the part runs, only its files are still there. An exception in `stop()` is only
+  logged, and the upgrade or uninstall goes on.
 - `zstack-ctl plugin status <id>` (optionally `--json`) reads the desired package, local staging directory,
   pending data removal and latest matching backup. A matching backup name alone does not identify the current
   removal. For runtime details it calls `zstack-cli GetFeaturePlugins` with the existing local CLI session and
@@ -4240,6 +4295,9 @@ question whose states cannot be read.
   takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on a table of the plugin, and
   without SELECT, USING, JOIN, ORDER BY, LIMIT, # ; " ` $ \: <statement>``; a `cleanup` that is not a list is a
   problem of `zpkg_tool.py` (`lifecycle.cleanup must be a list: …`).
+- A management node that starts gives a hot loaded plugin 120 seconds to load, and 30 seconds to stop when it fails.
+  A plugin that does not come back within that is left `Failed` with the reason, the node starts without it, and the
+  alarm "Feature Plugin Load Failed" names every plugin that did not load.
 - Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
   by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
   page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
