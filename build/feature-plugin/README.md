@@ -133,6 +133,9 @@ release the reserved interfaces older than contract 1.8 have only been compiled 
 | know when an installation takes effect | [Plugins taking effect with a restart](#plugins-taking-effect-with-a-restart) | `activation` |
 | deliver a change to a module of the platform | [Module packages](#module-packages), [Plugins building on a module package](#plugins-building-on-a-module-package) | `type: module` |
 
+The packer also knows `replace.block`, `drivers/` and `adopts`. Each serves one kind of package that is made together
+with the platform. Ask the developers of the platform before you use one.
+
 ## Limit a plugin to tested KVM hosts
 
 Use the host release from `rpm -q zstack-release --qf '%{VERSION}'` and the architecture from
@@ -1927,22 +1930,18 @@ The plugin calls `ClearHostGC.later(hostUuid)` where it finds that the work cann
   node takes the job over.
 - A class of the list is public, not nested, below `org.zstack.plugin.<id without hyphens>`, and has a constructor
   without arguments. Build it with the `pom.xml` of the template: the weaving there fills `dbf`, `bus` and `evtf`.
-- **A waiting job survives an upgrade of the package and a restart of the management nodes.** Within a minute the
+- **A waiting job survives an update of the package and a restart of the management nodes.** Within a minute the
   platform starts it again, with the class that is loaded then. A new version therefore keeps the name of the class and
   reads the fields that the old one stored.
-- A job that is just running when the package is unloaded may finish with the old class and then run once more with
-  the new one. `triggerNow` must be safe to run twice.
-- An uninstall that deletes the data of the plugin deletes its jobs too. If they must be done first, a check keeps the
-  package installed until then ("Uninstall, upgrade and the plugin's data"):
-
-  ```yaml
-  lifecycle:
-    inUseQueries:
-      - sql: "SELECT name FROM GarbageCollectorVO WHERE runnerClass LIKE 'org.zstack.plugin.sample.%' AND status <> 'Done'"
-        message: {zh-CN: "清理任务尚未完成：{rows}", en-US: "clean-up jobs are not done: {rows}"}
-  ```
-- An administrator lists the jobs with `QueryGCJob`, runs one at once with `TriggerGCJob` and drops one with
-  `DeleteGCJob`.
+- A run that is in progress during the update may end with the old class, and the job then runs once more with the new
+  one. `triggerNow` must be safe to run twice.
+- Keep a class in the list, also when nothing submits it any more. A version that takes a class out, or puts one back,
+  is refused while the cloud has jobs of that class, finished ones too. A finished job is deleted after 14 days, unless
+  the administrator set another time.
+- The package cannot be uninstalled while one of its jobs is not finished. An uninstall that deletes the data of the
+  plugin deletes the finished ones.
+- An administrator lists the jobs with `QueryGCJob`, runs one at once with `TriggerGCJob` and deletes one with
+  `DeleteGCJob`, for example one that can never succeed.
 
 ### Operation records
 
