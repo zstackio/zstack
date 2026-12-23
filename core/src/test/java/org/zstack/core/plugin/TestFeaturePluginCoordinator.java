@@ -33,6 +33,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
@@ -611,6 +613,10 @@ public class TestFeaturePluginCoordinator {
         List<String> peerLoaded = new ArrayList<>();
         // what the other node answers of its routers, null: a node of an earlier version
         Map<String, Map<String, Map<String, String>>> peerRouters;
+        // whether the other node knows of a running restart of the nodes, null: a node of an earlier version
+        Boolean peerRestart = false;
+        // whether the unit of the restart started here has ended
+        boolean unitEnded;
         // what this node's loader holds
         final StubLoader stubLoader = new StubLoader();
 
@@ -637,6 +643,7 @@ public class TestFeaturePluginCoordinator {
                             reply.setLoadedIds(peerLoaded);
                             reply.setNodeUuid("peer");
                             reply.setRouterProblems(peerRouters);
+                            reply.setRestartRunning(peerRestart);
                         }
                         return reply;
                     }));
@@ -665,6 +672,11 @@ public class TestFeaturePluginCoordinator {
 
         @Override
         void refreshDrivers() {
+        }
+
+        @Override
+        boolean restartUnitEnded() {
+            return unitEnded;
         }
 
         @Override
@@ -774,6 +786,55 @@ public class TestFeaturePluginCoordinator {
         c.peerPlugins = null;
         c.installedOnAllNodes(new APIGetFeaturePluginsReply());
         assertEquals("a silent node reported something", Collections.singletonMap("node-one", here), asked.get(2));
+    }
+
+    @Test
+    public void aRestartRunsFromItsStartUntilItsRecordHasAnEnd() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        Map<String, String> silent = new LinkedHashMap<>();
+        assertFalse(c.restartRunning(silent));
+
+        c.restartStarted = true;
+        assertTrue("started here, no record yet", c.restartRunning(silent));
+        c.unitEnded = true;
+        assertFalse("ended before it wrote a record", c.restartRunning(silent));
+
+        File record = new File(FeaturePlugins.recordDir().getParentFile(), "apply-result.json");
+        String now = OffsetDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxx"));
+        try {
+            FileUtils.writeStringToFile(record, "{\"startedAt\": \"" + now + "\", \"step\": \"peer\"}", StandardCharsets.UTF_8);
+            assertTrue(c.restartRunning(silent));
+            FileUtils.writeStringToFile(record, "{\"startedAt\": \"" + now + "\", \"finishedAt\": \"" + now
+                    + "\", \"step\": \"done\"}", StandardCharsets.UTF_8);
+            assertFalse(c.restartRunning(silent));
+        } finally {
+            FileUtils.deleteQuietly(record);
+        }
+        assertTrue(silent.isEmpty());
+    }
+
+    @Test
+    public void aRestartOnTheOtherNodeIsSeenHere() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        Map<String, String> silent = new LinkedHashMap<>();
+        c.peerRestart = true;
+        assertTrue(c.restartRunning(silent));
+        assertTrue(silent.isEmpty());
+    }
+
+    @Test
+    public void aNodeThatDoesNotTellOfARestartIsNamed() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        Map<String, String> silent = new LinkedHashMap<>();
+        c.peerRestart = null;
+        assertFalse(c.restartRunning(silent));
+        assertEquals(Collections.singletonMap("10.0.0.2", "restart state unavailable"), silent);
+
+        silent.clear();
+        c.peerPlugins = null;
+        assertFalse(c.restartRunning(silent));
+        assertEquals(Collections.singleton("10.0.0.2"), silent.keySet());
+        assertTrue(silent.get("10.0.0.2"), silent.get("10.0.0.2").startsWith("it did not answer: "));
     }
 
     @Test

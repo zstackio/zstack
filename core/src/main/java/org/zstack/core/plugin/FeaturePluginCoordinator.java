@@ -64,6 +64,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     // how long the plugin list waits for each of the other management nodes
     private static final long PEER_QUERY_SECONDS = 10;
+    // an apply record older than this without an end is from a restart that never finished
+    private static final int APPLY_RUNNING_MAX_SECONDS = 1800;
 
     // plugin id -> sha256 of the package this node has loaded
     private final Map<String, String> loadedSha = new ConcurrentHashMap<>();
@@ -72,6 +74,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     // Includes denied packages. A periodic check must never install a new record on behalf of ctl.
     private final Map<String, String> checkedAddonSha = new HashMap<>();
     private boolean licensedPluginPublicationPending;
+    // set before this process starts a restart of the management nodes, whose record comes some seconds later
+    volatile boolean restartStarted;
 
     // what zstack-ctl install reports a first install created, as remove-data --created takes it
     // the name zstack-ctl gives an installed package
@@ -506,6 +510,34 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         return ret;
     }
 
+    /**
+     * Whether a restart of the management nodes runs, whichever node started it. At first only that node knows of it,
+     * and a restart that stops all nodes at once leaves its record there only.
+     *
+     * @param silent gets the host name of each running node that does not tell -&gt; why: a restart may run there
+     */
+    boolean restartRunning(Map<String, String> silent) {
+        Map<String, GetFeaturePluginsOnNodeReply> nodes = pluginsOnNodes(silent);
+        nodes.forEach((node, reply) -> {
+            if (reply.getRestartRunning() == null) {
+                silent.put(node, "restart state unavailable");
+            }
+        });
+        return nodes.values().stream().anyMatch(reply -> Boolean.TRUE.equals(reply.getRestartRunning()));
+    }
+
+    private boolean restartRunningHere() {
+        FeaturePluginApplyResult last = FeaturePlugins.lastApply();
+        return last != null && last.isRunning(System.currentTimeMillis(), APPLY_RUNNING_MAX_SECONDS)
+                || restartStarted && !restartUnitEnded();
+    }
+
+    // overridden by tests; 3 is "not active", 4 "no such unit", any other answer does not say that it ended
+    boolean restartUnitEnded() {
+        int code = ShellUtils.runAndReturn(String.format("systemctl is-active %s", PluginManagerImpl.APPLY_UNIT), false).getRetCode();
+        return code == 3 || code == 4;
+    }
+
     // its records as the plugin list shows them, and what its loader holds
     GetFeaturePluginsOnNodeReply onThisNode() {
         GetFeaturePluginsOnNodeReply reply = new GetFeaturePluginsOnNodeReply();
@@ -516,6 +548,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         reply.setNodeUuid(managementNodeUuid());
         reply.setLoadedSha256(new TreeMap<>(loadedSha));
         reply.setRouterProblems(routerProblems());
+        reply.setRestartRunning(restartRunningHere());
         return reply;
     }
 
