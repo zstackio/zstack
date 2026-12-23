@@ -689,16 +689,21 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 installRoles(id);
             } catch (RuntimeException e) {
                 logger.warn("failed to restore roles for feature plugin " + id, e);
-                try {
-                    loader.unload(id);
-                    loadedSha.remove(id);
-                } catch (FeaturePluginLoader.Busy busy) {
-                    failures.put(id, busy.getMessage());
-                }
-                FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, "cannot restore plugin roles");
-                FeaturePlugins.setClassLoaders(loader.classLoaders());
+                unloadFailed(id, "cannot restore plugin roles", failures);
             }
         }
+    }
+
+    // a plugin that is loaded and turned out not to work
+    private void unloadFailed(String id, String reason, Map<String, String> failures) {
+        try {
+            loader.unload(id);
+            loadedSha.remove(id);
+        } catch (FeaturePluginLoader.Busy busy) {
+            failures.put(id, busy.getMessage());
+        }
+        FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, reason);
+        FeaturePlugins.setClassLoaders(loader.classLoaders());
     }
 
     /**
@@ -1063,8 +1068,22 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
     }
 
+    /** The last ready hook of the platform: a plugin whose own hook fails is marked Failed and the node goes on. */
     @Override
     public void managementNodeReady() {
+        try {
+            Map<String, String> failures = loader.callReadyHooks();
+            synchronized (this) {
+                new HashMap<>(failures).forEach((id, reason) -> {
+                    unloadFailed(id, reason, failures);
+                    // its ui goes with the next check of the licenses
+                    licensedPluginPublicationPending |= licensedSha.containsKey(id);
+                });
+            }
+            failures.forEach((id, reason) -> logger.warn(String.format("feature plugin %s is not loaded: %s", id, reason)));
+        } catch (Throwable t) {
+            logger.warn("failed to call the ready hooks of feature plugins", t);
+        }
         thdf.submit(new Task<Void>() {
             @Override
             public Void call() {

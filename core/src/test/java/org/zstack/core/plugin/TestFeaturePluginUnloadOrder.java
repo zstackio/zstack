@@ -10,14 +10,17 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.componentloader.PluginRegistryImpl;
 import org.zstack.core.db.FeaturePluginPersistenceUnits;
 import org.zstack.core.rest.RESTFacadeImpl;
+import org.zstack.core.thread.SyncTask;
 import org.zstack.core.thread.SyncTaskStatistic;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.Component;
 import org.zstack.header.Service;
+import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.Action;
 import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.header.identity.rbac.RBACDescription;
+import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.rest.SyncHttpCallHandler;
@@ -41,6 +44,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
@@ -56,8 +63,18 @@ import static org.junit.Assert.fail;
 public class TestFeaturePluginUnloadOrder {
     private final List<String> events = new CopyOnWriteArrayList<>();
 
-    // a thread facade without queues: the drain reads no statistic, stopping cancels no task
+    // a thread facade without queues: a sync task gets a thread of its own, the drain reads no statistic, stopping
+    // cancels no task
     static class QuietThreadFacade extends ThreadFacadeImpl {
+        @Override
+        public <T> Future<T> syncSubmit(SyncTask<T> task) {
+            FutureTask<T> ret = new FutureTask<>(task);
+            Thread thread = new Thread(ret, task.getName());
+            thread.setDaemon(true);
+            thread.start();
+            return ret;
+        }
+
         @Override
         public Map<String, SyncTaskStatistic> getSyncTaskStatistics() {
             return Collections.emptyMap();
@@ -98,7 +115,7 @@ public class TestFeaturePluginUnloadOrder {
         }
     }
 
-    private static void set(Object o, String field, Object value) throws Exception {
+    static void set(Object o, String field, Object value) throws Exception {
         Field f = o.getClass().getDeclaredField(field);
         f.setAccessible(true);
         f.set(o, value);
@@ -256,7 +273,7 @@ public class TestFeaturePluginUnloadOrder {
         return pluginDir(beans);
     }
 
-    private static File pluginDir(String beans) throws Exception {
+    static File pluginDir(String beans) throws Exception {
         return pluginDir(beans, "");
     }
 
@@ -603,5 +620,199 @@ public class TestFeaturePluginUnloadOrder {
         assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("a plugin entity that implements"
                 + " OwnedByAccount must extend ResourceVO, the platform keeps an owner for resources only: "
                 + OwnedPlainVO.class.getName()));
+    }
+
+    /** A plugin whose own code does not come back in the step that hangsIn names, until it is released. */
+    public static class HangingBean implements BeanClassLoaderAware, InitializingBean, Component,
+            ManagementNodeReadyExtensionPoint {
+        static volatile String hangsIn;
+        static volatile CountDownLatch released;
+        static RESTFacadeImpl facade;
+        static final List<String> steps = new CopyOnWriteArrayList<>();
+        private ClassLoader cl;
+
+        static void hangIn(String step) {
+            hangsIn = step;
+            released = new CountDownLatch(1);
+            facade = new RESTFacadeImpl();
+            steps.clear();
+        }
+
+        private void step(String step) {
+            steps.add(step);
+            if (step.equals(hangsIn)) {
+                try {
+                    released.await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                // what a slow step registers when the platform has given up
+                facade.registerSyncHttpCallHandler(PATH, LinkedHashMap.class, handlerOf(cl));
+                steps.add(step + " ended");
+            }
+        }
+
+        @Override
+        public void setBeanClassLoader(ClassLoader cl) {
+            this.cl = cl;
+        }
+
+        @Override
+        public void afterPropertiesSet() {
+            step("bean");
+        }
+
+        @Override
+        public boolean start() {
+            step("start");
+            return true;
+        }
+
+        @Override
+        public void managementNodeReady() {
+            step("ready");
+        }
+
+        @Override
+        public boolean stop() {
+            step("stop");
+            return true;
+        }
+    }
+
+    static final String HANGING_BEAN = "<bean id=\"probe\" class=\"" + HangingBean.class.getName() + "\"><zstack:plugin>"
+            + "<zstack:extension interface=\"org.zstack.header.Component\"/>"
+            + "<zstack:extension interface=\"org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint\"/>"
+            + "</zstack:plugin></bean>";
+
+    private FeaturePluginLoader loaderOfReadyNode() throws Exception {
+        FeaturePluginLoader loader = loader(Collections.emptyList());
+        PluginRegistryImpl registry = new PluginRegistryImpl();
+        registry.getExtensionList(FeaturePluginRuntimeExtensionPoint.class).add(HangingBean.facade);
+        set(loader, "pluginRgty", registry);
+        limitTo(loader, 1000);
+        set(loader, "nodeReady", true);
+        return loader;
+    }
+
+    @Test(timeout = 60000)
+    public void aPluginWhoseCodeDoesNotComeBackIsNotLoadedAndTheNextOneIs() throws Exception {
+        for (String step : Arrays.asList("bean", "start", "ready")) {
+            HangingBean.hangIn(step);
+            FeaturePluginLoader loader = loaderOfReadyNode();
+            File hanging = pluginDir(HANGING_BEAN);
+            File good = pluginDir(HANGING_BEAN);
+            try {
+                CloudRuntimeException e = org.junit.Assert.assertThrows(step, CloudRuntimeException.class,
+                        () -> loader.load("probe", hanging));
+                assertTrue(e.getMessage(), e.getMessage().startsWith("feature plugin probe cannot be loaded: "));
+                assertTrue(e.getMessage(), e.getMessage().endsWith("did not finish in 1 s"));
+                org.junit.Assert.assertFalse(step, loader.isLoaded("probe"));
+
+                // the same package again is refused at once, its code still holds a thread
+                e = org.junit.Assert.assertThrows(step, CloudRuntimeException.class, () -> loader.load("probe", hanging));
+                assertTrue(e.getMessage(), e.getMessage().endsWith(FeaturePluginHookCalls.EARLIER_CALL));
+
+                // the corrected package
+                HangingBean.hangsIn = null;
+                loader.load("probe", good);
+                assertTrue(step, loader.isLoaded("probe"));
+                loader.unload("probe");
+                org.junit.Assert.assertFalse(step, loader.isLoaded("probe"));
+            } finally {
+                HangingBean.released.countDown();
+                FileUtils.deleteQuietly(hanging);
+                FileUtils.deleteQuietly(good);
+            }
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void whatACodeThatComesBackLateRegisteredGoes() throws Exception {
+        for (String step : Arrays.asList("bean", "start", "ready")) {
+            HangingBean.hangIn(step);
+            FeaturePluginLoader loader = loaderOfReadyNode();
+            File dir = pluginDir(HANGING_BEAN);
+            try {
+                org.junit.Assert.assertThrows(step, CloudRuntimeException.class, () -> loader.load("probe", dir));
+                CountDownLatch undone = new CountDownLatch(1);
+                ((PluginRegistryImpl) get(loader, "pluginRgty")).getExtensionList(FeaturePluginRuntimeExtensionPoint.class)
+                        .add(0, new Step("late", new AtomicInteger(), false) {
+                            @Override
+                            public void featurePluginDrained(LoadedFeaturePlugin plugin) {
+                                undone.countDown();
+                            }
+                        });
+                HangingBean.released.countDown();
+                assertTrue(step, undone.await(10, TimeUnit.SECONDS));
+                assertTrue(step, HangingBean.steps.contains(step + " ended"));
+                assertNull(step, answer(HangingBean.facade));
+            } finally {
+                FileUtils.deleteQuietly(dir);
+            }
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void aComponentThatDoesNotStopDoesNotHoldTheUnload() throws Exception {
+        HangingBean.hangIn("stop");
+        FeaturePluginLoader loader = loaderOfReadyNode();
+        File dir = pluginDir(HANGING_BEAN);
+        try {
+            loader.load("probe", dir);
+            loader.unload("probe");
+            org.junit.Assert.assertFalse(loader.isLoaded("probe"));
+            HangingBean.hangsIn = null;
+            loader.load("probe", dir);
+            assertTrue(loader.isLoaded("probe"));
+        } finally {
+            HangingBean.released.countDown();
+            FileUtils.deleteQuietly(dir);
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void cleanUpJobsDoNotWaitForAPluginThatIsBeingLoaded() throws Exception {
+        HangingBean.hangIn("start");
+        FeaturePluginLoader loader = loaderOfReadyNode();
+        limitTo(loader, 20000);
+        File dir = pluginDir(HANGING_BEAN);
+        Thread load = new Thread(() -> loader.load("probe", dir));
+        load.setDaemon(true);
+        load.start();
+        try {
+            while (!HangingBean.steps.contains("start")) {
+                Thread.sleep(10);
+            }
+            FutureTask<Class<?>> job = new FutureTask<>(() -> loader.garbageCollectorClass("org.zstack.core.gc.Probe"));
+            Thread lookup = new Thread(job);
+            lookup.setDaemon(true);
+            lookup.start();
+            assertNull(job.get(5, TimeUnit.SECONDS));
+        } finally {
+            HangingBean.released.countDown();
+            load.join();
+            FileUtils.deleteQuietly(dir);
+        }
+    }
+
+    // the limits of a plugin's own code, and the text of a failure without the platform's error facade
+    @SuppressWarnings("unchecked")
+    static void limitTo(FeaturePluginLoader loader, long millis) throws Exception {
+        for (String limit : Arrays.asList("loadMillis", "unloadMillis")) {
+            set(loader, limit, millis);
+        }
+        set(loader, "ownCode", new java.util.concurrent.ConcurrentHashMap<String, FeaturePluginHookCalls>() {
+            @Override
+            public FeaturePluginHookCalls computeIfAbsent(String what,
+                    java.util.function.Function<? super String, ? extends FeaturePluginHookCalls> unused) {
+                return super.computeIfAbsent(what, k -> new FeaturePluginHookCalls(k) {
+                    @Override
+                    protected ErrorCode error(String fmt, Object... args) {
+                        return new ErrorCode("SYS.1000", "operation error", String.format(fmt, args));
+                    }
+                });
+            }
+        });
     }
 }

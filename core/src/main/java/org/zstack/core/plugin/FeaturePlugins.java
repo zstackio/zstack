@@ -462,10 +462,13 @@ public class FeaturePlugins {
         return new ArrayList<>(records);
     }
 
-    /** Local startup failures only. Never put exception details in alarm labels. */
-    public static synchronized List<String> failedAdoptions() {
-        return installed().stream().filter(p -> adopted.contains(p.getId()))
-                .filter(p -> p.notLaidOut() || FeaturePluginInventory.STATUS_PACKAGE_MISSING.equals(p.getStatus()))
+    /**
+     * The plugins this node did not load, for the alarm at its start. Never put exception details in alarm labels. A
+     * missing package counts for a module that came with the platform only: any other is fetched after the start.
+     */
+    public static synchronized List<String> failedToLoad() {
+        return installed().stream().filter(p -> p.notLaidOut() || adopted.contains(p.getId())
+                        && FeaturePluginInventory.STATUS_PACKAGE_MISSING.equals(p.getStatus()))
                 .map(FeaturePluginInventory::getId).collect(Collectors.toList());
     }
 

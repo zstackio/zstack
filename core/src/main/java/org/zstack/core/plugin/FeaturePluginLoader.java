@@ -1,5 +1,6 @@
 package org.zstack.core.plugin;
 
+import com.google.common.base.Throwables;
 import org.apache.commons.io.FileUtils;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.CachedIntrospectionResults;
@@ -37,6 +38,7 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.Component;
 import org.zstack.header.Service;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.header.identity.rbac.RBAC;
@@ -70,10 +72,13 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Collectors;
@@ -83,7 +88,7 @@ import java.util.stream.Collectors;
  * restart. A plugin has a class loader, a Spring context (a child of the platform's) and a persistence unit of its
  * own; its parts are registered with the platform and dropped again in the reverse order.
  */
-public class FeaturePluginLoader implements ApplicationContextAware, ManagementNodeReadyExtensionPoint, Component {
+public class FeaturePluginLoader implements ApplicationContextAware, Component {
     private static final CLogger logger = Utils.getLogger(FeaturePluginLoader.class);
     static final long DRAIN_MILLIS = TimeUnit.SECONDS.toMillis(5);
     private static final String SPRING_FOLDER = "pluginSpringConfigXml/";
@@ -97,8 +102,15 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
     @Autowired
     private ThreadFacade thdf;
 
+    // how long the loader waits for a piece of a plugin's own code: its beans built, a component started, a ready hook
+    long loadMillis = TimeUnit.SECONDS.toMillis(120);
+    // the same while it unloads the plugin: a component stopped, its beans closed
+    long unloadMillis = TimeUnit.SECONDS.toMillis(30);
+    // what such a piece is -> its calls
+    private final Map<String, FeaturePluginHookCalls> ownCode = new ConcurrentHashMap<>();
+
     private ApplicationContext platform;
-    private volatile boolean nodeReady;
+    private boolean nodeReady;
 
     private static class Plugin {
         String id;
@@ -110,8 +122,9 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         List<Class<?>> entities = new ArrayList<>();
         final Set<String> gcClasses = new HashSet<>();
         EntityManagerFactory emf;
-        GenericXmlApplicationContext context;
+        volatile GenericXmlApplicationContext context;
         final List<PluginExtension> extensions = new ArrayList<>();
+        final Set<ManagementNodeReadyExtensionPoint> readyHooks = new LinkedHashSet<>();
         final List<PluginExtension> entryPoints = new ArrayList<>();
         LoadedFeaturePlugin view;
 
@@ -124,7 +137,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         final List<FeaturePluginRuntimeExtensionPoint> runtimeExtensions = new ArrayList<>();
         boolean extensionsAdded;
         final List<Service> services = new ArrayList<>();
-        final List<Component> components = new ArrayList<>();
+        final List<Component> components = new CopyOnWriteArrayList<>();
     }
 
     private static class Unloaded {
@@ -147,9 +160,67 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         platform = ctx;
     }
 
-    @Override
-    public void managementNodeReady() {
+    /**
+     * Calls the ready hooks of the loaded plugins; from now on a load calls them. The starting management node calls only
+     * those of the platform, where one that throws or does not come back keeps it from getting ready.
+     *
+     * @return plugin id -> why its hook failed
+     */
+    synchronized Map<String, String> callReadyHooks() {
         nodeReady = true;
+        Map<String, String> failures = new HashMap<>();
+        for (Plugin p : loaded.values()) {
+            try {
+                ready(p);
+            } catch (Throwable t) {
+                logger.warn(String.format("feature plugin %s failed when the management node got ready", p.id), t);
+                failures.put(p.id, failure(p.id, t).getMessage());
+            }
+        }
+        return failures;
+    }
+
+    private void ready(Plugin p) {
+        for (ManagementNodeReadyExtensionPoint hook : p.readyHooks) {
+            limited(p, "managementNodeReady", hook.getClass().getName(), loadMillis, () -> {
+                hook.managementNodeReady();
+                return null;
+            });
+        }
+    }
+
+    /**
+     * Runs a piece of the plugin's own code on another thread and waits for it up to the limit: the caller holds this
+     * loader and, while the management node starts, the node. Code that does not come back is left alone; when it ends
+     * one day, what it registered after its load was undone goes.
+     */
+    private void limited(Plugin p, String what, String where, long limitMillis, Callable<?> code) {
+        AtomicBoolean givenUp = new AtomicBoolean();
+        Throwable[] thrown = new Throwable[1];
+        try {
+            ownCode.computeIfAbsent(what, FeaturePluginHookCalls::new).call(thdf, p.id, String.valueOf(p.dir), "in " + where,
+                    () -> true, limitMillis, () -> {
+                        try {
+                            code.call();
+                        } catch (Throwable t) {
+                            thrown[0] = t;
+                        }
+                        if (givenUp.get()) {
+                            synchronized (this) {
+                                drained(p);
+                                stopComponents(p);
+                                closeContext(p);
+                            }
+                        }
+                        return null;
+                    });
+        } catch (OperationFailureException e) {
+            givenUp.set(true);
+            throw new CloudRuntimeException(e.getErrorCode().getDetails());
+        }
+        if (thrown[0] != null) {
+            throw Throwables.propagate(thrown[0]);
+        }
     }
 
     @Override
@@ -161,7 +232,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
     @Override
     public boolean stop() {
         for (Plugin p : loaded.values()) {
-            stopComponents(p);
+            // on this thread, the thread facade may have stopped before
+            stopComponents(p, Component::stop);
         }
         return true;
     }
@@ -175,7 +247,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         return plugin != null && plugin.contractMinor >= 0 ? plugin.rbac.getRoles() : Collections.emptyList();
     }
 
-    public synchronized Class<?> garbageCollectorClass(String name) {
+    // asked for the jobs of the platform, too, and by a plugin's own code while this loader waits for it
+    public Class<?> garbageCollectorClass(String name) {
         for (Plugin plugin : loaded.values()) {
             if (plugin.gcClasses.contains(name)) {
                 for (Class<?> candidate : plugin.classes) {
@@ -518,7 +591,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                         properties, p.adoption.sharedResources);
             }
 
-            p.context = springContext(p, files);
+            limited(p, "the construction of its beans", SPRING_FOLDER, loadMillis, () -> p.context = springContext(p, files));
             p.view = new LoadedFeaturePlugin(id, p.classLoader, p.classes, files, p.entities, p.context,
                     (String) desc.get("adopts"), licenseAddon, p.contractMinor);
             p.view.acceptCalls(false);
@@ -580,7 +653,11 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                 if (!iface.isInstance(ext.getInstance())) {
                     throw new CloudRuntimeException(String.format("bean %s is not an instance of %s", bean, iface.getName()));
                 }
-                p.extensions.add(ext);
+                if (iface == ManagementNodeReadyExtensionPoint.class) {
+                    p.readyHooks.add((ManagementNodeReadyExtensionPoint) ext.getInstance());
+                } else {
+                    p.extensions.add(ext);
+                }
             }
         }
         return ctx;
@@ -673,15 +750,15 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
             bus.registerService(s);
         }
         for (Object o : instancesOf(p, Component.class)) {
-            if (!((Component) o).start()) {
-                throw new CloudRuntimeException(String.format("%s did not start", o.getClass().getName()));
-            }
-            p.components.add((Component) o);
+            limited(p, "Component.start", o.getClass().getName(), loadMillis, () -> {
+                if (!((Component) o).start()) {
+                    throw new CloudRuntimeException(String.format("%s did not start", o.getClass().getName()));
+                }
+                return p.components.add((Component) o);
+            });
         }
         if (nodeReady) {
-            for (Object o : instancesOf(p, ManagementNodeReadyExtensionPoint.class)) {
-                ((ManagementNodeReadyExtensionPoint) o).managementNodeReady();
-            }
+            ready(p);
         }
         for (FeaturePluginRuntimeExtensionPoint ext : p.runtimeExtensions) {
             ext.featurePluginActivated(p.view);
@@ -823,13 +900,17 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
         }
     }
 
-    // in the reverse order they started, then the periodic tasks they left
     private void stopComponents(Plugin p) {
+        stopComponents(p, c -> limited(p, "Component.stop", c.getClass().getName(), unloadMillis, c::stop));
+    }
+
+    // in the reverse order they started, then the periodic tasks they left
+    private void stopComponents(Plugin p, Consumer<Component> stop) {
         List<Component> components = new ArrayList<>(p.components);
         p.components.clear();
         Collections.reverse(components);
         for (Component c : components) {
-            quietly(String.format("stop %s", c.getClass().getName()), c::stop);
+            quietly(String.format("stop %s", c.getClass().getName()), () -> stop.accept(c));
         }
         int cancelled = ((ThreadFacadeImpl) thdf).cancelTasksOf(p.classLoader);
         if (cancelled > 0) {
@@ -869,9 +950,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
      * Closes what prepare made and drops the platform's cached references to the plugin's classes.
      */
     private void release(Plugin p) {
-        if (p.context != null) {
-            quietly("close the Spring context of feature plugin " + p.id, p.context::close);
-        }
+        closeContext(p);
         if (p.emf != null) {
             quietly("close the persistence unit of feature plugin " + p.id, p.emf::close);
         }
@@ -901,6 +980,17 @@ public class FeaturePluginLoader implements ApplicationContextAware, ManagementN
                 throw new CloudRuntimeException(e);
             }
         });
+    }
+
+    private void closeContext(Plugin p) {
+        GenericXmlApplicationContext context = p.context;
+        if (context != null) {
+            quietly("close the Spring context of feature plugin " + p.id, () ->
+                    limited(p, "the destruction of its beans", SPRING_FOLDER, unloadMillis, () -> {
+                        context.close();
+                        return null;
+                    }));
+        }
     }
 
     // the @Transactional attributes are cached by method, the plugin's among them; the cache fills again as methods run
