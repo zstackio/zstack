@@ -132,7 +132,7 @@ public class TestRouterPluginChannel {
             fail("a router without the runtime was not refused");
         } catch (RouterPluginSnapshot.Refused expected) {
             assertEquals(RouterPluginSnapshot.Delivery.IncompatibleTarget, expected.delivery);
-            assertFalse("a reconnect brings the runtime", expected.permanent);
+            assertTrue("no poll brings the runtime", expected.permanent);
         }
         poster.replies.put("/pluginruntime/echo", echo("ffffffffffffffffffffffffffffffff"));
         try {

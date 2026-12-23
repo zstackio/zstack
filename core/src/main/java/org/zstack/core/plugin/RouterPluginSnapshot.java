@@ -437,7 +437,7 @@ public final class RouterPluginSnapshot {
 
     public static final class Refused extends IllegalStateException {
         public final Delivery delivery;
-        // the router's system never takes plugins: its answer stays the same until it starts another system
+        // the router's answer stays the same until it starts or reconnects, such as that of a system without plugins
         public final boolean permanent;
 
         public Refused(Delivery delivery) {
