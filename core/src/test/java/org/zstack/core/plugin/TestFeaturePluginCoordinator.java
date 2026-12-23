@@ -7,7 +7,9 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.componentloader.PluginExtension;
 import org.zstack.core.componentloader.PluginRegistry;
+import org.zstack.core.componentloader.PluginRegistryImpl;
 import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.core.ReturnValueCompletion;
@@ -22,6 +24,7 @@ import org.zstack.header.core.external.plugin.SyncFeaturePluginPackageMsg;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
+import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
@@ -30,6 +33,7 @@ import org.zstack.header.plugin.sdk.PluginLicenseChecker;
 import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.io.File;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -38,6 +42,8 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -177,17 +183,17 @@ public class TestFeaturePluginCoordinator {
             FileUtils.writeStringToFile(path, "adopts: probe\n", StandardCharsets.UTF_8, true);
             FeaturePlugins.refresh();
             coordinator.loadInstalledPlugins();
-            assertTrue(FeaturePlugins.failedAdoptions().isEmpty());
+            assertTrue(FeaturePlugins.failedToLoad().isEmpty());
             record(id, "1.0.1", SHA_NEW);
             FileUtils.writeStringToFile(path, "adopts: probe\n", StandardCharsets.UTF_8, true);
             FeaturePlugins.refresh();
             loader.refused = FeaturePlugins.pluginDir(id, SHA_NEW);
             coordinator.loadInstalledPlugins();
-            assertEquals(Collections.singletonList(id), FeaturePlugins.failedAdoptions());
+            assertEquals(Collections.singletonList(id), FeaturePlugins.failedToLoad());
             assertEquals(FeaturePluginInventory.STATUS_FAILED, installed(id).getStatus());
             loader.refused = null;
             coordinator.loadInstalledPlugins();
-            assertTrue(FeaturePlugins.failedAdoptions().isEmpty());
+            assertTrue(FeaturePlugins.failedToLoad().isEmpty());
         } finally {
             FileUtils.deleteQuietly(path);
             FeaturePlugins.clearState(id);
@@ -1551,5 +1557,108 @@ public class TestFeaturePluginCoordinator {
         c.fetchMissingPackages();
         String add = c.calls.stream().filter(a -> a.startsWith("add ")).findFirst().get();
         assertEquals("p-1.0.0.zpkg", new File(add.substring("add ".length())).getName());
+    }
+
+    public static class ReadyBean implements ManagementNodeReadyExtensionPoint {
+        static final List<String> called = new CopyOnWriteArrayList<>();
+        private String does;
+
+        public void setDoes(String does) {
+            this.does = does;
+        }
+
+        @Override
+        public void managementNodeReady() {
+            called.add(does);
+            if (does.equals("fails")) {
+                throw new IllegalStateException("made-up failure of a ready hook");
+            }
+            if (does.equals("hangs")) {
+                try {
+                    new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        }
+    }
+
+    private static PluginExtension readyHook(Object bean, int order) throws Exception {
+        Constructor<PluginExtension> c = PluginExtension.class.getDeclaredConstructor();
+        c.setAccessible(true);
+        PluginExtension ext = c.newInstance();
+        ext.setInstance(bean);
+        ext.setReferenceInterface(ManagementNodeReadyExtensionPoint.class.getName());
+        ext.setOrder(order);
+        return ext;
+    }
+
+    @Test(timeout = 60000)
+    public void aReadyHookThatFailsOrDoesNotComeBackDoesNotKeepTheNodeFromGettingReady() throws Exception {
+        ReadyBean.called.clear();
+        PluginRegistryImpl registry = new PluginRegistryImpl();
+        FeaturePluginLoader real = new FeaturePluginLoader();
+        TestFeaturePluginUnloadOrder.set(real, "pluginRgty", registry);
+        TestFeaturePluginUnloadOrder.set(real, "thdf", new TestFeaturePluginUnloadOrder.QuietThreadFacade());
+        TestFeaturePluginUnloadOrder.limitTo(real, 1000);
+        set("loader", real);
+        set("pluginRgty", registry);
+        set("thdf", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
+                (proxy, method, args) -> null));
+        // the platform's own hooks, the coordinator after them as plugin.xml orders it
+        List<PluginExtension> platform = new ArrayList<>();
+        platform.add(readyHook((ManagementNodeReadyExtensionPoint) () -> ReadyBean.called.add("platform"), -2));
+        for (Object bean : Arrays.asList(real, coordinator)) {
+            if (bean instanceof ManagementNodeReadyExtensionPoint) {
+                platform.add(readyHook(bean, bean == coordinator ? -1000 : 0));
+            }
+        }
+        registry.addExtensions(platform, getClass().getClassLoader());
+        List<String> ids = Arrays.asList("fails", "hangs", "works");
+        try {
+            for (String id : ids) {
+                record(id, "1.0.0", SHA_OLD);
+                FileUtils.moveDirectory(TestFeaturePluginUnloadOrder.pluginDir("<bean id=\"ready\" class=\""
+                        + ReadyBean.class.getName() + "\"><property name=\"does\" value=\"" + id + "\"/><zstack:plugin>"
+                        + "<zstack:extension interface=\"" + ManagementNodeReadyExtensionPoint.class.getName()
+                        + "\"/></zstack:plugin></bean>"), FeaturePlugins.pluginDir(id, SHA_OLD));
+            }
+            coordinator.loadInstalledPlugins();
+            assertEquals(new HashSet<>(ids), real.loadedIds());
+            assertTrue(ReadyBean.called.isEmpty());
+
+            // as the starting node calls them: what one of them throws would end the process
+            for (ManagementNodeReadyExtensionPoint hook : registry.getExtensionList(ManagementNodeReadyExtensionPoint.class)) {
+                hook.managementNodeReady();
+            }
+            assertEquals("platform", ReadyBean.called.get(0));
+            assertEquals(Arrays.asList("fails", "hangs", "platform", "works"), new ArrayList<>(new TreeSet<>(ReadyBean.called)));
+            assertEquals("each hook once", 4, ReadyBean.called.size());
+            assertEquals(Collections.singleton("works"), real.loadedIds());
+            Field loadedSha = FeaturePluginCoordinator.class.getDeclaredField("loadedSha");
+            loadedSha.setAccessible(true);
+            assertEquals(Collections.singletonMap("works", SHA_OLD), loadedSha.get(coordinator));
+            assertEquals(FeaturePluginInventory.STATUS_LOADED, installed("works").getStatus());
+            for (String id : Arrays.asList("fails", "hangs")) {
+                assertEquals(FeaturePluginInventory.STATUS_FAILED, installed(id).getStatus());
+            }
+            assertEquals("feature plugin fails cannot be loaded: made-up failure of a ready hook", installed("fails").getError());
+            assertTrue(installed("hangs").getError(), installed("hangs").getError().endsWith("did not finish in 1 s"));
+            // what the alarm names when the node joins, right after this
+            assertTrue(FeaturePlugins.failedToLoad().containsAll(Arrays.asList("fails", "hangs")));
+            assertFalse(FeaturePlugins.failedToLoad().contains("works"));
+
+            // the next operation tries both again and leaves the one that works alone
+            Set<String> failures = coordinator.apply().keySet();
+            assertTrue(failures.containsAll(Arrays.asList("fails", "hangs")));
+            assertFalse(failures.contains("works"));
+            assertEquals(1, Collections.frequency(ReadyBean.called, "works"));
+        } finally {
+            for (String id : ids) {
+                FileUtils.deleteQuietly(new File(FeaturePlugins.recordDir(), id + ".yaml"));
+                FeaturePlugins.clearState(id);
+            }
+            FeaturePlugins.refresh();
+        }
     }
 }

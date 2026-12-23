@@ -17,6 +17,7 @@ import org.springframework.context.support.GenericApplicationContext;
 import org.zstack.core.componentloader.PluginRegistryImpl;
 import org.zstack.core.plugin.FeaturePluginLoader;
 import org.zstack.core.plugin.FeaturePlugins;
+import org.zstack.core.thread.SyncTask;
 import org.zstack.core.thread.SyncTaskStatistic;
 import org.zstack.core.thread.ThreadFacadeImpl;
 import org.zstack.header.core.Completion;
@@ -40,6 +41,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
@@ -323,6 +326,13 @@ public class TestRouterPluginServices {
         loader.setApplicationContext(platform());
         field(FeaturePluginLoader.class, "pluginRgty").set(loader, new PluginRegistryImpl());
         field(FeaturePluginLoader.class, "thdf").set(loader, new ThreadFacadeImpl() {
+            @Override
+            public <T> Future<T> syncSubmit(SyncTask<T> task) {
+                FutureTask<T> ret = new FutureTask<>(task);
+                ret.run();
+                return ret;
+            }
+
             @Override
             public Map<String, SyncTaskStatistic> getSyncTaskStatistics() {
                 return Collections.emptyMap();

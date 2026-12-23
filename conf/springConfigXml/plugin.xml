@@ -64,7 +64,8 @@
 
     <bean id="FeaturePluginCoordinator" class="org.zstack.core.plugin.FeaturePluginCoordinator">
         <zstack:plugin>
-            <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint" />
+            <!-- the last one: it calls the ready hooks of the feature plugins -->
+            <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint" order="-1000"/>
         </zstack:plugin>
     </bean>
 
@@ -74,7 +75,6 @@
 
     <bean id="FeaturePluginLoader" class="org.zstack.core.plugin.FeaturePluginLoader">
         <zstack:plugin>
-            <zstack:extension interface="org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint"/>
             <zstack:extension interface="org.zstack.header.Component"/>
         </zstack:plugin>
     </bean>
