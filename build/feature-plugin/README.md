@@ -2877,6 +2877,15 @@ old scope are ignored. The list declares the allowed keys. The package supplies 
 and selection logic. Check for the callback before enabling a control on earlier hosts.
 Read-only exports continue to use `query` and `loading` as before.
 
+**Conditions in the other lists (contract 1.8).** `setFilterCondition` works in 632 lists. The keys of a list stand in
+`filterKeys` of its name in the file `zstack-ui-server/ui-config/plugin-places.json` of the Cloud UI, or of the name it
+gives in `keysOf`: fields of the rows as the management node calls them, such as `hostUuid`, `state` or `isolated`.
+`value` is always a text, `"true"` or `"false"` where the field is one of the two. The key `__systemTag__` with a whole
+tag, for example `metrics::watched`, keeps the rows that have it. A toolbar in a list without keys gets neither
+`filterCondition` nor `setFilterCondition`. These are lists the page server does not fill with one plain query: roles,
+virtual IDs and owners, bills, the performance and operation log lists, trash, IP ranges and IP statistics, services and
+data sets of the AI products, sensors and disks of a host.
+
 For a full step, require contract `>=1.5`. For example, package `storage-options` can publish the following
 entry in `ui/slots.json` and expose `./StorageOptions` from its remote module.
 
@@ -3112,6 +3121,15 @@ A range applies its lower bound as at least and its upper bound as at most; eith
 The saved memory is a metric, not a field of the VM: the page server asks for it once for all VMs and passes the UUIDs
 in the range on to the list query, which holds about 1,700 of them. A wider range on a larger cloud is refused with
 an error, never answered with a part of the VMs.
+
+**Search fields of the other lists (contract 1.8).** 587 lists take a `list.filter`, the VM list with more keys than the
+ones above. The line `1.8 list.filter` of `ui-exports.txt` has them as `<name>/<key>`, for example `Host/serverUuid` or
+`Cluster.Host/ipmiAddress`: fields of the rows as the management node calls them. A text finds every row that contains
+it, a number and a date take a range, sizes in GiB. `__systemTag__` and `__userTag__` look into the tags of the rows. A
+key that the list can search already adds nothing. Fields that are true or false are not among them, use a condition of
+a toolbar. With `"requiredApis": []` a key that is a column of the list is there for the users who may see the column,
+any other key for every user of the list.
+
 From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
 `ui/slots.json`, for example `vm-primary-storage-filter` 1.2.0 with `list.filter` entries next to its
 `list.toolbar` select. Each native entry passes the same checks as in a package without remote code, and each
