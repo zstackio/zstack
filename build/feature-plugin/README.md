@@ -357,6 +357,7 @@ node refuse it otherwise, naming the interface.
 | `LoginResultHook` | `AuditRecordHook`, whose record has the `loginType` ("Peer changes and saved audits") |
 | `ListenerBackendPolicy` | `RouterFillIns` ("Router plugins") |
 | `applicability.hostOs` with `arch` | `applicability.hosts` ("Limit a plugin to tested KVM hosts") |
+| `sdk.register_nic_xml_contributor` of the agent part, which the packer does not check: its load fails | `sdk.register_vm_xml_contributor` for the operations `attach_nic` and `update_nic` ("VM definition and host facts") |
 
 A package that uses none of them stays as it is.
 
@@ -608,8 +609,9 @@ sdk.register_vm_xml_contributor(plugin_id, tune_disk, operation='attach_volume')
 
 The plugin supplies `managed_volume_ids` and `apply_disk_policy`. It edits the element in place. The
 agent passes the current command for reading. Register once per operation. An exception or timeout
-stops the operation before the device change or migration is submitted. Contributions are applied in
-registration order. Unloading discards uncommitted edits and removes the registration.
+stops the operation before the device change or migration is submitted; what a callback changes after its
+timeout is dropped. Contributions are applied in registration order. Unloading discards uncommitted edits
+and removes the registration.
 
 | Operation and callback stage | `elements['root']` | When the callback runs |
 | --- | --- | --- |
@@ -617,6 +619,8 @@ registration order. Unloading discards uncommitted edits and removes the registr
 | `attach_iso` | CD-ROM disk | before the original CD-ROM address is added and the tray opens |
 | `hotplug_pci` | PCI host device | before the temporary XML file is written |
 | `attach_usb` | USB host device or redirect device | after port selection on the libvirt attach path |
+| `attach_nic` (contract 1.8) | interface of the NIC | after native QoS setup, before live and persistent attach, also when a VM gets a VF back after its migration |
+| `update_nic` (contract 1.8) | interface of the NIC | after native QoS and MTU setup, before the NIC of the VM is updated |
 | `migrate_dest` | destination domain | on the source host after native disk changes, before migration with or without storage |
 
 A read-only callback preserves the original PCI input and libvirt's choice of destination XML. A plugin must
@@ -624,12 +628,10 @@ keep device identities, storage references and addresses consistent with the man
 disk bus in the XML alone does not update the management node's device records. Libvirt and the target host
 still determine which definition changes can be used during live migration.
 
-A NIC contributor registers with `sdk.register_nic_xml_contributor(plugin_id, fn, timeout=10)`. Existing
-two-argument registrations use ten seconds. The callback `fn(interface, nic, action, cmd)` edits an isolated
-copy of the interface XML. Treat `nic` and `cmd` as read-only. It runs at startup and for `Attach` and
-`Update`. Detach skips this hook. Changes are committed in order after each successful callback. A failure
-or timeout (1–60 seconds) fails the operation with `PluginHookError`. A timed-out worker may continue,
-but its XML changes cannot reach the live element. Unloading the plugin also discards its pending XML.
+For `attach_nic` and `update_nic` the record of the NIC in the command is `elements['nic']`, to be read only. A
+NIC with two VFs is attached one VF after the other, each with a callback of its own. The start of a VM is not
+an `attach_nic`: a contributor without `operation` finds its NICs in the definition from the stage `nics` on, by
+their MAC addresses. Detaching a NIC has no callback.
 
 `sdk.register_host_fact_provider(plugin_id, fn, timeout=10)` reports `fn()`, a dict, at each connect of the host;
 the management node's connect check reads it as `HostConnectContext.pluginFacts(plugin_id)` ("Host connect check"). A
