@@ -3,6 +3,7 @@ package org.zstack.core.thread;
 import org.zstack.header.core.AbstractCompletion;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.plugin.sdk.PluginSdk;
 
 import java.util.List;
 
@@ -13,6 +14,7 @@ import java.util.List;
  * @param <R> Batch Execution Result Type
  * @param <V> Single Request Result Type
  */
+@PluginSdk(since = "1.8")
 public abstract class ReturnValueCoalesceQueue<T, R, V> extends AbstractCoalesceQueue<T, R, V> {
 
     public void submit(String syncSignature, T item, ReturnValueCompletion<V> completion) {

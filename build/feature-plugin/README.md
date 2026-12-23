@@ -1244,6 +1244,33 @@ An unloaded action cannot run. A trigger left enabled records failure while its 
 absent. Pause or remove the schedule through the scheduler before permanent removal. Reinstalling
 a package with the same action name lets enabled schedules use the new bean.
 
+### Requests that can go together (contract 1.8)
+
+`org.zstack.core.thread.CoalesceQueue` hands requests of one kind over in batches: while a batch of a signature runs,
+further requests with that signature wait, and all of them make up the next batch. Use it for what a host or a router
+takes one at a time, so that ten quick changes become two commands and not ten:
+
+```java
+private final CoalesceQueue<String> sets = new CoalesceQueue<String>() {
+    @Override
+    protected String getName() {
+        return "volume-guard-sets";
+    }
+
+    @Override
+    protected void executeBatch(List<String> listenerUuids, Completion completion) {
+        send(listenerUuids, completion);
+    }
+};
+
+sets.submit(routerUuid, listenerUuid, completion);
+```
+
+The completion of every request in a batch gets the batch's outcome. `ReturnValueCoalesceQueue` gives each request an
+answer of its own, which `calculateResult(item, batchResult)` takes from the batch's. The platform tells queues apart by
+name, so begin it with the plugin's id. A batch that never completes its completion holds all later ones of its
+signature. The queue is one of the management node's: the other node has its own.
+
 ### Plugin long jobs (contract 1.5, M12)
 
 For an export in plugin `job-probe`, declare the plugin's own API message in the descriptor.

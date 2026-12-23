@@ -336,3 +336,6 @@ org.zstack.header.plugin.contract.VmHealthContext
 org.zstack.header.plugin.contract.PluginDeploymentQuery
 # metrics about VMs
 org.zstack.zwatch.prometheus.HostMetricSubscription$Target
+# requests of one kind that arrive while a batch of them runs, handed over as the next batch
+org.zstack.core.thread.CoalesceQueue
+org.zstack.core.thread.ReturnValueCoalesceQueue

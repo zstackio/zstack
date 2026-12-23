@@ -3,6 +3,7 @@ package org.zstack.core.thread;
 import org.zstack.header.core.AbstractCompletion;
 import org.zstack.header.core.Completion;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.plugin.sdk.PluginSdk;
 
 import java.util.List;
 
@@ -11,6 +12,7 @@ import java.util.List;
  *
  * @param <T> Request Item Type
  */
+@PluginSdk(since = "1.8")
 public abstract class CoalesceQueue<T> extends AbstractCoalesceQueue<T, Void, Void> {
 
     public void submit(String syncSignature, T item, Completion completion) {

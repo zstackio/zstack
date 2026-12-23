@@ -1794,6 +1794,25 @@ class TestAgentCheck(CheckCase):
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 6))), name)
 
 
+    def test_the_types_of_1_8_need_1_8(self):
+        for name in ('org.zstack.header.plugin.contract.HostCandidateFilter',
+                     'org.zstack.header.plugin.contract.HostCandidatePreference',
+                     'org.zstack.header.plugin.contract.OperationCheck',
+                     'org.zstack.header.plugin.contract.DeclaredDefault',
+                     'org.zstack.header.plugin.contract.VmHealthCheck',
+                     'org.zstack.header.plugin.contract.PluginDeploymentQuery',
+                     'org.zstack.core.thread.CoalesceQueue',
+                     'org.zstack.core.thread.ReturnValueCoalesceQueue'):
+            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
+            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
+
+    def test_the_licence_checkers_stay_with_the_platform(self):
+        services = zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))
+        for name in ('PlatformLicenseQuery', 'HostConnectHook', 'PluginUsageChecker'):
+            self.assertTrue(zpkg_tool.allowed('org.zstack.header.plugin.sdk.' + name, *services), name)
+        for name in ('PluginLicenseChecker', 'LicenseCheckPoint', 'SshKeyPairProvider'):
+            self.assertFalse(zpkg_tool.allowed('org.zstack.header.plugin.sdk.' + name, *services), name)
+
     def test_consoleproxy_contract_checks_scope_and_imports(self):
         stage = os.path.join(self.tmp, 'console-stage')
         root = os.path.join(stage, 'agent', 'consoleproxy')
