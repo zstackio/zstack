@@ -6,6 +6,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.ansible.AnsibleFacadeImpl;
+import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.utils.path.PathUtil;
 
 import java.io.File;
@@ -17,6 +18,7 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class TestKvmFeaturePluginAgentDeployer {
@@ -65,6 +67,14 @@ public class TestKvmFeaturePluginAgentDeployer {
             assertFalse(agentChangedAtStart(d));
             assertTrue(d.changedSinceLastRun());
             assertEquals("a sha2\n", FileUtils.readFileToString(new File(d.index()), StandardCharsets.UTF_8));
+
+            // a copy that breaks off leaves the hosts that connect the parts they had
+            File unreadable = new File(parts, "b.tar.gz");
+            write(unreadable, "part 2");
+            assertTrue(unreadable.setReadable(false));
+            assertThrows(CloudRuntimeException.class, d::copyAgentParts);
+            assertEquals("a sha2\n", FileUtils.readFileToString(new File(d.index()), StandardCharsets.UTF_8));
+            assertTrue(unreadable.delete());
 
             // a platform upgrade
             write(new File(module, "kvmagent.tar.gz"), "agent 2");
