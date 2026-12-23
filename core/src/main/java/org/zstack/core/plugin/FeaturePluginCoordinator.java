@@ -62,6 +62,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     private PluginRegistry pluginRgty;
     @Autowired
     private FeaturePluginLoader loader;
+    @Autowired
+    private DeclaredDefaults declaredDefaults;
 
     // how long the plugin list waits for each of the other management nodes
     private static final long PEER_QUERY_SECONDS = 10;
@@ -240,7 +242,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     }
                     licensedSha.put(r.getId(), r.getSha256());
                 }
-                if (FeaturePlugins.isRestart(r)) {
+                if (FeaturePlugins.isLoadable(r)) {
+                    wanted.put(r.getId(), r);
+                } else if (FeaturePlugins.isRestart(r)) {
                     // laid into the war, it started with this node; another package of it waits for a restart
                     if (FeaturePlugins.booted(r.getId(), r.getSha256())) {
                         markLoaded(r);
@@ -248,8 +252,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                         licensedSha.remove(r.getId());
                         FeaturePlugins.clearState(r.getId());
                     }
-                } else if (FeaturePlugins.hasMnPart(r.getId())) {
-                    wanted.put(r.getId(), r);
                 } else {
                     // drivers and agent parts only, nothing to load on the management node
                     markLoaded(r);
@@ -278,6 +280,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         }
 
+        Set<String> kept = new HashSet<>(loader.loadedIds());
+        kept.addAll(wanted.keySet());
+        declaredDefaults.retain(kept);
         for (FeaturePluginInventory r : wanted.values()) {
             String id = r.getId();
             if (r.getSha256().equals(loadedSha.get(id)) && loader.isLoaded(id)) {
@@ -300,6 +305,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, t.getMessage());
                 if (!loader.isLoaded(id)) {
                     loadedSha.remove(id);
+                    declaredDefaults.drop(id);
                 }
             }
         }
@@ -565,6 +571,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         GetFeaturePluginsOnNodeReply reply = new GetFeaturePluginsOnNodeReply();
         List<FeaturePluginInventory> inventories = FeaturePlugins.installed();
         FeaturePlugins.setHostHealth(inventories, hostHealth());
+        inventories.forEach(inv -> inv.setDeclaredDefaults(declaredDefaults.rows(inv.getId())));
         reply.setInventories(inventories);
         reply.setLoadedIds(new ArrayList<>(new TreeSet<>(loader.loadedIds())));
         reply.setNodeUuid(managementNodeUuid());

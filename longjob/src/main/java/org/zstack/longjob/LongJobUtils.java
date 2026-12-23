@@ -12,22 +12,27 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.zstack.core.Platform;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQLBatchWithReturn;
+import org.zstack.core.errorcode.GlobalErrorCodeI18nService;
+import org.zstack.core.errorcode.LocaleUtils;
 import org.zstack.core.progress.ProgressReportService;
 import org.zstack.header.Constants;
 import org.zstack.header.core.ExceptionSafe;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
+import org.zstack.header.errorcode.JobResultError;
 import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.longjob.*;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
+import org.zstack.utils.string.ErrorCodeElaboration;
 
 import javax.persistence.EntityManager;
 import javax.persistence.LockModeType;
 import javax.persistence.Tuple;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 import static org.zstack.core.Platform.err;
@@ -52,6 +57,9 @@ public class LongJobUtils {
      * </pre>
      */
     public static final String OPAQUE_KEY_LONG_JOB_RECOVERABLE = "longJobRecoverable";
+
+    // of a feature plugin's error, and of the platform's for a plugin's hook that failed
+    private static final String PLUGIN_ERROR_PREFIX = "ORG_ZSTACK_PLUGIN_";
 
     private static Interner<String> jobUuids = Interners.newWeakInterner();
 
@@ -116,8 +124,43 @@ public class LongJobUtils {
         }
     }
 
+    /**
+     * What a failed task keeps of its error. A page shows the message of it in the user's language, and without a message
+     * the English detail. The caller of an API gets the text of a feature plugin's error translated; for the user of a
+     * task it is kept in both languages, also when it is below an error of the platform. A cancelled task says only that.
+     */
+    static String failureResult(LongJobVO job, ErrorCode err, GlobalErrorCodeI18nService i18n) {
+        ErrorCode error = wrapDefaultError(job, err);
+        ErrorCode reason = error == null || error.isError(LongJobErrors.CANCELED) ? null : pluginError(error);
+        if (reason == null) {
+            return ErrorCode.getJobResult(error);
+        }
+
+        ErrorCodeElaboration message = new ErrorCodeElaboration();
+        message.setMessage_cn(i18n.localizeErrorCodeDetails(reason, "zh_CN").getDetails());
+        message.setMessage_en(i18n.localizeErrorCodeDetails(reason, LocaleUtils.DEFAULT_LOCALE).getDetails());
+        JobResultError result = JobResultError.valueOf(error);
+        result.setMessage(message);
+        return JSONObjectUtil.toJsonString(result);
+    }
+
+    // the error itself, or the first of a feature plugin among its causes
+    private static ErrorCode pluginError(ErrorCode error) {
+        if (error == null || error.getGlobalErrorCode() != null && error.getGlobalErrorCode().startsWith(PLUGIN_ERROR_PREFIX)) {
+            return error;
+        }
+
+        ErrorCode found = pluginError(error.getCause());
+        if (found == null && error instanceof ErrorCodeList && ((ErrorCodeList) error).getCauses() != null) {
+            found = ((ErrorCodeList) error).getCauses().stream().map(LongJobUtils::pluginError)
+                    .filter(Objects::nonNull).findFirst().orElse(null);
+        }
+        return found;
+    }
+
     public static LongJobVO setJobError(String uuid, ErrorCode error) {
-        return updateByUuid(uuid, vo -> vo.setJobResult(ErrorCode.getJobResult(wrapDefaultError(vo, error))));
+        return updateByUuid(uuid, vo -> vo.setJobResult(failureResult(vo, error,
+                Platform.getComponentLoader().getComponent(GlobalErrorCodeI18nService.class))));
     }
 
     public static LongJobVO setJobResult(String uuid, String result) {

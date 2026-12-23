@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 
 import javax.persistence.LockModeType;
 import javax.persistence.Tuple;
@@ -53,6 +54,7 @@ public class GlobalConfig {
     // the mark the platform's own setting row of a secret setting holds in place of the value; the one mask text of
     // the plan, as LogSafeGson and AuditDumpMasker print it
     public static final String SECRET_MARK = "*****";
+    private static final Pattern SECRET_NAME = Pattern.compile(".*(password|secret|token)", Pattern.CASE_INSENSITIVE);
 
     private String name;
     private String category;
@@ -61,6 +63,8 @@ public class GlobalConfig {
     private String validatorRegularExpression;
     private String defaultValue;
     private volatile String value;
+    // the group of other defaults that a loaded feature plugin declares and this setting is in, null for none
+    private transient volatile DeclaredValues declared;
     // the reads of a secret's store row that set its value on this node (takeStoredValue), counted under its monitor
     private transient int storeReads;
     private boolean linked;
@@ -130,13 +134,26 @@ public class GlobalConfig {
         // for bug: http://dev.zstack.io/browse/ZSTAC-8753
         DebugUtils.Assert(value != null, String.format("value cannot be null, category: %s, name: %s", category, name));
 
+        value = normalized(value);
+    }
+
+    // a value in the form the type of this setting gives it
+    String normalized(String v) {
+        if (type == null || v == null) {
+            return v;
+        }
+
         try {
-            Class clz = Class.forName(type);
-            Object v = TypeUtils.stringToValue(value, clz);
-            value = v.toString();
+            Class<?> clz = Class.forName(type);
+            return TypeUtils.stringToValue(v, clz).toString();
         } catch (ClassNotFoundException e) {
             throw new CloudRuntimeException(e);
         }
+    }
+
+    boolean isDefault(String v) {
+        return TypeUtils.nullSafeEquals(v, defaultValue)
+                || TypeUtils.nullSafeEquals(normalized(v), normalized(defaultValue));
     }
 
     public GlobalConfig(String category, String name) {
@@ -186,10 +203,7 @@ public class GlobalConfig {
             String stored = loadSecretValue();
             newValue = stored == null ? "" : stored;
         } else {
-            newValue = Q.New(GlobalConfigVO.class).select(GlobalConfigVO_.value)
-                    .eq(GlobalConfigVO_.category, category)
-                    .eq(GlobalConfigVO_.name, name)
-                    .findValue();
+            newValue = loadRowValue();
         }
         update(newValue, false);
     }
@@ -289,8 +303,32 @@ public class GlobalConfig {
         this.defaultValue = defaultValue;
     }
 
+    /** The value in effect: the stored one, or the other default a loaded feature plugin declares. */
     public String value() {
+        String other = DeclaredValues.of(this);
+        return other == null ? value : other;
+    }
+
+    String storedValue() {
         return value;
+    }
+
+    DeclaredValues getDeclared() {
+        return declared;
+    }
+
+    void setDeclared(DeclaredValues declared) {
+        this.declared = declared;
+    }
+
+    // whether a change is carried out by the management node that takes the update, and not by each one
+    boolean changedByOneNode() {
+        return localUpdateExecutor != null || !localUpdateExtensions.isEmpty() || !localBeforeUpdateExtensions.isEmpty();
+    }
+
+    // a setting of the platform that holds a secret says so only by its name
+    boolean isNamedSecret() {
+        return SECRET_NAME.matcher(name).matches();
     }
 
     // the value the config's own log lines print: the mark for a secret setting, never the clear value
@@ -626,12 +664,32 @@ public class GlobalConfig {
             newValue = StringTemplate.substitute(newValue, propertiesMap);
         }
 
-        validate(newValue);
+        DeclaredValues.checkUpdate(this, newValue);
 
         executeUpdate(newValue, localUpdate);
     }
 
+    // the setting as its listeners get the old one: its row, with the value that is in effect until now
+    private GlobalConfig originOf(GlobalConfigVO vo) {
+        GlobalConfig origin = valueOf(vo);
+        if (declared != null) {
+            origin.setValue(value());
+        }
+        return origin;
+    }
+
+    /**
+     * Another default a feature plugin declares for this setting came into effect or went. No row changes, and each node
+     * tells its own listeners.
+     */
+    void valueInEffectChanged(String oldValue) {
+        GlobalConfig origin = valueOf(this);
+        origin.setValue(oldValue);
+        notifyUpdate(origin, value(), false);
+    }
+
     private void executeUpdate(String newValue, boolean localUpdate) {
+        final Map<GlobalConfig, String> before = DeclaredValues.inEffectWith(this);
         final GlobalConfig origin;
         GlobalConfigVO vo = null;
         if (isSecret()) {
@@ -642,7 +700,7 @@ public class GlobalConfig {
             q.add(GlobalConfigVO_.category, Op.EQ, category);
             q.add(GlobalConfigVO_.name, Op.EQ, name);
             vo = q.find();
-            origin = valueOf(vo);
+            origin = originOf(vo);
         }
 
         notifyBeforeUpdate(origin, newValue, localUpdate);
@@ -665,6 +723,7 @@ public class GlobalConfig {
         }
 
         notifyUpdate(origin, newValue, localUpdate);
+        DeclaredValues.tellChanges(before, this);
     }
 
     /**
@@ -754,7 +813,7 @@ public class GlobalConfig {
         }
 
         logger.debug(String.format("updated global config[category:%s, name:%s]: %s to %s", category, name,
-                logValue(origin.value()), logValue(value)));
+                logValue(origin.value()), logValue(value())));
     }
 
     public void resetValue() {
@@ -803,14 +862,16 @@ public class GlobalConfig {
 
         final String newValue = StringTemplate.substitute(given, propertiesMap);
         GlobalConfigVO vo = lockedRow();
-        final GlobalConfig origin = valueOf(vo);
-        validate(newValue);
+        final GlobalConfig origin = originOf(vo);
+        DeclaredValues.checkUpdate(this, newValue);
         notifyBeforeUpdate(origin, newValue, true);
         vo.setValue(newValue);
         mergeRow(vo);
         afterCommit(() -> {
+            Map<GlobalConfig, String> before = DeclaredValues.inEffectWith(this);
             value = newValue;
             notifyUpdate(origin, newValue, true);
+            DeclaredValues.tellChanges(before, this);
         });
     }
 

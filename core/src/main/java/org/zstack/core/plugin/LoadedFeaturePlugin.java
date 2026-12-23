@@ -231,6 +231,10 @@ public class LoadedFeaturePlugin {
     /** A contract package must opt in before a registry publishes a new capability. Legacy SDK packages
      * are checked against their platform builds instead. */
     public void requireContractMinor(int minor, Class<?> capability) {
+        requireContractMinor(contractMinor, minor, capability);
+    }
+
+    static void requireContractMinor(int contractMinor, int minor, Class<?> capability) {
         if (contractMinor >= 0 && contractMinor < minor) {
             throw new IllegalArgumentException(capability.getName() + " requires contract >=1." + minor);
         }

@@ -1109,7 +1109,46 @@ them as a bean under `classes/pluginSpringConfigXml/`, which needs no plugin jar
 A key is the setting's category, a dot and its name. The values are in effect while every setting of the group still has
 the platform's default: an administrator who changes one of them selects the platform's values for the whole group, and
 resetting it brings the plugin's back. What is stored in the database is never touched, and unloading the plugin ends
-the effect. One setting takes a default from one plugin only; a second plugin that names it fails to load.
+the effect. Each value passes the check of its setting when the package loads. One setting takes a default from one
+plugin only; a second plugin that names it fails to load. Settings that the platform checks against each other, such as
+`mevoco.aio.native` and `kvm.vm.cacheMode`, belong into one group, also one that keeps the platform's value: an
+administrator's change of either then ends the group and is not refused because of the plugin's value of the other.
+
+The listeners that the platform's modules install for a setting run on every management node when its value in effect
+changes: after the plugin has started, when it is unloaded, and for the whole group when an administrator changes or
+resets one of its settings. In an upgrade of the package they run for the values that differ; the platform's value is
+not in effect in between.
+
+**When the package is removed, or cannot be loaded when a node starts, the platform's value is back and its listeners
+run at once.** Some delete then what the platform keeps no longer: with `prometheus.storage.local.retention` at 12, the
+monitoring data older than the platform's 6 months. A package that keeps something longer than the platform says so in
+its `description`.
+
+When a node starts, the values are in effect before the platform's components start, so a setting that is read only at
+the start has the plugin's value too; after the installation on running nodes it needs a restart, which the author finds
+out by trying. This holds for a map as above: write the values as literals. A value with a placeholder (`${...}`) or a
+map given by a reference is in effect when the package has loaded, which is after the platform's components started.
+
+These settings take no other default, the load fails naming the setting and the reason:
+
+- a plugin's own (also its `list.defaultOrder.<list>`), and one the platform does not have;
+- the category `quota`: each account copies the stored value; the category `encrypt`: it says how stored data is
+  encrypted;
+- one that holds a secret: its name ends with `password`, `secret` or `token`;
+- those whose change is carried out by one management node only: `billing.billing.enable`,
+  `console.agent.ping.interval`, `cryptoAuthentication.crypto.authLogin.enable`, `ha.enable`, `ha.network.group.enable`,
+  `ha.self.fencer.strategy`, `ha.vm.ha.strategy`, `keyProvider.default.keyProviderUuid`, `kvm.host.ksm`,
+  `kvm.memory.ksm.*`, `kvm.memory.writeback.*`, `kvm.memory.zram.*`, `mevoco.enableSpiceChannelSupportTLS`,
+  `mevoco.overProvisioning.memory`, `mevoco.overProvisioning.primaryStorage`, `networkPlugin.gratuitousARP.interval`,
+  `scim.receiver.enabled`, `twofa.twofa.enable`.
+
+A query of the global settings, `zstack-ctl` and anything else that reads the database show the stored value, the
+platform's default. The list of plugins has the values in `declaredDefaults` (`category`, `name`, `value`, `inEffect`).
+`inEffect` is `false` while an administrator's value counts, and for a setting that needs the enterprise licence on a
+platform without it: such a setting keeps the platform's default. While the plugin's value is in effect, an
+`UpdateGlobalConfig` call with the platform's default is refused (`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored
+already and the plugin's would stay. A caller that sends unchanged values back gets this error as well: send only what
+changes.
 
 ### System tags on existing operations
 
@@ -1183,7 +1222,7 @@ draining the plugin. Unloading keeps stored rows for reinstall. A rollback that 
 permanent uninstall with data deletion need separate verification. This scope does not establish
 tenant visibility, sharing or support for arbitrary cross-unit joins.
 
-### Counting resources per account (contract 1.5, M8)
+### Limits per account (contract 1.5, M8)
 
 For a package named `quota-probe`, declare the following bean in its Spring XML. The bean id is
 the platform quota name. Replace hyphens in the package id with underscores and append a dot and
@@ -1209,8 +1248,38 @@ no stored limit uses the declared default. Setting its quota through the platfor
 Unloading withdraws the checks and usage entry. The stored override survives a reload.
 
 Quota declarations grant no API permissions. The platform's administrator exemption still applies,
-so an admin-only API cannot demonstrate enforcement for a tenant. Batch operations, usage in bytes
-and costs based on request parameters need different counters.
+so an admin-only API cannot demonstrate enforcement for a tenant.
+
+**By amount (contract 1.8).** A limit on gigabytes, or on a request that takes several units at once, needs two numbers
+from the plugin: what an account uses now, and what a call asks for on top. A call passes when both together stay
+within the limit.
+
+```java
+public static ResourceQuota size() {
+    Map<Class<? extends APIMessage>, ToLongFunction<APIMessage>> requested = new HashMap<>();
+    requested.put(APICreateBackupMsg.class, msg -> ((APICreateBackupMsg) msg).getSizeInGb());
+    requested.put(APIImportBackupsMsg.class, msg -> ((APIImportBackupsMsg) msg).getTotalInGb());
+    return new ResourceQuota(500, Backups::usedGb, requested);
+}
+```
+
+```xml
+<bean id="quota_probe.size" class="org.zstack.plugin.t11.Backups" factory-method="size"/>
+```
+
+The name, the default and the administrator's own value work as for a counter. The rest differs:
+
+- All numbers of a quota have one unit, the default's too. A number below zero counts as zero.
+- The calls can be the package's own APIs and the platform's (`APICreateDataVolumeMsg`), each a class that is not
+  abstract.
+- Both functions run for every checked call, on a thread of the platform and for at most 10 seconds each. Let them read
+  the database only. One that throws or takes longer refuses the call with an error that names the plugin, and the list
+  of an account's quotas leaves the quota out.
+- A change of ownership is not checked: the platform does not know what the resource amounts to.
+
+Two calls at the same moment can both pass a quota of either kind. A limit that must hold exactly is checked once more
+where the plugin stores the row. The quota pages of the Cloud UI show the platform's quotas only; an administrator reads
+a plugin's with `GetAccountQuotaUsage` and sets it with `UpdateQuota`.
 
 ### Query APIs of a plugin
 
@@ -1270,6 +1339,11 @@ caller's `Accept-Language`, as the answer's own error has, where it was in the n
 A caller without `Accept-Language` gets the `en_US` text, which an error made by `Platform.operr` already carried; an
 error without a code gets its `details` as its `message`. `APIKvmRunShellEvent`'s `ShellResult` errors sit in a map
 and keep their text.
+
+A failed task keeps a plugin's error for its reader too (platforms with contract 1.8). It can be a task of the platform,
+a live migration that a check or a host filter of the plugin refuses, or one of the plugin's own. The task's `message` has
+the plugin's text in Chinese and in English, also when the platform names the error only as the cause of its own. Its
+`detail` stays the English text, and a page in another language shows that.
 
 #### Validating a plugin's query filters (contract 1.6)
 
@@ -2342,11 +2416,11 @@ retains native permission checks for every other action. Removing the package re
 buttons that the user could otherwise see. This presentation setting leaves sharing APIs, grants
 and existing shares unchanged. Install it only where this presentation is desired.
 
-Use the packages `vm-description-search`, `vm-name-setting` and `console-send-file` under
-`premium/feature-plugins` as working examples. An unknown key grants no capability. To support
-a new action, first determine whether it already exists in the host registry. If it does, use its
-key in the package. A new underlying operation needs a supported implementation and permission
-check in the host or a separate plugin API. Keep the decision to show the control in the package.
+Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
+working examples. An unknown key grants no capability. To support a new action, first determine
+whether it already exists in the host registry. If it does, use its key in the package. A new
+underlying operation needs a supported implementation and permission check in the host or a
+separate plugin API. Keep the decision to show the control in the package.
 
 Test before install, after install, with a denied or unsupported target and after removal. For
 `vm.uniqueVmName`, removal hides the switch and preserves the native setting's current value.
@@ -2370,7 +2444,7 @@ looks, the entry has no field for it.
 | type `java.lang.Boolean` | switch |
 | `validValues` in `@GlobalConfigValidation` | choice of these values |
 | `inNumberRange`, `numberGreaterThan` or `numberLessThan` in `@GlobalConfigValidation` | number with a unit; the dialog refuses one outside the bounds, which are allowed values themselves |
-| `<secret>true</secret>` | password input; the row shows `******` or 未设置, never the value |
+| `<secret>true</secret>` | password input, which sets and changes the value but does not clear it; the row shows `******` or 未设置, never the value |
 | anything else | text; it may be emptied when its default is empty |
 
 A number without a bound is shown as text, so give every number one. Texts in the locale files beside the title and
@@ -2384,10 +2458,15 @@ A number without a bound is shown as text, so give every number one. Texts in th
 
 A switch of the package's own needs contract 1.5, every other kind `requires.contract` `>=1.8`. Name a setting of the
 platform with `>=1.8` too: an earlier control tool takes only `vm.uniqueVmName`. A setting of the platform that holds a
-secret (its name ends with `password`, `secret` or `token`) is refused. The row of a setting the package declares is there
-while the plugin is loaded; a setting of the platform keeps its value when the package is removed.
+secret (its name ends with `password`, `secret` or `token`) is refused, and a setting of another plugin gets no row: a
+package depends on the contract, never on a second plugin. The row of a setting the package declares is there while the
+plugin is loaded; a setting of the platform keeps its value when the package is removed.
 
-A value that a plugin declares for a setting of the platform is shown as the value in effect, marked 由插件 {name} 设定.
+A value that a plugin gives a setting of the platform ("Another default for settings of the platform") is shown as the
+value in effect, marked 由插件 {name} 设定, on 全局设置 and on the pages of 高可用策略. The pages do not send such a value
+when the administrator left it as it was, so it stays the plugin's. The platform's default, chosen while the plugin's
+is in effect, is refused by the management node with a sentence that names the plugin; 恢复全局设置 brings back the
+plugin's value of every setting. Other pages that read a setting themselves show what is stored, the platform's default.
 
 An account or project member gets no setting of a plugin, except the default order of a list. A platform before 1.8
 answers an ordinary setting to every account that asks the management node, so a value that must stay hidden belongs into
