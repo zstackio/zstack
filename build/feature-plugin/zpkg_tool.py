@@ -1420,6 +1420,9 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     if license_spec is not None and (not isinstance(license_spec, dict) or (
             'addon' in license_spec and (not isinstance(license_spec['addon'], str) or not license_spec['addon'].strip()))):
         problems.append('license.addon must be a non-empty string')
+    # zstack-ctl refuses any other sign (VERSION_PATTERN)
+    if not re.match(r'^[0-9A-Za-z.\-]+$', str(desc.get('version'))):
+        problems.append('version: %s: only letters, digits, dots and hyphens' % desc.get('version'))
     try:
         host_targets(desc)
     except ValueError as e:
