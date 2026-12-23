@@ -1310,6 +1310,7 @@
   "ORG_ZSTACK_APPCENTER_UTILS_10001": "Unable to generate JSON template for cloud resource configuration",
   "ORG_ZSTACK_STORAGE_PRIMARY_MINISTORAGE_10040": "Fail to %s because host(s)[uuid:%s] are not enabled and not in connected status.",
   "ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_FLUENTBIT_10007": "The new configuration contains errors, leading to service exceptions. Please review the configuration parameters again. Details: %s",
+  "ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_FLUENTBIT_10008": "invalid plugin log subscription: %s",
   "ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_FLUENTBIT_10006": "The creation of the log server failed. Incorrect newly passed configuration parameters may have caused the Fluent Bit service to enter an inactive state. Please double-check the configuration for accuracy.",
   "ORG_ZSTACK_STORAGE_BACKUP_10111": "missing remote retention type in job parameters",
   "ORG_ZSTACK_STORAGE_BACKUP_10110": "missing \u0027retentionValue\u0027 in job parameters configuration",

@@ -1310,6 +1310,7 @@
   "ORG_ZSTACK_APPCENTER_UTILS_10001": "无法创建 JSON 模板",
   "ORG_ZSTACK_STORAGE_PRIMARY_MINISTORAGE_10040": "失败执行 %s 操作，因为主机[uuid:%s]未启用且不在连接状态。",
   "ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_FLUENTBIT_10007": "新的配置有错误，导致服务异常。请再次检查配置参数，详情：%s",
+  "ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_FLUENTBIT_10008": "插件日志订阅的参数不正确：%s",
   "ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_FLUENTBIT_10006": "日志服务器的创建失败，可能是因为传入的新配置参数不正确导致 Fluent Bit 服务处于非活动状态。请双检查配置以确保其准确性",
   "ORG_ZSTACK_STORAGE_BACKUP_10111": "缺少作业参数中的\u0027remoteRetentionType\u0027",
   "ORG_ZSTACK_STORAGE_BACKUP_10110": "缺少作业参数中的\u0027retentionValue\u0027",
