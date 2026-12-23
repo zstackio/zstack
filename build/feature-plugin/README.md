@@ -1222,7 +1222,7 @@ draining the plugin. Unloading keeps stored rows for reinstall. A rollback that 
 permanent uninstall with data deletion need separate verification. This scope does not establish
 tenant visibility, sharing or support for arbitrary cross-unit joins.
 
-### Counting resources per account (contract 1.5, M8)
+### Limits per account (contract 1.5, M8)
 
 For a package named `quota-probe`, declare the following bean in its Spring XML. The bean id is
 the platform quota name. Replace hyphens in the package id with underscores and append a dot and
@@ -1248,8 +1248,38 @@ no stored limit uses the declared default. Setting its quota through the platfor
 Unloading withdraws the checks and usage entry. The stored override survives a reload.
 
 Quota declarations grant no API permissions. The platform's administrator exemption still applies,
-so an admin-only API cannot demonstrate enforcement for a tenant. Batch operations, usage in bytes
-and costs based on request parameters need different counters.
+so an admin-only API cannot demonstrate enforcement for a tenant.
+
+**By amount (contract 1.8).** A limit on gigabytes, or on a request that takes several units at once, needs two numbers
+from the plugin: what an account uses now, and what a call asks for on top. A call passes when both together stay
+within the limit.
+
+```java
+public static ResourceQuota size() {
+    Map<Class<? extends APIMessage>, ToLongFunction<APIMessage>> requested = new HashMap<>();
+    requested.put(APICreateBackupMsg.class, msg -> ((APICreateBackupMsg) msg).getSizeInGb());
+    requested.put(APIImportBackupsMsg.class, msg -> ((APIImportBackupsMsg) msg).getTotalInGb());
+    return new ResourceQuota(500, Backups::usedGb, requested);
+}
+```
+
+```xml
+<bean id="quota_probe.size" class="org.zstack.plugin.t11.Backups" factory-method="size"/>
+```
+
+The name, the default and the administrator's own value work as for a counter. The rest differs:
+
+- All numbers of a quota have one unit, the default's too. A number below zero counts as zero.
+- The calls can be the package's own APIs and the platform's (`APICreateDataVolumeMsg`), each a class that is not
+  abstract.
+- Both functions run for every checked call, on a thread of the platform and for at most 10 seconds each. Let them read
+  the database only. One that throws or takes longer refuses the call with an error that names the plugin, and the list
+  of an account's quotas leaves the quota out.
+- A change of ownership is not checked: the platform does not know what the resource amounts to.
+
+Two calls at the same moment can both pass a quota of either kind. A limit that must hold exactly is checked once more
+where the plugin stores the row. The quota pages of the Cloud UI show the platform's quotas only; an administrator reads
+a plugin's with `GetAccountQuotaUsage` and sets it with `UpdateQuota`.
 
 ### Query APIs of a plugin
 
