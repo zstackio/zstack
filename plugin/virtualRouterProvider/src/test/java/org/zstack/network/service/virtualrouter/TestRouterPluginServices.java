@@ -60,6 +60,8 @@ public class TestRouterPluginServices {
         final Map<String, TestRouterPluginChannel.FakePoster> posters = new HashMap<>();
         // the database counter both management nodes share
         static final AtomicLong generations = new AtomicLong();
+        // what a router named at its last status, as long as nobody has sent a set since
+        final Map<String, Map<String, String>> reports = new HashMap<>();
 
         Fixture(String plugin) {
             super(plugin);
@@ -108,6 +110,12 @@ public class TestRouterPluginServices {
         @Override
         long generation(String routerUuid) {
             return generations.incrementAndGet();
+        }
+
+        @Override
+        Map<String, String> reported(String routerUuid, String digest) {
+            Map<String, String> report = reports.get(routerUuid);
+            return report != null && digest.equals(report.get("fillInDigest")) ? report : null;
         }
     }
 
@@ -466,5 +474,59 @@ public class TestRouterPluginServices {
         otherNode.set(ROUTER, new RouterFillInSet(), capture(done, failed));
         assertNull(failed.get());
         assertTrue(otherNode.posters.get(ROUTER).bodies.get(0).get("generation").getAsLong() > first);
+    }
+
+    private static RouterFillInSet withFile(int... content) {
+        byte[] bytes = new byte[content.length];
+        for (int i = 0; i < content.length; i++) {
+            bytes[i] = (byte) content[i];
+        }
+        return new RouterFillInSet().dnsmasq("address=/a.local/192.0.2.1").file("ca.pem", bytes);
+    }
+
+    @Test
+    public void aSetTheRouterReportsIsNotSentAgain() {
+        Fixture f = new Fixture();
+        TestRouterPluginChannel.FakePoster router = f.posters.get(ROUTER), peer = f.posters.get(PEER);
+        AtomicReference<ErrorCode> failed = new AtomicReference<>();
+        boolean[] done = {false};
+        f.set(ROUTER, withFile(1, 2), capture(done, failed));
+        f.set(ROUTER, withFile(1, 2), capture(done, failed));
+        String digest = router.bodies.get(0).get("digest").getAsString();
+        assertTrue(digest.matches("[0-9a-f]{64}"));
+        assertEquals("the digest does not depend on the generation", digest, router.bodies.get(1).get("digest").getAsString());
+        f.set(ROUTER, withFile(1, 3), capture(done, failed));
+        assertFalse("a file's content counts", digest.equals(router.bodies.get(2).get("digest").getAsString()));
+
+        f.reports.put(ROUTER, Collections.singletonMap("fillInDigest", digest));
+        done[0] = false;
+        f.setWithPeer(ROUTER, withFile(1, 2), capture(done, failed));
+        assertTrue(failed.get() == null && done[0]);
+        assertEquals("the router has it", 3, router.bodies.size());
+        assertEquals("nothing is known of the peer", 1, peer.bodies.size());
+        f.set(ROUTER, withFile(1, 3), capture(done, failed));
+        assertEquals("another set goes out", 4, router.bodies.size());
+        assertNull(failed.get());
+    }
+
+    @Test
+    public void aSetTheRouterHasRefusedFailsWithTheSameReasonWithoutASend() {
+        Fixture f = new Fixture();
+        TestRouterPluginChannel.FakePoster router = f.posters.get(ROUTER);
+        router.replies.put("/pluginruntime/fillins", "{\"success\":false,\"error\":\"dnsmasq: no such option\"}");
+        AtomicReference<ErrorCode> failed = new AtomicReference<>();
+        boolean[] done = {false};
+        f.set(ROUTER, withFile(1), capture(done, failed));
+        String details = failed.getAndSet(null).getDetails();
+        assertTrue(details, details.contains("dnsmasq: no such option"));
+
+        Map<String, String> report = new HashMap<>();
+        report.put("fillInDigest", router.bodies.get(0).get("digest").getAsString());
+        report.put("fillInRefusal", "dnsmasq: no such option");
+        f.reports.put(ROUTER, report);
+        f.set(ROUTER, withFile(1), capture(done, failed));
+        assertEquals(details, failed.get().getDetails());
+        assertEquals(1, router.bodies.size());
+        assertFalse(done[0]);
     }
 }

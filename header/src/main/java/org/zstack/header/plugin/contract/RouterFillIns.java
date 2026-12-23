@@ -10,8 +10,10 @@ import org.zstack.header.plugin.sdk.PluginSdk;
  * against its allow-lists and the service's own checker. A set with a line or a slot that is not allowed is refused
  * as a whole and changes nothing: the plugin's previous set stays in effect. Lines the service's checker refuses leave
  * that listener, table or service on the router's own configuration. In both cases the plugin is Failed on that
- * router, with the reason. Send the set again from RouterConnectHook.onConnected and whenever the plugin's data
- * changes. A plugin autowires the bean into its own beans and gets an instance bound to itself at injection.
+ * router, with the reason. Call set in RouterConnectHook.onConnected, in onPoll and whenever the plugin's data changes:
+ * since contract 1.8 a set the router already has is sent again only after a reconnect and every five minutes, so a
+ * plugin needs no record of what it has sent. A plugin that relies on this asks for contract 1.8 or later.
+ * A plugin autowires the bean into its own beans and gets an instance bound to itself at injection.
  */
 @PluginSdk(since = "1.7")
 public interface RouterFillIns {

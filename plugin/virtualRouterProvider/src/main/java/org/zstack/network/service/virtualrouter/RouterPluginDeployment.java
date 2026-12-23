@@ -82,6 +82,10 @@ class RouterPluginDeployment {
         return snapshots.nextFillInGeneration(routerUuid);
     }
 
+    Map<String, String> reportedFillIns(String routerUuid, String pluginId, String digest) throws SQLException {
+        return snapshots.reportedFillIns(routerUuid, pluginId, digest);
+    }
+
     Map<String, Map<String, Map<String, String>>> routerProblems() {
         return snapshots.routerProblems();
     }

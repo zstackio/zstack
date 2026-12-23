@@ -19,6 +19,7 @@ import java.util.TreeSet;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -102,9 +103,11 @@ public class TestRouterPluginChannel {
         poster.replies.put("/pluginruntime/echo", echo(ROUTER));
         poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\"],\"states\":{}}");
         poster.replies.put("/pluginruntime/apply", "{\"success\":true,\"state\":\"Running\"}");
-        poster.replies.put("/pluginruntime/status", "{\"success\":true,\"states\":{\"router-probe\":{\"sha256\":\"x\",\"state\":\"Running\"}}}");
+        poster.replies.put("/pluginruntime/status", "{\"success\":true,\"states\":{\"router-probe\":{\"sha256\":\"x\",\"state\":\"Running\",\"fillInDigest\":\"d\"}}}");
         FakeSet set = new FakeSet();
         Map<String, Map<String, String>> states = new RouterPluginChannel.Sender(poster).reconcile(ROUTER, set, true);
+        assertNull("after a delivery each plugin sends its fill-ins once more", states.get("router-probe").get("fillInDigest"));
+        assertEquals("d", new RouterPluginChannel.Sender(poster).status(ROUTER).get("router-probe").get("fillInDigest"));
         assertEquals(Collections.singletonList("/pluginruntime/echo"), poster.paths.subList(0, 1));
         assertEquals(7, set.minorSeen);
         JsonObject reconcile = poster.bodies.get(1);

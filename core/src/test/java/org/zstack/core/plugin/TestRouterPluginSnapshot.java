@@ -1,5 +1,6 @@
 package org.zstack.core.plugin;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.Rule;
@@ -8,12 +9,14 @@ import org.junit.rules.TemporaryFolder;
 
 import org.apache.commons.codec.digest.DigestUtils;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
+import org.zstack.core.db.DatabaseFacade;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginPackageInventory;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
 
+import javax.sql.DataSource;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +24,9 @@ import java.nio.file.Files;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.LinkedHashMap;
 import java.util.zip.GZIPOutputStream;
 import java.nio.file.Path;
@@ -32,6 +38,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -237,13 +244,45 @@ public class TestRouterPluginSnapshot {
         assertEquals("Refused", RouterPluginSnapshot.runtimeProblem(states, "d").get("state"));
     }
 
-    // the owner of a router is the node that the first part of its uuid names
     private RouterPluginSnapshot onNode(String node) {
-        return new RouterPluginSnapshot(null, null, (ResourceDestinationMaker) Proxy.newProxyInstance(
+        return onNode(node, null);
+    }
+
+    // the owner of a router is the node that the first part of its uuid names
+    private RouterPluginSnapshot onNode(String node, DatabaseFacade dbf) {
+        return new RouterPluginSnapshot(dbf, null, (ResourceDestinationMaker) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class[]{ResourceDestinationMaker.class}, (proxy, method, args) -> {
                     String owner = ((String) args[0]).split("-")[0];
                     return "isManagedByUs".equals(method.getName()) ? (Object) node.equals(owner) : owner;
                 }), folder.getRoot().toPath(), Collections::emptyList);
+    }
+
+    /** An interface whose methods answer by name: a value, or the next interface on the way to the row. */
+    private static <T> T answering(Class<T> type, Map<String, Supplier<Object>> answers) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class[]{type},
+                (proxy, method, args) -> answers.containsKey(method.getName()) ? answers.get(method.getName()).get() : null));
+    }
+
+    @Test
+    public void whatARouterSaysOfItsFillInsCountsUntilAnySetIsSent() throws Exception {
+        String[] generation = {"7"}; // the router's row; every send through any node raises it
+        ResultSet row = answering(ResultSet.class, ImmutableMap.of("next", () -> true, "getString", () -> generation[0]));
+        PreparedStatement select = answering(PreparedStatement.class, ImmutableMap.of("executeQuery", () -> row));
+        Connection connection = answering(Connection.class, ImmutableMap.of("prepareStatement", () -> select));
+        DataSource source = answering(DataSource.class, ImmutableMap.of("getConnection", () -> connection));
+        RouterPluginSnapshot two = onNode("n2", answering(DatabaseFacade.class, ImmutableMap.of("getDataSource", () -> source)));
+        Map<String, String> state = state("Running", "");
+        state.put("fillInDigest", "d");
+        state.put("fillInGeneration", "7");
+        two.recordRuntime("n2-router", Collections.singletonMap("a", state));
+        two.recordRuntime("n1-given-away", Collections.singletonMap("a", state));
+        assertEquals(state, two.reportedFillIns("n2-router", "a", "d"));
+        assertNull("another set", two.reportedFillIns("n2-router", "a", "e"));
+        assertNull("another plugin", two.reportedFillIns("n2-router", "b", "d"));
+        assertNull("no report", two.reportedFillIns("n2-silent", "a", "d"));
+        assertNull("another node polls it", two.reportedFillIns("n1-given-away", "a", "d"));
+        generation[0] = "8";
+        assertNull("a set was sent since", two.reportedFillIns("n2-router", "a", "d"));
     }
 
     private static Map<String, String> delivered(String router, String desired) {

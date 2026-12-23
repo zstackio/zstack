@@ -2,6 +2,7 @@ package org.zstack.network.service.virtualrouter;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.InjectionPoint;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.plugin.FeaturePlugins;
@@ -81,6 +82,10 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
 
     long generation(String routerUuid) {
         return directory.nextFillInGeneration(routerUuid);
+    }
+
+    Map<String, String> reported(String routerUuid, String digest) {
+        return directory.reportedFillIns(routerUuid, pluginId, digest);
     }
 
     private List<String> routers(String routerUuid, boolean withPeer) {
@@ -199,7 +204,7 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
         each(routers, (r, c) -> command(r, operation, json, c), completion);
     }
 
-    static Map<String, Object> fillInBody(String routerUuid, String pluginId, long generation, RouterFillInSet set) {
+    private static Map<String, Object> fillInBody(String routerUuid, String pluginId, RouterFillInSet set) {
         Map<String, Object> haproxy = new TreeMap<>();
         set.getHaproxy().forEach((key, h) -> {
             Map<String, Object> slots = new LinkedHashMap<>();
@@ -229,7 +234,6 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("routerUuid", routerUuid);
         body.put("pluginId", pluginId);
-        body.put("generation", generation);
         body.put("complete", true);
         body.put("haproxy", haproxy);
         body.put("firewall", firewall);
@@ -238,9 +242,26 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
         return body;
     }
 
+    private void answer(String refusal, ReturnValueCompletion<String> completion) {
+        if (refusal == null) {
+            completion.success("");
+        } else {
+            completion.fail(error("the router refused the fill-ins: %s", refusal));
+        }
+    }
+
     private void fillIn(String router, RouterFillInSet set, ReturnValueCompletion<String> completion) {
+        Map<String, Object> body = fillInBody(router, pluginId, set);
+        // the router stores this name of the content with the set and reports it
+        String digest = DigestUtils.sha256Hex(JSONObjectUtil.toJsonString(body));
+        Map<String, String> report = reported(router, digest);
+        if (report != null) {
+            answer(report.get("fillInRefusal"), completion);
+            return;
+        }
+        body.put("digest", digest);
         // the generation comes from the database, so a set through either management node is newer than the last
-        Map<String, Object> body = fillInBody(router, pluginId, generation(router), set);
+        body.put("generation", generation(router));
         String json = JSONObjectUtil.toJsonString(body);
         body.put("files", "[" + set.getFiles().size() + " files]");
         posterFor(router).post("/pluginruntime/fillins", json, JSONObjectUtil.toJsonString(body),
@@ -254,12 +275,9 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
                             completion.fail(error("invalid router answer"));
                             return;
                         }
-                        if (!reply.has("success") || !reply.get("success").getAsBoolean()) {
-                            completion.fail(error("the router refused the fill-ins: %s",
-                                    reply.has("error") && !reply.get("error").isJsonNull() ? reply.get("error").getAsString() : ""));
-                            return;
-                        }
-                        completion.success("");
+                        boolean refused = !reply.has("success") || !reply.get("success").getAsBoolean();
+                        answer(!refused ? null : reply.has("error") && !reply.get("error").isJsonNull()
+                                ? reply.get("error").getAsString() : "", completion);
                     }
 
                     @Override

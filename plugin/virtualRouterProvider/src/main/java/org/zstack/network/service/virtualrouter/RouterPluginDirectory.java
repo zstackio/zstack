@@ -123,6 +123,14 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
         }
     }
 
+    Map<String, String> reportedFillIns(String routerUuid, String pluginId, String digest) {
+        try {
+            return deployment().reportedFillIns(routerUuid, pluginId, digest);
+        } catch (SQLException e) {
+            throw new IllegalStateException("router plugin state unavailable", e);
+        }
+    }
+
     /**
      * Puts the feature plugin publisher keys and revocations where zvr reads them (zvr-plugin-trust.tar next to
      * zvr.bin) over the bootstrap SSH path, when they differ from the router's copy. It runs before each delivery of a

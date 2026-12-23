@@ -848,6 +848,25 @@ public final class RouterPluginSnapshot {
         }
     }
 
+    /**
+     * What a router said of a plugin's fill-in set at its last status, or null unless it named the set with this digest
+     * and nobody has sent a set to the router since: every send through any management node takes the next generation.
+     * With fillInRefusal the router would refuse the set again, without it the set is in effect.
+     */
+    public Map<String, String> reportedFillIns(String router, String id, String digest) throws SQLException {
+        Map<String, String> state = runtime.getOrDefault(router, Collections.emptyMap()).get(id);
+        if (state == null || !digest.equals(state.get("fillInDigest")) || !owners.isManagedByUs(router)) {
+            return null;
+        }
+        try (Connection db = dbf.getDataSource().getConnection();
+             PreparedStatement stmt = db.prepareStatement("SELECT fillInGeneration FROM RouterPluginRevisionVO WHERE routerUuid=?")) {
+            stmt.setString(1, router);
+            try (ResultSet row = stmt.executeQuery()) {
+                return row.next() && row.getString(1).equals(state.get("fillInGeneration")) ? state : null;
+            }
+        }
+    }
+
     public boolean canReuse(String router, Receipt receipt) throws SQLException {
         if (!router.equals(receipt.router) || !current(receipt)) {
             return false;

@@ -99,12 +99,11 @@ lines per listener (allow-listed statements, sample fetches and server options; 
 only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sha256(id)>*` with observe or policy
 jumps (IPv4 and IPv6), and dnsmasq records. zvr checks each set and the resulting configuration; a set it refuses
 or cannot store changes nothing: the plugin's previous set stays in effect (without one the router runs on its own
-configuration), and the plugin is Failed on that router with the reason. Send the set again from
-`RouterConnectHook.onConnected`, and use `postWithPeer`/`setWithPeer` for HA pairs. A plugin keyed to listeners
-also declares `VirtualRouterLoadBalancerExtensionPoint` (1.7): `afterRefreshLoadBalancerListener(vrUuid, completion)`
-runs after the platform refreshed a router's listeners (a listener or load balancer attached or changed); complete at
-once and send the set from there only when it changed. A set takes at most 128 files of up to 64 KiB, 4 MiB in total;
-the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
+configuration), and the plugin is Failed on that router with the reason. Call `set` in `RouterConnectHook.onConnected`,
+in `onPoll` and whenever the plugin's data changes, and use `postWithPeer`/`setWithPeer` for HA pairs. Since 1.8 a set
+the router already has is sent again only after a reconnect and every five minutes, so a plugin keeps no record of
+what it has sent, and a set lost on the way goes out with the next poll. A set takes at most 128 files of up to
+64 KiB, 4 MiB in total; the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
 
 Autowire `RouterPluginCommands` and `RouterFillIns` into the plugin's own beans (`@Autowired`): each injection gets
 an instance bound to the plugin that defined the bean's class, so no call names a plugin and a plugin reaches only its

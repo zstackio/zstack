@@ -314,6 +314,8 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 state.put("reason", kept.containsKey(id) ? reason + "; the router keeps its installed version" : reason);
                 states.put(id, state);
             });
+            // after a delivery, so at each reconnect and every five minutes, a set of fill-ins goes out once more
+            states.values().forEach(state -> state.remove("fillInDigest"));
             return states;
         }
 
