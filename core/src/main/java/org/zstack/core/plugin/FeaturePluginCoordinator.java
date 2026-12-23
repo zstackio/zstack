@@ -67,6 +67,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     // how long the plugin list waits for each of the other management nodes
     private static final long PEER_QUERY_SECONDS = 10;
+    // how long a change, or a package that is missing here, waits for each of them: a node applies a change within a
+    // minute, or within four when a plugin does not come back there (the limits of FeaturePluginLoader)
+    private static final long PEER_APPLY_SECONDS = 300;
     // an apply record older than this without an end is from a restart that never finished
     private static final int APPLY_RUNNING_MAX_SECONDS = 1800;
 
@@ -474,6 +477,16 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         return nodes;
     }
 
+    /** Asked before an install changes anything: it holds only when every running management node loads the plugin. */
+    void checkPeersAnswer() {
+        Map<String, String> silent = new LinkedHashMap<>();
+        pluginsOnNodes(silent);
+        if (!silent.isEmpty()) {
+            throw new OperationFailureException(error("%s", String.format("nothing is installed, every management node has"
+                    + " to load the plugin and these hang or run an earlier version of the platform: %s", silent)));
+        }
+    }
+
     /**
      * The feature plugins as all running management nodes report them (FeaturePlugins.acrossNodes); a node that does
      * not answer within PEER_QUERY_SECONDS is left out.
@@ -732,6 +745,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             msg.setPackageName(packagePath == null ? null : new File(packagePath).getName());
             msg.setSha256(sha256);
             msg.setContent(content);
+            msg.setTimeout(TimeUnit.SECONDS.toMillis(PEER_APPLY_SECONDS));
             bus.makeServiceIdByManagementNodeId(msg, PluginManager.SERVICE_ID, peer.getUuid());
             MessageReply reply = bus.call(msg);
             if (!reply.isSuccess()) {
@@ -1125,6 +1139,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             for (ManagementNodeVO peer : runningPeers()) {
                 FetchFeaturePluginPackageMsg msg = new FetchFeaturePluginPackageMsg();
                 msg.setSha256((String) m.get("sha256"));
+                msg.setTimeout(TimeUnit.SECONDS.toMillis(PEER_APPLY_SECONDS));
                 bus.makeServiceIdByManagementNodeId(msg, PluginManager.SERVICE_ID, peer.getUuid());
                 MessageReply reply = bus.call(msg);
                 if (reply.isSuccess()) {
