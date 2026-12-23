@@ -3961,8 +3961,10 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   pair).
 - If a management node cannot unload the plugin (it does not answer, its reconcile fails), nothing is removed: the
   plugin is uninstalled and unloaded where it could be, its data and the first backup stay. The uninstall answers
-  with an error saying so; uninstalling the plugin again (License page or API; it needs no install) unloads it on
-  every running node and removes the data. The same finishes a removal that failed or stopped half way.
+  with an error saying so; uninstalling the plugin again through the platform's API (`UninstallFeaturePlugin`; it
+  needs no install) unloads it on every running node and removes the data. The License page lists installed plugins
+  only: there the way is to install the same package again and to uninstall it. Both ways also finish a removal that
+  failed or stopped half way.
 - Before the removal, the management node asks every running node, itself included, for its plugin list and what it
   has loaded: if a node still lists the plugin, still has it loaded, or does not answer, nothing is removed and the
   uninstall answers the same error, naming that node. An uninstall again whose first part ran elsewhere (by hand

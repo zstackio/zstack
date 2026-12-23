@@ -1097,7 +1097,7 @@ public class TestFeaturePluginCoordinator {
             } catch (CloudRuntimeException e) {
                 assertTrue(e.getMessage(), e.getMessage().contains("[10.0.0.1] could not unload it"));
                 assertTrue(e.getMessage(), e.getMessage().contains("its data is kept (backed up to /b/net-1.0.0-t.sql.gz"));
-                assertTrue(e.getMessage(), e.getMessage().contains("uninstall it again"));
+                assertTrue(e.getMessage(), e.getMessage().contains("install the same package again, then uninstall it"));
             }
             assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
         } finally {
@@ -1201,7 +1201,7 @@ public class TestFeaturePluginCoordinator {
             fail("the uninstall reports the data kept");
         } catch (CloudRuntimeException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("[10.0.0.2] could not unload it"));
-            assertTrue(e.getMessage(), e.getMessage().contains("uninstall it again"));
+            assertTrue(e.getMessage(), e.getMessage().contains("install the same package again, then uninstall it"));
         }
         assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
     }
@@ -1217,7 +1217,7 @@ public class TestFeaturePluginCoordinator {
         } catch (CloudRuntimeException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("[10.0.0.2] could not unload it"));
             assertTrue(e.getMessage(), e.getMessage().contains("its data is kept (backed up to /b/net-1.0.0-t.sql.gz"));
-            assertTrue(e.getMessage(), e.getMessage().contains("uninstall it again"));
+            assertTrue(e.getMessage(), e.getMessage().contains("install the same package again, then uninstall it"));
         }
         assertEquals(Arrays.asList("uninstall net --json", "APPLY null"), c.calls);
     }
