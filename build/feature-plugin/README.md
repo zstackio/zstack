@@ -1899,6 +1899,9 @@ one error, a list or an array of them. A field declared `Object`, a raw collecti
 an error that is itself a field of the reply or event (`APIValidateClusterSupportDRSReply.reason`) keeps its text as
 before. The class table this walk keeps drops a plugin's classes at its unload, after its calls are drained.
 
+The platform reads the files under `classes/` itself. The plugin's Java code sees the jars of its `lib/` and not this
+folder: a file the code reads has to be in the jar as well.
+
 The rule is the same for the platform's own answers, and it changes these: the error held by
 `CloneVmInstanceInventory` (`APICloneVmInstanceEvent`), `TrashCleanupResult` (`APICleanUpTrashOnPrimaryStorageEvent`,
 `APICleanUpTrashOnBackupStorageEvent`), `DeleteSnapshotGroupResult` (`APIDeleteVolumeSnapshotGroupEvent`),
