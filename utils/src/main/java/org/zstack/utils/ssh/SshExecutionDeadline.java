@@ -10,6 +10,8 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.security.AccessController;
+import java.security.PrivilegedAction;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -18,11 +20,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** A local wall-clock budget; remote timeout alone cannot bound a stalled SSH channel. */
 class SshExecutionDeadline implements SocketFactory {
-    private static final ScheduledThreadPoolExecutor WATCHDOG = new ScheduledThreadPoolExecutor(2, task -> {
+    // like ThreadFacadeImpl.newThread: these two threads live on and must not keep the feature plugin that asked first
+    private static final ScheduledThreadPoolExecutor WATCHDOG = new ScheduledThreadPoolExecutor(2, task ->
+            AccessController.doPrivileged((PrivilegedAction<Thread>) () -> {
         Thread thread = new Thread(task, "ssh-execution-deadline");
+        thread.setContextClassLoader(SshExecutionDeadline.class.getClassLoader());
         thread.setDaemon(true);
         return thread;
-    });
+    }));
     static {
         WATCHDOG.setRemoveOnCancelPolicy(true);
     }
