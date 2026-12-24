@@ -19,6 +19,7 @@ import org.zstack.header.identity.SharedResourceVO;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.role.*;
 import org.zstack.header.resource.ResourceSourceRefVO;
+import org.zstack.header.rest.NoSDK;
 import org.zstack.header.vo.ResourceVO;
 import org.zstack.header.vo.ResourceVO_;
 import org.zstack.utils.gson.JSONObjectUtil;
@@ -133,6 +134,7 @@ public class RoleUtils {
     }
 
     // Provenance is supplied only by the project-scoped role query, never by policy JSON.
+    @NoSDK
     private static class UnscopedGroupStatement extends PolicyStatement {
     }
 
@@ -140,6 +142,7 @@ public class RoleUtils {
         return JSONObjectUtil.toObject(row.getStatement(), UnscopedGroupStatement.class);
     }
 
+    @NoSDK
     private static class PluginStatement extends PolicyStatement {
         private transient String pluginId;
         private transient String roleUuid;

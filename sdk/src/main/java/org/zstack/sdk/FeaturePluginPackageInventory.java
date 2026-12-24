@@ -92,15 +92,6 @@ public class FeaturePluginPackageInventory  {
         return this.activation;
     }
 
-    public java.lang.String error;
-    public void setError(java.lang.String error) {
-        this.error = error;
-    }
-    public java.lang.String getError() {
-        return this.error;
-    }
-
-
     public java.lang.String type;
     public void setType(java.lang.String type) {
         this.type = type;
@@ -115,6 +106,14 @@ public class FeaturePluginPackageInventory  {
     }
     public java.lang.String getModule() {
         return this.module;
+    }
+
+    public java.lang.String error;
+    public void setError(java.lang.String error) {
+        this.error = error;
+    }
+    public java.lang.String getError() {
+        return this.error;
     }
 
     public java.lang.String incompatible;

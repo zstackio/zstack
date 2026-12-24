@@ -124,15 +124,6 @@ public class FeaturePluginInventory  {
         return this.pendingAction;
     }
 
-    public java.util.List appliedNodes;
-    public void setAppliedNodes(java.util.List appliedNodes) {
-        this.appliedNodes = appliedNodes;
-    }
-    public java.util.List getAppliedNodes() {
-        return this.appliedNodes;
-    }
-
-
     public java.lang.String type;
     public void setType(java.lang.String type) {
         this.type = type;
@@ -147,6 +138,14 @@ public class FeaturePluginInventory  {
     }
     public java.lang.String getModule() {
         return this.module;
+    }
+
+    public java.util.List appliedNodes;
+    public void setAppliedNodes(java.util.List appliedNodes) {
+        this.appliedNodes = appliedNodes;
+    }
+    public java.util.List getAppliedNodes() {
+        return this.appliedNodes;
     }
 
     public java.util.List requires;
