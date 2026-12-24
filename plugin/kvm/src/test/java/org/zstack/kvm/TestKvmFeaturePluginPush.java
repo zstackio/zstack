@@ -26,6 +26,7 @@ import org.zstack.header.rest.JsonAsyncRESTCallback;
 import org.zstack.header.rest.RESTFacade;
 import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginCmd;
 import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginRsp;
+import org.zstack.kvm.KVMAgentCommands.HostFactResponse;
 
 import java.io.File;
 import java.io.IOException;
@@ -63,9 +64,15 @@ public class TestKvmFeaturePluginPush {
         List<HostVO> connectedHosts(Collection<String> hostUuids) {
             return hostUuids.stream().filter(connected::contains).map(TestKvmFeaturePluginPush::host).collect(Collectors.toList());
         }
+
+        @Override
+        List<String> connectedHosts() {
+            return new ArrayList<>(new TreeSet<>(connected));
+        }
     };
     private final Map<String, Deque<ChainTask>> queues = new HashMap<>();
     private final Deque<Call> calls = new ArrayDeque<>();
+    private final Deque<JsonAsyncRESTCallback<HostFactResponse>> facts = new ArrayDeque<>();
     private final Set<String> connected = new HashSet<>(Arrays.asList(HOST, "h2"));
     private final Set<String> busy = new HashSet<>();
     private final Set<String> deleted = new HashSet<>();
@@ -104,6 +111,10 @@ public class TestKvmFeaturePluginPush {
             return null;
         }));
         set("restf", fake(RESTFacade.class, (proxy, method, args) -> {
+            if (((String) args[0]).endsWith(KVMConstant.KVM_HOST_FACT_PATH)) {
+                facts.add((JsonAsyncRESTCallback<HostFactResponse>) args[2]);
+                return null;
+            }
             assertEquals("asyncJsonPostWithSafeLogging", method.getName());
             assertTrue((String) args[0], ((String) args[0]).endsWith(KVMConstant.FEATURE_PLUGIN_APPLY_PATH));
             Call call = new Call();
@@ -263,6 +274,32 @@ public class TestKvmFeaturePluginPush {
         connect((String[][]) null);
         assertTrue(calls.isEmpty());
         assertEquals(3, trigger.next);
+    }
+
+    @Test
+    public void aHostThatStayedConnectedGetsThePartsOfItsNodeAfterTheStart() throws Exception {
+        // h1 has p of an upgrade that was undone, h2 what this node lists, h3 is away, h4 belongs to another node
+        connected.addAll(Arrays.asList("h3", "h4"));
+        othersHosts.add("h4");
+        Files.write(new File(tmp.getRoot(), "p.tar.gz").toPath(), new byte[]{1});
+        deployer.compareConnectedHosts();
+        for (String sha256 : new String[]{"bb", "aa"}) {
+            HostFactResponse rsp = new HostFactResponse();
+            Map<String, String> status = new HashMap<>();
+            status.put("status", "Loaded");
+            status.put("sha256", sha256);
+            rsp.setFeaturePlugins(Collections.singletonMap("p", status));
+            facts.poll().success(rsp);
+        }
+        assertTrue("one push for all hosts, once each has answered", calls.isEmpty());
+        facts.poll().fail(new ErrorCode());
+        assertTrue(facts.isEmpty());
+
+        assertEquals(1, calls.size());
+        assertEquals("p aa AQ==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
+        assertEquals("the page shows it until the host has it", 1, deployer.of(HOST).size());
+        agentAnswers(true, "Loaded", null);
+        assertTrue(deployer.of(HOST).isEmpty());
     }
 
     @Test

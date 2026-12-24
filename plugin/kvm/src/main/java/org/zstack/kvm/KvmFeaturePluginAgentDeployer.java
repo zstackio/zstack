@@ -51,6 +51,8 @@ import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginCmd;
 import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginRsp;
 import org.zstack.kvm.KVMAgentCommands.FeaturePluginPackagesCmd;
 import org.zstack.kvm.KVMAgentCommands.FeaturePluginPackagesRsp;
+import org.zstack.kvm.KVMAgentCommands.HostFactCmd;
+import org.zstack.kvm.KVMAgentCommands.HostFactResponse;
 import org.zstack.utils.ShellResult;
 import org.zstack.utils.ShellUtils;
 import org.zstack.utils.Utils;
@@ -273,12 +275,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             changed.stream().filter(id -> after.containsKey(id)).forEach(id -> mark(h, id, STATE_WAITING, null, null));
         });
 
-        List<String> hostUuids = Q.New(HostVO.class).select(HostVO_.uuid)
-                .eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
-                .eq(HostVO_.status, HostStatus.Connected)
-                .listValues();
         List<String[]> pushes = new ArrayList<>();
-        hostUuids.stream().filter(destMaker::isManagedByUs).forEach(h -> changed.forEach(id -> pushes.add(new String[]{h, id})));
+        connectedHosts().stream().filter(destMaker::isManagedByUs).forEach(h -> changed.forEach(id -> pushes.add(new String[]{h, id})));
         if (pushes.isEmpty()) {
             return;
         }
@@ -390,6 +388,59 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             @Override
             public String getName() {
                 return String.format("push-feature-plugin-%s-to-host-%s", cmd.pluginId, hostUuid);
+            }
+        });
+    }
+
+    /**
+     * Once after the start: a host that stays connected while its management node restarts is not asked what it runs. It
+     * may have the agent part of a change that was undone, from a node that was cut off from the others meanwhile.
+     */
+    void compareConnectedHosts() {
+        if (!new File(index()).exists()) {
+            // no agent part ever came to this node
+            return;
+        }
+        Map<String, String> index = currentIndex();
+        int parallelism = HostGlobalConfig.HOST_LOAD_PARALLELISM_DEGREE.value(Integer.class);
+        List<String[]> pushes = Collections.synchronizedList(new ArrayList<>());
+        List<String> hosts = connectedHosts().stream().filter(destMaker::isManagedByUs).collect(Collectors.toList());
+        new While<>(hosts).step((hostUuid, completion) -> {
+            try {
+                String url = factory.getHostContext(hostUuid).buildUrl(KVMConstant.KVM_HOST_FACT_PATH);
+                restf.asyncJsonPost(url, new HostFactCmd(), new JsonAsyncRESTCallback<HostFactResponse>(completion) {
+                    @Override
+                    public void fail(ErrorCode err) {
+                        // its next connection compares them
+                        completion.done();
+                    }
+
+                    @Override
+                    public void success(HostFactResponse rsp) {
+                        if (rsp.getFeaturePlugins() != null) {
+                            deployedOtherwise(rsp.getFeaturePlugins(), index).forEach(id -> pushes.add(new String[]{hostUuid, id}));
+                        }
+                        completion.done();
+                    }
+
+                    @Override
+                    public Class<HostFactResponse> getReturnClass() {
+                        return HostFactResponse.class;
+                    }
+                }, TimeUnit.MILLISECONDS, PUSH_TIMEOUT);
+            } catch (Throwable t) {
+                // the host was deleted meanwhile, for one
+                completion.done();
+            }
+        }, parallelism).run(new WhileDoneCompletion(null) {
+            @Override
+            public void done(ErrorCodeList errorCodeList) {
+                if (pushes.isEmpty()) {
+                    return;
+                }
+                logger.warn(String.format("connected hosts run other kvmagent parts of feature plugins than this management"
+                        + " node lists, changed on them now: %s", pushes.stream().map(Arrays::toString).collect(Collectors.toList())));
+                pushAndWait(pushes, index, archives(pushes.stream().map(push -> push[1]).collect(Collectors.toSet()), index), parallelism, 0);
             }
         });
     }
@@ -807,6 +858,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     @Override
     public void managementNodeReady() {
         thdf.submitPeriodicTask(new PeriodicTask() {
+            private boolean compared;
+
             @Override
             public TimeUnit getTimeUnit() {
                 return TimeUnit.SECONDS;
@@ -825,6 +878,10 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             @Override
             public void run() {
                 try {
+                    if (!compared) {
+                        compared = true;
+                        compareConnectedHosts();
+                    }
                     reconnectWaitingHosts();
                 } catch (Throwable t) {
                     // thrown on, it would end the periodic task
@@ -899,6 +956,14 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 completion.done();
             }
         });
+    }
+
+    // package-private, unit tests replace it
+    List<String> connectedHosts() {
+        return Q.New(HostVO.class).select(HostVO_.uuid)
+                .eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
+                .eq(HostVO_.status, HostStatus.Connected)
+                .listValues();
     }
 
     // without those in maintenance, which refuse a reconnect and are reconnected when it ends; package-private, unit
