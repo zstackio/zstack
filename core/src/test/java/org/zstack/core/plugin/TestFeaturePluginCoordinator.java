@@ -1,5 +1,6 @@
 package org.zstack.core.plugin;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.FileUtils;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -1195,11 +1196,17 @@ public class TestFeaturePluginCoordinator {
         c.syncFromPeer(damaged);
         assertShown(c.errors.get(0), "net-1.0.0.zpkg", "damaged in transit");
 
+        // the file that cannot be written is named, as on a full disk
+        damaged.setPackageName(String.join("", Collections.nCopies(300, "n")));
+        damaged.setSha256(DigestUtils.sha256Hex("bytes"));
+        c.syncFromPeer(damaged);
+        assertShown(c.errors.get(1), "cannot write " + new File(System.getProperty("java.io.tmpdir"), "feature-plugin"));
+
         c.answers.put("list --json", "[]");
         FetchFeaturePluginPackageMsg unknown = new FetchFeaturePluginPackageMsg();
         unknown.setSha256(SHA_NEW);
         c.handle(unknown);
-        assertShown(c.errors.get(1), "no feature plugin package", SHA_NEW);
+        assertShown(c.errors.get(2), "no feature plugin package", SHA_NEW);
     }
 
     @Test
