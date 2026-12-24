@@ -1056,7 +1056,7 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     }
 
     public List<String> filterSystemTags(List<String> systemTags, String resourceType) {
-        List<SystemTag> tags = resourceTypeSystemTagMap.get(resourceType);
+        List<SystemTag> tags = resourceTypeSystemTagMap.getOrDefault(resourceType, Collections.emptyList());
         return systemTags.stream()
                 .filter(it -> tags.stream().anyMatch(sys -> sys.isMatch(it)))
                 .collect(Collectors.toList());

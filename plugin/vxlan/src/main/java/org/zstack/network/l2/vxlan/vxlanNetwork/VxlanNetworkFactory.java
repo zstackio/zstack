@@ -42,6 +42,7 @@ import org.zstack.network.l2.vxlan.vxlanNetworkPool.VxlanNetworkPoolConstant;
 import org.zstack.network.service.NetworkServiceGlobalConfig;
 import org.zstack.query.QueryFacade;
 import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.tag.TagManager;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
@@ -51,6 +52,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import static org.zstack.core.Platform.argerr;
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
@@ -73,6 +75,8 @@ public class VxlanNetworkFactory implements L2NetworkFactory, Component, VmInsta
     private ResourceConfigFacade rcf;
     @Autowired
     private VxlanNetworkChecker vxlanInterceptor;
+    @Autowired
+    private TagManager tagMgr;
 
     @Override
     public L2NetworkType getType() {
@@ -168,6 +172,17 @@ public class VxlanNetworkFactory implements L2NetworkFactory, Component, VmInsta
 
     @Override
     public boolean start() {
+        // the network exists before its tags are stored
+        tagMgr.installCreateMessageValidator(L2NetworkVO.class.getSimpleName(), msg -> {
+            if (msg instanceof APICreateL2VxlanNetworkMsg) {
+                List<String> foreign = new ArrayList<>(msg.getSystemTags());
+                foreign.removeAll(tagMgr.filterSystemTags(msg.getSystemTags(), L2NetworkVO.class.getSimpleName()));
+                if (!foreign.isEmpty()) {
+                    throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_TAG_10004,
+                            "no system tag matches[%s] for resourceType[%s]", String.join(", ", foreign), L2NetworkVO.class.getSimpleName()));
+                }
+            }
+        });
         return true;
     }
 

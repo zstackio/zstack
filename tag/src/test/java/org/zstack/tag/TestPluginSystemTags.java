@@ -160,9 +160,13 @@ public class TestPluginSystemTags {
         Object declared = option.get(null);
         Map<String, Object> before = state();
         assertFalse(mgr.isMatchedSystemTag("tpm::option::on"));
+        // a type without a tag knows none
+        List<String> given = Collections.singletonList("tpm::option::on");
+        assertEquals(Collections.emptyList(), mgr.filterSystemTags(given, VmInstanceVO.class.getSimpleName()));
 
         mgr.featurePluginLoaded(plugin("tpm", tpm));
         assertTrue(mgr.isMatchedSystemTag("tpm::option::on"));
+        assertEquals(given, mgr.filterSystemTags(given, VmInstanceVO.class.getSimpleName()));
         // registered as the platform's are: the field holds the registry's copy, admin only as annotated
         SystemTag registered = (SystemTag) option.get(null);
         assertNotSame(declared, registered);
