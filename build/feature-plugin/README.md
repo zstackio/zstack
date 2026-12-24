@@ -65,7 +65,7 @@ packed, not run.
 | --- | --- | --- |
 | open an API to the members of a project | [Project access](#project-access) | `RBACInfo` |
 | let users query the plugin's rows | [Query APIs of a plugin](#query-apis-of-a-plugin), [Validating a plugin's query filters](#validating-a-plugins-query-filters) | `@Inventory`, `APIQueryMessage` |
-| give a row an owner and a type of its own | [Plugin resource types](#plugin-resource-types) | `ResourceVO` (reserved) |
+| give a row an owner and a type of its own | [Plugin resource types](#plugin-resource-types) | `ResourceVO` |
 | limit what an account can use | [Limits per account](#limits-per-account) | `ResourceQuota` (reserved) |
 | have settings, for the cloud or for one resource | [Per-resource settings](#per-resource-settings) | `@GlobalConfigDefinition`, `@BindResourceConfig` |
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
@@ -1899,8 +1899,6 @@ itself.
 
 ### Plugin resource types
 
-*Reserved, see [Contents](#contents).*
-
 A resource with a platform UUID, name and owner can be a plugin `@Entity` extending `ResourceVO` directly.
 List just the plugin subclass in `mn.entities`. Give it a unique simple class name and use the platform's
 joined inheritance schema. The plugin's table shares its UUID with the base row, by exactly one foreign key: an
@@ -2555,8 +2553,6 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in fou
    nothing else. An uninstall removes the plugin's `PluginSecretConfigVO` rows with its other data (below).
 
 ### Page addresses
-
-*Reserved, see [Contents](#contents): an address with a parameter.*
 
 Keep the menu on a concrete route. Declare a second route in
 `ui/routes.json` for links to individual resources. For example:
