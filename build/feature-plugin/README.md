@@ -107,6 +107,7 @@ packed, not run.
 | --- | --- | --- |
 | run a program on the routers, add lines to their haproxy, firewall and dnsmasq | [Router plugins](#router-plugins-contract-17) | `RouterConnectHook`, `RouterPluginCommands`, `RouterFillIns` |
 | look into the console connections | [A part in the console proxy](#a-part-in-the-console-proxy-contract-15) | `consoleproxy` (reserved) |
+| carry bytes between a browser and a host, for a terminal for example | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) | `ConsoleStream` |
 
 **On the pages**
 
@@ -548,6 +549,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| bytes in both directions between a page and the plugin's part on a host | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -1220,6 +1222,33 @@ Answer answer = restf.syncJsonPost("http://127.0.0.1:7758/plugin/sample/sessions
 - The part follows an installation, an upgrade and an uninstall with the next ping of the console proxy, up to a minute
   later. A new version starts beside the old one and takes its place once it has started; otherwise the old one goes
   on. The page 插件和模块 says nothing about this part.
+
+### Bytes between a browser and a host (contract 1.9)
+
+`org.zstack.header.plugin.contract.ConsoleStream` lets a page talk to the plugin's part on a host in both directions,
+key by key, through the console proxy that carries the consoles of the VMs. No further port is opened on the
+management node.
+
+```java
+@Autowired
+private ConsoleStream streams;
+
+streams.open("sample-" + vmUuid, hostUuid, port, 60, completion);
+```
+
+- The page connects to `ws(s)://<hostname>:<port>/websockify?token=<token>` with the protocol `binary`, `wss` on an
+  https page. The proxy opens a TCP connection to the port on the host's management address and passes the bytes on
+  unchanged. It connects once more for every further window.
+- Use the same token for the same target every time, as here for one VM. Opening it again renews its time, and the
+  proxy keeps a record of every token it was ever given, so a new one for each window would pile up.
+- The token says where to and is no secret. The part on the host listens only as long as it is needed, takes
+  connections from the management node alone, and asks for a secret of its own before it gives anything away.
+- A host the platform does not know, a port outside 20000 to 30000 (what the hosts' firewall has open, setting
+  `kvmagent.allow.ports`), more than 600 seconds and a token with other characters are refused.
+- Check who may open it before the call: the platform does not know what the port offers.
+- Nothing is stored. After the time the token is gone, also when the plugin is; a restart of the console proxy ends
+  every connection. An open one goes on until the page or the part on the host closes it, so close them in `stop`.
+- Each management node has its own console proxy: open the stream on the node whose address the page uses.
 
 ### Host candidates
 

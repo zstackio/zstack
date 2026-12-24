@@ -1920,6 +1920,11 @@ class TestAgentCheck(CheckCase):
             self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
 
+    def test_the_types_of_1_9_need_1_9(self):
+        for name in ('org.zstack.header.plugin.contract.ConsoleStream',):
+            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 9))), name)
+            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
+
     def test_the_licence_checkers_stay_with_the_platform(self):
         services = zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))
         for name in ('PlatformLicenseQuery', 'HostConnectHook', 'PluginUsageChecker'):

@@ -66,7 +66,7 @@ public class ConsoleProxyBase implements ConsoleProxy {
         this.agentPort = agentPort;
     }
 
-    private void doEstablishConsoleProxyConnection(ConsoleUrl consoleUrl, final ReturnValueCompletion<ConsoleProxyInventory> completion) {
+    void doEstablishConsoleProxyConnection(ConsoleUrl consoleUrl, long tokenTimeout, final ReturnValueCompletion<ConsoleProxyInventory> completion) {
         URI uri = consoleUrl.getUri();
 
         final String targetSchema = uri.getScheme();
@@ -79,7 +79,6 @@ public class ConsoleProxyBase implements ConsoleProxy {
         }
 
         int idleTimeout = ConsoleGlobalConfig.PROXY_IDLE_TIMEOUT.value(Integer.class);
-        long tokenTimeout = ConsoleGlobalConfig.VNC_TOKEN_TIMEOUT.value(Long.class);
         long expiredDate = timer.getCurrentTimeMillis() + tokenTimeout * 1000;
 
         ConsoleProxyCommands.EstablishProxyCmd cmd = new ConsoleProxyCommands.EstablishProxyCmd();
@@ -170,7 +169,7 @@ public class ConsoleProxyBase implements ConsoleProxy {
 
     private void doEstablish(ConsoleUrl consoleUrl, final ReturnValueCompletion<ConsoleProxyInventory> completion) {
         if (consoleUrl.isNeedConsoleProxy()) {
-            doEstablishConsoleProxyConnection(consoleUrl, completion);
+            doEstablishConsoleProxyConnection(consoleUrl, ConsoleGlobalConfig.VNC_TOKEN_TIMEOUT.value(Long.class), completion);
         } else {
             doEstablishDirectConsoleConnection(consoleUrl, completion);
         }

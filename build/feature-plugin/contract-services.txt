@@ -421,3 +421,6 @@ org.zstack.header.volume.block.AccessPathInfo
 org.zstack.header.volumeCache.HostCacheStoreDeviceRef
 org.zstack.utils.network.NicIpAddressInfo
 org.zstack.zql.ZQLQueryReturn
+# @since 1.9
+# bytes between a browser and the plugin's part on a host, through the console proxy
+org.zstack.header.plugin.contract.ConsoleStream
