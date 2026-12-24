@@ -215,10 +215,6 @@ public class LoadedFeaturePlugin {
     }
 
     public void requireContractMinor(int minor, String capability) {
-        requireContractMinor(contractMinor, minor, capability);
-    }
-
-    static void requireContractMinor(int contractMinor, int minor, String capability) {
         if (contractMinor < minor) {
             throw new IllegalArgumentException(capability + " requires contract >=1." + minor);
         }

@@ -34,7 +34,6 @@ import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.plugin.contract.ContractVersion;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
-import org.zstack.header.plugin.sdk.PluginLicenseChecker;
 import org.zstack.header.plugin.sdk.PluginUsageChecker;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.managementnode.ManagementNodeVO_;

@@ -53,9 +53,6 @@ public class ExternalPrimaryStorageVolumeTOExtensionAdapter implements FeaturePl
                 .getBeansOfType(ExternalPrimaryStorageVolumeTOExtensionPoint.class).values().stream()
                 .filter(ext -> ext.getClass().getClassLoader() == plugin.getClassLoader())
                 .collect(Collectors.toList());
-        if (!beans.isEmpty()) {
-            plugin.requireContractMinor(6, ExternalPrimaryStorageVolumeTOExtensionPoint.class);
-        }
         Set<String> identities = new HashSet<>();
         List<Hook> added = new ArrayList<>();
         for (ExternalPrimaryStorageVolumeTOExtensionPoint ext : beans) {

@@ -18,7 +18,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.security.PublicKey;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -266,7 +265,6 @@ public final class RouterPluginSnapshot {
 
     static final long MAX_CUT = 16L << 20;
     static final long MAX_EXPANDED_CUT = MAX_CUT + (3L << 20);
-    static final int ROUTER_MINOR = 7;
 
     static final class Target {
         final boolean binary;
@@ -298,7 +296,6 @@ public final class RouterPluginSnapshot {
             management = desc.has("mn");
             contract = desc.getAsJsonObject("requires").get("contract").getAsString();
             contractMinor = ContractVersion.requiredMinor(Collections.singletonMap("contract", contract));
-            require(contractMinor >= ROUTER_MINOR, "Router plugin requires contract >=1." + ROUTER_MINOR);
         }
     }
 

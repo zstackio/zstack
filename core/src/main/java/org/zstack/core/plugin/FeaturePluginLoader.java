@@ -433,7 +433,6 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         p.id = id;
         p.dir = dir;
         describe(p);
-        LoadedFeaturePlugin.requireContractMinor(p.contractMinor, 8, DeclaredDefault.class.getName());
         DefaultListableBeanFactory beans = new DefaultListableBeanFactory();
         XmlBeanDefinitionReader reader = new XmlBeanDefinitionReader(beans);
         files.forEach(reader::loadBeanDefinitions);

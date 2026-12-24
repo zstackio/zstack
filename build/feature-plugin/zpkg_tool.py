@@ -45,7 +45,7 @@ SIGNATURE = 'META-INF/zpkg.sig'
 DESCRIPTOR = 'plugin.yaml'
 PACKAGE_ROOTS = ('lib/', 'classes/', 'db/', 'drivers/', 'agent/', 'ui/')
 OPTIONAL_UI_LOCALES = ('de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
-# The React of the Cloud UI shell; from contract 1.6 the shell shares it with remotes, which carry no copy of it.
+# The React of the Cloud UI shell, which shares it with remotes: they carry no copy of it.
 UI_REACT = '19.3.1'
 # The names the shared @zstack modules of the shipped UI releases export, by contract (gen-ui-exports).
 UI_EXPORTS = os.path.join(HERE, 'ui-exports.txt')
@@ -1832,7 +1832,7 @@ def ui_problems(stage, desc, contract, rules, platform_lib, mn_supers):
     problems = ['ui-bff: ui/bff/'] if os.path.isdir(os.path.join(stage, 'ui', 'bff')) else []
     shared = shared_modules(stage)
     problems += ['ui-shared: %s must request a version range containing React %s' % (m['name'], UI_REACT) for m in shared
-                 if contract >= (1, 6) and m['name'] in rules.UI_REACT_MODULES
+                 if m['name'] in rules.UI_REACT_MODULES
                  and not rules.version_in_range(UI_REACT, rules._react_range(m['requiredVersion']))]
     # a part the platform draws has no code in the remote
     silent = [s for s in slots if s.get('requiredApis') == [] and not rules.ui_platform_drawn(s)]

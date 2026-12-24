@@ -3,7 +3,6 @@ package org.zstack.identity;
 import org.apache.commons.io.IOUtils;
 import org.junit.After;
 import org.junit.Test;
-import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
 import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
@@ -19,13 +18,10 @@ import org.zstack.header.message.APIMessage;
 import org.zstack.header.plugin.contract.ResourceQuota;
 import org.zstack.header.vo.ResourceVO;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.List;
-import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -273,23 +269,6 @@ public class TestPluginResourceQuotas {
             } catch (IllegalArgumentException e) {
                 assertEquals("invalid create API for item_test.size", e.getMessage());
             }
-        }
-    }
-
-    @Test
-    public void anAmountNeedsAPackageOfContract18() throws Exception {
-        Constructor<LoadedFeaturePlugin> plugin = LoadedFeaturePlugin.class.getDeclaredConstructor(String.class,
-                ClassLoader.class, List.class, Map.class, List.class, ApplicationContext.class, int.class);
-        plugin.setAccessible(true);
-        try (GenericApplicationContext context = new GenericApplicationContext()) {
-            context.getBeanFactory().registerSingleton("item_test.size",
-                    new ResourceQuota(100, account -> 0, Collections.singletonMap(CreateItem.class, msg -> 5)));
-            context.refresh();
-            manager().featurePluginLoaded(plugin.newInstance("item-test", getClass().getClassLoader(),
-                    Collections.singletonList(CreateItem.class), Collections.emptyMap(), Collections.emptyList(), context, 7));
-            fail("a package of contract 1.7");
-        } catch (IllegalArgumentException e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("requires contract >=1.8"));
         }
     }
 }

@@ -19,7 +19,6 @@ import java.util.regex.Pattern;
  * The listeners of a setting are called on every node when its value in effect changes, so also when the plugin goes.
  * When a node starts, a map written as literals is in effect before the platform's components start; a setting that is
  * read only then needs a restart after the plugin's installation.
- * Before contract 1.8 only the memory limits of the KVM agent had such a default, in a form of their own.
  */
 @PluginSdk(since = "1.4")
 public final class DeclaredDefault {

@@ -925,36 +925,6 @@ class TestContractList(CheckCase):
                          '# constants and settings\norg.zstack.header.host.HostConstant\n# data structures\n'
                          'org.zstack.header.vm.VmInstanceVO\n', texts[0])
 
-    def test_query_condition_requires_contract_1_6(self):
-        condition = 'org.zstack.header.query.QueryCondition'
-        self.plain(condition)
-        for floor in ('1.2', '1.5', '1.6'):
-            desc = dict(CONTRACT_DESC, requires={'contract': '>=' + floor})
-            expected = [] if floor == '1.6' else ['contract-reference: ' + condition]
-            self.assertEqual(expected, self.run_check(refs=[condition], desc=desc))
-
-    def test_external_storage_contract_floor(self):
-        builder = 'org.zstack.header.storage.addon.primary.ExternalPrimaryStorageSvcBuilder'
-        hook = 'org.zstack.kvm.ExternalPrimaryStorageVolumeTOExtensionPoint'
-        monitor = 'org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo'
-        self.platform_classes({builder: ((), (), INTERFACE), hook: ((), (), INTERFACE), monitor: ((), (), 0)})
-        refs = [builder, hook, monitor]
-        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.5'})
-        self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
-        desc['requires']['contract'] = '>=1.6'
-        self.assertEqual([], self.run_check(refs=refs, desc=desc))
-
-    def test_vm_health_check_contract_floor(self):
-        check = 'org.zstack.header.plugin.contract.VmHealthCheck'
-        context = 'org.zstack.header.plugin.contract.VmHealthContext'
-        review = 'org.zstack.header.plugin.contract.VmHealthReview'
-        self.platform_classes({check: ((), (), INTERFACE), context: ((), (), 0), review: ((), (), INTERFACE)})
-        refs = [check, context, review]
-        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.7'})
-        self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
-        desc['requires']['contract'] = '>=1.8'
-        self.assertEqual([], self.run_check(refs=refs, desc=desc))
-
     def test_commands_over_ssh_contract_floor(self):
         refs = ['org.zstack.utils.ssh.' + name for name in ('Ssh', 'SshException', 'SshResult')]
         self.plain(*refs)
@@ -1364,38 +1334,37 @@ class TestAgentCheck(CheckCase):
             open(os.path.join(stage, 'classes', 'f%05d.txt' % i), 'w').close()
         self.assertEqual(['a router takes plugin.yaml and the manifest of at most 1 MiB each: the package has 14001 files'], problems())
 
-    def test_the_router_services_are_in_the_contract_from_1_7(self):
-        for name in ('org.zstack.header.plugin.contract.RouterPluginCommands',
-                     'org.zstack.header.plugin.contract.RouterFillIns'):
-            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))))
-            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 6))))
+    def test_the_types_whose_form_changed_with_1_8_need_it(self):
+        for name in ('HostCandidateFilter', 'HostCandidatePreference', 'OperationCheck'):
+            name = 'org.zstack.header.plugin.contract.' + name
+            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
+            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
 
-    def test_the_checks_a_plugin_puts_on_its_own_settings_are_in_the_contract_from_1_7(self):
-        for name in ('org.zstack.core.config.GlobalConfigValidatorExtensionPoint',
+    def test_every_contract_has_all_other_types_of_1_8(self):
+        services = zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 0))
+        for name in ('org.zstack.header.plugin.contract.RouterPluginCommands',
+                     'org.zstack.header.plugin.contract.RouterFillIns',
+                     'org.zstack.header.plugin.contract.DeclaredDefault',
+                     'org.zstack.header.plugin.contract.VmHealthCheck',
+                     'org.zstack.header.plugin.contract.VmHealthReview',
+                     'org.zstack.header.plugin.contract.PluginDeploymentQuery',
+                     'org.zstack.core.config.GlobalConfigValidatorExtensionPoint',
                      'org.zstack.core.config.GlobalConfigException',
                      'org.zstack.resourceconfig.ResourceConfig',
                      'org.zstack.resourceconfig.ResourceConfigValidatorExtensionPoint',
                      'org.zstack.resourceconfig.ResourceConfigUpdateExtensionPoint',
-                     'org.zstack.resourceconfig.ResourceConfigDeleteExtensionPoint'):
-            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
-            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 6))), name)
-
-
-    def test_the_types_of_1_8_need_1_8(self):
-        for name in ('org.zstack.header.plugin.contract.HostCandidateFilter',
-                     'org.zstack.header.plugin.contract.HostCandidatePreference',
-                     'org.zstack.header.plugin.contract.OperationCheck',
-                     'org.zstack.header.plugin.contract.DeclaredDefault',
-                     'org.zstack.header.plugin.contract.VmHealthCheck',
-                     'org.zstack.header.plugin.contract.PluginDeploymentQuery',
+                     'org.zstack.resourceconfig.ResourceConfigDeleteExtensionPoint',
+                     'org.zstack.header.query.QueryCondition',
+                     'org.zstack.header.storage.addon.primary.ExternalPrimaryStorageSvcBuilder',
+                     'org.zstack.kvm.ExternalPrimaryStorageVolumeTOExtensionPoint',
+                     'org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo',
                      'org.zstack.core.thread.CoalesceQueue',
                      'org.zstack.core.thread.ReturnValueCoalesceQueue',
                      'org.zstack.tag.SystemTagCreator',
                      'org.zstack.core.db.QueryMore',
                      'org.zstack.header.host.HostNUMANode',
                      'org.zstack.header.vm.VmInstanceDeletionPolicyManager$VmInstanceDeletionPolicy'):
-            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
-            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
+            self.assertTrue(zpkg_tool.allowed(name, *services), name)
 
     def test_the_types_of_1_9_need_1_9(self):
         for name in ('org.zstack.header.plugin.contract.ConsoleStream',):

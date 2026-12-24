@@ -74,10 +74,9 @@ public class TestRouterPluginSnapshot {
     }
 
     @Test
-    public void aRouterPartNeedsContractOneSevenAndAProgramOrFillIns() {
+    public void aRouterPartNeedsAProgramOrFillIns() {
         assertEquals(true, target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7").binary);
         assertEquals(false, target("{\"fillIns\":[\"haproxy\"]}", ">=1.7").binary);
-        refused(() -> target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.6"), "a 1.6 router part was accepted");
         refused(() -> target("{\"runOn\":\"both\"}", ">=1.7"), "neither a program nor fill-ins was accepted");
         refused(() -> target("{\"binary\":\"other\"}", ">=1.7"), "another program path was accepted");
     }
