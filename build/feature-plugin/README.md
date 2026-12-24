@@ -548,6 +548,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| a search field of the object that the rows of a list belong to, such as the address of a load balancer | "Search fields of a related object" in [Selecting native controls](#selecting-native-controls-contract-15) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -3274,10 +3275,21 @@ an error, never answered with a part of the VMs.
 **Search fields of the other lists (contract 1.8).** 587 lists take a `list.filter`, the VM list with more keys than the
 ones above. The line `1.8 list.filter` of `ui-exports.txt` has them as `<name>/<key>`, for example `Host/serverUuid` or
 `Cluster.Host/ipmiAddress`: fields of the rows as the management node calls them. A text finds every row that contains
-it, a number and a date take a range, sizes in GiB. `__systemTag__` and `__userTag__` look into the tags of the rows. A
-key that the list can search already adds nothing. Fields that are true or false are not among them, use a condition of
-a toolbar. With `"requiredApis": []` a key that is a column of the list is there for the users who may see the column,
-any other key for every user of the list.
+it, a number and a date take a range, sizes in GiB. A key that the list can search already adds nothing. Fields that are
+true or false and the tags of the rows are not among them, use a condition of a toolbar. With `"requiredApis": []` a key
+that is a column of the list is there for the users who may see the column, any other key for every user of the list.
+
+**Search fields of a related object (contract 1.9).** The rows of a list belong to other objects: a load balancer has a
+virtual IP, a VM has an image. `<relation>.<field>` finds the rows by a field of such an object:
+
+```json
+{"slot":"list.filter","resource":"LoadBalancer","module":"vip.ip","title":"lb-search.address","requiredApis":[]}
+```
+
+The line `1.9 list.filter` of `ui-exports.txt` has them as `<name>/<relation>.<field>`. The field is one of the search in
+the list of that object and takes the same values there, and it is there only for users who may open that list: an
+account does not search its VMs by `host.name`. The title says whose field it is, 虚拟 IP 地址 and not 地址. A key goes
+over one relation, `vip.l3Network.name` is refused.
 
 From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
 `ui/slots.json`, for example `vm-primary-storage-filter` 1.2.0 with `list.filter` entries next to its

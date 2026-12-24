@@ -2318,6 +2318,30 @@ class TestUiCheck(CheckCase):
                         [dict(slot, title='tpm.absent')], [dict(slot, query='a')]):
             self.assertTrue(check(entries), entries)
 
+    def test_a_search_field_may_belong_to_a_related_object(self):
+        exports = os.path.join(self.tmp, 'ui-exports.txt')
+        fields = {'LoadBalancer', 'LoadBalancer/name'}
+        zpkg_tool.write_ui_exports(exports, '1.8', {'@zstack/utils': {'a'}, 'list.filter': fields})
+        zpkg_tool.write_ui_exports(exports, '1.9', {'@zstack/utils': {'a'}, 'list.filter': fields | {'LoadBalancer/vip.ip'}})
+
+        def check(field, contract='>=1.9'):
+            slot = {'slot': 'list.filter', 'resource': 'LoadBalancer', 'module': field, 'title': 'tpm.flag', 'requiredApis': []}
+            files = {'ui/slots.json': json.dumps([slot]), 'ui/locale/en-US.json': '{"tpm.flag":"Address"}',
+                     'ui/locale/zh-CN.json': '{"tpm.flag":"Address"}'}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json', 'ui/menus.json']))
+            with mock.patch.object(zpkg_tool, 'UI_EXPORTS', exports):
+                return self.ui_stage(ui={'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}, files=files, requires={'contract': contract})
+
+        self.assertEqual([], check('name', '>=1.8'))
+        self.assertEqual([], check('vip.ip'))
+        self.assertEqual(['list.filter vip.ip requires contract >=1.9'], check('vip.ip', '>=1.8'))
+        self.assertEqual(['ui-slot: list.filter LoadBalancer host.name: there is no such key at this place'], check('host.name'))
+        for field in ('vip.l3Network.name', 'vip.', '.ip', 'vip..ip', 'vip.ip\n', 'Vip.ip'):
+            self.assertEqual(['invalid list.filter field'], check(field), field)
+        for tag in ('__systemTag__', '__userTag__'):
+            self.assertEqual(['list.filter %s: a tag is no field of a search, a part in list.toolbar can set it as a condition '
+                              'with setFilterCondition' % tag], check(tag))
+
     def test_settings_on_the_global_settings_page(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
         slot = {'slot': 'globalConfig.field', 'resource': 'VmInstance', 'module': 'vm.uniqueVmName', 'title': 'tpm.flag'}
@@ -3610,6 +3634,18 @@ class TestOneListOfPageSlots(unittest.TestCase):
         written_out = {name: {'slots': place['slots'], 'searchKeys': keys} for name, place in shared.items()}
         self.assertEqual(zpkg_tool.ui_named_places(written_out), zpkg_tool.ui_named_places(shared))
         self.assertIn(('list.filter', 'Host.VmInstance', 'cpuNum'), zpkg_tool.ui_named_places(shared))
+
+    def test_a_related_object_has_the_search_fields_of_its_list(self):
+        slots = ['list.column', 'list.filter']
+        places = {'LoadBalancer': {'slots': slots, 'searchKeys': {'name': {}}, 'related': {'vip': 'PublicNetwork.Vip'}},
+                  'VpcVrouter.LoadBalancer': {'slots': slots, 'keysOf': 'LoadBalancer'},
+                  'Tag.LoadBalancer': {'slots': ['list.column'], 'keysOf': 'LoadBalancer'},
+                  'Vip': {'slots': slots, 'searchKeys': {'ip': {}, 'ipVersion': {'listOnly': True}}},
+                  'PublicNetwork.Vip': {'slots': slots, 'keysOf': 'Vip'}}
+        self.assertEqual(
+            {('list.filter', name, key) for name in ('LoadBalancer', 'VpcVrouter.LoadBalancer') for key in ('name', 'vip.ip')}
+            | {('list.filter', name, key) for name in ('Vip', 'PublicNetwork.Vip') for key in ('ip', 'ipVersion')},
+            {place for place in zpkg_tool.ui_named_places(places) if len(place) == 3})
 
     def test_every_call_of_the_toolkit_is_sorted(self):
         """What a part that calls no interface of its plugin may take: a new hook of the toolkit needs a decision."""
