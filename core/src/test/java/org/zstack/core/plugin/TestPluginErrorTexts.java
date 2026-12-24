@@ -49,7 +49,7 @@ public class TestPluginErrorTexts {
                 .getBytes(StandardCharsets.UTF_8));
         return new LoadedFeaturePlugin(id, getClass().getClassLoader(), Collections.emptyList(),
                 Collections.singletonMap("i18n/globalErrorCodeMapping/" + file.getName(), file), Collections.emptyList(),
-                null, null, contractMinor);
+                null, contractMinor);
     }
 
     private String shown(String locale) {

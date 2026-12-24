@@ -63,13 +63,8 @@ public abstract class EventBasedGarbageCollector extends GarbageCollector {
 
                 logger.debug(String.format("[GC] the job[name:%s, id:%s] is triggered by an event[%s]", NAME, uuid, path));
 
-                synchronized (EventBasedGarbageCollector.this) {
-                    if (released) {
-                        return;
-                    }
-                    vo.setStatus(GCStatus.Processing);
-                    dbf.update(vo);
-                }
+                vo.setStatus(GCStatus.Processing);
+                dbf.update(vo);
                 runTrigger();
             }
         });

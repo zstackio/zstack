@@ -153,7 +153,10 @@ public class StringSimilarity {
             if (ElaborationSearchMethod.distance == e.getMethod()) {
                 continue;
             }
-            patterns.put(e.getRegex(), Pattern.compile(e.getRegex(), Pattern.DOTALL | Pattern.CASE_INSENSITIVE));
+            // find() tries every position by itself: a leading ".*" changes no result, but makes a miss cost the
+            // square of the text's length, seconds of processor time per refused message while a server starts
+            String regex = e.getRegex().replaceFirst("^(\\.\\*)+(?![?+])", "");
+            patterns.put(e.getRegex(), Pattern.compile(regex, Pattern.DOTALL | Pattern.CASE_INSENSITIVE));
         }
     }
 

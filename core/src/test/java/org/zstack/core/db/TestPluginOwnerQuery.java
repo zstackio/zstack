@@ -126,32 +126,6 @@ public class TestPluginOwnerQuery {
         }
         assertNull(FeaturePluginPersistenceUnits.unitOfStatement(query + where));
     }
-    @Test
-    public void onlyTransferredTypesMayReadTheNativeShareWithinTheSameAccountScope() {
-        EntityManagerFactory factory = (EntityManagerFactory) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{EntityManagerFactory.class}, (proxy, method, args) -> null);
-        String query = "SELECT r FROM PluginResourceVO r WHERE ";
-        FeaturePluginPersistenceUnits.register("transfer", factory, null, Arrays.asList(PluginResourceVO.class),
-                Arrays.asList(PluginResourceVO.class.getName()));
-        String filter;
-        try {
-            filter = FeaturePluginPersistenceUnits.ownerRestriction("r", "'A','B'", PluginResourceVO.class);
-            assertEquals("transfer", FeaturePluginPersistenceUnits.unitOfStatement(query + filter).pluginId);
-            for (String invalid : Arrays.asList(query.replace(" r WHERE", " r, SharedResourceVO s WHERE") + filter,
-                    query + filter.replace("s.receiverAccountUuid IN ('A','B')", "s.receiverAccountUuid IN ('C')"),
-                    query.replace("SELECT r", "DELETE") + filter)) {
-                assertThrows(CloudRuntimeException.class, () -> FeaturePluginPersistenceUnits.unitOfStatement(invalid));
-            }
-        } finally {
-            FeaturePluginPersistenceUnits.unregister("transfer");
-        }
-        FeaturePluginPersistenceUnits.register("ordinary", factory, null, Arrays.asList(PluginResourceVO.class));
-        try {
-            assertThrows(CloudRuntimeException.class, () -> FeaturePluginPersistenceUnits.unitOfStatement(query + filter));
-        } finally {
-            FeaturePluginPersistenceUnits.unregister("ordinary");
-        }
-    }
 
     @Test
     public void onlyCorrelatedTagReadsForPluginResourcesMayCrossIntoThePlatformUnit() {

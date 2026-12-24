@@ -642,13 +642,7 @@ def release_check(registry, workspace, refs):
             included.append({'module': p['module'], 'version': p['version'], 'sha256': p['sha256']})
 
     zstack = os.path.join(workspace, REPO_DIRS['zstack'])
-    catalog = 'conf/adoptableModules.yaml'
-    files = _git(zstack, 'ls-tree', '-r', '--name-only', refs['zstack'], '--', 'conf/db/', catalog).splitlines()
-    modules = yaml.safe_load(_git(zstack, 'show', '%s:%s' % (refs['zstack'], catalog))) if catalog in files else {}
-    for module in modules.values():
-        for name in module.get('platformMigrations', {}):
-            if 'conf/db/upgrade/' + name not in files:
-                missing.append('missing platform migration %s for %s' % (name, module['id']))
+    files = _git(zstack, 'ls-tree', '-r', '--name-only', refs['zstack'], '--', 'conf/db/').splitlines()
     upgrade = set()
     for f in files:
         if not (f.startswith('conf/db/upgrade/') and f.endswith('.sql')):
@@ -656,16 +650,6 @@ def release_check(registry, workspace, refs):
         sql = _git(zstack, 'show', '%s:%s' % (refs['zstack'], f))
         if re.match(r'conf/db/upgrade/V[^/]*__schema\.sql$', f):
             upgrade.update(_normalized(sql))
-        for module in modules.values():
-            # Keep the original Flyway scripts byte-for-byte. Include quoted table names in procedure calls.
-            digest = module.get('platformMigrations', {}).get(os.path.basename(f))
-            if digest and f == 'conf/db/upgrade/' + os.path.basename(f):
-                if hashlib.sha256(sql.encode('utf-8')).hexdigest() != digest:
-                    missing.append('changed platform migration %s for %s' % (f, module['id']))
-                continue
-            for table in module.get('tables', {}):
-                if re.search(r'\b%s\b' % re.escape(table), sql, re.I):
-                    missing.append('%s refers to table %s adopted by %s' % (f, table, module['id']))
     for f in files:
         if re.match(r'conf/db/modules/[^/]+/[^/]+\.sql$', f):
             lost = [s for s in _normalized(_git(zstack, 'show', '%s:%s' % (refs['zstack'], f))) if s not in upgrade]

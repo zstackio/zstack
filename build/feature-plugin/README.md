@@ -57,7 +57,6 @@ packed, not run.
 | decide one of the platform's own checks | [Contract mode](#contract-mode) | `CheckDecider` (the ids of 1.9 reserved) |
 | refuse an operation on a VM, a volume or a snapshot, or a run of a scheduled job | [Operation checks](#operation-checks-contract-18) | `OperationCheck` (the names of 1.9 reserved) |
 | keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference-contract-18) | `HostCandidateFilter`, `HostCandidatePreference` |
-| do something while a VM is created or started | [Steps in VM operations](#steps-in-vm-operations) | `VmOperationStep` (reserved) |
 | have ill VMs moved to another host | [Ill VMs](#ill-vms-contract-18) | `VmHealthCheck`; `VmHealthReview` (reserved) |
 | check a host when it connects | [Host connect check](#host-connect-check) | `HostConnectHook` |
 | know what the platform does when one of these calls hangs | [A call that does not end](#a-call-that-does-not-end) | |
@@ -74,13 +73,11 @@ packed, not run.
 | --- | --- | --- |
 | open an API to the members of a project | [Project access in contract 1.5](#project-access-in-contract-15) | `RBACInfo` |
 | let users query the plugin's rows | [Query APIs of a plugin](#query-apis-of-a-plugin), [Validating a plugin's query filters](#validating-a-plugins-query-filters-contract-16) | `@Inventory`, `APIQueryMessage` |
-| give a row an owner, a type and tags of its own | [Plugin resource types](#plugin-resource-types-contract-15) | `ResourceVO`, `ResourceTagWriter` (both reserved) |
+| give a row an owner and a type of its own | [Plugin resource types](#plugin-resource-types-contract-15) | `ResourceVO` (reserved) |
 | limit what an account can use | [Limits per account](#limits-per-account-contract-15) | `ResourceQuota` (reserved) |
 | have settings, for the cloud or for one resource | [Per-resource settings](#per-resource-settings) | `@GlobalConfigDefinition`, `@BindResourceConfig` |
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
-| do something at fixed times | [Running an action on the platform scheduler](#running-an-action-on-the-platform-scheduler-contract-15) | `ScheduledAction` (reserved) |
 | run a long task with progress | [Plugin long jobs](#plugin-long-jobs-contract-15) | `@LongJobFor` (reserved) |
-| repeat a clean-up until it works | [Jobs that clean up later](#jobs-that-clean-up-later-contract-15) | `mn.gc` (reserved) |
 | send many small changes in a few commands | [Requests that can go together](#requests-that-can-go-together-contract-18) | `CoalesceQueue` (reserved) |
 | name an operation and its resource in the audit | [Operation records](#operation-records) | `<id>.auditApi.<message class>`; `APIAuditor` (reserved) |
 | keep a password or a key | [Secrets](#secrets) | `@EncryptColumn`, `@NoLogging`; `secretCommand`, `<secret>true</secret>` (both reserved) |
@@ -95,10 +92,10 @@ packed, not run.
 | run something before or after a command of the agent | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command` |
 | change the definition of a VM, a disk or a NIC | [VM definition and host facts](#vm-definition-and-host-facts) | `sdk.register_vm_xml_contributor`; with `operation`, for a running VM, reserved |
 | report facts of the host, read its bonds and NUMA nodes | [VM definition and host facts](#vm-definition-and-host-facts), [Reading Linux bond members](#reading-linux-bond-members) | `sdk.register_host_fact_provider`, `sdk.get_bond_members`, `sdk.get_numa_topology` |
-| keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` (reserved) |
+| keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` |
 | hear the events of libvirt | [Libvirt events](#libvirt-events) | `sdk.register_libvirt_event` (reserved) |
 | know that the packet filter was written anew, or that VMs were fenced | [Data for the agent part](#data-for-the-agent-part) | `sdk.register_firewall_refresh_event`; `sdk.register_ha_cleanup_handler` (reserved) |
-| write a log, clean up before the uninstall, keep state, say whether the part is well | [State and health of the agent part](#state-and-health-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`; `sdk.data_dir`, `sdk.register_health_check` (both reserved) |
+| write a log, clean up before the uninstall, keep state | [State of the agent part](#state-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`, `sdk.data_dir` |
 | bring rpm packages that the part needs | [Hosts that refuse or fail a plugin's kvmagent part](#hosts-that-refuse-or-fail-a-plugins-kvmagent-part) | `kvmagent.packages` (reserved) |
 | read a running guest, change the packet filter | [Reading a running guest and taking the packet-filter lock](#reading-a-running-guest-and-taking-the-packet-filter-lock-contract-15) | `sdk.domain_xml`, `sdk.query_guest_agent`, `sdk.xtables_lock` (all reserved) |
 | measure hosts and VMs, for charts and alarms too | [Plugin pages call the management node](#plugin-pages-call-the-management-node), "KVM host gauge snapshots" and "Publishing gauges in ZWatch" | `sdk.register_metric_collector`, `HostMetricSubscription` (for VMs reserved) |
@@ -117,13 +114,13 @@ packed, not run.
 | --- | --- | --- |
 | build a page like the platform's own | [Cloud page components](#cloud-page-components), [Public page toolkit v1](#public-page-toolkit-v1-contract-16), [Page addresses](#page-addresses) | `ui/routes.json`, `ui/menus.json`, `@zstack/design-biz-cloud/feature-plugin-v1` |
 | add a tab, a field, a column, a tool or a card to a page of the platform | [Page slots](#page-slots) | `detail.tab`, `detail.field`, `list.column`, `list.toolbar`, `dashboard.card`; `list.action` (reserved) |
-| add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in, and `wizard.step`, are reserved |
-| have a column exported, or filter by it | [Page slots](#page-slots), "Columns of a list"; [Filtering a list by a plugin's column](#filtering-a-list-by-a-plugins-column-contract-16) | `"export": true`; `"filter": true` with `ListColumnFilter` (reserved) |
+| add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in is reserved |
+| have a column exported | [Page slots](#page-slots), "Columns of a list" | `"export": true` |
 | show how many resources there are | [Selecting native controls](#selecting-native-controls-contract-15), "Cards that count" | `dashboard.card` with `count` |
 | add a button to the console of a VM | [Page slots](#page-slots) | `console.action` |
 | search a list by one more field, hide a button of the platform | [Selecting native controls](#selecting-native-controls-contract-15) | `list.filter`, `action.hide` |
+| hide a field, a column or a setting of the platform | [Selecting native controls](#selecting-native-controls-contract-15), "Hiding a field, a column or a setting" | `field.hide`, `column.hide`, `setting.hide` |
 | show a setting on 全局设置 | [Settings on the global settings page](#settings-on-the-global-settings-page-contract-18) | `globalConfig.field` |
-| have the plugin's objects found in the header | [Find plugin objects in the Cloud header](#find-plugin-objects-in-the-cloud-header-contract-16) | `search.resource` |
 | read and write from a page, run operations of the platform | [Plugin pages call the management node](#plugin-pages-call-the-management-node) | `useFeaturePluginQuery`, `useFeaturePluginAction`, `platformActions` |
 | read what the pages of the platform show | [Public page toolkit v1](#public-page-toolkit-v1-contract-16) | `gql`, `useFeaturePluginListQuery`, `useFeaturePluginAccount` |
 | send a file as an image | [Sending a file as an image](#sending-a-file-as-an-image-contract-18) | `useFeaturePluginImageUpload` |
@@ -134,13 +131,13 @@ packed, not run.
 
 | You want to | Read | With |
 | --- | --- | --- |
-| bind the package to a module of the license | [Require an add-on for a package](#require-an-add-on-for-a-package), [Report which resources use an add-on](#report-which-resources-use-an-add-on) | `license.addon`, `AddonResourceUsage` (both reserved) |
+| bind the package to a module of the license | [Require an add-on for a package](#require-an-add-on-for-a-package) | `license.addon` (reserved) |
 | ask what the license allows | [Licensed platform capabilities](#licensed-platform-capabilities) | `PlatformLicenseQuery` |
 | keep a package that is in use, clean up when it goes | [Uninstall, upgrade and the plugin's data](#uninstall-upgrade-and-the-plugins-data) | `lifecycle`, `PluginUsageChecker` |
 | know when an installation takes effect | [Plugins taking effect with a restart](#plugins-taking-effect-with-a-restart) | `activation` |
 | deliver a change to a module of the platform | [Module packages](#module-packages), [Plugins building on a module package](#plugins-building-on-a-module-package) | `type: module` |
 
-The packer also knows `replace.block`, `drivers/` and `adopts`. Each serves one kind of package that is made together
+The packer also knows `replace.block` and `drivers/`. Each serves one kind of package that is made together
 with the platform. Ask the developers of the platform before you use one.
 
 ## Limit a plugin to tested KVM hosts
@@ -392,8 +389,8 @@ Contract 1.2 adds hooks on VM and host operations, each with a time bound, and w
 more page slots: the agent's VM definition contribution and host facts, now bounded
 (`sdk.register_vm_xml_contributor`, `sdk.register_host_fact_provider`, "VM definition and host facts"); data for the
 agent part with an agent command (`AgentCommandPayload`, "Data for the agent part"); the host connect check, now
-bounded (`HostConnectHook`, "Host connect check"); steps in VM operations (`VmOperationStep`, "Steps in VM
-operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
+bounded (`HostConnectHook`, "Host connect check"); secrets: an encrypted column of a plugin's own table, and the
+rule that a secret goes through a
 `@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
 `detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes nested
 in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"); and the public data
@@ -609,6 +606,8 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | other words for an error of the platform | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) |
 | the image in the messages that bring a template or an ISO to a primary storage | `VmInstanceSpec.ImageSpec` in [Contract mode](#contract-mode) |
 | commands on a server that has no agent part, such as an image server | [Commands on a server over SSH](#commands-on-a-server-over-ssh-contract-19) |
+| a page that deletes the value one resource has of its own for a declared setting | "Deleting the value again" in [Plugin pages call the management node](#plugin-pages-call-the-management-node) |
+| a field, a column or a setting of the platform that a package hides, for everybody or for users only | "Hiding a field, a column or a setting" in [Selecting native controls](#selecting-native-controls-contract-15) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -626,7 +625,7 @@ node refuse it otherwise, naming the interface.
 | `ListenerBackendPolicy` | `RouterFillIns` ("Router plugins") |
 | `NetworkLinkHealthPolicy` | `VmHealthCheck`, whose context has the links ("Ill VMs") |
 | `applicability.hostOs` with `arch` | `applicability.hosts` ("Limit a plugin to tested KVM hosts") |
-| `list.exportColumn`, `list.columnFilter` | `list.column` with `"export": true`, `"filter": true` ("Columns of a list") |
+| `list.exportColumn` | `list.column` with `"export": true` ("Columns of a list") |
 | `form.requiredField` | `form.field` with `"required": true` ("Page slots") |
 | `monitor.widget` | `dashboard.card` on `Tenant` with the module `count` ("Cards that count") |
 | texts `<id>.term.*` in the locale files | `ui/terms.json` ("Contract mode") |
@@ -993,8 +992,6 @@ example is `premium/feature-plugins/numa-advisor`.
 
 #### Ports that carry no business network (contract 1.9)
 
-*Reserved, see [Contents](#contents).*
-
 While 业务网卡状态 is on in 高可用策略, the agent looks at every port and bond of its host. When one stays down, it stops
 the highly available VMs on it, so that they start on another host. `sdk.exclude_business_nics(plugin_id, names)` names
 the ports of this host that carry no business network, such as a bond for backups:
@@ -1018,6 +1015,8 @@ The check leaves them out: no VM is stopped when only such a port is down, and e
   platform starts no VM with a NIC on this port on the host, also when the check leaves the port out. A package lifts
   this with `host.portDown` ("Refusals a package may lift" in [Contract mode](#contract-mode)).
 
+The example is `premium/feature-plugins/ha-nic-exclude`.
+
 ### Libvirt events
 
 *Reserved, see [Contents](#contents).*
@@ -1037,9 +1036,7 @@ original libvirt arguments including the connection, domain and opaque value. Fa
 either optional event leaves the other registrations intact. Registering a callback for an unavailable
 event does not make the host emit it.
 
-### State and health of the agent part (contract 1.5)
-
-*Reserved, see [Contents](#contents): `sdk.data_dir` and `sdk.register_health_check`.*
+### State of the agent part (contract 1.5)
 
 Call `sdk.data_dir('disk-stats')` from the loaded module for a private directory on that host,
 `/var/lib/zstack/kvm/feature-plugin-data/disk-stats/`. Keep disposable state such as collection offsets here.
@@ -1052,13 +1049,8 @@ Before a hot uninstall the loader calls the registered functions without argumen
 loaded, before `stop()` and package removal. An error or timeout blocks that host's cleanup and leaves its files
 for retry. Make cleanup idempotent. A timed-out thread can finish later. Neither replacement nor shutdown calls
 the handler. A host offline during removal reconciles its directories and packages from the index on reconnect
-without executing the removed plugin. Do not rely on this callback to release an external resource.
-
-`sdk.register_health_check('disk-stats', self.healthy, timeout=2)` opts into a snapshot when the host sends
-its facts at connect. Register one fast read-only function per plugin. Only boolean true gives `Healthy`.
-A false or invalid result, exception, timeout or an earlier check still running gives `Unhealthy`. Plugins without
-a check have no health value. The result does not change load status, deployment counts or plugin facts. Both
-callbacks accept timeouts of 1 to 60 seconds.
+without executing the removed plugin. Do not rely on this callback to release an external resource. The timeout is
+1 to 60 seconds.
 
 Use `sdk.get_logger('disk-stats')` to write to `zstack-kvmagent-disk-stats.log` in the host agent's log
 directory. This returns the same private logger for this load. Its `setLevel` affects only that logger.
@@ -1095,8 +1087,8 @@ HostConnectHook did not finish in 30 s`. The event `FeaturePluginNotResponding` 
 node; the platform brings an alarm for it, "Feature Plugin Not Responding".
 
 A hook that hangs for one VM or host is still called for the others. Only while four of its calls hang, all the places
-it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM and
-a step of an operation fail at once with the cause `an earlier call has not finished`.
+it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM
+fails at once with the cause `an earlier call has not finished`.
 
 ### Host connect check
 
@@ -1120,7 +1112,7 @@ in the host's queue, so a hook delays every operation on the host while it runs:
 `sdk.mask_reply_fields`.*
 
 The management node part calls a path of its own agent part, below `/plugin/<id>/`, with a `KVMHostAsyncHttpCallMsg` to
-the host and reads the answer from the reply. The example net-probe has both sides, "Jobs that clean up later" the call.
+the host and reads the answer from the reply. The example net-probe has both sides.
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.AgentCommandPayload` (contract 1.2; no
 extension declaration is needed, the plugin's beans are read when it loads) sends the plugin's data to its kvmagent
@@ -1484,58 +1476,6 @@ the same fault; the interfaces that the VM's SR-IOV NICs need there must have a 
 three such migrations start in a cluster per minute, one per VM, and none while more than half of its connected hosts
 have findings.
 
-### Steps in VM operations
-
-*Reserved, see [Contents](#contents).*
-
-A bean of the plugin that implements `org.zstack.header.plugin.contract.VmOperationStep` (contract 1.2; no extension
-declaration is needed, the plugin's beans are read when it loads) adds a step to the VM operations it lists in
-`operations()`: `NewCreate` (the first start of a new VM) and `Start`. The step runs after the VM runs on its host and
-before the operation reports success (before a start records the VM Running, before a create records it Running or
-Paused); the operation waits for it, and so does the create or start API. A create asked to leave the VM stopped
-(strategy `CreateStopped`) defines the VM paused on its host, so its guest does not run while the step runs; the step
-runs, the create records the VM Paused and then stops it. A create that only records the VM (`JustCreate`) starts
-nothing and runs no step; the VM's first start then takes the create's path and runs the `NewCreate` step, not a `Start`
-step. `run(vm, operation, destHostUuid, completion)` gets a copy of the VM as the operation sees it, its host set to the
-destination (`vm.getHostUuid()` is `destHostUuid`), to be read only, the operation's name and the host the VM runs on.
-It does not get the operation's specification, data or flow chain: a step cannot change the operation's resources, only
-succeed, fail, or do its own work. A step is for work the operation must wait for; work that need not hold the operation
-up listens to the VM state event ("Platform events"). Steps of several plugins run one after another in plugin id order.
-
-`operations()` and `timeoutSeconds()` are read once, when the plugin loads: a step that throws there, returns null,
-lists no operation or another one, or declares a bound outside 1 to 1800 seconds fails the load, naming the plugin and
-the step. The bound (default 300 seconds) applies to `run` and to `rollback`. A step that fails its completion, throws
-or has not answered within its bound fails the operation with `feature plugin[<id>] failed in VmOperationStep: <cause>`
-(the cause `did not finish in <n> s` for the bound; for a throw the exception as its `toString()` reads, in a
-rollback's log line too). The operation then rolls back as for a failure of its own steps:
-the steps already run are rolled back, the last first, this step's `rollback(vm, operation, destHostUuid, completion)`
-among them, and a start puts the VM back in its former state, a create fails as any failed create does. `rollback` is
-also called when the operation fails at a later step, and after a `run` that failed or ran past its bound; it is not
-called for a step that was skipped, nor for a call whose bound passed while it waited for its turn (that call was never
-run). A rollback that throws or runs past its bound is logged and the operation's rollback goes on. A step and its
-rollback each run on a thread of the platform: at most four calls of one step run at a time (the operations of several
-VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails as above
-and the step is not called for it. A call past the bound is not interrupted; its later answer is ignored and logged. The
-step is still called for other VMs; while four of its calls hang, every further operation fails at once at that step with
-the cause `an earlier call has not finished` (the rollbacks are counted apart from the runs).
-
-An operation keeps the steps it took when it was built. A step whose plugin was unloaded or upgraded before the step
-began is skipped, with a log line; a step already running ends or reaches its bound, and its rollback is still called
-if the operation fails later. The uninstall does not wait for it. Steps apply to every VM whose create or start runs
-the platform's own operation: every user VM; an appliance VM (a virtual router) gets them on its starts but not at its
-creation, which takes a path of its own; on a start of another kind of instance that runs the platform's added steps
-(a bare metal instance), `destHostUuid` can be null.
-
-For the steps the create path now calls the platform's added flows (`VmOperationAdditionalFlowExtensionPoint`) as the
-start path does; the platform's own implementations add none to a create.
-
-There is no step before the operation's own steps on the management node. Work that must happen before a VM starts
-uses the contract's existing ways: an API interceptor refuses the call (`ApiMessageInterceptor`); the agent part's
-before hook on the start command (`sdk.register_before_command`, "Agent command hooks") fails the start before the VM
-is defined; the data for the agent part (`AgentCommandPayload`, "Data for the agent part") and the agent's VM
-definition contribution (`sdk.register_vm_xml_contributor`, "VM definition and host facts") fail the start; and the
-host candidate filter (`HostCandidateFilter`, "Host candidates") keeps the VM off hosts it must not use.
-
 ### Per-resource settings
 
 A plugin defines a setting in Java and in `classes/globalConfig/<id>.xml`, where it has its default:
@@ -1848,27 +1788,6 @@ The platform then goes by the owner of a row, and the plugin has nothing to filt
 - When an account or a project is deleted, its rows go to the administrator, as the platform's own resources do. A row
   of a package that is not loaded at that moment has no owner afterwards: administrators alone find it.
 
-An API that creates such a resource extends `APICreateMessage` and has `@TagResourceType(PlanVO.class)`. It then takes
-`systemTags` and `userTags`. `ResourceTagWriter` gives them to the resource, once it is stored:
-
-```java
-@Autowired
-private ResourceTagWriter tags;
-
-private void create(APICreatePlanMsg msg) {
-    PlanVO plan = new PlanVO();
-    plan.setUuid(msg.getResourceUuid() == null ? Platform.getUuid() : msg.getResourceUuid());
-    plan.setName(msg.getName());
-    plan.setAccountUuid(msg.getSession().getAccountUuid());
-    dbf.persist(plan);
-    tags.createResourceTags(msg, plan);
-    bus.publish(new APICreatePlanEvent(msg.getId()));
-}
-```
-
-It throws for a message that is no create API of the package, for one with another resource type, and for a resource
-that is not stored or has another owner than the caller.
-
 ### Limits per account (contract 1.5)
 
 *Reserved, see [Contents](#contents).*
@@ -2018,66 +1937,6 @@ matching and unrelated fields alone. Reject invalid filters using the normal API
 error. Keep the same validation in the page to give immediate feedback to users.
 An older package using the query API without referencing this type keeps its contract.
 
-#### Filtering a list by a plugin's column (contract 1.6)
-
-*Reserved, see [Contents](#contents).*
-
-One bean of type `ListColumnFilter` answers which rows of a list match the option a user chose in the filter of the
-package's own column. The platform puts the answer into the list's query, before it sorts and pages.
-`match(resource, column, optionUuid)` gets the name of the list as the package declares it: `FlatNetwork` for the list
-of flat networks, although its rows are `L3Network` inventories, and `L2Network.FlatNetwork` for the list on another
-page. Refuse a list, a column or an option you do not know with an exception. Return the UUIDs of the list's rows, each
-once, and an empty list when nothing matches. An answer has 10 seconds and at most 10000 UUIDs: with more, the list
-shows an error that asks for a narrower filter.
-
-```java
-public class ByDepartment implements ListColumnFilter {
-    public List<String> match(String resource, String column, String optionUuid) {
-        if (!"VmInstance".equals(resource) || !"department".equals(column)) {
-            throw new IllegalArgumentException("no such column: " + resource + " " + column);
-        }
-        return vmsOf(optionUuid);
-    }
-}
-```
-
-The options come from a synchronous GET of the plugin at `/<plugin-id>/column-options` with the query parameters
-`resource` and `column`. It answers with the label of each option under a UUID of 32 lowercase hexadecimal digits, and
-the UUID of the one that the user chooses is the `optionUuid` above:
-
-```json
-{"options": {"0123456789abcdef0123456789abcdef": "Finance", "11111111111111111111111111111111": "Sales"}}
-```
-
-### Running an action on the platform scheduler (contract 1.5)
-
-*Reserved, see [Contents](#contents).*
-
-This requires the scheduler module. Implement `ScheduledAction` in a Spring bean in the package's
-own context. For example, package `schedule-probe` could register `schedule-probe.reclaim`. Start
-the suffix with a lowercase ASCII letter and use letters and digits only. Keep the name stable
-across upgrades. The platform stores the name, never the plugin's class or an API session.
-
-From a plugin API that has checked the caller's permissions, scheduling quota and target, send
-the platform's internal `CreateSchedulerJobMsg` to the scheduler service. Use the caller's account.
-The type and parameter map are set as follows.
-
-```java
-msg.setType(ScheduledAction.TYPE);
-msg.setParameters(Collections.singletonMap(ScheduledAction.ACTION, "schedule-probe.reclaim"));
-```
-
-Use the returned job UUID with the existing scheduler trigger and pause/resume operations.
-Public creation and group type lists are unchanged. This entry point accepts a single owned
-target. Before dispatch, both the job and the target must still belong to the original account.
-A shared reference cannot grant access. The action must recheck its own business conditions,
-handle retries safely and answer the supplied completion exactly once within five minutes.
-A timeout marks the run failed and does not stop a worker already performing an operation.
-
-An unloaded action cannot run. A trigger left enabled records failure while its provider is
-absent. Pause or remove the schedule through the scheduler before permanent removal. Reinstalling
-a package with the same action name lets enabled schedules use the new bean.
-
 ### Requests that can go together (contract 1.8)
 
 *Reserved, see [Contents](#contents).*
@@ -2142,88 +2001,6 @@ and support reading existing job data on upgrade.
 4. During unload, local unfinished jobs are released. Nodes without that job type leave them unclaimed.
    A permanent uninstall must pass the control tool's in-use check.
    Custom audit handlers and custom API timeout overrides are not supported for these jobs.
-
-### Jobs that clean up later (contract 1.5)
-
-*Reserved, see [Contents](#contents).*
-
-Some work has to be done although it cannot be done now: a host is not connected, a storage does not answer. The
-platform keeps such work as a job and runs it again until it succeeds. The package names the classes of its jobs:
-
-```yaml
-mn:
-  gc: [org.zstack.plugin.sample.ClearHostGC]
-```
-
-```java
-public class ClearHostGC extends TimeBasedGarbageCollector {
-    @GC
-    public String hostUuid; // the host to clean, kept with the job
-
-    static void later(String hostUuid) {
-        ClearHostGC gc = new ClearHostGC();
-        gc.NAME = "sample-clear-" + hostUuid;
-        gc.hostUuid = hostUuid;
-        gc.deduplicateSubmit(10L, TimeUnit.MINUTES);
-    }
-
-    @Override
-    protected void triggerNow(GCCompletion completion) {
-        if (!dbf.isExist(hostUuid, HostVO.class)) {
-            completion.cancel(); // the host is gone, nothing is left to clean
-            return;
-        }
-        KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
-        msg.setHostUuid(hostUuid);
-        msg.setPath("/plugin/sample/clear");
-        msg.setCommand(Collections.emptyMap());
-        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
-        bus.send(msg, new CloudBusCallBack(completion) {
-            @Override
-            public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    completion.fail(reply.getError()); // again in 10 minutes
-                    return;
-                }
-                AgentResponse answer = ((KVMHostAsyncHttpCallReply) reply).toResponse(AgentResponse.class);
-                if (answer.isSuccess()) {
-                    completion.success();
-                } else {
-                    completion.fail(Platform.operr("ORG_ZSTACK_PLUGIN_SAMPLE_10003", "%s", answer.getError()));
-                }
-            }
-        });
-    }
-}
-```
-
-The plugin calls `ClearHostGC.later(hostUuid)` where it finds that the work cannot be done now.
-
-- `NAME` is the name of the job in the list of all jobs of the cloud: begin it with the id of the plugin.
-  `deduplicateSubmit` keeps no second job while one of this name waits, `submit` always keeps one more.
-- Only the fields with `@GC` are kept with the job. Every other field is empty when the job runs after a restart. They
-  are stored as plain text: put no secret into them.
-- `triggerNow` ends with exactly one call: `success()`, `cancel()` when nothing is left to do, or `fail(error)`.
-- The class it extends says when the job runs. `TimeBasedGarbageCollector`: after the time given, and again after the
-  same time as long as it fails. `CycleBasedGarbageCollector`: again after a success too. `EventBasedGarbageCollector`:
-  when an event comes that its `setup()` names with `onEvent(path, (tokens, data) -> ...)`, and once when a management
-  node takes the job over.
-- A class of the list is public, not nested, below `org.zstack.plugin.<id without hyphens>`, and has a constructor
-  without arguments. Build it with the `pom.xml` of the template: the weaving there fills `dbf`, `bus` and `evtf`.
-- **A waiting job survives an update of the package and a restart of the management nodes.** Within a minute the
-  platform starts it again, with the class that is loaded then. A new version therefore keeps the name of the class and
-  reads the fields that the old one stored.
-- A run that is in progress during the update may end with the old class, and the job then runs once more with the new
-  one. `triggerNow` must be safe to run twice.
-- Submit no job in the `stop()` of a component. The open jobs are handed over before it is called, so this one would go
-  on with the old class until it is done or the management node restarts.
-- Keep a class in the list, also when nothing submits it any more. A version that takes a class out, or puts one back,
-  is refused while the cloud has jobs of that class, finished ones too. A finished job is deleted after 14 days, unless
-  the administrator set another time.
-- The package cannot be uninstalled while one of its jobs is not finished. An uninstall that deletes the data of the
-  plugin deletes the finished ones.
-- An administrator lists the jobs with `QueryGCJob`, runs one at once with `TriggerGCJob` and deletes one with
-  `DeleteGCJob`, for example one that can never succeed.
 
 ### Operation records
 
@@ -2903,12 +2680,12 @@ load-failed text. The platform's slots (a module package adds those its module d
 
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
-| `detail.tab` | `Host`, `VmInstance`, `IAM2Project`; every name with a detail page (1.8); `HaStrategic` (1.9, reserved) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
+| `detail.tab` | `Host`, `VmInstance`, `IAM2Project`; every name with a detail page (1.8); `HaStrategic` (1.9) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | every other list that takes one, such as `Volume` and `Cluster.Host` (1.8) | the list | `{resourceUuid, resource, parentUuid?, pageUuids, refreshCount}` | the same. `parentUuid` is the object on whose page the list stands. |
-| `list.column` with the name of a column as `module` | every list that takes a `list.column` (1.8) | the list, and where the list can do it its export and its filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
+| `list.column` with the name of a column as `module` | every list that takes a `list.column` (1.8) | the list, and where the list can do it its export | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
 | `detail.field` | `VmInstance`, `Cluster`, `BackupJob`; every name with a detail page but `GpuDeviceSpec`, `VGpuDeviceSpec`, `Organization` and `Tag` (1.8) | the resource's detail page, basic information | `{resourceUuid, resource}` | adds one field per slot, labelled `title` ("Detail pages") |
 | `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
 | `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
@@ -2919,18 +2696,15 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `form.field` | `CreateVolume`, `CreateImage`, `CreateHost`, `CreateCluster`, `CreateFlatNetwork`, `CreateVpcNetwork`, `CreateSecurityGroup`, `CreateVip`, `CreateEip`, `CreateLoadBalancer`, `CreateListener`, `CreateInstanceOffering`, `CreateDiskOffering`, `CreateBackupJob` (1.8) | the page that creates the resource ("Creation forms") | `{resourceUuids: [], resources: [], values, onChange(systemTags), onSubmitted}` | adds the tags it reports to the `systemTags` of the create call |
 | `form.field` with `"required": true` (reserved) | every resource of `form.field` (1.8) | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
 | `form.variant` (reserved) | `CreatePrimaryStorage` | standard primary storage creation, provider selector (1.6) | `{zoneUuid, value, onChange}` | offers an external storage provider |
-| `wizard.step` (reserved) | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
-| `wizard.step` (reserved) | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
 | `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance`; every list (1.8) | snapshots or main lists of local backup servers, hosts, VIPs, public networks, VM backup jobs and VMs; the list (1.8) | `{ query, loading, parentUuid? }`, `parentUuid` from contract 1.8 | adds a control alongside the native tools |
 | `list.action` (reserved) | `VmInstance`; every list with a batch menu (1.8) | main VM list; the list (1.8) | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` (reserved) | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
-| `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
 
-`list.filter`, `action.hide`, `globalConfig.field` and a `console.action` that names an action of the platform take no
-page code: [Selecting native controls](#selecting-native-controls-contract-15).
+`list.filter`, `action.hide`, `field.hide`, `column.hide`, `setting.hide`, `globalConfig.field` and a `console.action` that
+names an action of the platform take no page code: [Selecting native controls](#selecting-native-controls-contract-15).
 
 Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
 `cluster-batch-l2` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
@@ -2940,9 +2714,8 @@ Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugin
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
 `resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
 that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, with `<name>/<key>` for the
-buttons and search fields of the platform `action.hide` and `list.filter` choose from, the lines `1.8 export` and
-`1.8 filter` which lists put a plugin's column into their export or their filters, the line `1.8 count` which lists a
-card can count, the line `1.8 list.defaultOrder` which lists open in the order of a plugin's setting. A name keeps its
+buttons and search fields of the platform `action.hide` and `list.filter` choose from, the line `1.8 export` which
+lists put a plugin's column into their export, the line `1.8 count` which lists a card can count, the line `1.8 list.defaultOrder` which lists open in the order of a plugin's setting. A name keeps its
 meaning; a later contract may add names. The build refuses a name that the UI of the lowest declared contract does not
 have, `ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
 does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
@@ -3199,39 +2972,8 @@ tag, for example `metrics::watched`, keeps the rows that have it. A toolbar in a
 virtual IDs and owners, bills, the performance and operation log lists, trash, IP ranges and IP statistics, services and
 data sets of the AI products, sensors and disks of a host.
 
-For a full step, require contract `>=1.5`. For example, package `storage-options` can publish the following
-entry in `ui/slots.json` and expose `./StorageOptions` from its remote module.
-
-```json
-[
-  {
-    "slot": "wizard.step",
-    "resource": "CreatePrimaryStorage",
-    "module": "./StorageOptions",
-    "title": "storage-options.step"
-  }
-]
-```
-
-Give `storage-options.step` a nonempty translation in both primary locales. Each module can appear once per
-wizard in a package. Other plugins may add their own steps to the same wizard. The initial storage wizard supplies the callback only.
-
-On hosts with the extended VM wizard, the standard create flow also supplies optional, read-only
-`values` with the same public fields as `form.field` for `CreateVmInstance`. Fields can be absent
-while the user is choosing an image. Check for `values` before using them on older hosts. The host
-does not share the whole form or any credential. Clear stale input and report updated validity and
-tags when the scope changes. Use one slot for the same input to avoid duplicate controls.
-An invalid step blocks forward navigation past that step and final submission. Users can still go
-back to correct earlier selections.
-
-Report the initial state on mount and report again when an option changes. For an optional step with nothing
-selected, call `onChange({valid: true, systemTags: []})`. While an entry needs correction, report
-`onChange({valid: false, systemTags: []})` to hold the step. Report valid tags only after the correction.
-The host drops a failed or unresponsive step and discards its tags. Uninstalling the plugin also removes
-its step and tags. A backend must enforce any required validation independently of the page.
-
-**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, and a `wizard.step` can hand `onChange`
-a second argument: what the user entered, for the step in which the page shows everything before the submit.
+**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, can hand `onChange` a second argument:
+what the user entered, for the step in which the page shows everything before the submit.
 
 ```tsx
 onChange({ valid: true, systemTags }, [
@@ -3243,9 +2985,7 @@ onChange({ valid: true, systemTags }, [
 Each line is a `label` and a `value`, plain texts in the language of the user. A page shows at most 20 lines of a part
 and 200 characters of each text; a longer one ends with `…`. The lines belong to the call: a later one without them
 shows none, nor does an answer that is not valid. Where a VM or a backup job is created or hosts are added by scan, the
-lines of a `form.field` stand at the end of the group of the step that has the field, those of a `wizard.step` in a
-group of its own under the title of the step.
-Without lines there is no group. A page without a confirm step, and the pages of an earlier contract, ignore them.
+lines stand at the end of the group of the step that has the field. A page without a confirm step, and the pages of an earlier contract, ignore them.
 Never put a secret into a line.
 
 In contract 1.4, a `detail.tab`, `detail.field` or `list.column` with a host refresh handler also gets
@@ -3268,29 +3008,28 @@ The host starts a refresh of the table that owns this toolbar with its current f
 Other tables for the same resource keep their data. The request may still be in flight
 when the promise resolves. Hosts without a refresh handler omit the callback.
 
-**Columns of a list (contract 1.8).** One entry `list.column` is one column of the list, drawn, exported and searchable
-as the entry says:
+**Columns of a list (contract 1.8).** One entry `list.column` is one column of the list, drawn and exported as the
+entry says:
 
 ```json
 [
   {"slot": "list.column", "resource": "VmInstance", "module": "rate", "title": "metrics.rate", "export": true},
   {"slot": "list.column", "resource": "VmInstance", "module": "./Department", "title": "metrics.department",
-   "column": "department", "export": true, "filter": true, "columnLayout": {"size": 200}}
+   "column": "department", "export": true, "columnLayout": {"size": 200}}
 ]
 ```
 
 - `module` without `./` is a column of the plugin's server part: the platform draws its text, the package needs
   `ui.slots` and `ui.i18n` but no page code. `module` `./Name` is a cell of the package's own.
-- `column`, only beside a cell of one's own, names the column of the server part with the same content. `export` and
-  `filter` need it.
+- `column`, only beside a cell of one's own, names the column of the server part with the same content. `export`
+  needs it.
 - `export`: the column stands in the export dialog of the list, for the lists of the line `1.8 export` of
-  `ui-exports.txt`. `filter`: its values stand in the list's tool bar as a filter, for those of the line `1.8 filter`.
-  Both are off without the key. The installation is refused with the name of the list where a list cannot do it.
+  `ui-exports.txt`. It is off without the key. The installation is refused with the name of the list where a list
+  cannot do it.
 - `columnLayout.size` (reserved): the width, 80 to 480.
 
-The names are lower camel case. In the conditions of a list the filter by a column has the key
-`plugin.export.<id>.<column>`, for example `plugin.export.metrics.rate`. In an exported file `title` is the header of
-the column; the platform handles the filters and pages of the list and the user's selection.
+The names are lower camel case. In an exported file `title` is the header of the column; the platform handles the
+filters and pages of the list and the user's selection.
 
 Provide a synchronous GET at `/<plugin-id>/export-columns`. The query parameters are `resource` (the list of the entry,
 for example `Cluster.VmInstance`), `column`, and `resourceUuids` (up to 50 comma-separated UUIDs).
@@ -3298,8 +3037,7 @@ Return `values` as an object keyed by exactly these UUIDs. Each value is plain t
 when the resource has no related data. Validate the resource, field and identifiers in the plugin.
 The page and the export call it in the session of the user. The column is the administrator's unless its entry names the
 message of this GET in `requiredApis`; members of a project whose role allows the message then have the column too. The
-platform does not check the UUIDs of this call: answer them only for resources the caller may read. The filter by a
-column stays the administrator's.
+platform does not check the UUIDs of this call: answer them only for resources the caller may read.
 An unavailable provider, failed lookup, changed package or incomplete reply fails the export.
 The built-in list and exports without the plugin field make no requests to that provider.
 
@@ -3320,8 +3058,6 @@ private void export(APIExportSampleColumnsMsg msg) {
     bus.reply(msg, reply);
 }
 ```
-
-A `filter` also needs the options and the answer of "Filtering a list by a plugin's column".
 
 A `list.column` is appended after the list's own columns and is always shown. It is not in the user's column chooser,
 and in an export of the list only with `"export": true` (contract 1.8). A cell's module gets its own row and, where the
@@ -3354,8 +3090,7 @@ The field's own input is not in the wizard's cached step data, so after
 a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
 password) is gone. The same happens on a change between the standard and the quick tab: each tab has its own fields,
 the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The
-OVF import does not offer the slot, and a create from it carries no plugin tag; `wizard.step` belongs to the standard
-tab. A create call's system tags are checked by the
+OVF import does not offer the slot, and a create from it carries no plugin tag. A create call's system tags are checked by the
 platform against the loaded tag definitions (see "System tags on existing operations").
 `zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or resource.
 
@@ -3505,6 +3240,36 @@ restores the native buttons that the user could otherwise see. Install it only w
 A package of contract 1.5 to 1.7 names `L3Network` and `set.share.mode`, `cancel.share`, `share` or `revoke`, for the
 networks of all kinds. A later platform still follows such a package that is installed, a new one names each list.
 
+**Hiding a field, a column or a setting (contract 1.9).** The same layout takes three more kinds. `field.hide` takes a field
+from a detail page, `column.hide` a column from a list, `setting.hide` a setting from 全局设置 or from the settings of one
+resource. This entry takes the console address from the page of a VM, for users only:
+
+```json
+{"slot":"field.hide","resource":"VmInstance","module":"consoleAddress","title":"console-address.hidden","for":"users"}
+```
+
+`"for": "users"` leaves it to the administrators: `Admin`, `PlatformAdmin`, `IAM2SystemAdmin`, `IAM2SecurityAdmin`,
+`IAM2AuditAdmin` and `OrganizationOperator`. Without `for` it goes for everybody.
+
+**This is no protection.** Only the page leaves the thing out. The API still answers every user who has the right to ask,
+and other pages that show the same value keep it. Use permissions for what a user must not learn or change.
+
+- The lines `1.9 field.hide`, `1.9 column.hide` and `1.9 setting.hide` of `ui-exports.txt` have every name and
+  `<name>/<key>`. A thing can have one key on the page and another one in the list: the architecture of a cluster is the
+  field `cpuArchitecture` and the column `architecture`.
+- A field goes from the page, from every card that has this key, not from a detail that opens in a dialog or a drawer.
+- A column goes from the list, the choice of its columns, its export and its search. A list inside another page has a name
+  of its own: `Cluster.Host` is not `Host`.
+- `GlobalConfig` is the page 全局设置 with its setting templates. `Cluster`, `PrimaryStorage`, `VmInstance` and `Volume` are
+  the settings of one such resource. Settings that share a row go together, and a section goes with the last of its
+  settings. The value of a hidden setting stays as it is and keeps its effect.
+- Several packages may hide the same thing, buttons included. It is back at the next load of a page when the last of these
+  packages is gone.
+- Not to be hidden: the memory optimization of a cluster and of a host; the settings of 高可用策略; the fields of the
+  detail pages that take a `detail.tab` and are not in the line `1.9 field.hide`, such as `IAM2Project` and `Ticket`; the
+  columns of the lists that are not in the line `1.9 column.hide`, such as `VpcNetwork.Auditing`; the fields `IPv4 CIDR` and
+  `IPv6 CIDR` of a network.
+
 Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
 working examples. An unknown key grants no capability. To support a new action, first determine
 whether it already exists in the host registry. If it does, use its key in the package. A new
@@ -3608,53 +3373,6 @@ pages. The order by name uses UTF-8 bytes: digits come before English letters an
 inside a name are compared as text. The IP is the IPv4 address on the default network, compared as a number. In every
 other list the order is the one a click on the head of the column gives.
 
-### Find plugin objects in the Cloud header (contract 1.6)
-
-Use this slot for objects owned by the plugin. Keep normal platform resources in
-the native search. For example, a plugin named `sample` can publish its task page.
-Add one entry to `ui/slots.json` and the matching page to `ui/routes.json`.
-
-```json
-[{"slot":"search.resource","resource":"GlobalSearch","module":"./Tasks","title":"sample.tasks"}]
-```
-
-```json
-[{"path":"/plugin/sample/tasks","module":"./Tasks"}]
-```
-
-Translate `sample.tasks` in both locales. These entries default to administrator
-visibility. For tenant access declare identical `requiredApis` and, when applicable,
-`iam2Identities` on both. Include the search API and the APIs the page requires.
-Use one search slot per package. The module must resolve to exactly one literal
-page under the package's own prefix. The shell and both package tools must support
-this slot. Older shells cannot show these results.
-
-Implement a read-only GET at `/sample/search` relative to the management API root.
-Each eligible package receives the debounced search term in `keyword` (up to 32
-characters), `limit=5` and, if scoped, `zoneUuid`. Avoid logging the term or including
-private fields. Apply session permissions, ownership, zone and result limits in
-the management API. The UI's check cannot authorize access to an object.
-
-```json
-{"inventories":[{"uuid":"0123456789abcdef0123456789abcdef","name":"Nightly check","zoneUuid":"11111111111111111111111111111111"}]}
-```
-
-Return a nonempty name and a 32-digit hexadecimal UUID per match. Include the
-matching zone on every scoped result. Cloud renders up to five plugin matches
-in total, separately from the native result limit. A failed or slow provider
-cannot block the others. The shell discards late results after two seconds and
-cancels outstanding reads when the search changes. Selecting a result opens
-`/plugin/sample/tasks?uuid=0123456789abcdef0123456789abcdef`. A result cannot
-supply a URL. Cloud passes the selected lowercase UUID to the declared page
-as an optional `searchUuid` prop. Selecting another result updates that prop
-without remounting the page. Missing, malformed or repeated UUID parameters
-leave it undefined. A page without the search slot receives no search prop.
-
-Treat this value as a selection hint. Resolve it against objects visible to
-the current session before loading details. The net-probe example matches it
-against the tasks list. It clears the detail view for an unknown UUID and
-keeps an unfinished create form open when the selection changes.
-
 ### Plugin pages call the management node
 
 A plugin page calls the management node's REST API with `useFeaturePluginQuery` (GET) and `useFeaturePluginAction`
@@ -3687,9 +3405,10 @@ The internal `GetMetricDataMsg` reads as the system administrator. Never use it 
 A tenant-facing feature must query the scoped API using the caller's session. Rule engine internals remain
 outside the contract.
 
-Use `python3 build/feature-plugin/zpkg_tool.py gen-metric-catalog --platform-lib <war>/WEB-INF/lib`
-to compare the release's declared metrics and labels with `metric-catalog-v1.5.txt`. Removal or renaming
-fails the check. Adding a metric or a label is allowed. The catalog does not guarantee a live sample.
+Use `python3 build/feature-plugin/zpkg_tool.py gen-metric-catalog --platform-lib <war>/WEB-INF/lib --out FILE`
+to list the release's declared metrics and labels, and `--baseline FILE` with the list of an earlier release
+to compare the two. Removal or renaming fails the check. Adding a metric or a label is allowed. The catalog
+does not guarantee a live sample.
 For an example, see `premium/feature-plugins/lb-backend-sessions` and its Cloud UI project. The page
 queries five minutes of data at 30-second intervals using the current administrator session.
 
@@ -3843,13 +3562,30 @@ await run({
 ```
 
 The BFF checks the declaration, method and matching fields in the path and body. A declaration grants
-no additional management-node permissions. It does not allow deletion of the platform setting, nor below contract 1.8
-`platformActions` on the same entry. After success, refresh the field's query and
+no additional management-node permissions, nor does it allow `platformActions` on the same entry below contract 1.8.
+After success, refresh the field's query and
 call the optional page `refresh` callback. A refresh failure must never replay the write.
 
 This example accepts 1–65534 milliseconds. KVM reads the setting on the next VM start with the boot
 menu enabled. Saving the setting leaves the running domain unchanged. Removing the package removes
 its editor and keeps the native per-VM setting.
+
+**Deleting the value again (contract 1.9).** The same declaration lets the page delete the value a resource has of its own.
+The setting then follows what applies without it, that of the cluster or the global one:
+
+```ts
+await run({
+  pluginId: "vm-boot-delay",
+  method: "DELETE",
+  path: `/resource-configurations/vm/bootMenuSplashTimeout/${resourceUuid}`,
+  name: t("followDefault"),
+});
+```
+
+The call has no body and is for one resource. For several, call it for each of them, as for writing. The platform deletes
+the value in the session of the user, and only for a user who may change the setting. The answer is empty, also when the
+resource had no value of its own: read the setting again to show what applies now. A global setting has no such call: the
+platform can only reset all of them at once, and on 全局设置 the user enters the default.
 
 **Calling operations of the platform (contract 1.8).** A page can run operations the platform has: any API with a REST
 route that is answered by an event. Name their classes in `platformActions` of the entry in `ui/slots.json` or
@@ -4001,29 +3737,6 @@ or upgrade operation for a different version.
 For restart packages, a refresh can update the authorization of the version that booted with the
 node. It cannot load a pending replacement or remove classes from the running server. Code that
 uses a separately licensed platform capability must still check it when invoked.
-
-### Report which resources use an add-on
-
-*Reserved, see [Contents](#contents).*
-
-A hot management-node plugin on contract 1.6 can provide one Spring bean implementing
-`org.zstack.header.plugin.contract.AddonResourceUsage`. Declare the exact `license.addon`
-in the signed package. The platform binds that identifier to the loaded package and rejects
-a second provider for the same module, including conflicts with native module reporters.
-An add-on requirement by itself does not register a reporter.
-
-Implement `Set<String> resourceUuids(String quotaType)` as a read-only query of the resources
-that use the feature across the site. For example, a VM feature returns the set of VM UUIDs
-with the feature enabled for `VM` and an empty set for the other quota types. Return host UUIDs
-for `Host`, `CPU_Core` and `CPU_Socket`. The platform selects their current inventory rows
-and sums the corresponding values. Do not return counts or add up samples from other nodes.
-Capacity reporting is outside this interface.
-
-An empty set is an explicit zero. If a query fails, throw an exception. A null result or an
-ID missing from the current platform inventory fails collection for that provider. The platform
-can then retry a pending snapshot without substituting zero for missing data. Keep the whole
-selection within one second and avoid calls that recompute license usage. Unloading the
-plugin withdraws its provider. API authorization and quota enforcement remain separate.
 
 ### Licensed platform capabilities
 
@@ -4423,10 +4136,6 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   list means that loader holds no plugins. `unknownNodes` names running nodes that failed to answer or did not
   supply loader information. Missing fields on an older platform also mean unknown. An installed record may outlive
   an unload, and a loader may still hold an unlisted plugin. The existing uninstall checks remain in force.
-- `hostHealth` shows the latest connection samples from participating plugins, at most 20 hosts per plugin,
-  unhealthy first. `checkedAt` is the management node's timestamp in milliseconds. These are in-memory samples,
-  not a live heartbeat. A host can have no sample after restart, upgrade or disconnection. The health result does
-  not count towards the deployment backlog.
 - The plugin list (`GET /feature-plugins`, the License page) gives each plugin `deployingHosts`, the number of
   such hosts, and `hostStates`: at most 20 of them, refused and failed first (and one waiting host kept when any
   waits), with host uuid and name, state, the version the host still runs and the reason. Like every plugin API,

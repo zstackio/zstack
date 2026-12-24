@@ -48,8 +48,6 @@ public abstract class GarbageCollector {
     GarbageCollectorManagerImpl gcMgr;
 
     Runnable canceller;
-    // the class of this job was unloaded with its feature plugin; the row belongs to the job started from it since
-    volatile boolean released;
     private AtomicBoolean lockJob = new AtomicBoolean(false);
 
     // override in the subclass to give a name to the GC job
@@ -104,10 +102,6 @@ public abstract class GarbageCollector {
         unlock();
 
         logger.debug(String.format("[GC] a job[name:%s, id:%s] failed because %s", NAME, uuid,err));
-        if (released) {
-            return;
-        }
-
         GarbageCollectorVO vo = dbf.findByUuid(uuid, GarbageCollectorVO.class);
         if (vo == null) {
             logger.warn(String.format("[GC] cannot find a job[name:%s, id:%s], assume it's deleted", NAME, uuid));
@@ -120,26 +114,6 @@ public abstract class GarbageCollector {
                 .notEq(GarbageCollectorVO_.status, GCStatus.Done)
                 .set(GarbageCollectorVO_.status, GCStatus.Idle)
                 .update();
-    }
-
-    /**
-     * Stops a job whose class is unloaded with its feature plugin and gives its row back to the orphan jobs: their
-     * scan starts it again with the class loaded then. A run in progress may still end.
-     */
-    synchronized void release() {
-        logger.debug(String.format("[GC] a job[name:%s, id:%s] is released, its class is unloaded", NAME, uuid));
-        released = true;
-        gcMgr.deregisterGC(this);
-        SQL.New(GarbageCollectorVO.class)
-                .eq(GarbageCollectorVO_.uuid, uuid)
-                .notEq(GarbageCollectorVO_.status, GCStatus.Done)
-                .set(GarbageCollectorVO_.status, GCStatus.Idle)
-                .set(GarbageCollectorVO_.managementNodeUuid, null)
-                .update();
-        if (canceller != null) {
-            canceller.run();
-            canceller = () -> { };
-        }
     }
 
     protected String buildContext() {
@@ -233,10 +207,6 @@ public abstract class GarbageCollector {
 
     @SyncThread(level = 50)
     void runTrigger() {
-        if (released) {
-            return;
-        }
-
         GarbageCollector self = this;
         EXECUTED_TIMES++;
 

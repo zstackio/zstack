@@ -25,8 +25,6 @@ import java.util.stream.Collectors;
 public class LoadedFeaturePlugin {
     private final String id;
     private final int contractMinor;
-    private final String adoptedModule;
-    private final String licenseAddon;
     private final ClassLoader classLoader;
     private final List<Class<?>> classes;
     private final Map<String, File> files;
@@ -184,25 +182,12 @@ public class LoadedFeaturePlugin {
 
     public LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
                                List<Class<?>> entities, ApplicationContext context) {
-        this(id, classLoader, classes, files, entities, context, null);
+        this(id, classLoader, classes, files, entities, context, -1);
     }
 
     LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
-                        List<Class<?>> entities, ApplicationContext context, String adoptedModule) {
-        this(id, classLoader, classes, files, entities, context, adoptedModule, -1);
-    }
-
-    LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
-                        List<Class<?>> entities, ApplicationContext context, String adoptedModule, int contractMinor) {
-        this(id, classLoader, classes, files, entities, context, adoptedModule, null, contractMinor);
-    }
-
-    LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
-                        List<Class<?>> entities, ApplicationContext context, String adoptedModule,
-                        String licenseAddon, int contractMinor) {
+                        List<Class<?>> entities, ApplicationContext context, int contractMinor) {
         this.contractMinor = contractMinor;
-        this.adoptedModule = adoptedModule;
-        this.licenseAddon = licenseAddon;
         this.context = context;
         this.id = id;
         this.classLoader = classLoader;
@@ -216,16 +201,6 @@ public class LoadedFeaturePlugin {
      */
     public ApplicationContext getApplicationContext() {
         return context;
-    }
-
-    /** The module verified by the platform before loading, null for ordinary plugins. */
-    public String getAdoptedModule() {
-        return adoptedModule;
-    }
-
-    /** The add-on declared by the verified package, or null when it has no license declaration. */
-    public String getLicenseAddon() {
-        return licenseAddon;
     }
 
     /** The minor of the contract 1.x the package requires, negative for a legacy SDK package. */
