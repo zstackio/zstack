@@ -87,6 +87,14 @@ class RouterPluginDeployment {
         return snapshots.reportedFillIns(routerUuid, pluginId, digest);
     }
 
+    boolean takes(String routerUuid, String pluginId) {
+        try {
+            return snapshots.takes(routerUuid, pluginId);
+        } catch (SQLException unavailable) {
+            throw new IllegalStateException("Router plugin inventory unavailable", unavailable);
+        }
+    }
+
     Map<String, Map<String, Map<String, String>>> routerProblems() {
         return snapshots.routerProblems();
     }

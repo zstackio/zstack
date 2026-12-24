@@ -34,6 +34,8 @@ import org.zstack.header.managementnode.ManagementNodeVO_;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
+import org.zstack.header.plugin.contract.ConsoleStream;
+import org.zstack.header.host.HostVO;
 import org.zstack.header.host.HypervisorType;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.utils.*;
@@ -47,6 +49,7 @@ import org.zstack.utils.path.PathUtil;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,7 +64,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
  * Time: 9:02 PM
  * To change this template use File | Settings | File Templates.
  */
-public class ManagementServerConsoleProxyBackend extends AbstractConsoleProxyBackend {
+public class ManagementServerConsoleProxyBackend extends AbstractConsoleProxyBackend implements ConsoleStream {
     private static final CLogger logger = Utils.getLogger(ManagementServerConsoleProxyBackend.class);
     private int agentPort = 7758;
     private String agentPackageName = ConsoleGlobalProperty.AGENT_PACKAGE_NAME;
@@ -200,7 +203,7 @@ public class ManagementServerConsoleProxyBackend extends AbstractConsoleProxyBac
         inv.setProxyHostname(mgmtIp);
         inv.setAgentIp("127.0.0.1");
         inv.setAgentType(getConsoleBackendType());
-        String token = session.getUuid() + "_" + vm.getUuid();
+        String token = getTokenPrefix(session) + "_" + vm.getUuid();
         if (consoleMgr.getHypervisorConsoleBackend(HypervisorType.valueOf(vm.getHypervisorType())).requireExclusiveConsoleSessionRenewal()) {
             token = token + "_" + Platform.getUuid();
         }
@@ -210,8 +213,48 @@ public class ManagementServerConsoleProxyBackend extends AbstractConsoleProxyBac
     }
 
     @Override
-    protected ConsoleProxy getConsoleProxy(ConsoleProxyInventory proxy) {
+    protected ConsoleProxyBase getConsoleProxy(ConsoleProxyInventory proxy) {
         return new ConsoleProxyBase(proxy, getAgentPort());
+    }
+
+    @Override
+    public void open(String token, String hostUuid, int port, int seconds, ReturnValueCompletion<ConsoleInventory> completion) {
+        HostVO host = hostUuid == null ? null : dbf.findByUuid(hostUuid, HostVO.class);
+        // the token of a VM's console always has a '_', so a stream never takes the place of one
+        if (host == null || token == null || !token.matches("[A-Za-z0-9-]{16,80}")
+                || port < 20000 || port > 30000 || seconds < 1 || seconds > 600) {
+            completion.fail(argerr(ORG_ZSTACK_CONSOLE_10018, "cannot open a stream with the token[%s] to the port[%s] of " +
+                    "the host[uuid:%s] for %s seconds", token, port, hostUuid, seconds));
+            return;
+        }
+
+        ConsoleProxyInventory stream = new ConsoleProxyInventory();
+        stream.setAgentIp("127.0.0.1");
+        stream.setScheme("http");
+        stream.setProxyHostname(Platform.getManagementServerIp());
+        stream.setToken(token);
+        ConsoleUrl target = new ConsoleUrl();
+        target.setUri(URI.create(String.format("vnc://%s:%s/", IPv6NetworkUtils.formatHostForUrl(host.getManagementIp()), port)));
+        getConsoleProxy(stream).doEstablishConsoleProxyConnection(target, seconds, new ReturnValueCompletion<ConsoleProxyInventory>(completion) {
+            @Override
+            public void success(ConsoleProxyInventory opened) {
+                ConsoleInventory inv = new ConsoleInventory();
+                inv.setScheme(opened.getScheme());
+                inv.setHostname(ConsoleManagerImpl.selectConsoleProxyHostname(null, CoreGlobalProperty.CONSOLE_PROXY_OVERRIDDEN_IP,
+                        CoreGlobalProperty.CONSOLE_PROXY_OVERRIDDEN_IPV4, CoreGlobalProperty.CONSOLE_PROXY_OVERRIDDEN_IPV6,
+                        CoreGlobalProperty.UNIT_TEST_ON, Platform.getManagementServerIp(),
+                        Platform.getManagementServerIp4(), Platform.getManagementServerIp6()));
+                inv.setPort(opened.getProxyPort());
+                inv.setToken(token);
+                inv.setExpiredDate(opened.getExpiredDate());
+                completion.success(inv);
+            }
+
+            @Override
+            public void fail(ErrorCode errorCode) {
+                completion.fail(errorCode);
+            }
+        });
     }
 
     private void setupPublicKey() {

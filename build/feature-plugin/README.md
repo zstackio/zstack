@@ -54,6 +54,7 @@ packed, not run.
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
 | give texts and built-in events of the platform other words | [The plugin contract](#the-plugin-contract), "Texts of the platform" | `ui/terms.json` |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
+| give a listener of a load balancer another certificate | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) | `APIChangeLoadBalancerListenerMsg` |
 
 **Data, settings and jobs of the plugin (management node)**
 
@@ -77,7 +78,7 @@ packed, not run.
 | You want to | Read | With |
 | --- | --- | --- |
 | send data to the agent part and back | [Data for the agent part](#data-for-the-agent-part) | `KVMHostAsyncHttpCallMsg`, `AgentCommandPayload`; `RESTFacade`, `sdk.report`, `sdk.mask_reply_fields` (all reserved) |
-| run something before or after a command of the agent | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command` |
+| run something before or after a command of the agent, change a field of the command | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command`; `fields` with `kvmagent.commandFields` (reserved) |
 | change the definition of a VM, a disk or a NIC | [VM definition and host facts](#vm-definition-and-host-facts) | `sdk.register_vm_xml_contributor`; with `operation`, for a running VM, reserved |
 | report facts of the host, read its bonds and NUMA nodes | [VM definition and host facts](#vm-definition-and-host-facts), [Reading Linux bond members](#reading-linux-bond-members) | `sdk.register_host_fact_provider`, `sdk.get_bond_members`, `sdk.get_numa_topology` |
 | keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` |
@@ -94,7 +95,9 @@ packed, not run.
 | You want to | Read | With |
 | --- | --- | --- |
 | run a program on the routers, add lines to their haproxy, firewall and dnsmasq | [Router plugins](#router-plugins-contract-17) | `RouterConnectHook`, `RouterPluginCommands`, `RouterFillIns` |
+| the same on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) | `vrouter.loadBalancerInstances` |
 | look into the console connections | [A part in the console proxy](#a-part-in-the-console-proxy-contract-15) | `consoleproxy` (reserved) |
+| carry bytes between a browser and a host, for a terminal for example | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) | `ConsoleStream` |
 
 **On the pages**
 
@@ -195,6 +198,7 @@ vrouter:
   limits: {memoryMiB: 64, cpuPercent: 10, pids: 32, dataMiB: 64}   # ceilings 128, 20, 64, 256
   permissions: [kernel-log, network]   # journal reading; the router's network namespace
   fillIns: [haproxy, firewall, dnsmasq]
+  loadBalancerInstances: true           # contract 1.9: also on the instances of dedicated load balancers
 ```
 
 The router receives only the signed router part of the package. The management node checks it before sending (the
@@ -215,6 +219,22 @@ The program serves HTTP on the unix socket given by `--socket <path>`:
 A read-only facts query (`GET /facts/router|routes|iptables|conntrack`, once a second each) is served on the socket
 named `zvr` next to the program's socket.
 
+Since 1.9 a program can also ask zvr for two things it does not see from its own process and file space:
+- `GET /facts/services`: a line `<name> <seconds since the start>` for each running process of `zvr`, `haproxy`,
+  `gobetween`, `dnsmasq`, `charon` or `charon-systemd` (IPsec), `ipvsHealthCheck` and `keepalived`. A service without a
+  line does not run.
+- `GET /facts/log/<name>`: the last 256 KiB of the log of `haproxy`, `gobetween`, `dnsmasq`, `charon`,
+  `ipvs_health_check` or `snat_conntrack`. The first line may be cut. A program reads no other log, zvr's own included.
+
+```go
+zvr := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(filepath.Dir(socket), "zvr"))
+}}}
+rsp, err := zvr.Get("http://zvr/facts/log/haproxy") // {"name": "log/haproxy", "output": "...", "truncated": true}
+```
+
+An `error` in the answer says that the fact could not be read, for example because the service has not written a log.
+
 A plugin changes what zvr itself writes only through `RouterFillIns.set(router, set, completion)`: haproxy
 lines per listener (allow-listed statements, sample fetches and server options; files as `@file:<name>`; backends
 only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sha256(id)>*` with observe or policy
@@ -232,6 +252,48 @@ other, the last one counts and both plugins show Running. A router whose network
 no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
+
+A server option is for every server of the listener (`*`), for an address, or, since 1.9, for an address and port. The last
+one is for a server that a listener reaches on more than one port, one for each of its forwarding rules. Of the keys that
+fit a server only the most exact one counts.
+
+```java
+set.haproxyServer(listenerUuid, "192.0.2.10:443", "ssl verify none check-ssl");       // not its port 80
+set.haproxyServer(listenerUuid, "[2001:db8::10]:443", "ssl verify none check-ssl");
+```
+
+Since 1.9 a plugin can keep a client on one server of its own backend and limit what one client does. Both need a table
+in a backend of the plugin: `stick-table type ip|ipv6|string [len <n>] size <n> expire <time> [store <counters>]`.
+`stick on <sample>` in that backend keeps a client on its server. Among the listener's lines `http-request track-sc0
+<sample> table <backend>`, or `tcp-request content|connection track-sc0 ...`, counts a client. The counters are `conn_cur`
+and, each with its period, `conn_rate`, `http_req_rate`, `http_err_rate`, `bytes_in_rate` and `bytes_out_rate`; a condition
+reads one with `sc0_` before its name.
+
+```java
+String app = "zsp-" + id8 + "-app", rates = "zsp-" + id8 + "-rates";    // id8: first 8 hex of sha256(id)
+set.haproxyFrontend(listenerUuid, "http-request track-sc0 src table " + rates,
+        "http-request deny deny_status 429 if { sc0_http_req_rate(" + rates + ") gt 100 }", "use_backend " + app);
+set.haproxyBackend(listenerUuid, "backend " + app, "mode http", "stick-table type ip size 20k expire 30m", "stick on src",
+        "server s1 192.0.2.10:80", "server s2 192.0.2.11:80",
+        "backend " + rates, "stick-table type ip size 20k expire 60s store http_req_rate(10s)");
+```
+
+The tables of a plugin at one listener hold at most 100k entries together, about 35 MB of the router's memory when they are
+full; an entry stays at most 24 hours and a string has at most 128 characters. The tables live in the haproxy process. They
+are empty again after a change of the listener and on the router that takes over in an HA pair, and an old router whose
+haproxy 1.6 runs as several processes gives a client the limit once in each. Where two plugins count the clients of one
+listener, only the first in the order of the ids does, and the limit of the other never applies.
+
+A DNS record is a line of dnsmasq: `address`, `host-record`, `cname`, `txt-record`, `srv-host`, `ptr-record`, `domain`,
+`server` and `local` for a named domain, and since 1.9 `mx-host` with its host, `naptr-record` and `caa-record`. Blanks
+and `#` are for the texts of a `txt-record` only, since 1.9, each text in double quotes and at most 255 characters long.
+A router whose dnsmasq is older than 2.80 does not know `caa-record`; the plugin is Failed there and gives that router
+no record at all.
+
+```java
+set.dnsmasq("host-record=mail.example.local,192.0.2.20", "mx-host=example.local,mail.example.local,10",
+        "caa-record=example.local,0,issue,ca.example.com", "txt-record=example.local,\"v=spf1 mx -all\"");
+```
 
 Before a platform goes back to a version without router plugins, uninstall the plugins with a router part. The older
 router agent writes firewall rules again that it cannot read in full, and leaves out the conditions it does not know: a
@@ -314,6 +376,23 @@ for pair in amd64:x86_64 arm64:aarch64 loong64:loongarch64; do
         go build -trimpath -ldflags='-s -w -buildid=' -o "$out/plugin" ./src/main/go || exit 1
 done
 ```
+
+### Instances of dedicated load balancers (contract 1.9)
+
+An instance of a dedicated load balancer runs the same program as a router. With `loadBalancerInstances: true` under
+`vrouter` the package goes to the instances as well, by the rules for routers: at each create, start, reboot and
+reconnect, and with the next ping after it was installed, upgraded or uninstalled. The calls, commands and fill-ins
+above take the UUID of the instance where they take that of a router. Without the word nothing of a package reaches an
+instance, and its hooks are not called for one.
+
+- An instance calls a hook only when the package's part is there. A router calls `onConnected` also without it.
+- A UUID with a row in `SlbVmInstanceVO` is an instance's. It serves the load balancers of its group
+  (`SlbLoadBalancerVO.slbGroupUuid`).
+- `postWithPeer` and `setWithPeer` know pairs of routers only and reach just the instance named. Each instance of a
+  dedicated pair gets its own calls of the hooks; to reach both at once, call each instance with the same
+  `slbGroupUuid`.
+- When a later version of the package leaves the word out, the instances lose it and the routers keep it.
+- Uninstall such a package before the platform goes back to contract 1.8: that platform takes nothing off an instance.
 
 ## Build
 
@@ -529,8 +608,21 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| bytes in both directions between a page and the plugin's part on a host | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) |
+| another certificate for an HTTPS listener in one step | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) |
+| the router part on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) |
+| a search field of the object that the rows of a list belong to, such as the address of a load balancer | "Search fields of a related object" in [Selecting native controls](#selecting-native-controls-contract-15) |
+| a card on the administrator's monitor screen and on the inspection page | "Cards of the other pages" in [Page slots](#page-slots) |
 | a page that deletes the value one resource has of its own for a declared setting | "Deleting the value again" in [Plugin pages call the management node](#plugin-pages-call-the-management-node) |
 | a field, a column or a setting of the platform that a package hides, for everybody or for users only | "Hiding a field, a column or a setting" in [Selecting native controls](#selecting-native-controls-contract-15) |
+| a field of a command to the hosts, such as the port of a VXLAN network, that a before hook changes | [Agent command hooks](#agent-command-hooks) |
+| MX, NAPTR and CAA records and TXT records with blanks in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
+| server options for one port of a server in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
+| a client kept on one server, and limits per client, in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
+| the running services of a cloud router and the end of their logs, for the program on the router | [Router plugins](#router-plugins-contract-17) |
+
+What a package gives or asks a router while it runs is not in the package for the packer to see. A router of contract 1.8
+refuses such a line, so the package has to say `>=1.9` itself.
 
 ### What contract 1.8 changes for earlier packages
 
@@ -782,6 +874,44 @@ only when the handler replies: a handler that raises fails the command as before
 runs outside the handler's own locks: before hooks before the handler takes them, after hooks once it has released
 them. At unload the plugin's `stop()` runs first and its uris and hooks are dropped after it, so its hooks can still
 run while `stop()` runs.
+
+From contract 1.9 on a before hook can change these fields of a command:
+
+| Command | Field | What it is |
+| --- | --- | --- |
+| `/network/l2vxlan/createbridge` | `dstport` | the port of a VXLAN network |
+| `/network/l2vxlan/createbridges` | `bridgeCmds.dstport` | the same for several networks |
+| `/storagedevice/iscsi/login` | `iscsiTargets` | the targets a host logs in to; without it all that the server offers |
+| `/vm/configsync/ports` | `portsConfig` | the network settings written into a guest |
+| `/vm/volume/takecbtbackup`, `/vm/volume/exportnbdvolumes` | `volumeInfos.nbdServer` | the address a backup program reads the volumes from |
+
+The package names the fields in `plugin.yaml` and where it registers the hook. A field in a list, as `dstport` in
+`bridgeCmds`, stands for the field of every element:
+
+```yaml
+kvmagent:
+  plugins: agent/kvmagent/
+  commandFields:
+    /network/l2vxlan/createbridges: [bridgeCmds.dstport]
+```
+
+```python
+    def start(self):
+        sdk.register_before_command(ID, '/network/l2vxlan/createbridges', self.before, fields=['bridgeCmds.dstport'])
+
+    def before(self, cmd):
+        for bridge in cmd.bridgeCmds:
+            bridge.dstport = 4789
+```
+
+The handler and the hooks after this one get the command with the new values; whatever else `before` sets in `cmd` is
+dropped. A hook that fails changes nothing, the command fails as above. The agent's log names the plugin and the fields
+it changed, never the values. The management node is not told: its log shows the command as it was sent, and a host
+without the plugin runs it so.
+
+The packer refuses a field that is not in the table. The table is `COMMAND_FIELDS` in `zpkg_tool.py`: a field added
+there needs no newer platform. One plugin changes a field of a command: the installation refuses a second one, and so
+does each host.
 
 ### VM definition and host facts
 
@@ -1199,6 +1329,38 @@ Answer answer = restf.syncJsonPost("http://127.0.0.1:7758/plugin/sample/sessions
 - The part follows an installation, an upgrade and an uninstall with the next ping of the console proxy, up to a minute
   later. A new version starts beside the old one and takes its place once it has started; otherwise the old one goes
   on. The page 插件和模块 says nothing about this part.
+
+### Bytes between a browser and a host (contract 1.9)
+
+`org.zstack.header.plugin.contract.ConsoleStream` lets a page talk to the plugin's part on a host in both directions,
+key by key, through the console proxy that carries the consoles of the VMs. No further port is opened on the
+management node.
+
+```java
+@Autowired
+private ConsoleStream streams;
+
+streams.open("sample-" + vmUuid, hostUuid, port, 60, completion);
+```
+
+- The page connects to `ws(s)://<hostname>:<port>/websockify?token=<token>` with the protocol `binary`, `wss` on an
+  https page. The proxy opens a TCP connection to the port on the host's management address and passes the bytes on
+  unchanged. It connects once more for every further window.
+- Connect as soon as the answer is there. With nobody connected, the proxy ends itself after the console's setting
+  `proxy.idleTimeout`, 60 s by default, also while the token is good. After a refused connection open the stream again.
+- Use the same token for the same target every time, as here for one VM. Opening it again renews its time, and the
+  proxy keeps a record of every token it was ever given, so a new one for each window would pile up.
+- The token says where to and is no secret. The part on the host listens only as long as it is needed, takes
+  connections from the management node alone, and asks for a secret of its own before it gives anything away.
+- A host the platform does not know, a port outside 20000 to 30000 (what the hosts' firewall has open, setting
+  `kvmagent.allow.ports`), more than 600 seconds and a token with other characters are refused.
+- Check who may open it before the call: the platform does not know what the port offers.
+- Nothing is stored. After the time the token is gone, also when the plugin is; a restart of the console proxy ends
+  every connection. An open one goes on until the page or the part on the host closes it, so close them in `stop`.
+- Each management node has its own console proxy. On an https page a browser refuses, without a question, a host name
+  whose certificate it has not accepted: open the stream on the node whose address the page uses. A terminal for a VM
+  belongs in the VM's console window (`console.action` in [Page slots](#page-slots)), which the platform opens at that
+  address.
 
 ### Host candidates
 
@@ -1753,6 +1915,9 @@ one error, a list or an array of them. A field declared `Object`, a raw collecti
 an error that is itself a field of the reply or event (`APIValidateClusterSupportDRSReply.reason`) keeps its text as
 before. The class table this walk keeps drops a plugin's classes at its unload, after its calls are drained.
 
+The platform reads the files under `classes/` itself. The plugin's Java code sees the jars of its `lib/` and not this
+folder: a file the code reads has to be in the jar as well.
+
 The rule is the same for the platform's own answers, and it changes these: the error held by
 `CloneVmInstanceInventory` (`APICloneVmInstanceEvent`), `TrashCleanupResult` (`APICleanUpTrashOnPrimaryStorageEvent`,
 `APICleanUpTrashOnBackupStorageEvent`), `DeleteSnapshotGroupResult` (`APIDeleteVolumeSnapshotGroupEvent`),
@@ -1920,6 +2085,31 @@ bus.send(msg, new CloudBusCallBack(completion) {
 ```
 
 The platform does not check the license for this message ("Licensed platform capabilities").
+
+### Another certificate for a listener (contract 1.9)
+
+`APIChangeLoadBalancerListenerMsg` takes `certificateUuid`. The HTTPS listener goes over to that certificate in one step
+and is never without one: new connections get the new certificate, open ones go on with the old. From a page whose entry
+names the class in `platformActions`:
+
+```ts
+await run({
+  pluginId: "sample",
+  method: "PUT",
+  path: `/load-balancers/listeners/${listenerUuid}/actions`,
+  body: { changeLoadBalancerListener: { certificateUuid } },
+  name: t("change-certificate"),
+  resourceName: listenerName,
+});
+```
+
+- Without the field, and with the certificate the listener has already, nothing changes for its certificate.
+- Only the owner of the certificate and the administrator can use it, and only for an HTTPS listener. Anything else is
+  refused before something is changed.
+- The router tries the certificate before it uses it. If it cannot, because the key belongs to another certificate for
+  example, the change fails and the listener keeps the old one. Both routers of a pair and all instances of a dedicated
+  load balancer take it or none: the change also fails while one of them is away.
+- A platform with contract 1.8 ignores the field and answers with success. A package that sends it needs `>=1.9`.
 
 ### Secrets
 
@@ -2509,7 +2699,9 @@ load-failed text. The platform's slots:
 | `list.action` (reserved) | `VmInstance`; every list with a batch menu (1.8) | main VM list; the list (1.8) | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` (reserved) | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
-| `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
+| `dashboard.card` | `Monitor` | the administrator's monitor screen (1.9) | `{}` | adds the card under the platform's screen, as on `Tenant` |
+| `dashboard.card` | `Inspection` | the inspection page 一键巡检 (1.9) | `{}` | adds the card under the content of the page; it has no part in the score and the report |
+| `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8), `Monitor` (1.9) | the same pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 
 `list.filter`, `action.hide`, `field.hide`, `column.hide`, `setting.hide`, `globalConfig.field` and a `console.action` that
@@ -2518,6 +2710,15 @@ names an action of the platform take no page code: [Selecting native controls](#
 Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
 `cluster-batch-l2` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
 `guest-partition-grow` (`form.field`), `mn-health` (`dashboard.card`) and `console-send-file` (`console.action`).
+
+**Cards of the other pages (contract 1.9).** `Monitor` is the screen of an administrator, `Tenant` that of an account or a
+project. The platform's part of the administrator's screen stays as high as the window: the cards follow when the user
+scrolls. `Inspection` takes page code only (`./Name`), before, during and after an inspection.
+
+```json
+[{"slot":"dashboard.card","resource":"Monitor","module":"count","title":"bare-metal.nodes","count":{"lists":["BareMetalNode"]}},
+ {"slot":"dashboard.card","resource":"Inspection","module":"./VolumeLocks","title":"volume-locks.card"}]
+```
 
 **Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
@@ -2953,7 +3154,7 @@ Put `{"vm-description-search.label":"Description"}` in `ui/locale/en-US.json` an
 `{"vm-description-search.label":"简介"}` in `ui/locale/zh-CN.json`. These three files form the entire
 UI part. For native controls, `module` identifies an existing capability. The packer rejects remote
 code, extra UI files, duplicate bindings and missing translations. Use the package ID as the title
-prefix. The installer refuses a second package claiming the same slot, resource and module.
+prefix. The installer refuses a second package claiming the same slot, resource and module, unless both hide something.
 
 | Slot on `VmInstance` | What the package selects | What Cloud checks |
 | --- | --- | --- |
@@ -2988,10 +3189,22 @@ an error, never answered with a part of the VMs.
 **Search fields of the other lists (contract 1.8).** 587 lists take a `list.filter`, the VM list with more keys than the
 ones above. The line `1.8 list.filter` of `ui-exports.txt` has them as `<name>/<key>`, for example `Host/serverUuid` or
 `Cluster.Host/ipmiAddress`: fields of the rows as the management node calls them. A text finds every row that contains
-it, a number and a date take a range, sizes in GiB. `__systemTag__` and `__userTag__` look into the tags of the rows. A
-key that the list can search already adds nothing. Fields that are true or false are not among them, use a condition of
-a toolbar. With `"requiredApis": []` a key that is a column of the list is there for the users who may see the column,
-any other key for every user of the list.
+it, a number and a date take a range, sizes in GiB. A key that the list can search already adds nothing. Fields that are
+true or false are not among them. The tags of the rows, `__systemTag__` and `__userTag__`, still stand in that line, but
+the packer refuses them. For both use a condition of a toolbar. With `"requiredApis": []` a key that is a column of the
+list is there for the users who may see the column, any other key for every user of the list.
+
+**Search fields of a related object (contract 1.9).** The rows of a list belong to other objects: a load balancer has a
+virtual IP, a VM has an image. `<relation>.<field>` finds the rows by a field of such an object:
+
+```json
+{"slot":"list.filter","resource":"LoadBalancer","module":"vip.ip","title":"lb-search.address","requiredApis":[]}
+```
+
+The line `1.9 list.filter` of `ui-exports.txt` has them as `<name>/<relation>.<field>`. The field is one of the search in
+the list of that object and takes the same values there, and it is there only for users who may open that list: an
+account does not search its VMs by `host.name`. The title says whose field it is, 虚拟 IP 地址 and not 地址. A key goes
+over one relation, `vip.l3Network.name` is refused.
 
 From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
 `ui/slots.json`, for example `vm-primary-storage-filter` 1.2.0 with `list.filter` entries next to its
@@ -3019,7 +3232,7 @@ without page code. The platform counts in the session of the user, with one requ
 - A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
   `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50,
   `like` finds the value anywhere in the field.
-- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user may read. A
+- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` and `Monitor` what the user may read. A
   `MessageSource` has no owner, so its number on `Tenant` is 0. `Tenant` keeps the licence and the right the monitor
   screen has.
 - A card whose number cannot be read is not shown, the other cards stay. That happens when a condition names a field
@@ -3067,17 +3280,21 @@ and other pages that show the same value keep it. Use permissions for what a use
   `<name>/<key>`. A thing can have one key on the page and another one in the list: the architecture of a cluster is the
   field `cpuArchitecture` and the column `architecture`.
 - A field goes from the page, from every card that has this key, not from a detail that opens in a dialog or a drawer.
+  Leave a page at least one field: without any it shows a message instead of its cards, and the fields of packages have no
+  place there.
 - A column goes from the list, the choice of its columns, its export and its search. A list inside another page has a name
-  of its own: `Cluster.Host` is not `Host`.
+  of its own: `Cluster.Host` is not `Host`. With the column `name`, which no user can switch off, the link to the page of
+  the object goes too.
 - `GlobalConfig` is the page 全局设置 with its setting templates. `Cluster`, `PrimaryStorage`, `VmInstance` and `Volume` are
   the settings of one such resource. Settings that share a row go together, and a section goes with the last of its
   settings. The value of a hidden setting stays as it is and keeps its effect.
 - Several packages may hide the same thing, buttons included. It is back at the next load of a page when the last of these
-  packages is gone.
+  packages is gone. A user who saved a choice of columns in the meantime has to switch the column on again.
 - Not to be hidden: the memory optimization of a cluster and of a host; the settings of 高可用策略; the fields of the
   detail pages that take a `detail.tab` and are not in the line `1.9 field.hide`, such as `IAM2Project` and `Ticket`; the
-  columns of the lists that are not in the line `1.9 column.hide`, such as `VpcNetwork.Auditing`; the fields `IPv4 CIDR` and
-  `IPv6 CIDR` of a network.
+  columns of the lists that are not in the line `1.9 column.hide`, such as `VpcNetwork.Auditing`; the columns by which a page
+  of the platform opens a list with a filter, such as `state` of `VmInstance` and `status` of `CdpTask`; the fields
+  `IPv4 CIDR` and `IPv6 CIDR` of a network.
 
 Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
 working examples. An unknown key grants no capability. To support a new action, first determine
@@ -3390,9 +3607,10 @@ await run({
 ```
 
 The call has no body and is for one resource. For several, call it for each of them, as for writing. The platform deletes
-the value in the session of the user, and only for a user who may change the setting. The answer is empty, also when the
-resource had no value of its own: read the setting again to show what applies now. A global setting has no such call: the
-platform can only reset all of them at once, and on 全局设置 the user enters the default.
+the value in the session of the user, who needs the right to `APIDeleteResourceConfigMsg`. A role gives it apart from the
+right to change the setting. The answer is empty, also when the resource had no value of its own: read the setting again to
+show what applies now. A global setting has no such call: the platform can only reset all of them at once, and on 全局设置
+the user enters the default.
 
 **Calling operations of the platform (contract 1.8).** A page can run operations the platform has: any API with a REST
 route that is answered by an event. Name their classes in `platformActions` of the entry in `ui/slots.json` or

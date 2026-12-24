@@ -2529,6 +2529,8 @@ public class LoadBalancerBase {
                 LoadBalancerStruct oldStruct = lbMgr.makeStruct(self);
                 Integer oldInstancePort = lblVo.getInstancePort();
                 String oldSecurityPolicyType = lblVo.getSecurityPolicyType();
+                String oldCertificateUuid = lblVo.getCertificateRefs().stream()
+                        .map(LoadBalancerListenerCertificateRefVO::getCertificateUuid).findFirst().orElse(null);
                 List<SystemTagVO> currentListenerTags = Q.New(SystemTagVO.class)
                         .eq(SystemTagVO_.resourceUuid, msg.getUuid())
                         .eq(SystemTagVO_.resourceType, LoadBalancerListenerVO.class.getSimpleName())
@@ -2726,6 +2728,12 @@ public class LoadBalancerBase {
                 if (msg.getSecurityPolicyType() != null || msg.getInstancePort() != null) {
                     lblVo = dbf.updateAndRefresh(lblVo);
                 }
+                boolean certificateChanged = msg.getCertificateUuid() != null
+                        && !msg.getCertificateUuid().equals(oldCertificateUuid);
+                if (certificateChanged) {
+                    setListenerCertificate(msg.getUuid(), msg.getCertificateUuid());
+                    lblVo = dbf.reload(lblVo);
+                }
                 if (!Objects.equals(oldInstancePort, lblVo.getInstancePort())) {
                     // redirect acl entries snapshot the listener's instancePort; keep them in sync
                     // or the generated router config keeps forwarding to the old backend port
@@ -2748,8 +2756,9 @@ public class LoadBalancerBase {
                 }
                 boolean healthCheckChanged = !getHealthCheckTags(oldListenerTagValues)
                         .equals(getHealthCheckTags(newListenerTagValues));
-                oldStruct.setSyncAllInstances(healthCheckChanged);
-                boolean configChanged = weightsChanged ||
+                boolean syncAllInstances = healthCheckChanged || certificateChanged;
+                oldStruct.setSyncAllInstances(syncAllInstances);
+                boolean configChanged = weightsChanged || certificateChanged ||
                         !Objects.equals(oldInstancePort, lblVo.getInstancePort()) ||
                                 !Objects.equals(oldSecurityPolicyType, lblVo.getSecurityPolicyType()) ||
                                 !Objects.equals(oldListenerTagValues, newListenerTagValues);
@@ -2770,6 +2779,9 @@ public class LoadBalancerBase {
                         public void rollback(FlowRollback trigger, Map data) {
                             restoreListenerConfigSnapshot(msg.getUuid(), oldInstancePort,
                                     finalLblVo.getInstancePort(), oldSecurityPolicyType, oldListenerTags, oldWeights);
+                            if (certificateChanged) {
+                                setListenerCertificate(msg.getUuid(), oldCertificateUuid);
+                            }
                             oldStruct.setRollback(true);
                             getBackend().refresh(oldStruct, new Completion(trigger) {
                                 @Override
@@ -2792,7 +2804,7 @@ public class LoadBalancerBase {
                         @Override
                         public void run(FlowTrigger trigger, Map data) {
                             LoadBalancerStruct struct = lbMgr.makeStruct(self);
-                            struct.setSyncAllInstances(healthCheckChanged);
+                            struct.setSyncAllInstances(syncAllInstances);
                             getBackend().refresh(struct, new Completion(trigger) {
                                 @Override
                                 public void success() {
@@ -2872,6 +2884,23 @@ public class LoadBalancerBase {
             }
         }.execute();
         updateListenerAclRedirectPort(listenerUuid, appliedInstancePort, instancePort);
+    }
+
+    private void setListenerCertificate(String listenerUuid, String certificateUuid) {
+        new SQLBatch() {
+            @Override
+            protected void scripts() {
+                sql(LoadBalancerListenerCertificateRefVO.class)
+                        .eq(LoadBalancerListenerCertificateRefVO_.listenerUuid, listenerUuid)
+                        .delete();
+                if (certificateUuid != null) {
+                    LoadBalancerListenerCertificateRefVO ref = new LoadBalancerListenerCertificateRefVO();
+                    ref.setListenerUuid(listenerUuid);
+                    ref.setCertificateUuid(certificateUuid);
+                    persist(ref);
+                }
+            }
+        }.execute();
     }
 
     private void updateListenerAclRedirectPort(String listenerUuid, Integer oldPort, Integer newPort) {

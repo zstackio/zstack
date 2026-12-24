@@ -2568,6 +2568,7 @@
   "ORG_ZSTACK_CONSOLE_10007": "establish VNC connection: unexpected URI: %s",
   "ORG_ZSTACK_COMPUTE_VM_10288": "One VM cannot create %s CD-ROMs; VM can only attach %s CD-ROMs.",
   "ORG_ZSTACK_CONSOLE_10009": "operation error, because:%s",
+  "ORG_ZSTACK_CONSOLE_10018": "cannot open a stream with the token[%s] to the port[%s] of the host[uuid:%s] for %s seconds",
   "ORG_ZSTACK_STORAGE_VOLUME_10029": "Expansion operation not allowed due to host being disabled. Please ensure the host is active before performing this operation.",
   "ORG_ZSTACK_STORAGE_VOLUME_10028": "The minimum increment size for memory allocation should be greater than 4 MB.",
   "ORG_ZSTACK_STORAGE_VOLUME_10025": "You cannot simultaneously set read/write bandwidth limits and total bandwidth limits for a virtual machine. Please specify one type of limit.",

@@ -2,9 +2,12 @@ package org.zstack.test.integration.networkservice.provider.virtualrouter.loadba
 
 import org.springframework.http.HttpEntity
 import org.zstack.core.db.DatabaseFacade
+import org.zstack.core.db.Q
 import org.zstack.header.network.service.NetworkServiceType
 import org.zstack.network.service.eip.EipConstant
 import org.zstack.network.service.lb.LoadBalancerConstants
+import org.zstack.network.service.lb.LoadBalancerListenerCertificateRefVO
+import org.zstack.network.service.lb.LoadBalancerListenerCertificateRefVO_
 import org.zstack.network.service.portforwarding.PortForwardingConstant
 import org.zstack.network.service.virtualrouter.lb.VirtualRouterLoadBalancerBackend
 import org.zstack.network.service.virtualrouter.vyos.VyosConstants
@@ -143,6 +146,7 @@ class AddCertificateToLoadBalancerHttpsCase extends SubCase{
         env.create {
             TestAddRemoveCertificateFromLoadBalancer()
             TestAddCertificateThenAddVmNic()
+            TestChangeCertificateOfListener()
         }
     }
 
@@ -331,6 +335,129 @@ class AddCertificateToLoadBalancerHttpsCase extends SubCase{
         deleteCertificate {
             uuid = cerInv.uuid
         }
+    }
+
+    void TestChangeCertificateOfListener() {
+        L3NetworkInventory pubL3 = env.inventoryByName("pubL3")
+        VmInstanceInventory vm = env.inventoryByName("vm")
+        def certificateOf = { String accountSession, String text ->
+            createCertificate {
+                name = text
+                certificate = text
+                sessionId = accountSession
+            } as CertificateInventory
+        }
+        AccountInventory account = createAccount {
+            name = "listener-owner"
+            password = "password"
+        }
+        String owner = logInByAccount {
+            accountName = account.name
+            password = "password"
+        }.uuid
+        CertificateInventory first = certificateOf(owner, "first")
+        CertificateInventory second = certificateOf(owner, "second")
+        CertificateInventory foreign = certificateOf(adminSession(), "foreign")
+
+        VipInventory vip = createVip {
+            name = "test-vip"
+            l3NetworkUuid = pubL3.uuid
+        }
+        LoadBalancerInventory lb = createLoadBalancer {
+            name = "test-lb"
+            vipUuid = vip.uuid
+        }
+        LoadBalancerListenerInventory tcp = createLoadBalancerListener {
+            protocol = "tcp"
+            loadBalancerUuid = lb.uuid
+            loadBalancerPort = 45
+            instancePort = 22
+            name = "tcp-listener"
+        }
+        LoadBalancerListenerInventory listener = createLoadBalancerListener {
+            protocol = "https"
+            loadBalancerUuid = lb.uuid
+            loadBalancerPort = 44
+            instancePort = 22
+            name = "test-listener"
+            certificateUuid = first.uuid
+        }
+        addVmNicToLoadBalancer {
+            listenerUuid = listener.uuid
+            vmNicUuids = [vm.getVmNics().get(0).getUuid()]
+        }
+        [tcp, listener].each { LoadBalancerListenerInventory l ->
+            changeResourceOwner {
+                resourceUuid = l.uuid
+                accountUuid = account.uuid
+            }
+        }
+
+        List<VirtualRouterLoadBalancerBackend.LbTO> sent = Collections.synchronizedList([])
+        String refused = "none"
+        env.afterSimulator(VirtualRouterLoadBalancerBackend.REFRESH_LB_PATH) { rsp, HttpEntity<String> e ->
+            def cmd = JSONObjectUtil.toObject(e.body, VirtualRouterLoadBalancerBackend.RefreshLbCmd.class)
+            def changed = cmd.lbs.findAll { it.listenerUuid == listener.uuid }
+            sent.addAll(changed)
+            if (changed.any { it.certificateUuid == refused }) {
+                rsp.success = false
+                rsp.error = "the key does not belong to the certificate"
+            }
+            return rsp
+        }
+        def change = { LoadBalancerListenerInventory l, Map fields ->
+            sent.clear()
+            def action = new ChangeLoadBalancerListenerAction(fields)
+            action.uuid = l.uuid
+            action.sessionId = owner
+            return action.call()
+        }
+        def bound = {
+            Q.New(LoadBalancerListenerCertificateRefVO.class).select(LoadBalancerListenerCertificateRefVO_.certificateUuid)
+                    .eq(LoadBalancerListenerCertificateRefVO_.listenerUuid, listener.uuid).listValues()
+        }
+
+        // one step: the router never hears of the listener without a certificate
+        def result = change(listener, [certificateUuid: second.uuid])
+        assert result.error == null
+        assert result.value.inventory.certificateRefs*.certificateUuid == [second.uuid]
+        assert bound() == [second.uuid]
+        assert sent*.certificateUuid == [second.uuid]
+
+        // without the field, or with the certificate it has, the listener keeps its certificate
+        assert change(listener, [maxConnection: 1234]).error == null
+        assert sent*.certificateUuid == [second.uuid]
+        assert change(listener, [certificateUuid: second.uuid]).error == null
+        assert sent.isEmpty()
+        assert bound() == [second.uuid]
+
+        // the router refuses the new one and gets the old one again
+        refused = first.uuid
+        assert change(listener, [certificateUuid: first.uuid]).error != null
+        assert sent*.certificateUuid == [first.uuid, second.uuid]
+        assert bound() == [second.uuid]
+        refused = "none"
+
+        // refused before anything is changed: not the account's own, no certificate, no HTTPS listener
+        [foreign.uuid, tcp.uuid].each { String uuid ->
+            assert change(listener, [certificateUuid: uuid]).error != null
+        }
+        assert change(tcp, [certificateUuid: first.uuid]).error.globalErrorCode == "ORG_ZSTACK_NETWORK_SERVICE_LB_10096"
+        assert sent.isEmpty()
+        assert bound() == [second.uuid]
+
+        // a listener whose certificate was taken off gets one the same way
+        removeCertificateFromLoadBalancerListener {
+            listenerUuid = listener.uuid
+            certificateUuid = second.uuid
+        }
+        assert change(listener, [certificateUuid: first.uuid]).error == null
+        assert bound() == [first.uuid]
+
+        deleteLoadBalancer { uuid = lb.uuid }
+        deleteVip { uuid = vip.uuid }
+        [first, second, foreign].each { CertificateInventory c -> deleteCertificate { uuid = c.uuid } }
+        deleteAccount { uuid = account.uuid }
     }
 
     @Override

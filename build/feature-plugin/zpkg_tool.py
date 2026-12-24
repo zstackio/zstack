@@ -73,6 +73,8 @@ UI_CREATE_FORMS_18 = (
     'CreateVolume', 'CreateImage', 'CreateHost', 'CreateCluster', 'CreateFlatNetwork', 'CreateVpcNetwork', 'CreateVip',
     'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateBackupJob',
     'CreateInstanceOffering', 'CreateDiskOffering')
+# The pages contract 1.9 opened to the cards of plugins.
+UI_CARD_PAGES_19 = ('Monitor', 'Inspection')
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'),
             ('list.column', 'Volume'), ('detail.field', 'VmInstance'),
@@ -87,6 +89,7 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             ('action.hide', 'L3Network'),
             *UI_TOOLKIT_SLOTS,
             *(('form.field', name) for name in UI_CREATE_FORMS_18),
+            *(('dashboard.card', name) for name in UI_CARD_PAGES_19),
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
@@ -114,6 +117,17 @@ AGENT_ALLOWED_MODULES = ('zstacklib.utils.jsonobject', 'zstacklib.utils.http', '
 # path not under /plugin/<id>/ (kvmagent feature_plugins)
 AGENT_PATH_FUNCTIONS = ('register_async_uri', 'register_sync_uri', 'register_raw_uri', 'register_raw_stream_uri',
                         'unregister_uri')
+# the fields of the platform's commands to the hosts that a plugin may change before the agent runs them, by the
+# command's path; a field in a list stands for the field of every element. A field is added here when a plugin needs it,
+# never the path of a disk.
+COMMAND_FIELDS = {
+    '/network/l2vxlan/createbridge': ('dstport',),
+    '/network/l2vxlan/createbridges': ('bridgeCmds.dstport',),
+    '/storagedevice/iscsi/login': ('iscsiTargets',),
+    '/vm/configsync/ports': ('portsConfig',),
+    '/vm/volume/exportnbdvolumes': ('volumeInfos.nbdServer',),
+    '/vm/volume/takecbtbackup': ('volumeInfos.nbdServer',),
+}
 ERROR_CODE = re.compile(r'^ORG_ZSTACK_[A-Z0-9_]+_\d{5}$')
 JAR_VERSION = re.compile(r'^(.*?)-\d[\w.]*\.jar$')
 ENTITY = 'Ljavax/persistence/Entity;'
@@ -1166,7 +1180,7 @@ VROUTER_GUEST_OS_TYPES = ('VyOS 1.2.0', 'openEuler 22.03')
 
 
 ROUTER_CONTRACT_MINOR = 7
-VROUTER_FIELDS = {'binary', 'guestOsTypes', 'runOn', 'limits', 'permissions', 'fillIns'}
+VROUTER_FIELDS = {'binary', 'guestOsTypes', 'runOn', 'limits', 'permissions', 'fillIns', 'loadBalancerInstances'}
 # the ceilings of a program's resources, as zvr enforces them
 VROUTER_LIMITS = {'memoryMiB': 128, 'cpuPercent': 20, 'pids': 64, 'dataMiB': 256}
 VROUTER_PERMISSIONS = ('kernel-log', 'network')
@@ -1204,7 +1218,14 @@ def valid_vrouter(router):
         return False
     if 'fillIns' in router and not _valid_router_list(router['fillIns'], VROUTER_FILL_INS):
         return False
-    return True
+    return isinstance(router.get('loadBalancerInstances', False), bool)
+
+
+def valid_command_fields(fields):
+    """kvmagent.commandFields: the path of a command to the hosts -> the fields of it that the plugin changes."""
+    return isinstance(fields, dict) and bool(fields) and all(
+        isinstance(uri, str) and isinstance(names, list) and names and all(isinstance(n, str) for n in names)
+        for uri, names in fields.items())
 
 
 def router_cut_size(stage, arch):
@@ -1379,6 +1400,8 @@ def check(stage, platforms, jdeps_outputs=None):
                 or not valid_vrouter(router) or bool(programs) != binary):
             problems.append('vrouter requires contract >=1.%d with agent/vrouter/{arch}/plugin for a '
                             'declared binary, or fill-ins only' % ROUTER_CONTRACT_MINOR)
+        elif 'loadBalancerInstances' in router and int(spec.group(2)) < 9:
+            problems.append('vrouter.loadBalancerInstances requires contract >=1.9')
         for name in programs:
             path = os.path.join(stage, name)
             if (not re.fullmatch(r'agent/vrouter/[^/]+/plugin', name) or os.path.islink(path)
@@ -1400,6 +1423,16 @@ def check(stage, platforms, jdeps_outputs=None):
                 or desc.get('consoleproxy') != {'plugins': 'agent/consoleproxy/'}
                 or not any(p.startswith('agent/consoleproxy/') and p.endswith('.py') for p in package_files(stage))):
             problems.append('consoleproxy requires contract >=1.5 with Python under agent/consoleproxy/')
+    agent = desc.get('kvmagent') or {}
+    if 'commandFields' in agent:
+        spec, fields = contract_spec((desc.get('requires') or {}).get('contract')), agent['commandFields']
+        if not spec or spec.group(1) != '1' or int(spec.group(2)) < 9 or not valid_command_fields(fields):
+            problems.append('kvmagent.commandFields requires contract >=1.9 and names, for the path of each command, '
+                            'the fields the plugin changes')
+        else:
+            problems += ['kvmagent.commandFields: %s of the host command %s is not a field a plugin may change' % (name, uri)
+                         for uri, names in sorted(fields.items()) for name in names
+                         if name not in COMMAND_FIELDS.get(uri, ())]
     for f, module in agent_imports(stage):
         allowed = ('zstacklib.utils.plugin', 'zstacklib.utils.jsonobject') if f.startswith('agent/consoleproxy/') else AGENT_ALLOWED_MODULES
         if not _agent_import_allowed(module, allowed):
@@ -1698,7 +1731,7 @@ def ui_form_of_18(entry):
     kind, own = entry.get('slot'), ui_own_code(entry)
     return (kind == 'list.column' and (not own or any(k in entry for k in ('column', 'export')))
             or kind == 'form.field' and ('required' in entry or entry.get('resource') in UI_CREATE_FORMS_18)
-            or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') == 'Tenant')
+            or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') in ('Tenant',) + UI_CARD_PAGES_19)
             or kind == 'console.action' and own)
 
 
@@ -1728,9 +1761,22 @@ def _ui_count(count):
                for conditions in [count.get('conditions', [])] + [g['conditions'] for g in groups])
 
 
+def ui_search_field_reason(field, version):
+    """What is wrong with the key of a list.filter: a field of the rows, or from contract 1.9 <relation>.<field> of an object
+    they belong to."""
+    if field in ('__systemTag__', '__userTag__'):
+        return ('list.filter %s: a tag is no field of a search, a part in list.toolbar can set it as a condition with '
+                'setFilterCondition' % field)
+    if not re.fullmatch(UI_KEY + r'(?:\.' + UI_KEY + ')?', field):
+        return 'invalid list.filter field'
+    return 'list.filter %s requires contract >=1.9' % field if '.' in field and version < (1, 9) else None
+
+
 def ui_form_reasons(entry, version):
     """What is wrong with an entry in a form of contract 1.8."""
     kind, own = entry['slot'], ui_own_code(entry)
+    if kind == 'dashboard.card' and entry['resource'] in UI_CARD_PAGES_19 and version < (1, 9):
+        return ['ui slot %s %s requires contract >=1.9' % (kind, entry['resource'])]
     if version < (1, 8):
         return ['ui slot %s %s in this form requires contract >=1.8' % (kind, entry['resource'])]
     if kind == 'list.column':
@@ -1742,6 +1788,8 @@ def ui_form_reasons(entry, version):
                       or own and 'column' not in entry and not entry.get('export')))
     elif kind == 'form.field':
         right = type(entry.get('required', False)) is bool
+    elif kind == 'dashboard.card' and entry['resource'] == 'Inspection' and not own:
+        return ['dashboard.card Inspection: the platform counts on Dashboard, Tenant and Monitor only']
     elif kind == 'dashboard.card':
         right = 'count' not in entry if own else entry.get('module') == 'count' and _ui_count(entry.get('count'))
     else:
@@ -1798,13 +1846,20 @@ def ui_order_places(settings):
 def ui_named_places(places):
     """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
     for what a package may hide, the fields it may add to the search and the columns it may sort a list by.
-    Lists that one query fills have the fields of the search once, at the list the others name in keysOf."""
+    Lists that one query fills have the fields of the search once, at the list the others name in keysOf. The objects its
+    rows belong to stand there in related, each with the list whose search has their fields, without those marked listOnly."""
     offered = {name: place['slots'] + [f for f in UI_LIST_FEATURES if place.get(UI_PLACE_KEYS.get(f, f))]
                for name, place in places.items()}
+
+    def keys(name, field):
+        place = places.get(name, {})
+        return place.get(field) or places.get(place.get('keysOf'), {}).get(field, {})
     return ({(kind, name) for name, kinds in offered.items() for kind in kinds}
-            | {(kind, name, key) for name, place in places.items()
-               for kind, field in UI_PLACE_KEYS.items() if kind in offered[name]
-               for key in place.get(field) or places.get(place.get('keysOf'), {}).get(field, ())})
+            | {(kind, name, key) for name in places
+               for kind, field in UI_PLACE_KEYS.items() if kind in offered[name] for key in keys(name, field)}
+            | {('list.filter', name, '%s.%s' % (relation, key)) for name in places if 'list.filter' in offered[name]
+               for relation, other in keys(name, 'related').items()
+               for key, search in keys(other, 'searchKeys').items() if not search.get('listOnly')})
 
 
 def ui_places(named):
@@ -2622,8 +2677,9 @@ def ui_problems(stage, desc, platform_libs=(), mn_supers=None):
                 if version < (1, 8) and action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
                     return problems + ['unpublished action.hide binding']
             elif kind == 'list.filter':
-                if not re.fullmatch(UI_KEY, action):
-                    return problems + ['invalid %s field' % kind]
+                reason = ui_search_field_reason(action, version)
+                if reason:
+                    return problems + [reason]
             elif kind == 'globalConfig.field':
                 reason = setting_reason(pid, action, own, version)
                 if reason:

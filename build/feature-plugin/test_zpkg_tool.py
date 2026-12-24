@@ -1424,12 +1424,12 @@ class TestContractReferences(unittest.TestCase):
 
 
 class TestAgentCheck(CheckCase):
-    def agent_stage(self, files):
+    def agent_stage(self, files, contract='>=1.0', **agent):
         stage = os.path.join(self.tmp, 'agent-stage')
-        os.makedirs(os.path.join(stage, 'agent', 'kvmagent'))
+        os.makedirs(os.path.join(stage, 'agent', 'kvmagent'), exist_ok=True)
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
-            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.0'},
-                            'kvmagent': {'plugins': 'agent/kvmagent/'}}, f)
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': contract},
+                            'kvmagent': dict(agent, plugins='agent/kvmagent/')}, f)
         for name, content in files.items():
             with open(os.path.join(stage, 'agent', 'kvmagent', name), 'w') as f:
                 f.write(content)
@@ -1488,6 +1488,13 @@ class TestAgentCheck(CheckCase):
                 del desc['vrouter'][key]
             else:
                 desc['vrouter'][key] = saved
+        desc['vrouter']['loadBalancerInstances'] = True
+        self.assertEqual(['vrouter.loadBalancerInstances requires contract >=1.9'], check())
+        desc['requires']['contract'] = '>=1.9'
+        self.assertEqual([], check())
+        desc['vrouter']['loadBalancerInstances'] = 'some'
+        self.assertTrue(check(), 'neither true nor false')
+        del desc['vrouter']['loadBalancerInstances']
         del desc['vrouter']['binary']
         self.assertTrue(check(), 'a program the descriptor does not declare')
         os.remove(program)
@@ -1567,6 +1574,11 @@ class TestAgentCheck(CheckCase):
             self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
 
+    def test_the_types_of_1_9_need_1_9(self):
+        for name in ('org.zstack.header.plugin.contract.ConsoleStream',):
+            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 9))), name)
+            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
+
     def test_the_licence_checkers_stay_with_the_platform(self):
         services = zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))
         for name in ('PlatformLicenseQuery', 'HostConnectHook', 'PluginUsageChecker'):
@@ -1605,6 +1617,21 @@ class TestAgentCheck(CheckCase):
         problems = self.agent_stage({'blob.py': '# ' + os.urandom(12 * 1024 * 1024).hex() + '\n'})
         self.assertEqual(1, len(problems))
         self.assertTrue(problems[0].startswith('agent-too-large: '), problems)
+
+    def test_a_plugin_changes_listed_fields_of_commands_alone(self):
+        def check(fields, contract='>=1.9'):
+            return self.agent_stage({'tpm.py': 'from kvmagent import sdk\n'}, contract, commandFields=fields)
+        self.assertEqual([], check({uri: list(fields) for uri, fields in zpkg_tool.COMMAND_FIELDS.items()}))
+        self.assertEqual(['kvmagent.commandFields: vni of the host command /network/l2vxlan/createbridge is not a field '
+                          'a plugin may change',
+                          'kvmagent.commandFields: dstport of the host command /vm/start is not a field a plugin may '
+                          'change'], check({'/vm/start': ['dstport'],
+                                            '/network/l2vxlan/createbridge': ['dstport', 'vni']}))
+        listed = {'/network/l2vxlan/createbridge': ['dstport']}
+        for wrong in ((listed, '>=1.8'), (None,), ({},), (['dstport'],), ({'/network/l2vxlan/createbridge': 'dstport'},),
+                      ({'/network/l2vxlan/createbridge': []},), ({'/network/l2vxlan/createbridge': [1]},)):
+            self.assertEqual(['kvmagent.commandFields requires contract >=1.9 and names, for the path of each command, '
+                              'the fields the plugin changes'], check(*wrong), wrong)
 
     def test_allowed_agent_imports(self):
         self.assertEqual([], self.agent_stage({
@@ -1935,6 +1962,21 @@ class TestUiCheck(CheckCase):
                         [dict(card, title='tpm.absent')], [dict(card, accountUuid='other')]):
             self.assertTrue(check(entries), entries)
 
+    def test_a_card_on_the_administrators_screen_or_the_inspection_page_needs_1_9(self):
+        screen = {'slot': 'dashboard.card', 'resource': 'Monitor', 'module': './Card', 'title': 'tpm.tab'}
+        page = dict(screen, resource='Inspection')
+        count = dict(screen, module='count', count={'lists': ['Vip']})
+        shared = json.dumps({'shared': [{'name': zpkg_tool.UI_TOOLKIT, 'singleton': True}]})
+
+        def check(entries, contract='>=1.9'):
+            return self.ui_stage(files={'ui/slots.json': json.dumps(entries), 'ui/remote/mf-manifest.json': shared},
+                                 requires={'contract': contract})
+
+        self.assertEqual([], check([screen, page, count]))
+        for entry in (screen, page, count):
+            self.assertEqual(['ui slot dashboard.card %s requires contract >=1.9' % entry['resource']], check([entry], '>=1.8'))
+        self.assertEqual(['dashboard.card Inspection: the platform counts on Dashboard, Tenant and Monitor only'],
+                         check([dict(count, resource='Inspection')]))
 
     def test_remote_package_may_declare_native_kinds(self):
         toolbar = {'slot': 'list.toolbar', 'resource': 'VmInstance', 'module': './Filter', 'title': 'tpm.tab'}
@@ -1993,6 +2035,30 @@ class TestUiCheck(CheckCase):
                         [dict(slot, module='./Other')], [dict(slot, module='name\n')],
                         [dict(slot, title='tpm.absent')], [dict(slot, query='a')]):
             self.assertTrue(check(entries), entries)
+
+    def test_a_search_field_may_belong_to_a_related_object(self):
+        exports = os.path.join(self.tmp, 'ui-exports.txt')
+        fields = {'LoadBalancer', 'LoadBalancer/name'}
+        zpkg_tool.write_ui_exports(exports, '1.8', {'@zstack/utils': {'a'}, 'list.filter': fields})
+        zpkg_tool.write_ui_exports(exports, '1.9', {'@zstack/utils': {'a'}, 'list.filter': fields | {'LoadBalancer/vip.ip'}})
+
+        def check(field, contract='>=1.9'):
+            slot = {'slot': 'list.filter', 'resource': 'LoadBalancer', 'module': field, 'title': 'tpm.flag', 'requiredApis': []}
+            files = {'ui/slots.json': json.dumps([slot]), 'ui/locale/en-US.json': '{"tpm.flag":"Address"}',
+                     'ui/locale/zh-CN.json': '{"tpm.flag":"Address"}'}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json', 'ui/menus.json']))
+            with mock.patch.object(zpkg_tool, 'UI_EXPORTS', exports):
+                return self.ui_stage(ui={'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}, files=files, requires={'contract': contract})
+
+        self.assertEqual([], check('name', '>=1.8'))
+        self.assertEqual([], check('vip.ip'))
+        self.assertEqual(['list.filter vip.ip requires contract >=1.9'], check('vip.ip', '>=1.8'))
+        self.assertEqual(['ui-slot: list.filter LoadBalancer host.name: there is no such key at this place'], check('host.name'))
+        for field in ('vip.l3Network.name', 'vip.', '.ip', 'vip..ip', 'vip.ip\n', 'Vip.ip'):
+            self.assertEqual(['invalid list.filter field'], check(field), field)
+        for tag in ('__systemTag__', '__userTag__'):
+            self.assertEqual(['list.filter %s: a tag is no field of a search, a part in list.toolbar can set it as a condition '
+                              'with setFilterCondition' % tag], check(tag))
 
     def test_settings_on_the_global_settings_page(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
@@ -2259,9 +2325,9 @@ class TestUiCheck(CheckCase):
         self.assertEqual([table, auth, size], self.export_problems(page, '>=1.5'))
         # an older contract has no list of its own and is held to the oldest one
         self.assertEqual([table, auth, size], self.export_problems(page, '>=1.2'))
-        known = page.replace('useAuth', 'useFeaturePluginQuery').replace('getFileSize', 'AESCipher')
+        known = page.replace('useAuth', 'DetailLink').replace('getFileSize', 'AESCipher')
         self.assertEqual([table], self.export_problems(known, '>=1.5'))
-        self.assertEqual([], self.export_problems(known, '>=1.6'))
+        self.assertEqual([], self.export_problems(known.replace('FeaturePluginTable', 'DataTableBiz'), '>=1.5'))
         # a contract newer than every list is held to the newest one
         toolkit = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable,n.NotYetThere}}'
         for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.8'), ('>=1.9', '1.9'), ('>=1.10', '1.9')):
@@ -3216,6 +3282,18 @@ class TestOneListOfPageSlots(unittest.TestCase):
         written_out = {name: {'slots': place['slots'], 'searchKeys': keys} for name, place in shared.items()}
         self.assertEqual(zpkg_tool.ui_named_places(written_out), zpkg_tool.ui_named_places(shared))
         self.assertIn(('list.filter', 'Host.VmInstance', 'cpuNum'), zpkg_tool.ui_named_places(shared))
+
+    def test_a_related_object_has_the_search_fields_of_its_list(self):
+        slots = ['list.column', 'list.filter']
+        places = {'LoadBalancer': {'slots': slots, 'searchKeys': {'name': {}}, 'related': {'vip': 'PublicNetwork.Vip'}},
+                  'VpcVrouter.LoadBalancer': {'slots': slots, 'keysOf': 'LoadBalancer'},
+                  'Tag.LoadBalancer': {'slots': ['list.column'], 'keysOf': 'LoadBalancer'},
+                  'Vip': {'slots': slots, 'searchKeys': {'ip': {}, 'ipVersion': {'listOnly': True}}},
+                  'PublicNetwork.Vip': {'slots': slots, 'keysOf': 'Vip'}}
+        self.assertEqual(
+            {('list.filter', name, key) for name in ('LoadBalancer', 'VpcVrouter.LoadBalancer') for key in ('name', 'vip.ip')}
+            | {('list.filter', name, key) for name in ('Vip', 'PublicNetwork.Vip') for key in ('ip', 'ipVersion')},
+            {place for place in zpkg_tool.ui_named_places(places) if len(place) == 3})
 
     def test_every_call_of_the_toolkit_is_sorted(self):
         """What a part that calls no interface of its plugin may take: a new hook of the toolkit needs a decision."""

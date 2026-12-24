@@ -10,6 +10,7 @@ import org.zstack.core.cloudbus.CloudBus
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.gc.GCStatus
+import org.zstack.core.timeout.Timer
 import org.zstack.header.console.ConsoleConstants
 import org.zstack.header.console.ConsoleHypervisorBackend
 import org.zstack.header.console.ConsoleProxyAgentVO
@@ -18,8 +19,10 @@ import org.zstack.header.console.ConsoleProxyVO
 import org.zstack.header.console.ConsoleProxyVO_
 import org.zstack.header.console.ConsoleUrl
 import org.zstack.header.core.ReturnValueCompletion
+import org.zstack.header.errorcode.ErrorCode
 import org.zstack.header.host.HypervisorType
 import org.zstack.header.identity.SharedResourceVO
+import org.zstack.header.plugin.contract.ConsoleStream
 import org.zstack.header.rest.RESTConstant
 import org.zstack.header.rest.RESTFacade
 import org.zstack.header.vm.KvmReportVmShutdownFromGuestEventMsg
@@ -38,6 +41,7 @@ import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 import org.zstack.utils.gson.JSONObjectUtil
 
+import java.nio.charset.StandardCharsets
 import java.sql.Timestamp
 
 class ConsoleProxyCase extends SubCase {
@@ -145,10 +149,67 @@ class ConsoleProxyCase extends SubCase {
             testSelectConsoleProxyByClientIpVersion()
             testExpiredConsoleProxyUsesLegacyRenewal()
             testExpiredConsoleProxyUsesExclusiveRenewal()
+            testStreamOfAPlugin()
             testConsoleProxyCleanupOnGuestShutdown()
             testUpdateConsoleProxyAgent()
             testConsoleProxyGC()
         }
+    }
+
+    void testStreamOfAPlugin() {
+        VmInstanceInventory vm = env.inventoryByName("vm")
+        String hostUuid = env.inventoryByName("kvm").uuid
+        String token = "sample-0123456789abcdef"
+        List<ConsoleProxyCommands.EstablishProxyCmd> cmds = Collections.synchronizedList([])
+        env.afterSimulator(ConsoleConstants.CONSOLE_PROXY_ESTABLISH_PROXY_PATH) { rsp, HttpEntity<String> e ->
+            cmds.add(JSONObjectUtil.toObject(e.body, ConsoleProxyCommands.EstablishProxyCmd.class))
+            rsp.proxyPort = cmds.last().proxyPort
+            return rsp
+        }
+        def console = { requestConsoleAccess { vmInstanceUuid = vm.uuid } as ConsoleInventory }
+        def open = { String name, String host, int port, int seconds ->
+            def answer = null
+            bean(ConsoleStream.class).open(name, host, port, seconds, new ReturnValueCompletion<org.zstack.header.console.ConsoleInventory>(null) {
+                @Override
+                void success(org.zstack.header.console.ConsoleInventory opened) {
+                    answer = opened
+                }
+
+                @Override
+                void fail(ErrorCode errorCode) {
+                    answer = errorCode
+                }
+            })
+            retryInSecs { assert answer != null }
+            return answer
+        }
+
+        String vmToken = console().token
+        long consoles = Q.New(ConsoleProxyVO.class).count()
+        long now = bean(Timer.class).getCurrentTimeMillis()
+        def opened = open(token, hostUuid, 29999, 60)
+        assert opened.token == token
+        assert opened.hostname == "127.0.0.1"
+        assert opened.port == cmds[1].proxyPort
+        assert cmds[1].token == token
+        assert cmds[1].targetHostname == "localhost"
+        assert cmds[1].targetPort == 29999
+        assert cmds[1].expiredDate >= now + 60000 && cmds[1].expiredDate < now + 120000
+        assert Q.New(ConsoleProxyVO.class).count() == consoles
+
+        [[token, Platform.uuid, 29999, 60], [token, null, 29999, 60], [null, hostUuid, 29999, 60],
+         [vmToken, hostUuid, 29999, 60],
+         ["../../../etc/sample-0123456789", hostUuid, 29999, 60], [token + ";ls", hostUuid, 29999, 60],
+         [token, hostUuid, 19999, 60], [token, hostUuid, 30001, 60],
+         [token, hostUuid, 29999, 0], [token, hostUuid, 29999, 601]].each {
+            assert open(it[0], it[1], it[2], it[3]) instanceof ErrorCode
+        }
+        assert cmds.size() == 2
+
+        // the console of the VM keeps its token, its target and its own time
+        assert console().token == vmToken
+        assert cmds[2].targetPort == cmds[0].targetPort
+        assert cmds[2].expiredDate >= now + ConsoleGlobalConfig.VNC_TOKEN_TIMEOUT.value(Long.class) * 1000
     }
 
     void testConsoleAccessChecksVmOwnership() {
@@ -223,7 +284,11 @@ class ConsoleProxyCase extends SubCase {
             assertDenied(sessions[1].uuid)
             shared.permission = SharedResourceVO.PERMISSION_WRITE
             shared = dbf.updateAndRefresh(shared)
-            assert request(sessions[1].uuid).error == null
+            def sharedResult = request(sessions[1].uuid)
+            assert sharedResult.error == null
+            // both accounts get the same token: it must not hold the session of the owner
+            assert sharedResult.value.inventory.token == ownerResult.value.inventory.token
+            assert !sharedResult.value.inventory.token.contains(sessions[0].uuid)
             dbf.remove(shared)
             shared = null
             assertDenied(sessions[1].uuid)
@@ -264,6 +329,12 @@ class ConsoleProxyCase extends SubCase {
                     assertDenied(userSession.uuid)
                 }
             }
+
+            // the proxy still goes when the session that opened it logs out
+            assert !proxyState().isEmpty()
+            logOut { sessionUuid = sessions[0].uuid }
+            sessions.remove(0)
+            retryInSecs { assert proxyState().isEmpty() }
         } finally {
             if (shared != null) {
                 dbf.remove(shared)
@@ -277,6 +348,10 @@ class ConsoleProxyCase extends SubCase {
             accounts.each { account -> deleteAccount { uuid = account.uuid; sessionId = adminSession() } }
             env.cleanAfterSimulatorHandlers()
         }
+    }
+
+    String sessionDigest() {
+        return Platform.getUuidFromBytes(env.session.uuid.getBytes(StandardCharsets.UTF_8))
     }
 
     void testExpiredConsoleProxyUsesLegacyRenewal() {
@@ -328,7 +403,7 @@ class ConsoleProxyCase extends SubCase {
 
         assert establishProxyCount == 3
         assert deleteProxyCount == 0
-        assert console.token == "${env.session.uuid}_${vm.uuid}"
+        assert console.token == "${sessionDigest()}_${vm.uuid}"
     }
 
     void testExpiredConsoleProxyUsesExclusiveRenewal() {
@@ -382,7 +457,7 @@ class ConsoleProxyCase extends SubCase {
                 vmInstanceUuid = vm.uuid
             } as ConsoleInventory
             String firstToken = console.token
-            String tokenPrefix = "${env.session.uuid}_${vm.uuid}_"
+            String tokenPrefix = "${sessionDigest()}_${vm.uuid}_"
             assert firstToken.startsWith(tokenPrefix)
             assert firstToken.substring(tokenPrefix.length()) ==~ /[0-9a-f]{32}/
 

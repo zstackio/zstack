@@ -12,8 +12,9 @@ import java.util.regex.Pattern;
 /**
  * A feature plugin's complete fill-in set for one cloud router (see RouterFillIns). The builders refuse what the
  * router could never take; the router checks the rest. haproxy entries are keyed by listener uuid or * for every
- * listener; a server suffix by backend IP or * for every server line. Firewall chains are named ZSP followed by the
- * first 8 hex digits of sha256(plugin id); jumps go into them at the observe or policy position.
+ * listener; a server suffix by backend IP and port (since 1.9), backend IP or * for every server line. Firewall chains
+ * are named ZSP followed by the first 8 hex digits of sha256(plugin id); jumps go into them at the observe or policy
+ * position.
  */
 @PluginSdk(since = "1.7")
 public final class RouterFillInSet {
@@ -122,10 +123,13 @@ public final class RouterFillInSet {
         return this;
     }
 
-    /** Tokens added to every server line of the listener matching target (a backend IP or *). */
+    /**
+     * Tokens added to every server line of the listener matching target: a backend IP and port such as 192.0.2.10:443 or
+     * [2001:db8::10]:443 (since 1.9), a backend IP, or *. The first of these that is set for a server counts alone.
+     */
     public RouterFillInSet haproxyServer(String listener, String target, String suffix) {
         if (target == null || target.isEmpty()) {
-            throw new IllegalArgumentException("a server suffix is keyed by a backend IP or *");
+            throw new IllegalArgumentException("a server suffix is keyed by a backend IP and port, a backend IP or *");
         }
         listener(listener).server.put(target, line(suffix));
         return this;
