@@ -1266,6 +1266,21 @@ def config_entries(stage):
             yield path, fields
 
 
+# What contract 1.9 added for CheckDecider: a package answers it with a bean of that name.
+CHECKS_1_9 = ('drs.cpuModel', 'drs.storageType')
+
+
+def contract_19_problems(stage, contract):
+    """What the files of the management node part use of contract 1.9 when the package requires an earlier one."""
+    if contract >= (1, 9):
+        return []
+    beans = {bean.get('id') or bean.get('name') for path in glob.glob(
+        os.path.join(stage, 'classes', 'pluginSpringConfigXml', '**', '*.xml'), recursive=True)
+        for bean in ET.parse(path).iter() if bean.tag.split('}')[-1] == 'bean'}
+    used = ['check ' + name for name in CHECKS_1_9 if name in beans]
+    return ['%s requires contract >=1.9' % name for name in used]
+
+
 ADOPTION_BASELINE = 'db/V1__adopted_baseline.sql'
 
 
@@ -1593,6 +1608,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
             problems.append('undeclared-entity: %s' % name)
     if contract_mode(desc):
         problems += non_admin_permissions(stage, desc, adoption) + inventory_problems(stage)
+        problems += contract_19_problems(stage, contract_version)
 
     for path, fields in config_entries(stage):
         category = fields.get('category')

@@ -658,6 +658,76 @@ public class TestFeaturePluginHookCalls {
         assertFalse(checks.allows(id, Collections.emptyMap()));
     }
 
+    @Test
+    public void aRefusalOfThePlatformStaysWithoutAClearAllow() {
+        DeclaredCheck checks = new DeclaredCheck(200);
+        checks.calls = calls;
+        checks.thdf = thdf;
+        String id = "drs.storageType";
+        checks.setPoints(Collections.singletonList(new DeclaredCheck.Point(id, 9)));
+        Map<String, String> facts = Collections.singletonMap("clusterUuid", "c1");
+        assertFalse("without a package nobody asks for the facts", checks.waives(id, () -> {
+            throw new AssertionError("asked");
+        }));
+
+        CountDownLatch release = new CountDownLatch(1);
+        CheckDecider hangs = ctx -> {
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return CheckDecider.Decision.ALLOW;
+        };
+        for (CheckDecider decider : new CheckDecider[]{
+                ctx -> CheckDecider.Decision.DEFAULT,
+                ctx -> CheckDecider.Decision.DENY,
+                ctx -> null,
+                ctx -> { throw new IllegalStateException("broken"); },
+                hangs}) {
+            LoadedFeaturePlugin plugin = provider("p1", id, decider);
+            checks.featurePluginLoaded(plugin);
+            assertFalse(checks.waives(id, () -> facts));
+            if (decider == hangs) {
+                assertFalse("an earlier call still hangs", checks.waives(id, () -> facts));
+            }
+            checks.featurePluginUnloading(plugin);
+        }
+        release.countDown();
+
+        LoadedFeaturePlugin allows = provider("p1", id, ctx -> facts.equals(ctx)
+                ? CheckDecider.Decision.ALLOW : CheckDecider.Decision.DEFAULT);
+        checks.featurePluginLoaded(allows);
+        assertTrue(checks.waives(id, () -> facts));
+        assertFalse(checks.waives(id, Collections::emptyMap));
+        IllegalStateException taken = org.junit.Assert.assertThrows(IllegalStateException.class,
+                () -> checks.featurePluginLoaded(provider("p2", id, ctx -> CheckDecider.Decision.DEFAULT)));
+        assertEquals("check drs.storageType already provided by p1", taken.getMessage());
+        assertTrue(checks.waives(id, () -> facts));
+        checks.featurePluginUnloading(allows);
+        assertFalse(checks.waives(id, () -> facts));
+    }
+
+    @Test
+    public void aCheckOfALaterContractAsksForThatContract() {
+        DeclaredCheck checks = platformChecks(5000);
+        checks.setPoints(Arrays.asList(new DeclaredCheck.Point(DeclaredCheck.SLB_CIDR_OVERLAP),
+                new DeclaredCheck.Point("drs.cpuModel", 9)));
+        CheckDecider allow = ctx -> CheckDecider.Decision.ALLOW;
+        checks.featurePluginLoaded(ofContract(4, provider("old", DeclaredCheck.SLB_CIDR_OVERLAP, allow)));
+        IllegalArgumentException refused = org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                () -> checks.featurePluginLoaded(ofContract(8, provider("p1", "drs.cpuModel", allow))));
+        assertEquals("check drs.cpuModel requires contract >=1.9", refused.getMessage());
+        assertFalse(checks.hasProvider("drs.cpuModel"));
+        checks.featurePluginLoaded(ofContract(9, provider("p1", "drs.cpuModel", allow)));
+        assertTrue(checks.hasProvider("drs.cpuModel"));
+    }
+
+    private LoadedFeaturePlugin ofContract(int minor, LoadedFeaturePlugin plugin) {
+        return new LoadedFeaturePlugin(plugin.getId(), getClass().getClassLoader(), Collections.emptyList(),
+                Collections.emptyMap(), Collections.emptyList(), plugin.getApplicationContext(), null, minor);
+    }
+
     private Object callOnce(String key, Callable<Object> fn) {
         return calls.call(thdf, "p1", key, "for /vm/start", () -> true, 200, fn);
     }

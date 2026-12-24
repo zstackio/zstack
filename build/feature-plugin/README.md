@@ -54,7 +54,7 @@ packed, not run.
 | know of logins and other saved audit records, or that a management node joins or leaves | [Peer changes and saved audits](#peer-changes-and-saved-audits-contract-14) | `AuditRecordHook`, `ManagementNodeChangeHook` |
 | know that a resource was created, changed or deleted | [Committed resource changes](#committed-resource-changes-contract-14) | `ResourceChangeHook` (reserved) |
 | hear the events of the platform | [Platform events](#platform-events) | `EventFacade` |
-| decide one of the platform's own checks | [Contract mode](#contract-mode) | `CheckDecider` |
+| decide one of the platform's own checks | [Contract mode](#contract-mode) | `CheckDecider` (the ids of 1.9 reserved) |
 | refuse an operation on a VM, a volume or a snapshot | [Operation checks](#operation-checks-contract-18) | `OperationCheck` |
 | keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference-contract-18) | `HostCandidateFilter`, `HostCandidatePreference` |
 | do something while a VM is created or started | [Steps in VM operations](#steps-in-vm-operations) | `VmOperationStep` (reserved) |
@@ -439,6 +439,32 @@ Missing groups and inaccessible groups owned by other tenants still block the tr
 transfers without a verified administrator session use the original checks. Unloading restores the
 checks for future requests and does not reverse completed transfers.
 
+**Refusals a package may lift (contract 1.9).** *Reserved, see [Contents](#contents).* The platform asks for these ids
+only when its own check has refused already. `ALLOW` lifts this one refusal. With any other answer, an exception or no
+answer in five seconds the user reads the refusal of the platform, the same as without a package.
+
+| Id | The platform refuses | Map |
+| --- | --- | --- |
+| `drs.storageType` | 动态资源调度 of a cluster with a storage other than Ceph, SharedBlock and external ones | `clusterUuid`, `storageTypes` (all types of the cluster, comma-separated) |
+| `drs.cpuModel` | 动态资源调度 of a cluster whose hosts have different CPU models | `clusterUuid`, `cpuModels` (one model per line) |
+
+```xml
+<bean id="drs.cpuModel" class="org.zstack.plugin.sample.SameBaseline"/>
+```
+
+```java
+public class SameBaseline implements CheckDecider {
+    public Decision decide(Map<String, String> facts) {
+        return baselines.has(facts.get("clusterUuid")) ? Decision.ALLOW : Decision.DEFAULT;
+    }
+}
+```
+
+The other checks of the operation stay as they are:
+
+- The `drs` checks are made when the page asks for a cluster, when 动态资源调度 is created and before each of its runs, so they
+  refuse the next run after the uninstall. Each migration is checked as before.
+
 A contract 1.4 UI part can contain just translations. Declare only `ui.i18n` with the value
 `ui/locale/` and ship locale files such as `zh-CN.json` and `en-US.json` in that folder.
 Both primary languages are required. A route, slot, menu or other UI asset still requires a
@@ -548,6 +574,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| 动态资源调度 of a cluster with another storage type or with different CPU models | "Refusals a package may lift" in [Contract mode](#contract-mode) |
 
 ### What contract 1.8 changes for earlier packages
 

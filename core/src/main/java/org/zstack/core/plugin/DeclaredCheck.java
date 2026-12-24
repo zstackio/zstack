@@ -5,18 +5,20 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.plugin.contract.CheckDecider;
 import org.zstack.header.plugin.contract.CheckDecider.Decision;
+import org.zstack.utils.Utils;
+import org.zstack.utils.logging.CLogger;
 
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /** One provider per explicitly named platform check. No provider means the original check runs. */
 public class DeclaredCheck implements FeaturePluginRuntimeExtensionPoint {
+    private static final CLogger logger = Utils.getLogger(DeclaredCheck.class);
     // Keep the original published names for source compatibility. Business modules
     // declare the actual points in the platform context, never in a plugin context.
     public static final String SLB_CIDR_OVERLAP = "slb.cidrOverlap";
@@ -24,26 +26,33 @@ public class DeclaredCheck implements FeaturePluginRuntimeExtensionPoint {
 
     public static final class Point {
         private final String name;
+        private final int contractMinor;
 
         public Point(String name) {
+            this(name, 0);
+        }
+
+        /** @param contractMinor of the contract 1.x that brought the check, when that is later than CheckDecider */
+        public Point(String name, int contractMinor) {
             if (name == null || name.isEmpty() || !name.equals(name.trim())) {
                 throw new IllegalArgumentException("missing or malformed check name");
             }
             this.name = name;
+            this.contractMinor = contractMinor;
         }
     }
 
-    private Set<String> points = Collections.emptySet();
+    private Map<String, Integer> points = Collections.emptyMap();
 
     @Autowired(required = false)
     void setPoints(List<Point> declared) {
-        Set<String> names = new HashSet<>();
+        Map<String, Integer> names = new HashMap<>();
         for (Point point : declared) {
-            if (!names.add(point.name)) {
+            if (names.put(point.name, point.contractMinor) != null) {
                 throw new IllegalArgumentException("duplicate platform check: " + point.name);
             }
         }
-        points = Collections.unmodifiableSet(names);
+        points = Collections.unmodifiableMap(names);
     }
 
     @Autowired
@@ -81,9 +90,11 @@ public class DeclaredCheck implements FeaturePluginRuntimeExtensionPoint {
         }
         Map<String, Hook> next = new HashMap<>(hooks);
         beans.forEach((id, decider) -> {
-            if (!points.contains(id)) {
+            Integer minor = points.get(id);
+            if (minor == null) {
                 throw new IllegalArgumentException("unknown declared check: " + id);
             }
+            plugin.requireContractMinor(minor, "check " + id);
             Hook other = next.get(id);
             if (other != null) {
                 throw new IllegalStateException("check " + id + " already provided by " + other.owner.getId());
@@ -120,6 +131,27 @@ public class DeclaredCheck implements FeaturePluginRuntimeExtensionPoint {
         if (decision == Decision.DENY) {
             throw new OperationFailureException(calls.failure(hook.owner.getId(), "denied " + id));
         }
-        return decision == Decision.ALLOW;
+        if (decision != Decision.ALLOW) {
+            return false;
+        }
+        logger.info(String.format("feature plugin[%s] waives the check %s for %s", hook.owner.getId(), id, context));
+        return true;
+    }
+
+    /**
+     * allows(), for a check that has refused already: any answer but ALLOW, a throw and no answer in time leave the
+     * refusal of the platform as it is.
+     */
+    public boolean waives(String id, Supplier<Map<String, String>> facts) {
+        if (!hasProvider(id)) {
+            return false;
+        }
+        Map<String, String> context = facts.get();
+        try {
+            return allows(id, context);
+        } catch (OperationFailureException e) {
+            logger.warn(String.format("the check %s refuses %s: %s", id, context, e.getErrorCode().getDetails()));
+            return false;
+        }
     }
 }

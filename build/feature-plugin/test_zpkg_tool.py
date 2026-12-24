@@ -119,7 +119,7 @@ class CheckCase(unittest.TestCase):
         return self.run_full(*args, **kwargs)[0]
 
     def run_full(self, refs=(), classes=None, desc=None, plugin_jars=(), global_configs=None, supers=None,
-                 class_files=None, drivers=False, agent=False, migrations=None, module_packages=()):
+                 class_files=None, drivers=False, agent=False, migrations=None, module_packages=(), files=None):
         stage = os.path.join(self.tmp, 'stage')
         shutil.rmtree(stage, ignore_errors=True)
         os.makedirs(os.path.join(stage, 'lib'))
@@ -150,6 +150,10 @@ class CheckCase(unittest.TestCase):
         for name, content in (global_configs or {}).items():
             os.makedirs(os.path.join(stage, 'classes', 'globalConfig'), exist_ok=True)
             with open(os.path.join(stage, 'classes', 'globalConfig', name), 'w') as f:
+                f.write(content)
+        for path, content in (files or {}).items():
+            os.makedirs(os.path.dirname(os.path.join(stage, path)), exist_ok=True)
+            with open(os.path.join(stage, path), 'w') as f:
                 f.write(content)
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         with open(jdeps, 'w') as f:
@@ -1425,6 +1429,17 @@ class TestContractList(CheckCase):
         self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
         desc['requires']['contract'] = '>=1.8'
         self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
+
+    def test_a_check_the_platform_added_later_has_its_own_contract_floor(self):
+        def refused(contract, *beans):
+            xml = '<beans xmlns="http://www.springframework.org/schema/beans">%s</beans>' % ''.join(
+                '<bean id="%s" class="org.zstack.tpm.Check"/>' % name for name in beans)
+            return self.run_check(desc=dict(CONTRACT_DESC, requires={'contract': contract}),
+                                  files={'classes/pluginSpringConfigXml/tpm.xml': xml})
+        self.assertEqual([], refused('>=1.8', 'slb.cidrOverlap', 'tpmManager'))
+        self.assertEqual(['check drs.cpuModel requires contract >=1.9', 'check drs.storageType requires contract >=1.9'],
+                         refused('>=1.8', 'drs.storageType', 'slb.cidrOverlap', 'drs.cpuModel'))
+        self.assertEqual([], refused('>=1.9', 'drs.storageType', 'drs.cpuModel'))
 
     def test_types_the_contract_no_longer_has_are_refused_with_what_took_their_place(self):
         package = 'org.zstack.header.plugin.contract.'
@@ -3480,6 +3495,16 @@ class TestPremiumSpringFiles(unittest.TestCase):
 
     def test_premium_copies_keep_the_plugin_extensions(self):
         self.assertEqual([], extensions_premium_lacks(SPRING_FILES, PREMIUM_SPRING_FILES))
+
+    def test_the_packer_has_the_contract_floor_of_each_check_of_the_war(self):
+        files = {os.path.basename(path): path for folder in (SPRING_FILES, PREMIUM_SPRING_FILES)
+                 for path in glob.glob(os.path.join(folder, '*.xml'))}
+        declared = {}
+        for path in files.values():
+            for bean in ET.parse(path).iter():
+                if bean.get('class') == 'org.zstack.core.plugin.DeclaredCheck$Point' and len(bean) == 2:
+                    declared[bean[0].get('value')] = int(bean[1].get('value'))
+        self.assertEqual(dict.fromkeys(zpkg_tool.CHECKS_1_9, 9), declared)
 
     def test_a_premium_copy_without_the_line_is_found(self):
         tmp = tempfile.mkdtemp()
