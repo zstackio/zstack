@@ -46,6 +46,7 @@ import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
 import javax.persistence.TypedQuery;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -88,6 +89,11 @@ public abstract class AbstractConsoleProxyBackend implements ConsoleBackend, Com
     protected abstract void connectAgent();
 
     protected abstract boolean isAgentConnected();
+
+    // everybody who may open the console of a VM gets the token, so it names the session only by its digest
+    protected static String getTokenPrefix(SessionInventory session) {
+        return Platform.getUuidFromBytes(session.getUuid().getBytes(StandardCharsets.UTF_8));
+    }
 
     private void establishNewProxy(ConsoleProxy proxy, final VmInstanceInventory vm, final ReturnValueCompletion<ConsoleInventory> complete) {
         proxy.establishProxy(vm, new ReturnValueCompletion<ConsoleProxyInventory>(complete) {
@@ -250,7 +256,7 @@ public abstract class AbstractConsoleProxyBackend implements ConsoleBackend, Com
     @Override
     public void deleteConsoleSession(SessionInventory session, final NoErrorCompletion completion) {
         SimpleQuery<ConsoleProxyVO> q = dbf.createQuery(ConsoleProxyVO.class);
-        q.add(ConsoleProxyVO_.token, Op.LIKE, session.getUuid() + "%");
+        q.add(ConsoleProxyVO_.token, Op.LIKE, getTokenPrefix(session) + "%");
         List<ConsoleProxyVO> vos = q.list();
 
         if (vos.isEmpty()) {
