@@ -228,6 +228,22 @@ The program serves HTTP on the unix socket given by `--socket <path>`:
 A read-only facts query (`GET /facts/router|routes|iptables|conntrack`, once a second each) is served on the socket
 named `zvr` next to the program's socket.
 
+Since 1.9 a program can also ask zvr for two things it does not see from its own process and file space:
+- `GET /facts/services`: a line `<name> <seconds since the start>` for each running process of `zvr`, `haproxy`,
+  `gobetween`, `dnsmasq`, `charon` or `charon-systemd` (IPsec), `ipvsHealthCheck` and `keepalived`. A service without a
+  line does not run.
+- `GET /facts/log/<name>`: the last 256 KiB of the log of `haproxy`, `gobetween`, `dnsmasq`, `charon`,
+  `ipvs_health_check` or `snat_conntrack`. The first line may be cut. A program reads no other log, zvr's own included.
+
+```go
+zvr := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(filepath.Dir(socket), "zvr"))
+}}}
+rsp, err := zvr.Get("http://zvr/facts/log/haproxy") // {"name": "log/haproxy", "output": "...", "truncated": true}
+```
+
+An `error` in the answer says that the fact could not be read, for example because the service has not written a log.
+
 A plugin changes what zvr itself writes only through `RouterFillIns.set(router, set, completion)`: haproxy
 lines per listener (allow-listed statements, sample fetches and server options; files as `@file:<name>`; backends
 only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sha256(id)>*` with observe or policy
@@ -592,6 +608,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | MX, NAPTR and CAA records in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | server options for one port of a server in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | a client kept on one server, and limits per client, in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
+| the running services of a cloud router and the end of their logs, for the program on the router | [Router plugins](#router-plugins-contract-17) |
 
 What a package gives or asks a router while it runs is not in the package for the packer to see. A router of contract 1.8
 refuses such a line, so the package has to say `>=1.9` itself.
