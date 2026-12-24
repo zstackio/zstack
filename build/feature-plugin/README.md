@@ -57,7 +57,6 @@ packed, not run.
 | decide one of the platform's own checks | [Contract mode](#contract-mode) | `CheckDecider` |
 | refuse an operation on a VM, a volume or a snapshot | [Operation checks](#operation-checks-contract-18) | `OperationCheck` |
 | keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference-contract-18) | `HostCandidateFilter`, `HostCandidatePreference` |
-| do something while a VM is created or started | [Steps in VM operations](#steps-in-vm-operations) | `VmOperationStep` (reserved) |
 | have ill VMs moved to another host | [Ill VMs](#ill-vms-contract-18) | `VmHealthCheck`; `VmHealthReview` (reserved) |
 | check a host when it connects | [Host connect check](#host-connect-check) | `HostConnectHook` |
 | know what the platform does when one of these calls hangs | [A call that does not end](#a-call-that-does-not-end) | |
@@ -389,8 +388,8 @@ Contract 1.2 adds hooks on VM and host operations, each with a time bound, and w
 more page slots: the agent's VM definition contribution and host facts, now bounded
 (`sdk.register_vm_xml_contributor`, `sdk.register_host_fact_provider`, "VM definition and host facts"); data for the
 agent part with an agent command (`AgentCommandPayload`, "Data for the agent part"); the host connect check, now
-bounded (`HostConnectHook`, "Host connect check"); steps in VM operations (`VmOperationStep`, "Steps in VM
-operations"); secrets: an encrypted column of a plugin's own table, and the rule that a secret goes through a
+bounded (`HostConnectHook`, "Host connect check"); secrets: an encrypted column of a plugin's own table, and the
+rule that a secret goes through a
 `@NoLogging` field of the plugin's own API ("Secrets"); and the page slots `form.field` on `CreateVmInstance` and
 `detail.field` on `Cluster` ("Page slots"); and what a plugin needs to hear platform events: the data classes nested
 in the `*CanonicalEvents` classes and the callback types of `EventFacade` ("Platform events"); and the public data
@@ -1033,8 +1032,8 @@ HostConnectHook did not finish in 30 s`. The event `FeaturePluginNotResponding` 
 node; the platform brings an alarm for it, "Feature Plugin Not Responding".
 
 A hook that hangs for one VM or host is still called for the others. Only while four of its calls hang, all the places
-it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM and
-a step of an operation fail at once with the cause `an earlier call has not finished`.
+it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM
+fails at once with the cause `an earlier call has not finished`.
 
 ### Host connect check
 
@@ -1404,58 +1403,6 @@ host that the platform's allocation offers, so a `HostCandidateFilter` ("Host ca
 the same fault; the interfaces that the VM's SR-IOV NICs need there must have a link too. Over all plugins, at most
 three such migrations start in a cluster per minute, one per VM, and none while more than half of its connected hosts
 have findings.
-
-### Steps in VM operations
-
-*Reserved, see [Contents](#contents).*
-
-A bean of the plugin that implements `org.zstack.header.plugin.contract.VmOperationStep` (contract 1.2; no extension
-declaration is needed, the plugin's beans are read when it loads) adds a step to the VM operations it lists in
-`operations()`: `NewCreate` (the first start of a new VM) and `Start`. The step runs after the VM runs on its host and
-before the operation reports success (before a start records the VM Running, before a create records it Running or
-Paused); the operation waits for it, and so does the create or start API. A create asked to leave the VM stopped
-(strategy `CreateStopped`) defines the VM paused on its host, so its guest does not run while the step runs; the step
-runs, the create records the VM Paused and then stops it. A create that only records the VM (`JustCreate`) starts
-nothing and runs no step; the VM's first start then takes the create's path and runs the `NewCreate` step, not a `Start`
-step. `run(vm, operation, destHostUuid, completion)` gets a copy of the VM as the operation sees it, its host set to the
-destination (`vm.getHostUuid()` is `destHostUuid`), to be read only, the operation's name and the host the VM runs on.
-It does not get the operation's specification, data or flow chain: a step cannot change the operation's resources, only
-succeed, fail, or do its own work. A step is for work the operation must wait for; work that need not hold the operation
-up listens to the VM state event ("Platform events"). Steps of several plugins run one after another in plugin id order.
-
-`operations()` and `timeoutSeconds()` are read once, when the plugin loads: a step that throws there, returns null,
-lists no operation or another one, or declares a bound outside 1 to 1800 seconds fails the load, naming the plugin and
-the step. The bound (default 300 seconds) applies to `run` and to `rollback`. A step that fails its completion, throws
-or has not answered within its bound fails the operation with `feature plugin[<id>] failed in VmOperationStep: <cause>`
-(the cause `did not finish in <n> s` for the bound; for a throw the exception as its `toString()` reads, in a
-rollback's log line too). The operation then rolls back as for a failure of its own steps:
-the steps already run are rolled back, the last first, this step's `rollback(vm, operation, destHostUuid, completion)`
-among them, and a start puts the VM back in its former state, a create fails as any failed create does. `rollback` is
-also called when the operation fails at a later step, and after a `run` that failed or ran past its bound; it is not
-called for a step that was skipped, nor for a call whose bound passed while it waited for its turn (that call was never
-run). A rollback that throws or runs past its bound is logged and the operation's rollback goes on. A step and its
-rollback each run on a thread of the platform: at most four calls of one step run at a time (the operations of several
-VMs), and a further call waits for its turn within its own bound; one whose bound passes while it waits fails as above
-and the step is not called for it. A call past the bound is not interrupted; its later answer is ignored and logged. The
-step is still called for other VMs; while four of its calls hang, every further operation fails at once at that step with
-the cause `an earlier call has not finished` (the rollbacks are counted apart from the runs).
-
-An operation keeps the steps it took when it was built. A step whose plugin was unloaded or upgraded before the step
-began is skipped, with a log line; a step already running ends or reaches its bound, and its rollback is still called
-if the operation fails later. The uninstall does not wait for it. Steps apply to every VM whose create or start runs
-the platform's own operation: every user VM; an appliance VM (a virtual router) gets them on its starts but not at its
-creation, which takes a path of its own; on a start of another kind of instance that runs the platform's added steps
-(a bare metal instance), `destHostUuid` can be null.
-
-For the steps the create path now calls the platform's added flows (`VmOperationAdditionalFlowExtensionPoint`) as the
-start path does; the platform's own implementations add none to a create.
-
-There is no step before the operation's own steps on the management node. Work that must happen before a VM starts
-uses the contract's existing ways: an API interceptor refuses the call (`ApiMessageInterceptor`); the agent part's
-before hook on the start command (`sdk.register_before_command`, "Agent command hooks") fails the start before the VM
-is defined; the data for the agent part (`AgentCommandPayload`, "Data for the agent part") and the agent's VM
-definition contribution (`sdk.register_vm_xml_contributor`, "VM definition and host facts") fail the start; and the
-host candidate filter (`HostCandidateFilter`, "Host candidates") keeps the VM off hosts it must not use.
 
 ### Per-resource settings
 

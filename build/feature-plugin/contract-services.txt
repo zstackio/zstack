@@ -189,12 +189,6 @@ org.zstack.header.plugin.contract.ResourceChangeHook$Change
 # Declared checks are registered and removed with the plugin by DeclaredCheck (plugin.xml).
 org.zstack.header.plugin.contract.CheckDecider
 org.zstack.header.plugin.contract.CheckDecider$Decision
-# VmOperationStepAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
-# beans of the plugin's own context that implement VmOperationStep, their operations() and timeoutSeconds() into its
-# table, featurePluginUnloading drops them; as the platform's VmOperationAdditionalFlowExtensionPoint, which
-# VmInstanceBase.setAdditionalFlow reads from the registry each time it builds a start or a create
-# (VmInstanceBase.java:3394-3402), it adds a flow per step listing the operation
-org.zstack.header.plugin.contract.VmOperationStep
 
 # platform events, contract 1.2: the parameter types of EventFacade's on, onLocal and off besides EventCallback
 # (listed above). EventFacadeImpl.on/onLocal put a callback into its global/local table (EventFacadeImpl.java:174-207),
