@@ -549,6 +549,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| a page that deletes the value one resource has of its own for a declared setting | "Deleting the value again" in [Plugin pages call the management node](#plugin-pages-call-the-management-node) |
 | a field, a column or a setting of the platform that a package hides, for everybody or for users only | "Hiding a field, a column or a setting" in [Selecting native controls](#selecting-native-controls-contract-15) |
 
 ### What contract 1.8 changes for earlier packages
@@ -3705,13 +3706,30 @@ await run({
 ```
 
 The BFF checks the declaration, method and matching fields in the path and body. A declaration grants
-no additional management-node permissions. It does not allow deletion of the platform setting, nor below contract 1.8
-`platformActions` on the same entry. After success, refresh the field's query and
+no additional management-node permissions, nor does it allow `platformActions` on the same entry below contract 1.8.
+After success, refresh the field's query and
 call the optional page `refresh` callback. A refresh failure must never replay the write.
 
 This example accepts 1–65534 milliseconds. KVM reads the setting on the next VM start with the boot
 menu enabled. Saving the setting leaves the running domain unchanged. Removing the package removes
 its editor and keeps the native per-VM setting.
+
+**Deleting the value again (contract 1.9).** The same declaration lets the page delete the value a resource has of its own.
+The setting then follows what applies without it, that of the cluster or the global one:
+
+```ts
+await run({
+  pluginId: "vm-boot-delay",
+  method: "DELETE",
+  path: `/resource-configurations/vm/bootMenuSplashTimeout/${resourceUuid}`,
+  name: t("followDefault"),
+});
+```
+
+The call has no body and is for one resource. For several, call it for each of them, as for writing. The platform deletes
+the value in the session of the user, and only for a user who may change the setting. The answer is empty, also when the
+resource had no value of its own: read the setting again to show what applies now. A global setting has no such call: the
+platform can only reset all of them at once, and on 全局设置 the user enters the default.
 
 **Calling operations of the platform (contract 1.8).** A page can run operations the platform has: any API with a REST
 route that is answered by an event. Name their classes in `platformActions` of the entry in `ui/slots.json` or
