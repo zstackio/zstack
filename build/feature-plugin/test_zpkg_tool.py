@@ -1697,12 +1697,13 @@ class TestContractReferences(unittest.TestCase):
 
 
 class TestAgentCheck(CheckCase):
-    def agent_stage(self, files):
+    def agent_stage(self, files, contract=None, **agent):
         stage = os.path.join(self.tmp, 'agent-stage')
-        os.makedirs(os.path.join(stage, 'agent', 'kvmagent'))
+        os.makedirs(os.path.join(stage, 'agent', 'kvmagent'), exist_ok=True)
+        bound = {'requires': {'contract': contract}} if contract else {'requires': {'sdk': '>=1.0 <2'},
+                                                                       'platform': {'builds': [BUILD]}}
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
-            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'sdk': '>=1.0 <2'},
-                            'kvmagent': {'plugins': 'agent/kvmagent/'}, 'platform': {'builds': [BUILD]}}, f)
+            yaml.safe_dump(dict(bound, id='tpm', version='1.0.0', kvmagent=dict(agent, plugins='agent/kvmagent/')), f)
         for name, content in files.items():
             with open(os.path.join(stage, 'agent', 'kvmagent', name), 'w') as f:
                 f.write(content)
@@ -1878,6 +1879,21 @@ class TestAgentCheck(CheckCase):
         problems = self.agent_stage({'blob.py': '# ' + os.urandom(12 * 1024 * 1024).hex() + '\n'})
         self.assertEqual(1, len(problems))
         self.assertTrue(problems[0].startswith('agent-too-large: '), problems)
+
+    def test_a_plugin_changes_listed_fields_of_commands_alone(self):
+        def check(fields, contract='>=1.9'):
+            return self.agent_stage({'tpm.py': 'from kvmagent import sdk\n'}, contract, commandFields=fields)
+        self.assertEqual([], check({uri: list(fields) for uri, fields in zpkg_tool.COMMAND_FIELDS.items()}))
+        self.assertEqual(['kvmagent.commandFields: vni of the host command /network/l2vxlan/createbridge is not a field '
+                          'a plugin may change',
+                          'kvmagent.commandFields: dstport of the host command /vm/start is not a field a plugin may '
+                          'change'], check({'/vm/start': ['dstport'],
+                                            '/network/l2vxlan/createbridge': ['dstport', 'vni']}))
+        listed = {'/network/l2vxlan/createbridge': ['dstport']}
+        for wrong in ((listed, '>=1.8'), (None,), ({},), (['dstport'],), ({'/network/l2vxlan/createbridge': 'dstport'},),
+                      ({'/network/l2vxlan/createbridge': []},), ({'/network/l2vxlan/createbridge': [1]},)):
+            self.assertEqual(['kvmagent.commandFields requires contract >=1.9 and names, for the path of each command, '
+                              'the fields the plugin changes'], check(*wrong), wrong)
 
     def test_allowed_agent_imports(self):
         self.assertEqual([], self.agent_stage({

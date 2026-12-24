@@ -121,6 +121,17 @@ AGENT_ALLOWED_MODULES = ('zstacklib.utils.jsonobject', 'zstacklib.utils.http', '
 # path not under /plugin/<id>/ (kvmagent feature_plugins)
 AGENT_PATH_FUNCTIONS = ('register_async_uri', 'register_sync_uri', 'register_raw_uri', 'register_raw_stream_uri',
                         'unregister_uri')
+# the fields of the platform's commands to the hosts that a plugin may change before the agent runs them, by the
+# command's path; a field in a list stands for the field of every element. A field is added here when a plugin needs it,
+# never the path of a disk.
+COMMAND_FIELDS = {
+    '/network/l2vxlan/createbridge': ('dstport',),
+    '/network/l2vxlan/createbridges': ('bridgeCmds.dstport',),
+    '/storagedevice/iscsi/login': ('iscsiTargets',),
+    '/vm/configsync/ports': ('portsConfig',),
+    '/vm/volume/exportnbdvolumes': ('volumeInfos.nbdServer',),
+    '/vm/volume/takecbtbackup': ('volumeInfos.nbdServer',),
+}
 ERROR_CODE = re.compile(r'^ORG_ZSTACK_[A-Z0-9_]+_\d{5}$')
 JAR_VERSION = re.compile(r'^(.*?)-\d[\w.]*\.jar$')
 ENTITY = 'Ljavax/persistence/Entity;'
@@ -1306,6 +1317,13 @@ def valid_vrouter(router):
     return True
 
 
+def valid_command_fields(fields):
+    """kvmagent.commandFields: the path of a command to the hosts -> the fields of it that the plugin changes."""
+    return isinstance(fields, dict) and bool(fields) and all(
+        isinstance(uri, str) and isinstance(names, list) and names and all(isinstance(n, str) for n in names)
+        for uri, names in fields.items())
+
+
 def router_cut_size(stage, arch):
     """The compressed size of a router cut without its manifest and signature: plugin.yaml and the program."""
     out = io.BytesIO()
@@ -1539,6 +1557,16 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 or desc.get('activation', 'H') != 'H' or desc.get('consoleproxy') != {'plugins': 'agent/consoleproxy/'}
                 or not any(p.startswith('agent/consoleproxy/') and p.endswith('.py') for p in package_files(stage))):
             problems.append('consoleproxy requires a hot contract >=1.5 plugin with Python under agent/consoleproxy/')
+    agent = desc.get('kvmagent') or {}
+    if 'commandFields' in agent:
+        spec, fields = contract_spec((desc.get('requires') or {}).get('contract')), agent['commandFields']
+        if not spec or spec.group(1) != '1' or int(spec.group(2)) < 9 or not valid_command_fields(fields):
+            problems.append('kvmagent.commandFields requires contract >=1.9 and names, for the path of each command, '
+                            'the fields the plugin changes')
+        else:
+            problems += ['kvmagent.commandFields: %s of the host command %s is not a field a plugin may change' % (name, uri)
+                         for uri, names in sorted(fields.items()) for name in names
+                         if name not in COMMAND_FIELDS.get(uri, ())]
     for f, module in agent_imports(stage):
         allowed = ('zstacklib.utils.plugin', 'zstacklib.utils.jsonobject') if f.startswith('agent/consoleproxy/') else AGENT_ALLOWED_MODULES
         if not _agent_import_allowed(module, allowed):
