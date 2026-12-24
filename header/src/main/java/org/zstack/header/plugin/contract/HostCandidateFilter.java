@@ -14,11 +14,11 @@ import java.util.Map;
  * all of them. Filters of several plugins run one after another in plugin id order, each seeing the candidates the
  * earlier ones left. By default a management node runs its allocations one after another, so a filter's time is added
  * to every allocation waiting behind it: a filter must answer in milliseconds from what the plugin already holds. A
- * filter runs on a thread of the platform for at most 5 seconds per call; one that throws or does not return within
- * that bound fails the allocation with an error naming the plugin. A filter that refuses every candidate left fails it
- * too: the user reads the reason of a refused host as the plugin wrote it, the details name the plugin and the hosts. A
- * call past the bound is not interrupted, its late answer is ignored, and until it ends the filter's further calls fail
- * at once.
+ * filter runs on a thread of the platform for at most 5 seconds per call. One that throws fails the allocation with an
+ * error naming the plugin; one that does not return within that bound removes no host, and the log names the plugin. A
+ * filter that refuses every candidate left fails the allocation: the user reads the reason of a refused host as the
+ * plugin wrote it, the details name the plugin and the hosts. A call past the bound is not interrupted and its late
+ * answer is ignored; while four calls of a filter hang, it is not asked and removes no host.
  * Since contract 1.8 a reason is an ErrorCode; before it was a text. A plugin with such a filter requires >=1.8.
  */
 @PluginSdk(since = "1.2")

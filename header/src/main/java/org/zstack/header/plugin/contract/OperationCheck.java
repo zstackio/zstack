@@ -35,8 +35,8 @@ public interface OperationCheck {
      * @param context read-only facts about the operation
      * @return the error the user reads, as the plugin made it (its texts come from the plugin's
      * global-error-&lt;locale&gt; files), or null for no objection. An OperationFailureException thrown is the same as
-     * its error returned; any other throw, or no answer within 30 seconds, refuses the operation with an error that
-     * names the plugin.
+     * its error returned; any other throw refuses the operation with an error that names the plugin. No answer within
+     * 30 seconds refuses nothing: the operation goes on, and the log names the plugin.
      */
     ErrorCode refuse(Map<String, String> context);
 }
