@@ -487,7 +487,7 @@ comparisons for subsequent requests without changing existing groups. Overlap ma
 
 The id `vm.ownerChange.securityGroupPermission` applies to the initial administrator transferring
 an already protected VM owned by that administrator. The only input is `targetAccountType`.
-The example in `premium/feature-plugins/vm-owner-protection` returns `ALLOW` for `Normal` accounts.
+The example in `premium/feature-plugins/vm-owner-protection` allows `Normal` and `ThirdParty` accounts.
 The platform always checks each existing binding. Only administrator-owned groups hidden from the
 target can be retained by this decision. A grant to a different account stays with that account.
 The target gains no new right to list, edit or reuse those groups. No grant or binding is written.
