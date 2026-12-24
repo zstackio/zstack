@@ -4,7 +4,7 @@ version: 1.2.0
 category: network
 vendor: zstack
 requires:
-  contract: ">=1.6"
+  contract: ">=1.9"
 lifecycle:
   uninstall: whenUnused
   cleanup:
