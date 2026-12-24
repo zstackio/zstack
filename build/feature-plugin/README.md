@@ -2723,7 +2723,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
-| `detail.tab` | `Host`, `VmInstance`, `IAM2Project`; every name with a detail page (1.8) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
+| `detail.tab` | `Host`, `VmInstance`, `IAM2Project`; every name with a detail page (1.8); `HaStrategic` (1.9, reserved) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
@@ -2773,11 +2773,15 @@ of the same package with the module `./Name` is `tab=plugin.<id>.Name`. A `detai
 the page's first card, the basic information. Both are on the page only, not on a detail that opens in a dialog or a
 drawer. A deleted VM shows no tab of a plugin.
 
+**A page without an object (contract 1.9).** `HaStrategic` is the settings page 高可用策略. It takes a `detail.tab` after
+its own tabs, for settings that belong to high availability. The page is about no single object: `resourceUuid` is an
+empty string and there is no `resource`. It has tabs only while high availability is enabled as a whole.
+
 **`resource` of a detail page or a row.** For `Host`, `Host.VmInstance`, `VmInstance`, `SecurityGroupRule`,
 `IAM2Project` and `Cluster` it is what the page has loaded. For every other name it has only `uuid`, `name`, `state`
 and `status`, as far as the object has them: the rest of the platform's queries changes with every release. Read what
 else you need with `useFeaturePluginListRead` or from the plugin's server part, with the usual permission checks there.
-`resourceUuid` is always set; check `resource` before you read it.
+`resourceUuid` is always set but on `HaStrategic`; check `resource` before you read it.
 
 The `BackupJob` detail field and the `CreateL2Network` and `CloneVmInstance` form fields require contract 1.6 and
 Cloud UI toolkit 1.6.1 or later in the 1.x series, every package of contract 1.8 with a page part toolkit 1.8.0. Upgrade the installer and all Cloud
