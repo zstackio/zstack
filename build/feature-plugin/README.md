@@ -119,6 +119,7 @@ packed, not run.
 | show how many resources there are | [Selecting native controls](#selecting-native-controls-contract-15), "Cards that count" | `dashboard.card` with `count` |
 | add a button to the console of a VM | [Page slots](#page-slots) | `console.action` |
 | search a list by one more field, hide a button of the platform | [Selecting native controls](#selecting-native-controls-contract-15) | `list.filter`, `action.hide` |
+| hide a field, a column or a setting of the platform | [Selecting native controls](#selecting-native-controls-contract-15), "Hiding a field, a column or a setting" | `field.hide`, `column.hide`, `setting.hide` |
 | show a setting on 全局设置 | [Settings on the global settings page](#settings-on-the-global-settings-page-contract-18) | `globalConfig.field` |
 | have the plugin's objects found in the header | [Find plugin objects in the Cloud header](#find-plugin-objects-in-the-cloud-header-contract-16) | `search.resource` |
 | read and write from a page, run operations of the platform | [Plugin pages call the management node](#plugin-pages-call-the-management-node) | `useFeaturePluginQuery`, `useFeaturePluginAction`, `platformActions` |
@@ -548,6 +549,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| a field, a column or a setting of the platform that a package hides, for everybody or for users only | "Hiding a field, a column or a setting" in [Selecting native controls](#selecting-native-controls-contract-15) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -2759,8 +2761,8 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
 
-`list.filter`, `action.hide`, `globalConfig.field` and a `console.action` that names an action of the platform take no
-page code: [Selecting native controls](#selecting-native-controls-contract-15).
+`list.filter`, `action.hide`, `field.hide`, `column.hide`, `setting.hide`, `globalConfig.field` and a `console.action` that
+names an action of the platform take no page code: [Selecting native controls](#selecting-native-controls-contract-15).
 
 Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
 `cluster-batch-l2` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
@@ -3334,6 +3336,36 @@ restores the native buttons that the user could otherwise see. Install it only w
 
 A package of contract 1.5 to 1.7 names `L3Network` and `set.share.mode`, `cancel.share`, `share` or `revoke`, for the
 networks of all kinds. A later platform still follows such a package that is installed, a new one names each list.
+
+**Hiding a field, a column or a setting (contract 1.9).** The same layout takes three more kinds. `field.hide` takes a field
+from a detail page, `column.hide` a column from a list, `setting.hide` a setting from 全局设置 or from the settings of one
+resource. This entry takes the console address from the page of a VM, for users only:
+
+```json
+{"slot":"field.hide","resource":"VmInstance","module":"consoleAddress","title":"console-address.hidden","for":"users"}
+```
+
+`"for": "users"` leaves it to the administrators: `Admin`, `PlatformAdmin`, `IAM2SystemAdmin`, `IAM2SecurityAdmin`,
+`IAM2AuditAdmin` and `OrganizationOperator`. Without `for` it goes for everybody.
+
+**This is no protection.** Only the page leaves the thing out. The API still answers every user who has the right to ask,
+and other pages that show the same value keep it. Use permissions for what a user must not learn or change.
+
+- The lines `1.9 field.hide`, `1.9 column.hide` and `1.9 setting.hide` of `ui-exports.txt` have every name and
+  `<name>/<key>`. A thing can have one key on the page and another one in the list: the architecture of a cluster is the
+  field `cpuArchitecture` and the column `architecture`.
+- A field goes from the page, from every card that has this key, not from a detail that opens in a dialog or a drawer.
+- A column goes from the list, the choice of its columns, its export and its search. A list inside another page has a name
+  of its own: `Cluster.Host` is not `Host`.
+- `GlobalConfig` is the page 全局设置 with its setting templates. `Cluster`, `PrimaryStorage`, `VmInstance` and `Volume` are
+  the settings of one such resource. Settings that share a row go together, and a section goes with the last of its
+  settings. The value of a hidden setting stays as it is and keeps its effect.
+- Several packages may hide the same thing, buttons included. It is back at the next load of a page when the last of these
+  packages is gone.
+- Not to be hidden: the memory optimization of a cluster and of a host; the settings of 高可用策略; the fields of the
+  detail pages that take a `detail.tab` and are not in the line `1.9 field.hide`, such as `IAM2Project` and `Ticket`; the
+  columns of the lists that are not in the line `1.9 column.hide`, such as `VpcNetwork.Auditing`; the fields `IPv4 CIDR` and
+  `IPv6 CIDR` of a network.
 
 Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
 working examples. An unknown key grants no capability. To support a new action, first determine

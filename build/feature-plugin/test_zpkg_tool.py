@@ -2237,6 +2237,36 @@ class TestUiCheck(CheckCase):
         self.assertEqual(['invalid native UI declaration'], check([public, public], '>=1.8'))
         self.assertEqual(['unpublished action.hide binding'], check([public], '>=1.7'))
 
+    def test_a_package_hides_what_the_page_names_for_all_or_for_users_only(self):
+        ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
+        labels = '{"tpm.flag":"Flag"}'
+
+        def check(entries, contract='>=1.9'):
+            files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels, 'ui/locale/zh-CN.json': labels}
+            files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json', 'ui/menus.json']))
+            return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
+
+        def hide(kind, resource, module, **more):
+            return dict({'slot': kind, 'resource': resource, 'module': module, 'title': 'tpm.flag'}, **more)
+        address = hide('field.hide', 'VmInstance', 'consoleAddress')
+        entries = [address, hide('field.hide', 'Cluster', 'cpuArchitecture'), hide('column.hide', 'Cluster', 'architecture'),
+                   hide('column.hide', 'VmInstance', 'memorySize'), hide('setting.hide', 'Cluster', 'mevoco.overProvisioning.memory'),
+                   hide('setting.hide', 'GlobalConfig', 'host.cpu.overProvisioning.ratio')]
+        self.assertEqual([], check(entries))
+        self.assertEqual([], check([dict(e, **{'for': 'users'}) for e in entries]))
+        for entry in entries:
+            for contract in ('>=1.5', '>=1.8'):
+                self.assertEqual(['ui slot %s %s in this form requires contract >=1.9' % (entry['slot'], entry['resource'])],
+                                 check([entry], contract))
+            self.assertEqual(['ui-slot: %s %s absent: there is no such key at this place' % (entry['slot'], entry['resource'])],
+                             check([dict(entry, module='absent')]))
+        self.assertEqual(['ui-slot: field.hide GlobalConfig'], check([dict(address, resource='GlobalConfig')]))
+        for bad in ([address, address], [address, dict(address, **{'for': 'users'})], [dict(address, **{'for': 'admins'})],
+                    [dict(address, **{'for': ['users']})], [dict(address, **{'for': None})], [dict(address, requiredApis=[])],
+                    [dict(address, title='other.flag')], [hide('action.hide', 'Cluster', 'delete', **{'for': 'users'})]):
+            self.assertEqual(['invalid native UI declaration'], check(bad), bad)
+        self.assertEqual(['invalid native UI label'], check([dict(address, title='tpm.absent')]))
+
     def test_a_card_that_counts_names_lists_and_conditions_only(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
         labels = '{"tpm.nets":"Networks","tpm.on":"Enabled"}'
