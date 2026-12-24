@@ -237,7 +237,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         List<FeaturePluginInventory> records = FeaturePlugins.records();
         disabledHere = records.stream().filter(r -> FeaturePluginInventory.STATUS_DISABLED.equals(r.getStatus()))
                 .map(FeaturePluginInventory::getId).collect(Collectors.toSet());
-        return apply(records, null);
+        Map<String, String> failures = apply(records, null);
+        FeaturePlugins.keepStates(records);
+        return failures;
     }
 
     private Map<String, String> apply(List<FeaturePluginInventory> records, Set<String> selectedIds) {

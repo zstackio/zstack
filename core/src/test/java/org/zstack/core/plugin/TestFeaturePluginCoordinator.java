@@ -171,6 +171,22 @@ public class TestFeaturePluginCoordinator {
                 (proxy, method, args) -> method.getReturnType() == List.class ? new ArrayList<>() : null));
     }
 
+    // zstack-ctl takes the record away while it lays the plugin out again, here after the folder was read
+    @Test
+    public void testARecordTakenAwayIsNoFailedPlugin() throws Exception {
+        File records = FeaturePlugins.recordDir();
+        assertTrue(records.isDirectory() || records.mkdirs());
+        File gone = new File(records, "gone.yaml");
+        Files.createSymbolicLink(gone.toPath(), new File(records, "nowhere").toPath());
+        try {
+            FeaturePlugins.refresh();
+            assertTrue(FeaturePlugins.installed().stream().noneMatch(p -> p.getId().equals("gone")));
+        } finally {
+            Files.delete(gone.toPath());
+            FeaturePlugins.refresh();
+        }
+    }
+
     private void set(String field, Object value) throws Exception {
         Field f = FeaturePluginCoordinator.class.getDeclaredField(field);
         f.setAccessible(true);
@@ -1433,6 +1449,28 @@ public class TestFeaturePluginCoordinator {
         assertTrue(coordinator.apply().isEmpty());
         assertTrue(loader.isLoaded("p"));
         assertEquals(FeaturePluginInventory.STATUS_LOADED, installed("p").getStatus());
+    }
+
+    @Test
+    public void thePluginStaysInTheListWhileItIsEnabled() throws Exception {
+        disabledRecord("p", "1.0.0", SHA_OLD);
+        coordinator.apply();
+        // zstack-ctl has laid it out, no management node has loaded it yet
+        record("p", "1.0.0", SHA_OLD);
+        FeaturePluginInventory listed = FeaturePlugins.acrossNodes(Collections.singletonMap("node-one", FeaturePlugins.installed()))
+                .stream().filter(p -> p.getId().equals("p")).findFirst().get();
+        assertEquals(FeaturePluginInventory.STATUS_DISABLED, listed.getStatus());
+        coordinator.apply();
+        assertEquals(FeaturePluginInventory.STATUS_LOADED, installed("p").getStatus());
+
+        // uninstalled while it was disabled: the next installation knows nothing of that
+        disabledRecord("p", "1.0.0", SHA_OLD);
+        coordinator.apply();
+        FileUtils.deleteQuietly(new File(FeaturePlugins.recordDir(), "p.yaml"));
+        coordinator.apply();
+        record("p", "1.0.1", SHA_NEW);
+        assertNull(installed("p").getStatus());
+        removeRecord("p");
     }
 
     @Test
