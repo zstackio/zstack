@@ -294,13 +294,14 @@ haproxy 1.6 runs as several processes gives a client the limit once in each. Whe
 listener, only the first in the order of the ids does, and the limit of the other never applies.
 
 A DNS record is a line of dnsmasq: `address`, `host-record`, `cname`, `txt-record`, `srv-host`, `ptr-record`, `domain`,
-`server` and `local` for a named domain, and since 1.9 `mx-host` with its host, `naptr-record` and `caa-record`. No
-record has a blank in it. A router whose dnsmasq is older than 2.80 does not know `caa-record`; the plugin is Failed there
-and gives that router no record at all.
+`server` and `local` for a named domain, and since 1.9 `mx-host` with its host, `naptr-record` and `caa-record`. Blanks
+and `#` are for the texts of a `txt-record` only, since 1.9, each text in double quotes and at most 255 characters long.
+A router whose dnsmasq is older than 2.80 does not know `caa-record`; the plugin is Failed there and gives that router
+no record at all.
 
 ```java
 set.dnsmasq("host-record=mail.example.local,192.0.2.20", "mx-host=example.local,mail.example.local,10",
-        "caa-record=example.local,0,issue,ca.example.com");
+        "caa-record=example.local,0,issue,ca.example.com", "txt-record=example.local,\"v=spf1 mx -all\"");
 ```
 
 Before a platform goes back to a version without router plugins, uninstall the plugins with a router part. The older
@@ -606,7 +607,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | a field of a command to the hosts, such as the port of a VXLAN network, that a before hook changes | [Agent command hooks](#agent-command-hooks) |
-| MX, NAPTR and CAA records in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
+| MX, NAPTR and CAA records and TXT records with blanks in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | server options for one port of a server in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | a client kept on one server, and limits per client, in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | the running services of a cloud router and the end of their logs, for the program on the router | [Router plugins](#router-plugins-contract-17) |
