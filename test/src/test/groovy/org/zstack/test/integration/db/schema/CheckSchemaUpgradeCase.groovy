@@ -43,12 +43,12 @@ class CheckSchemaUpgradeCase extends SubCase {
     }
 
     /**
-     * The tables of the plugin platform come with one script. A database may have them already, all of them or up to any
+     * The tables of the plugin platform come with two scripts. A database may have them already, all of them or up to any
      * statement, from an earlier build or an upgrade that was stopped: every statement must run again and leave the same
      * tables.
      */
     void testPluginPlatformUpgrade() {
-        String script = Paths.get("../conf/db/upgrade/V5.7.0.1001__schema.sql").toFile().text
+        String script = ["1001", "1002"].collect { Paths.get("../conf/db/upgrade/V5.7.0.${it}__schema.sql").toFile().text }.join("\n")
         List<String> tables = (script =~ /CREATE TABLE IF NOT EXISTS `zstack`.`(\w+)`/).collect { it[1] }
         assert tables.sort(false) == ["FeaturePluginRemovalVO", "FeaturePluginVO", "HaNetworkHealthWindowVO",
                                       "PluginSecretConfigVO", "RouterPluginRevisionVO"]
