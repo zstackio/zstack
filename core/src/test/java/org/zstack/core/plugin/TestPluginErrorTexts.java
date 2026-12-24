@@ -16,7 +16,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
 
 /**
  * The messages a feature plugin brings for errors of the platform.
@@ -67,17 +66,18 @@ public class TestPluginErrorTexts {
         assertEquals(NATIVE, service.getLocalizedMessage(CODE, "zh_CN", null));
     }
 
+    private void thePlatformsMessageStays(int contractMinor, String text) throws Exception {
+        LoadedFeaturePlugin plugin = plugin("sample", contractMinor, text);
+        service.featurePluginLoaded(plugin);
+        assertEquals(text, NATIVE, service.getLocalizedMessage(CODE, "zh_CN", null));
+        assertEquals("sample", service.getLocalizedMessage("ORG_ZSTACK_PLUGIN_SAMPLE_10001", "zh_CN", null));
+        service.featurePluginUnloading(plugin);
+    }
+
     @Test
-    public void aMessageWithOtherArgumentsIsRefused() throws Exception {
+    public void thePlatformsMessageStaysForOneWithOtherArguments() throws Exception {
         for (String text : new String[]{"请检查存储链路", "%s", "%s %s %s", "%1$s %3$s", "%s %d", "%s %s 100%"}) {
-            try {
-                service.featurePluginLoaded(plugin("sample", 9, text));
-                fail(text);
-            } catch (IllegalArgumentException e) {
-                assertEquals("feature plugin sample: its message of " + CODE + " for locale [zh_CN] needs the arguments of the"
-                        + " platform's, each as %s or as %2$s with its number: " + NATIVE, e.getMessage());
-            }
-            assertEquals(NATIVE, service.getLocalizedMessage(CODE, "zh_CN", null));
+            thePlatformsMessageStays(9, text);
         }
     }
 
@@ -94,11 +94,7 @@ public class TestPluginErrorTexts {
     @Test
     public void thePlatformsMessageStaysForAnEarlierPlugin() throws Exception {
         for (int contractMinor : new int[]{-1, 8}) {
-            LoadedFeaturePlugin plugin = plugin("sample", contractMinor, "其他 %s");
-            service.featurePluginLoaded(plugin);
-            assertEquals(NATIVE, service.getLocalizedMessage(CODE, "zh_CN", null));
-            assertEquals("sample", service.getLocalizedMessage("ORG_ZSTACK_PLUGIN_SAMPLE_10001", "zh_CN", null));
-            service.featurePluginUnloading(plugin);
+            thePlatformsMessageStays(contractMinor, "其他 %s %s");
         }
     }
 }

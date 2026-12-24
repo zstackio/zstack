@@ -1615,7 +1615,8 @@ loaded, `global-error-zh_CN.sample.json` for example:
 - An answer carries the code in `globalErrorCode`. The platform's messages stand in
   `WEB-INF/classes/i18n/globalErrorCodeMapping/global-error-<locale>.json`; a language without a text keeps the platform's.
 - The text shows all arguments that the platform's one in this language has: each as `%s` in the same order, or as
-  `%2$s` with its number. Otherwise the package does not load.
+  `%2$s` with its number. The packer refuses it otherwise. A platform whose own text has other arguments by then keeps its
+  words, and the management node's log names the code.
 - The words change in the answers of the APIs, for the pages too, and in the message of a task that fails from then on.
   The code, the logs and what is stored already stay. A few errors have an explanation (`messages` in the answer), which
   the pages show in place of the text: it stays the platform's.

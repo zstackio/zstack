@@ -122,8 +122,9 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     }
 
     /**
-     * Since contract 1.9 a plugin may give an error of the platform another message, which has to show the same
-     * arguments. Those of earlier plugins are ignored.
+     * Since contract 1.9 a plugin may give an error of the platform another message. Those of earlier plugins are
+     * ignored, and so is one that does not show the arguments of the platform's, which may have changed after the plugin
+     * was built.
      */
     private void checkPlatformMessages(LoadedFeaturePlugin plugin, String locale, Map<String, String> texts) {
         Map<String, String> platform = platformMessages.getOrDefault(locale, Collections.emptyMap());
@@ -139,9 +140,10 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
             Set<Integer> arguments = arguments(platform.get(code));
             if (text == null || !arguments.equals(arguments(text)) || !isTemplateCompletelyFormatted(text,
                     Collections.nCopies(arguments.stream().reduce(0, Math::max), "").toArray(new String[0]))) {
-                throw new IllegalArgumentException(String.format("feature plugin %s: its message of %s for locale [%s] needs" +
-                        " the arguments of the platform's, each as %%s or as %%2$s with its number: %s",
-                        plugin.getId(), code, locale, platform.get(code)));
+                texts.remove(code);
+                logger.warn(String.format("i18n error message of %s for locale [%s] from feature plugin %s is ignored," +
+                        " it does not show the arguments of the platform's: %s",
+                        code, locale, plugin.getId(), platform.get(code)));
             }
         });
     }

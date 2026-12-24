@@ -1276,29 +1276,43 @@ CHECKS_1_9 = ('drs.cpuModel', 'drs.storageType', 'host.portDown', 'localStorage.
 OPERATIONS_1_9 = ('job.start', 'snapshot.delete', 'vm.expunge', 'volume.expunge')
 
 
-def error_codes(root):
-    codes = set()
-    for path in glob.glob(os.path.join(root, 'classes', 'i18n', 'globalErrorCodeMapping', '*.json')):
+def error_texts(root):
+    """The words for errors by language and code."""
+    texts = {}
+    for path in glob.glob(os.path.join(root, 'classes', 'i18n', 'globalErrorCodeMapping', 'global-error-*.json')):
         with open(path, encoding='utf-8') as f:
-            codes.update(json.load(f))
-    return codes
+            texts.setdefault(os.path.basename(path)[len('global-error-'):].split('.')[0], {}).update(json.load(f))
+    return texts
+
+
+def error_arguments(text):
+    """The numbers of the arguments that the words for an error show, as the management node counts them."""
+    found = [number for number, kind in re.findall(r'%(?:(\d+)\$)?[-#+0,(]*\d*(?:\.\d+)?([a-zA-Z%])', text) if kind not in '%n']
+    return {int(number) for number in found if number} | set(range(1, found.count('') + 1))
 
 
 def contract_19_problems(stage, contract, wars):
-    """What the files of the management node part use of contract 1.9 when the package requires an earlier one."""
-    if contract >= (1, 9):
-        return []
+    """What contract 1.9 brought for the files of the management node part: a package that requires an earlier one has none
+    of it, and its words for an error of the platform show the arguments of the platform's."""
     beans = {bean.get('id') or bean.get('name') for path in glob.glob(
         os.path.join(stage, 'classes', 'pluginSpringConfigXml', '**', '*.xml'), recursive=True)
         for bean in ET.parse(path).iter() if bean.tag.split('}')[-1] == 'bean'}
     used = ['check ' + name for name in CHECKS_1_9 if name in beans]
     used += ['operation check ' + name for name in OPERATIONS_1_9 if name in beans]
     used += sorted('guestOs/' + os.path.basename(p) for p in glob.glob(os.path.join(stage, 'classes', 'guestOs', '*.xml')))
-    codes = error_codes(stage)
-    if codes:
-        platform = set().union(*(error_codes(os.path.join(war, 'WEB-INF')) for war in wars))
-        used += ['the text of ' + code for code in sorted(codes & platform)]
-    return ['%s requires contract >=1.9' % name for name in used]
+    texts, unfit = error_texts(stage), []
+    platforms = [error_texts(os.path.join(war, 'WEB-INF')) for war in wars] if texts else []
+    for language in sorted(texts):
+        for code, text in sorted(texts[language].items()):
+            native = [platform[language][code] for platform in platforms if code in platform.get(language, {})]
+            if native and code not in used:
+                used.append('the text of ' + code)
+            # where the words of two platforms differ, either will do
+            if native and not (isinstance(text, str) and re.fullmatch(r'([^%]|%%|%(\d+\$)?s)*', text)
+                               and error_arguments(text) in map(error_arguments, native)):
+                unfit.append("the text of %s in %s has to show the arguments of the platform's, each as %%s or as %%2$s with "
+                             'its number: %s' % (code, language, native[0]))
+    return unfit if contract >= (1, 9) else ['%s requires contract >=1.9' % name for name in used]
 
 
 VROUTER_GUEST_OS_TYPES = ('VyOS 1.2.0', 'openEuler 22.03')
