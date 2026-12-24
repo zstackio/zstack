@@ -2192,14 +2192,19 @@ Ssh ssh = new Ssh().setHostname(server.getHostname()).setPort(server.getSshPort(
         .setUsername(server.getUsername()).setPassword(server.getPassword())
         .setExecutionTimeout(TimeUnit.SECONDS.toMillis(30));
 try {
-    SshResult result = ssh.sudoCommand("mount " + quoted(directory)).run();
+    SshResult result = ssh.sudoCommand("sh -c " + quoted("mount " + quoted(directory) + " 2>&1")).run();
     if (result.getReturnCode() != 0) {
-        return operr("cannot mount %s on %s: %s", directory, server.getName(), result.getStderr());
+        return operr("ORG_ZSTACK_PLUGIN_SAMPLE_10003", "cannot mount %s on %s: %s", directory, server.getName(),
+                result.getExitErrorMessage() == null ? result.getStdout() : result.getExitErrorMessage());
     }
 } finally {
     ssh.close();
 }
 ```
+
+`getStdout()` has what the command printed, its errors too. For a login other than root `sudoCommand` drops the errors
+unless the command redirects them itself, as here. Without a connection, or without an answer in time, the reason is in
+`getExitErrorMessage()`, which is null otherwise.
 
 The package holds the password of a server of the platform, so:
 
