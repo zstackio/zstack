@@ -304,12 +304,14 @@ public class TestRouterPluginSnapshot {
         Map<String, Map<String, String>> states = new HashMap<>();
         states.put("a", state("Running", ""));
         states.put("c", state("Failed", "exited 4 times"));
+        Map<String, String> kept = ImmutableMap.of("state", "Refused", "reason", "why", "runs", SHA);
+        states.put("k", kept);
         RouterPluginSnapshot two = onNode("n2");
         two.recordRuntime("n2-sick", states);
         two.recordRuntime("n2-well", Collections.singletonMap("a", state("Running", "")));
         two.recordRuntime("n1-given-away", states);
         Map<String, Object> expected = new HashMap<>();
-        expected.put("n2-sick", Collections.singletonMap("c", state("Failed", "exited 4 times")));
+        expected.put("n2-sick", ImmutableMap.of("c", state("Failed", "exited 4 times"), "k", kept));
         expected.put("n2-well", Collections.emptyMap());
         assertEquals(expected, two.routerProblems());
     }
@@ -355,11 +357,18 @@ public class TestRouterPluginSnapshot {
         Map<String, Map<String, Map<String, String>>> reports = new HashMap<>();
         List<Map<String, String>> routers = new ArrayList<>();
         List<String> asked = new ArrayList<>(), expected = new ArrayList<>();
-        for (String well : Arrays.asList("n1-runs", "n1-stopped-backup-or-kept-version")) {
+        for (String well : Arrays.asList("n1-runs-or-stopped-backup", "n1-kept-version")) {
             routers.add(delivered(well, set));
             reports.put(well, Collections.emptyMap());
             asked.add(well);
         }
+        reports.put("n1-kept-version", Collections.singletonMap("router-probe",
+                ImmutableMap.of("state", "Refused", "reason", "why", "runs", SHA)));
+        String inactive = RouterPluginSnapshot.Delivery.Inactive.reason();
+        routers.add(delivered("n1-new", set));
+        reports.put("n1-new", Collections.singletonMap("router-probe", state("Refused", inactive)));
+        asked.add("n1-new");
+        expected.add("n1-new, name of n1-new, Waiting, " + inactive);
         for (int i = 0; i < 25; i++) {
             routers.add(delivered("n1-sick" + i, set));
             reports.put("n1-sick" + i, Collections.singletonMap("router-probe", state("Failed", "exited 4 times")));

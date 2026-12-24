@@ -216,6 +216,7 @@ public class FeaturePlugins {
                 listed.replaceAll(row -> {
                     Map<String, String> copy = new HashMap<>(row);
                     copy.remove("pluginSha");
+                    copy.remove("runs");
                     return copy;
                 });
                 inv.setRouterStates(listed);

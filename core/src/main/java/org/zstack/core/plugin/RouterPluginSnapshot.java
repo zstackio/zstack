@@ -508,7 +508,8 @@ public final class RouterPluginSnapshot {
         routerUuids.forEach(uuid -> outstanding.put(uuid, row(Delivery.Unbound)));
         routers.stream().filter(router -> takenBy(router.get("applianceVmType"), targets).containsKey(id))
                 .forEach(router -> outstanding.remove(router.get("routerUuid")));
-        deployingRouters(targets, routers, problemsByNode).getOrDefault(id, Collections.emptyList())
+        deployingRouters(targets, routers, problemsByNode).getOrDefault(id, Collections.emptyList()).stream()
+                .filter(router -> !router.containsKey("runs")) // the version from before runs there
                 .forEach(router -> outstanding.put(router.get("routerUuid"), router));
         List<Map<String, String>> result = new ArrayList<>();
         for (String uuid : routerUuids) {
@@ -517,7 +518,8 @@ public final class RouterPluginSnapshot {
                 Map<String, String> row = new HashMap<>();
                 row.put("uuid", uuid);
                 row.put("name", router.get("routerName"));
-                row.put("state", router.get("state"));
+                // a router that has nothing of it yet gets it once every node runs it
+                row.put("state", Delivery.Inactive.reason.equals(router.get("reason")) ? "Waiting" : router.get("state"));
                 row.put("reason", router.get("reason"));
                 row.values().removeIf(Objects::isNull);
                 result.add(row);
@@ -632,6 +634,9 @@ public final class RouterPluginSnapshot {
         row.put("state", state.get("state"));
         String reason = state.get("reason");
         row.put("reason", reason == null ? "" : reason.length() > 512 ? reason.substring(0, 512) : reason);
+        if (state.containsKey("runs")) {
+            row.put("runs", state.get("runs"));
+        }
         return row;
     }
 
