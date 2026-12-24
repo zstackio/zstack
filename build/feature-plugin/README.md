@@ -907,9 +907,11 @@ the agent's handler of a command, and `sdk.register_after_command(plugin_id, uri
 JSON). A hook is matched by `uri` exactly as the agent registered its handler. Hooks of one uri run in the order
 they were registered, each in a thread of its own for at most `timeout` seconds (default 30, 1 to 300; another value
 is refused when registering). A before hook that raises, exits or runs past its timeout fails the command with an
-error naming the plugin, and the handler does not run; an after hook that does fails the reply, which keeps its
-fields with success false and that error. A hook's thread that runs past its timeout cannot be stopped and is left
-running. A plugin's hooks go with it when it is unloaded.
+error naming the plugin, and the handler does not run: a plugin that wants to refuse a command does it here. An after
+hook never changes the reply, whatever becomes of it: the command is done by then, and a failure reported for it would
+make the platform undo or repeat what has happened. When it raises, exits or runs past its timeout, the agent's log has
+a warning naming the plugin. A hook's thread that runs past its timeout cannot be stopped and is left running. A
+plugin's hooks go with it when it is unloaded.
 
 Hooks apply to the agent's sync and async commands; a raw uri (`register_raw_uri`) is not hooked. After hooks run
 only when the handler replies: a handler that raises fails the command as before, and no after hook runs. A hook
