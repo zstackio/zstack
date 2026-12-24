@@ -32,13 +32,13 @@ doc {
 	}
 	field {
 		name "status"
-		desc "插件状态：Loaded（已加载）、Failed（加载失败）、Incompatible（与当前平台不兼容）、PackageMissing（缺少插件包）、Unlicensed（未获许可）"
+		desc "插件状态：Loaded（已加载）、Failed（加载失败）、Incompatible（与当前平台不兼容）、PackageMissing（缺少插件包）、Unlicensed（未获许可）、Disabled（已停用）"
 		type "String"
 		since "5.5.48"
 	}
 	field {
 		name "error"
-		desc "插件未能加载的原因"
+		desc "插件未能加载的原因；插件已停用时，为仍在运行该插件的管理节点及原因"
 		type "String"
 		since "5.5.48"
 	}

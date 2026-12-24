@@ -97,6 +97,25 @@ public class TestFeaturePlugins {
     }
 
     @Test
+    public void aDisabledPluginNamesTheNodeThatStillRunsIt() {
+        FeaturePluginInventory inv = across("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_DISABLED, null),
+                "10.0.0.2", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_DISABLED, null));
+        assertEquals(FeaturePluginInventory.STATUS_DISABLED, inv.getStatus());
+        assertNull(inv.getError());
+
+        inv = across("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_DISABLED, null),
+                "10.0.0.2", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_DISABLED, "hooks run"));
+        assertEquals(FeaturePluginInventory.STATUS_DISABLED, inv.getStatus());
+        assertEquals("10.0.0.2: hooks run", inv.getError());
+
+        // disabled by hand, the first node has not followed yet
+        inv = across("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null),
+                "10.0.0.2", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_DISABLED, null));
+        assertEquals(FeaturePluginInventory.STATUS_DISABLED, inv.getStatus());
+        assertEquals(Collections.singletonList("10.0.0.1"), inv.getAppliedNodes());
+    }
+
+    @Test
     public void theWorstStateOfThreeNodesIsReported() {
         FeaturePluginInventory inv = across(
                 "10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_UNLICENSED, "no license"),

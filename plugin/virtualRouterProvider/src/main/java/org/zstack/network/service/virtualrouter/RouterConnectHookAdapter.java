@@ -8,6 +8,7 @@ import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.EventSubscriberReceipt;
 import org.zstack.core.db.Q;
 import org.zstack.header.Component;
+import org.zstack.header.core.external.plugin.APIChangeFeaturePluginStateEvent;
 import org.zstack.header.core.external.plugin.APIInstallFeaturePluginEvent;
 import org.zstack.header.core.external.plugin.APIUninstallFeaturePluginEvent;
 import org.zstack.header.message.APIEvent;
@@ -219,7 +220,8 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         stopped = false;
         if (deployment != null && subscription == null) {
             subscription = bus.subscribeEvent(event -> {
-                if ((event instanceof APIInstallFeaturePluginEvent || event instanceof APIUninstallFeaturePluginEvent)
+                if ((event instanceof APIInstallFeaturePluginEvent || event instanceof APIUninstallFeaturePluginEvent
+                        || event instanceof APIChangeFeaturePluginStateEvent)
                         && ((APIEvent) event).isSuccess()) {
                     synchronized (pending) {
                         refreshRequested = true;

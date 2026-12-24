@@ -22,6 +22,7 @@ public class RBACInfo implements RBACDescription {
                         APIAddFeaturePluginPackageMsg.class,
                         APIInstallFeaturePluginMsg.class,
                         APIUninstallFeaturePluginMsg.class,
+                        APIChangeFeaturePluginStateMsg.class,
                         APICheckFeaturePluginUninstallMsg.class
                 ).build();
     }

@@ -61,6 +61,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
@@ -409,6 +410,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             handle((APIInstallFeaturePluginMsg) msg);
         } else if (msg instanceof APIUninstallFeaturePluginMsg) {
             handle((APIUninstallFeaturePluginMsg) msg);
+        } else if (msg instanceof APIChangeFeaturePluginStateMsg) {
+            handle((APIChangeFeaturePluginStateMsg) msg);
         } else if (msg instanceof APICheckFeaturePluginUninstallMsg) {
             handle((APICheckFeaturePluginUninstallMsg) msg);
         } else {
@@ -1107,6 +1110,30 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 logger.info(String.format("feature plugin %s uninstalled, its data was backed up to %s on management node %s",
                         msg.getPluginId(), event.getBackupPath(), Platform.getManagementServerIp()));
             }
+            return null;
+        });
+    }
+
+    private void handle(APIChangeFeaturePluginStateMsg msg) {
+        APIChangeFeaturePluginStateEvent event = new APIChangeFeaturePluginStateEvent(msg.getId());
+        submitFeaturePluginOperation(msg, event, String.format("%s-feature-plugins", msg.getStateEvent()), () -> {
+            List<FeaturePluginVO> plugins = Q.New(FeaturePluginVO.class).in(FeaturePluginVO_.id, msg.getPluginIds()).list();
+            Set<String> ids = plugins.stream().map(FeaturePluginVO::getId).collect(Collectors.toCollection(TreeSet::new));
+            // only an id the database has goes on the command line of zstack-ctl
+            String unknown = msg.getPluginIds().stream().filter(id -> !ids.contains(id))
+                    .map(id -> String.format("feature plugin %s is not installed", id)).collect(Collectors.joining("; "));
+            if (!unknown.isEmpty()) {
+                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", unknown));
+            }
+            if ("disable".equals(msg.getStateEvent())) {
+                ids.forEach(this::checkPlatformFeaturePluginUninstallable);
+                coordinator.disable(ids);
+            } else {
+                coordinator.enable(plugins.stream().filter(p -> p.getState() == FeaturePluginState.Disabled)
+                        .collect(Collectors.toMap(FeaturePluginVO::getId, FeaturePluginVO::getSha256)));
+            }
+            event.setInventories(coordinator.installedOnAllNodes().stream().filter(p -> ids.contains(p.getId()))
+                    .collect(Collectors.toList()));
             return null;
         });
     }

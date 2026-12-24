@@ -304,7 +304,7 @@ public final class RouterPluginSnapshot {
 
     private Map<String, Target> readTargets(Connection db, boolean lock) throws SQLException {
         Map<String, Target> targets = new TreeMap<>();
-        String sql = "SELECT id, version, sha256, descriptor FROM FeaturePluginVO ORDER BY id"
+        String sql = "SELECT id, version, sha256, descriptor FROM FeaturePluginVO WHERE state='Enabled' ORDER BY id"
                 + (lock ? " LOCK IN SHARE MODE" : "");
         try (PreparedStatement stmt = db.prepareStatement(sql); ResultSet rows = stmt.executeQuery()) {
             while (rows.next()) {
