@@ -19,7 +19,6 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The errors a reply's inventories keep (a field of type ErrorCode, as a plugin keeps a stored reason) are localized
@@ -28,9 +27,23 @@ import java.util.concurrent.ConcurrentHashMap;
 class InventoryErrors {
     private static final CLogger logger = Utils.getLogger(InventoryErrors.class);
 
-    // class -> its fields that hold an error, errors, or an object or a collection of objects that may hold one; a
-    // plugin's classes leave it at the plugin's unload (forget)
-    static final Map<Class<?>, List<Field>> fieldsOfClass = new ConcurrentHashMap<>();
+    // class -> its fields that hold an error, errors, or an object or a collection of objects that may hold one; kept
+    // with the class itself, so that the classes of a plugin go with it, also when an answer comes after its unload
+    private static final ClassValue<List<Field>> fieldsOfClass = new ClassValue<List<Field>>() {
+        @Override
+        protected List<Field> computeValue(Class<?> clz) {
+            List<Field> fields = new ArrayList<>();
+            if (!outside(clz)) {
+                for (Field f : declaredFields(clz)) {
+                    if (mayHoldError(f.getGenericType(), new HashSet<>())) {
+                        f.setAccessible(true);
+                        fields.add(f);
+                    }
+                }
+            }
+            return fields;
+        }
+    };
 
     private static class Failure extends RuntimeException {
         private final Class<?> inventoryClass;
@@ -58,13 +71,6 @@ class InventoryErrors {
         }
     }
 
-    /**
-     * Drops the classes of a class loader, a plugin's at its unload.
-     */
-    static void forget(ClassLoader loader) {
-        fieldsOfClass.keySet().removeIf(c -> c.getClassLoader() == loader);
-    }
-
     private static void localizeValue(Object value, GlobalErrorCodeI18nService i18n, String locale, Set<Object> seen) {
         if (value instanceof Collection) {
             for (Object element : (Collection<?>) value) {
@@ -78,7 +84,7 @@ class InventoryErrors {
         }
 
         try {
-            List<Field> fields = fieldsOf(value.getClass());
+            List<Field> fields = fieldsOfClass.get(value.getClass());
             if (fields.isEmpty() || !seen.add(value)) {
                 return;
             }
@@ -109,23 +115,6 @@ class InventoryErrors {
         } else {
             localizeValue(v, i18n, locale, seen);
         }
-    }
-
-    private static List<Field> fieldsOf(Class<?> clz) {
-        List<Field> fields = fieldsOfClass.get(clz);
-        if (fields == null) {
-            fields = new ArrayList<>();
-            if (!outside(clz)) {
-                for (Field f : declaredFields(clz)) {
-                    if (mayHoldError(f.getGenericType(), new HashSet<>())) {
-                        f.setAccessible(true);
-                        fields.add(f);
-                    }
-                }
-            }
-            fieldsOfClass.put(clz, fields);
-        }
-        return fields;
     }
 
     // a class of the JDK, a primitive, an enum or an array: never looked into

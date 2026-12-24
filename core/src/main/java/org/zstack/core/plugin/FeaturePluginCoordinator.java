@@ -1240,8 +1240,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                         fireLoadFailed(String.join(",", failed));
                     }
                     followStates();
-                } catch (Exception e) {
-                    logger.warn("failed to follow the states of feature plugins", e);
+                } catch (Throwable t) {
+                    // thrown on, it would end the periodic task
+                    logger.warn("failed to follow the states of feature plugins", t);
                 }
             }
         }, STATE_LOOK_SECONDS);

@@ -21,6 +21,7 @@ import org.zstack.utils.gson.JSONObjectUtil;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -32,7 +33,6 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -311,17 +311,17 @@ public class TestInventoryErrorLocalization {
         }
     }
 
-    @Test
-    public void aPluginsClassesAreNotKeptAfterItsUnload() throws Exception {
-        PluginLoader loader = new PluginLoader();
-        Object inv = loader.newInstanceOf(ProbeThingInventory.class);
-        InventoryErrors.localize(response("inventory", inv), i18n, locale("zh-CN"));
-        assertTrue(InventoryErrors.fieldsOfClass.keySet().stream().anyMatch(c -> c.getClassLoader() == loader));
+    private WeakReference<ClassLoader> answeredFor(PluginLoader loader) throws Exception {
+        InventoryErrors.localize(response("inventory", loader.newInstanceOf(ProbeThingInventory.class)), i18n, locale("zh-CN"));
+        return new WeakReference<>(loader);
+    }
 
-        InventoryErrors.localize(response("inventory", thing("thing-1", error(CODE, DETAILS))), i18n, locale("zh-CN"));
-        InventoryErrors.forget(loader);
-        assertFalse(InventoryErrors.fieldsOfClass.keySet().stream().anyMatch(c -> c.getClassLoader() == loader));
-        // the platform's own entries stay
-        assertTrue(InventoryErrors.fieldsOfClass.containsKey(ProbeThingInventory.class));
+    @Test(timeout = 60000)
+    public void anAnswerKeepsNoClassOfAPlugin() throws Exception {
+        WeakReference<ClassLoader> loader = answeredFor(new PluginLoader());
+        while (loader.get() != null) {
+            System.gc();
+            Thread.sleep(20);
+        }
     }
 }

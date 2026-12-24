@@ -25,6 +25,7 @@ import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.rest.SyncHttpCallHandler;
 import org.zstack.header.vo.ResourceVO;
+import org.zstack.utils.gson.JSONObjectUtil;
 
 import javax.persistence.EntityManagerFactory;
 import java.io.File;
@@ -708,6 +709,24 @@ public class TestFeaturePluginUnloadOrder {
             } finally {
                 FileUtils.deleteQuietly(dir);
             }
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void theNextLoadForgetsTheClassesAnAnswerAfterTheUnloadBroughtBack() throws Exception {
+        HangingBean.hangIn(null);
+        FeaturePluginLoader loader = loaderOfReadyNode();
+        File dir = pluginDir(HANGING_BEAN);
+        try {
+            loader.load("probe", dir);
+            ClassLoader cl = loader.classLoaders().get("probe");
+            Class<?> own = Proxy.getProxyClass(cl, Runnable.class);
+            loader.unload("probe");
+            JSONObjectUtil.toObject("null", own);
+            loader.load("probe", dir);
+            assertEquals(0, JSONObjectUtil.forgetTypes(cl));
+        } finally {
+            FileUtils.deleteQuietly(dir);
         }
     }
 
