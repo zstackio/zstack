@@ -1267,7 +1267,8 @@ def config_entries(stage):
 
 
 # What contract 1.9 added for CheckDecider: a package answers it with a bean of that name.
-CHECKS_1_9 = ('drs.cpuModel', 'drs.storageType')
+CHECKS_1_9 = ('drs.cpuModel', 'drs.storageType', 'host.portDown', 'localStorage.liveMigrate.guestPlatform',
+              'portForwarding.multipleVips')
 
 
 def contract_19_problems(stage, contract):

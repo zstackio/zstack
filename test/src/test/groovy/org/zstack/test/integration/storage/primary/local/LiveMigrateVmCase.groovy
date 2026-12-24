@@ -1,14 +1,18 @@
 package org.zstack.test.integration.storage.primary.local
 
+import org.springframework.context.support.StaticApplicationContext
 import org.springframework.http.HttpEntity
 import org.zstack.core.cloudbus.EventCallback
 import org.zstack.core.cloudbus.EventFacade
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
+import org.zstack.core.plugin.DeclaredCheck
+import org.zstack.core.plugin.LoadedFeaturePlugin
 import org.zstack.header.identity.AccountConstant
 import org.zstack.header.identity.SharedResourceVO
 import org.zstack.header.image.ImagePlatform
+import org.zstack.header.plugin.contract.CheckDecider
 import org.zstack.header.vm.VmCanonicalEvents
 import org.zstack.header.vm.VmInstanceConstant
 import org.zstack.header.vm.VmInstanceState
@@ -58,6 +62,7 @@ class LiveMigrateVmCase extends SubCase {
             testRejectLiveMigrationWhenDisabled()
             testLiveMigrateVmFailure()
             testLiveMigrateVmWithDataVolume()
+            testPackageAllowsTheMigrationOfAnotherPlatform()
             testPausedVmStateAfterMigrate()
             testVmStateChangedEventAfterMigrateFailure()
         }
@@ -229,6 +234,59 @@ class LiveMigrateVmCase extends SubCase {
         }
 
         SQL.New(SharedResourceVO.class).hardDelete()
+    }
+
+    void testPackageAllowsTheMigrationOfAnotherPlatform() {
+        VmInstanceInventory vm = env.inventoryByName("vm")
+        KVMHostInventory host1 = env.inventoryByName("kvm")
+        KVMHostInventory host2 = env.inventoryByName("kvm1")
+        String source = dbFindByUuid(vm.uuid, VmInstanceVO.class).hostUuid
+        String destination = source == host1.uuid ? host2.uuid : host1.uuid
+        Closure change = { ImagePlatform platform ->
+            SQL.New(VmInstanceVO.class).eq(VmInstanceVO_.uuid, vm.uuid)
+                    .set(VmInstanceVO_.platform, platform.toString()).update()
+        }
+        Closure migrates = {
+            GetVmCapabilitiesResult result = getVmCapabilities {
+                uuid = vm.uuid
+            } as GetVmCapabilitiesResult
+            return result.capabilities.get(VmInstanceConstant.Capability.LiveMigration.toString())
+        }
+        Closure migrate = { String to ->
+            migrateVm {
+                vmInstanceUuid = vm.uuid
+                hostUuid = to
+            }
+        }
+        Closure refused = { String to ->
+            expectApiFailure({ migrate(to) }) {
+                assert delegate.globalErrorCode == ORG_ZSTACK_STORAGE_PRIMARY_LOCAL_10051
+                assert delegate.details == "unable to live migrate vm[uuid:${vm.uuid}] with local storage. Only linux guest is supported. Current platform is [Windows]"
+            }
+        }
+
+        change(ImagePlatform.Windows)
+        assert !migrates()
+        refused(destination)
+
+        Map<String, String> facts = [vmUuid: vm.uuid, platform: "Windows"]
+        StaticApplicationContext context = new StaticApplicationContext()
+        context.beanFactory.registerSingleton("localStorage.liveMigrate.guestPlatform", { Map<String, String> given ->
+            return given == facts ? CheckDecider.Decision.ALLOW : CheckDecider.Decision.DEFAULT
+        } as CheckDecider)
+        LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("sample", getClass().classLoader, [], [:], [], context)
+        bean(DeclaredCheck.class).featurePluginLoaded(plugin)
+        assert migrates()
+        migrate(destination)
+        assert dbFindByUuid(vm.uuid, VmInstanceVO.class).hostUuid == destination
+        LocalStoragePrimaryStorageGlobalConfig.ALLOW_LIVE_MIGRATION.updateValue("false")
+        assert !migrates()
+        LocalStoragePrimaryStorageGlobalConfig.ALLOW_LIVE_MIGRATION.updateValue("true")
+        bean(DeclaredCheck.class).featurePluginUnloading(plugin)
+
+        assert !migrates()
+        refused(source)
+        change(ImagePlatform.Linux)
     }
 
     void testPausedVmStateAfterMigrate() {

@@ -447,6 +447,9 @@ answer in five seconds the user reads the refusal of the platform, the same as w
 | --- | --- | --- |
 | `drs.storageType` | 动态资源调度 of a cluster with a storage other than Ceph, SharedBlock and external ones | `clusterUuid`, `storageTypes` (all types of the cluster, comma-separated) |
 | `drs.cpuModel` | 动态资源调度 of a cluster whose hosts have different CPU models | `clusterUuid`, `cpuModels` (one model per line) |
+| `portForwarding.multipleVips` | a port forwarding rule for a VM that has rules of another VIP | `vipUuid`, `vmNicUuid`, `vmUuid` (null when the NIC has no VM) |
+| `localStorage.liveMigrate.guestPlatform` | the live migration of a VM on local storage whose platform is not Linux | `vmUuid`, `platform` |
+| `host.portDown` | a host on which a port of the VM's networks is down, while 业务网卡状态 is on in 高可用策略 | `hostUuid`, `interfaces` (the ports that are down) and `l3NetworkUuids`, both comma-separated, `vmUuid` (null before the VM exists) |
 
 ```xml
 <bean id="drs.cpuModel" class="org.zstack.plugin.sample.SameBaseline"/>
@@ -464,6 +467,14 @@ The other checks of the operation stay as they are:
 
 - The `drs` checks are made when the page asks for a cluster, when 动态资源调度 is created and before each of its runs, so they
   refuse the next run after the uninstall. Each migration is checked as before.
+- `portForwarding.multipleVips` is asked when a rule is created for a NIC and when it is attached to one. Rules that
+  exist work on after the uninstall.
+- A VM with data volumes on local storage or with an ISO still does not migrate, nor does any while the setting
+  `liveMigrationWithStorage.allow` is off. The platform has never moved another guest than Linux in this way, so try it
+  on real hosts with the systems you allow.
+- `host.portDown` is asked for each such host whenever a host is chosen, so answer from memory: after five seconds no
+  further host is asked about. It does not keep the agent from stopping highly available VMs on that port, see [Ports
+  that carry no business network](#ports-that-carry-no-business-network-contract-19).
 
 A contract 1.4 UI part can contain just translations. Declare only `ui.i18n` with the value
 `ui/locale/` and ship locale files such as `zh-CN.json` and `en-US.json` in that folder.
@@ -575,6 +586,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | 动态资源调度 of a cluster with another storage type or with different CPU models | "Refusals a package may lift" in [Contract mode](#contract-mode) |
+| port forwarding rules of several VIPs for one VM; live migration of other guests than Linux on local storage; a start on a host with a port that is down | the same |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -981,7 +993,8 @@ The check leaves them out: no VM is stopped when only such a port is down, and e
   it in `start()`, with names kept on the host (`sdk.data_dir`), not only when the management node sends them. When a
   list ends while one of its ports is down, the check stops the VMs on this port after its usual time.
 - Two things stay as they are. The VMs of a 业务网络组 follow the rule of their group. And while a port is down, the
-  platform starts no VM with a NIC on this port on the host, also when the check leaves the port out.
+  platform starts no VM with a NIC on this port on the host, also when the check leaves the port out. A package lifts
+  this with `host.portDown` ("Refusals a package may lift" in [Contract mode](#contract-mode)).
 
 ### Libvirt events
 
