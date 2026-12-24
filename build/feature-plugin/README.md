@@ -92,10 +92,10 @@ packed, not run.
 | run something before or after a command of the agent | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command` |
 | change the definition of a VM, a disk or a NIC | [VM definition and host facts](#vm-definition-and-host-facts) | `sdk.register_vm_xml_contributor`; with `operation`, for a running VM, reserved |
 | report facts of the host, read its bonds and NUMA nodes | [VM definition and host facts](#vm-definition-and-host-facts), [Reading Linux bond members](#reading-linux-bond-members) | `sdk.register_host_fact_provider`, `sdk.get_bond_members`, `sdk.get_numa_topology` |
-| keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` (reserved) |
+| keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` |
 | hear the events of libvirt | [Libvirt events](#libvirt-events) | `sdk.register_libvirt_event` (reserved) |
 | know that the packet filter was written anew, or that VMs were fenced | [Data for the agent part](#data-for-the-agent-part) | `sdk.register_firewall_refresh_event`; `sdk.register_ha_cleanup_handler` (reserved) |
-| write a log, clean up before the uninstall, keep state, say whether the part is well | [State and health of the agent part](#state-and-health-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`; `sdk.data_dir`, `sdk.register_health_check` (both reserved) |
+| write a log, clean up before the uninstall, keep state, say whether the part is well | [State and health of the agent part](#state-and-health-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`, `sdk.data_dir`; `sdk.register_health_check` (reserved) |
 | bring rpm packages that the part needs | [Hosts that refuse or fail a plugin's kvmagent part](#hosts-that-refuse-or-fail-a-plugins-kvmagent-part) | `kvmagent.packages` (reserved) |
 | read a running guest, change the packet filter | [Reading a running guest and taking the packet-filter lock](#reading-a-running-guest-and-taking-the-packet-filter-lock-contract-15) | `sdk.domain_xml`, `sdk.query_guest_agent`, `sdk.xtables_lock` (all reserved) |
 | measure hosts and VMs, for charts and alarms too | [Plugin pages call the management node](#plugin-pages-call-the-management-node), "KVM host gauge snapshots" and "Publishing gauges in ZWatch" | `sdk.register_metric_collector`, `HostMetricSubscription` (for VMs reserved) |
@@ -932,8 +932,6 @@ example is `premium/feature-plugins/numa-advisor`.
 
 #### Ports that carry no business network (contract 1.9)
 
-*Reserved, see [Contents](#contents).*
-
 While 业务网卡状态 is on in 高可用策略, the agent looks at every port and bond of its host. When one stays down, it stops
 the highly available VMs on it, so that they start on another host. `sdk.exclude_business_nics(plugin_id, names)` names
 the ports of this host that carry no business network, such as a bond for backups:
@@ -956,6 +954,8 @@ The check leaves them out: no VM is stopped when only such a port is down, and e
 - Two things stay as they are. The VMs of a 业务网络组 follow the rule of their group. And while a port is down, the
   platform starts no VM with a NIC on this port on the host, also when the check leaves the port out.
 
+The example is `premium/feature-plugins/ha-nic-exclude`.
+
 ### Libvirt events
 
 *Reserved, see [Contents](#contents).*
@@ -977,7 +977,7 @@ event does not make the host emit it.
 
 ### State and health of the agent part (contract 1.5)
 
-*Reserved, see [Contents](#contents): `sdk.data_dir` and `sdk.register_health_check`.*
+*Reserved, see [Contents](#contents): `sdk.register_health_check`.*
 
 Call `sdk.data_dir('disk-stats')` from the loaded module for a private directory on that host,
 `/var/lib/zstack/kvm/feature-plugin-data/disk-stats/`. Keep disposable state such as collection offsets here.
@@ -2733,7 +2733,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
-| `detail.tab` | `Host`, `VmInstance`, `IAM2Project`; every name with a detail page (1.8); `HaStrategic` (1.9, reserved) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
+| `detail.tab` | `Host`, `VmInstance`, `IAM2Project`; every name with a detail page (1.8); `HaStrategic` (1.9) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
 | `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
