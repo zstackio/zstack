@@ -1223,19 +1223,20 @@ the call; what the interceptor changes later is lost. Its `ApiMessageInterceptio
 
 ### Host connect check
 
-A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (the
-plugin declares the bean as an extension of that interface in its Spring file) is called at each connect of a KVM
-host, after the host's facts are collected: `onConnecting(ctx, completion)` gets the host (`ctx.inventory()`,
-`ctx.isNewAdded()`), the plugin's facts from the host (`ctx.pluginFacts(id)`, see "VM definition and host facts") and
-the status of its kvmagent part there (`ctx.agentPluginStatus(id)`). The hooks of all plugins run one after another,
-in the order of their class names. A hook that fails its completion or throws fails the connect with `feature
-plugin[<id>] failed in HostConnectHook: <cause>` (for a throw the exception as its `toString()` reads, as for every
-Java hook of the contract), and the hooks after it are not called: a new host is not added, a
-host already added stays disconnected. Silence is no refusal: when a hook has not answered after 30 seconds, the host
-connects without its answer (see "A call that does not end"), and a later answer is ignored and logged. A hook is
-called on a thread of the platform, at most four calls of one hook at a time (the connects of several hosts); a further
-call waits for its turn within its own bound, and one whose bound passes while it waits is not made. The connect runs
-in the host's queue, so a hook delays every operation on the host while it runs: answer quickly.
+A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (the plugin declares the bean as an
+extension of that interface in its Spring file) is called at each connect of a KVM host, after the host's facts are
+collected: `onConnecting(ctx, completion)` gets the host (`ctx.inventory()`, `ctx.isNewAdded()`), the plugin's facts
+from the host (`ctx.pluginFacts(id)`, see "VM definition and host facts") and the status of its kvmagent part there
+(`ctx.agentPluginStatus(id)`). Both are from the start of the connection: a part the management node pushes only during
+it (see "Hosts that refuse or fail a plugin's kvmagent part") gives its facts at the host's next connection. The hooks
+of all plugins run one after another, in the order of their class names. A hook that fails its completion or throws
+fails the connect with `feature plugin[<id>] failed in HostConnectHook: <cause>` (for a throw the exception as its
+`toString()` reads, as for every Java hook of the contract), and the hooks after it are not called: a new host is not
+added, a host already added stays disconnected. Silence is no refusal: when a hook has not answered after 30 seconds,
+the host connects without its answer (see "A call that does not end"), and a later answer is ignored and logged. A hook
+is called on a thread of the platform, at most four calls of one hook at a time (the connects of several hosts); a
+further call waits for its turn within its own bound, and one whose bound passes while it waits is not made. The connect
+runs in the host's queue, so a hook delays every operation on the host while it runs: answer quickly.
 
 ### Data for the agent part
 
