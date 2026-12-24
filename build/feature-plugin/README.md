@@ -3517,9 +3517,10 @@ The internal `GetMetricDataMsg` reads as the system administrator. Never use it 
 A tenant-facing feature must query the scoped API using the caller's session. Rule engine internals remain
 outside the contract.
 
-Use `python3 build/feature-plugin/zpkg_tool.py gen-metric-catalog --platform-lib <war>/WEB-INF/lib`
-to compare the release's declared metrics and labels with `metric-catalog-v1.5.txt`. Removal or renaming
-fails the check. Adding a metric or a label is allowed. The catalog does not guarantee a live sample.
+Use `python3 build/feature-plugin/zpkg_tool.py gen-metric-catalog --platform-lib <war>/WEB-INF/lib --out FILE`
+to list the release's declared metrics and labels, and `--baseline FILE` with the list of an earlier release
+to compare the two. Removal or renaming fails the check. Adding a metric or a label is allowed. The catalog
+does not guarantee a live sample.
 For an example, see `premium/feature-plugins/lb-backend-sessions` and its Cloud UI project. The page
 queries five minutes of data at 30-second intervals using the current administrator session.
 

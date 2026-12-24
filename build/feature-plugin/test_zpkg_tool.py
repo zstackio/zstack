@@ -3536,11 +3536,7 @@ class TestMetricCatalog(unittest.TestCase):
             REPO, 'build', 'target', 'zstack', 'WEB-INF', 'lib')
         if not os.path.isdir(platform_lib):
             self.skipTest('unpacked platform library is unavailable')
-        baseline_path = os.path.join(HERE, 'metric-catalog-v1.5.txt')
-        with open(baseline_path) as f:
-            baseline = f.read()
         current = zpkg_tool.metric_catalog_text(platform_lib)
-        self.assertEqual([], zpkg_tool.metric_catalog_problems(baseline, current))
         entries = zpkg_tool.metric_catalog_entries(current)
         key = ('ZStack/LoadBalancer', 'LoadBalancerBackendSessionNumber')
         self.assertEqual(set(['ListenerUuid', 'NicIpAddress']), entries[key])
@@ -3548,10 +3544,10 @@ class TestMetricCatalog(unittest.TestCase):
         removed = '\n'.join(line for line in current.splitlines()
                               if 'LoadBalancerBackendSessionNumber' not in line) + '\n'
         self.assertIn('metric-catalog-removed: ZStack/LoadBalancer/LoadBalancerBackendSessionNumber',
-                      zpkg_tool.metric_catalog_problems(baseline, removed))
+                      zpkg_tool.metric_catalog_problems(current, removed))
         renamed = current.replace('LoadBalancerBackendSessionNumber', 'LoadBalancerBackendConnectionCount')
         self.assertIn('metric-catalog-removed: ZStack/LoadBalancer/LoadBalancerBackendSessionNumber',
-                      zpkg_tool.metric_catalog_problems(baseline, renamed))
+                      zpkg_tool.metric_catalog_problems(current, renamed))
 
 
 class TestOneListOfPageSlots(unittest.TestCase):

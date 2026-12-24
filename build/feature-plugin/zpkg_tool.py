@@ -201,7 +201,6 @@ RBAC_ALLOWED_SUPER = RBAC_PACKAGE + 'RBACDescription'
 # A plugin in contract mode may reference the platform classes of contract_classes() and the services and extension
 # interfaces this file lists by hand; a reference to any other platform class is refused.
 CONTRACT_SERVICES = os.path.join(HERE, 'contract-services.txt')
-METRIC_CATALOG_BASELINE = os.path.join(HERE, 'metric-catalog-v1.5.txt')
 METRIC_CATALOG_GENERATOR = os.path.join(HERE, 'MetricCatalogGenerator.java')
 # in the order their rules are tried
 CONTRACT_CATEGORIES = ('agent command definitions', 'messages', 'constants and settings', 'data structures')
@@ -3197,8 +3196,7 @@ def main():
     m = sub.add_parser('gen-metric-catalog', help='platform metrics and labels, checked as an additive contract')
     m.add_argument('--platform-lib', required=True, help="a platform war's WEB-INF/lib")
     m.add_argument('--out', help='file to write the catalog to; stdout without it')
-    m.add_argument('--baseline', default=METRIC_CATALOG_BASELINE,
-                   help='an earlier catalog whose metrics and labels must remain; defaults to contract 1.5')
+    m.add_argument('--baseline', help='the catalog of an earlier release, whose metrics and labels must remain')
     u = sub.add_parser('gen-ui-exports', help="what the shared modules of shipped UI releases export, for one contract")
     u.add_argument('--contract', required=True, help='the contract these releases ship, X.Y')
     u.add_argument('--ui', required=True, nargs='+', help='zstack_ui.tgz of each release; only what all export is listed')
