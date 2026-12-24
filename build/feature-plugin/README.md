@@ -246,6 +246,15 @@ no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
 
+A server option is for every server of the listener (`*`), for an address, or, since 1.9, for an address and port. The last
+one is for a server that a listener reaches on more than one port, one for each of its forwarding rules. Of the keys that
+fit a server only the most exact one counts.
+
+```java
+set.haproxyServer(listenerUuid, "192.0.2.10:443", "ssl verify none check-ssl");       // not its port 80
+set.haproxyServer(listenerUuid, "[2001:db8::10]:443", "ssl verify none check-ssl");
+```
+
 Since 1.9 a plugin can keep a client on one server of its own backend and limit what one client does. Both need a table
 in a backend of the plugin: `stick-table type ip|ipv6|string [len <n>] size <n> expire <time> [store <counters>]`.
 `stick on <sample>` in that backend keeps a client on its server. Among the listener's lines `http-request track-sc0
@@ -581,6 +590,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | MX, NAPTR and CAA records in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
+| server options for one port of a server in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | a client kept on one server, and limits per client, in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
 
 What a package gives or asks a router while it runs is not in the package for the packer to see. A router of contract 1.8
