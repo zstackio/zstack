@@ -246,6 +246,16 @@ no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
 
+A DNS record is a line of dnsmasq: `address`, `host-record`, `cname`, `txt-record`, `srv-host`, `ptr-record`, `domain`,
+`server` and `local` for a named domain, and since 1.9 `mx-host` with its host, `naptr-record` and `caa-record`. No
+record has a blank in it. A router whose dnsmasq is older than 2.80 does not know `caa-record`; the plugin is Failed there
+and gives that router no record at all.
+
+```java
+set.dnsmasq("host-record=mail.example.local,192.0.2.20", "mx-host=example.local,mail.example.local,10",
+        "caa-record=example.local,0,issue,ca.example.com");
+```
+
 Before a platform goes back to a version without router plugins, uninstall the plugins with a router part. The older
 router agent writes firewall rules again that it cannot read in full, and leaves out the conditions it does not know: a
 rule that drops the traffic above a limit then drops all of it.
@@ -548,6 +558,10 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| MX, NAPTR and CAA records in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
+
+What a package gives or asks a router while it runs is not in the package for the packer to see. A router of contract 1.8
+refuses such a line, so the package has to say `>=1.9` itself.
 
 ### What contract 1.8 changes for earlier packages
 
