@@ -45,7 +45,7 @@ SIGNATURE = 'META-INF/zpkg.sig'
 DESCRIPTOR = 'plugin.yaml'
 PACKAGE_ROOTS = ('lib/', 'classes/', 'db/', 'drivers/', 'agent/', 'ui/')
 OPTIONAL_UI_LOCALES = ('de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
-# The React of the Cloud UI shell; from contract 1.6 the shell shares it with remotes, which carry no copy of it.
+# The React of the Cloud UI shell, which shares it with remotes: they carry no copy of it.
 UI_REACT = '19.3.1'
 # The names the shared @zstack modules of the shipped UI releases export, by contract (gen-ui-exports).
 UI_EXPORTS = os.path.join(HERE, 'ui-exports.txt')
@@ -88,6 +88,18 @@ LONG_JOB_FOR = 'Lorg/zstack/header/longjob/LongJobFor;'
 RESOURCE_VO = 'org.zstack.header.vo.ResourceVO'
 OWNED_BY_ACCOUNT = 'org.zstack.header.identity.OwnedByAccount'
 PROGRESS_SERVICE = 'org.zstack.core.progress.ProgressReportService'
+PROGRESS_RANGE_DESC = 'Lorg/zstack/header/core/progress/TaskProgressRange;'
+PARALLEL_STAGE_DESC = 'Lorg/zstack/core/progress/ParallelTaskStage;'
+PROGRESS_ALLOWED_MEMBERS = {
+    ('reportProgress', '(Ljava/lang/String;)V'),
+    ('reportProgress', '(Ljava/lang/String;[Ljava/lang/Object;)V'),
+    ('getTaskStage', '()%s' % PROGRESS_RANGE_DESC),
+    ('markTaskStage', '(%s)%s' % (PROGRESS_RANGE_DESC, PROGRESS_RANGE_DESC)),
+    ('markTaskStage', '(%s%s)%s' % (PROGRESS_RANGE_DESC, PROGRESS_RANGE_DESC, PROGRESS_RANGE_DESC)),
+    ('markParallelTaskStage', '(%s%sLjava/util/List;)%s' % (PROGRESS_RANGE_DESC, PROGRESS_RANGE_DESC, PARALLEL_STAGE_DESC)),
+    ('markParallelTaskExactStage', '(%sLjava/util/List;)%s' % (PROGRESS_RANGE_DESC, PARALLEL_STAGE_DESC)),
+    ('splitTaskStage', '(%sLjava/util/List;)Ljava/util/List;' % PROGRESS_RANGE_DESC),
+}
 # the collections of java.util a collection valueOf of an inventory takes and gives
 COLLECTION_TYPES = frozenset('Ljava/util/%s;' % t for t in (
     'Collection', 'List', 'Set', 'SortedSet', 'NavigableSet', 'Queue', 'Deque', 'ArrayList', 'LinkedList', 'Vector',
@@ -987,8 +999,7 @@ def non_admin_permissions(stage):
                                 if t not in RBAC_ALLOWED_TYPES:
                                     found.add('contract-non-admin-permission: %s uses %s' % (name, t))
                         for _, owner, member, descriptor in member_references(data):
-                            if owner == PROGRESS_SERVICE and (member != 'reportProgress' or descriptor not in
-                                    ('(Ljava/lang/String;)V', '(Ljava/lang/String;[Ljava/lang/Object;)V')):
+                            if owner == PROGRESS_SERVICE and (member, descriptor) not in PROGRESS_ALLOWED_MEMBERS:
                                 found.add('contract-progress: %s uses %s.%s' % (name, owner, member))
                             # a member of a type that is refused already is not listed again
                             if owner in RBAC_ALLOWED_TYPES and (owner, member, descriptor) not in RBAC_ALLOWED_MEMBERS:
@@ -1832,7 +1843,7 @@ def ui_problems(stage, desc, contract, rules, platform_lib, mn_supers):
     problems = ['ui-bff: ui/bff/'] if os.path.isdir(os.path.join(stage, 'ui', 'bff')) else []
     shared = shared_modules(stage)
     problems += ['ui-shared: %s must request a version range containing React %s' % (m['name'], UI_REACT) for m in shared
-                 if contract >= (1, 6) and m['name'] in rules.UI_REACT_MODULES
+                 if m['name'] in rules.UI_REACT_MODULES
                  and not rules.version_in_range(UI_REACT, rules._react_range(m['requiredVersion']))]
     # a part the platform draws has no code in the remote
     silent = [s for s in slots if s.get('requiredApis') == [] and not rules.ui_platform_drawn(s)]

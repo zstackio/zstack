@@ -82,9 +82,6 @@ final class PluginResourceQuotas {
 
     private void add(LoadedFeaturePlugin plugin, String name, ResourceQuota quota) {
         boolean byAmount = quota.usedByAccount != null;
-        if (byAmount) {
-            plugin.requireContractMinor(8, ResourceQuota.class);
-        }
         String prefix = plugin.getId().replace('-', '_') + ".";
         if (!name.startsWith(prefix) || name.length() > 255 || !name.substring(prefix.length()).matches("[a-z][a-z0-9_.]*")
                 || quota.defaultValue < 0 || quota.createApis.isEmpty() || !byAmount && !isOwnResource(plugin, quota.resource)) {

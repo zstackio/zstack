@@ -4,7 +4,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.config.DeclaredValues;
 import org.zstack.core.config.GlobalConfig;
 import org.zstack.core.config.GlobalConfigFacade;
-import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.plugin.contract.DeclaredDefault;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
@@ -73,9 +72,6 @@ public class DeclaredDefaults implements FeaturePluginRuntimeExtensionPoint {
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         List<Map<String, String>> declared = plugin.getApplicationContext().getBeansOfType(DeclaredDefault.class)
                 .values().stream().map(group -> group.values).collect(Collectors.toList());
-        if (!declared.isEmpty()) {
-            plugin.requireContractMinor(8, DeclaredDefault.class);
-        }
         claim(plugin.getId(), declared);
         loading.put(plugin.getId(), declared.stream().map(values -> new DeclaredValues(plugin.getId(), values, gcf))
                 .collect(Collectors.toList()));

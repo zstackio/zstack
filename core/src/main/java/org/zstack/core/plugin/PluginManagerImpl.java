@@ -34,7 +34,6 @@ import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.plugin.contract.ContractVersion;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
-import org.zstack.header.plugin.sdk.PluginLicenseChecker;
 import org.zstack.header.plugin.sdk.PluginUsageChecker;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.managementnode.ManagementNodeVO_;
@@ -1041,17 +1040,9 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     /**
      * the checks that need the management node; zstack-ctl then checks the in-use tables of plugin.yaml
      */
-    @SuppressWarnings("unchecked")
     private void checkUninstallable(String pluginId) {
-        FeaturePluginVO vo = Q.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, pluginId).find();
-        if (vo == null) {
+        if (!Q.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, pluginId).isExists()) {
             return;
-        }
-
-        Map<String, Object> lifecycle = (Map<String, Object>) JSONObjectUtil.toObject(vo.getDescriptor(), LinkedHashMap.class).get("lifecycle");
-        if (lifecycle != null && "forbidden".equals(lifecycle.get("uninstall"))) {
-            throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10005,
-                    "feature plugin[%s] declares that it cannot be uninstalled once loaded", pluginId));
         }
 
         List<String> reasons = new ArrayList<>();

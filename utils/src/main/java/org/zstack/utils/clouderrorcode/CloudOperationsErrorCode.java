@@ -11145,8 +11145,6 @@ public class CloudOperationsErrorCode {
 
     public static final String ORG_ZSTACK_CORE_PLUGIN_10004 = "ORG_ZSTACK_CORE_PLUGIN_10004";
 
-    public static final String ORG_ZSTACK_CORE_PLUGIN_10005 = "ORG_ZSTACK_CORE_PLUGIN_10005";
-
     public static final String ORG_ZSTACK_CORE_PLUGIN_10006 = "ORG_ZSTACK_CORE_PLUGIN_10006";
 
     public static final String ORG_ZSTACK_PLUGIN_SDK_10002 = "ORG_ZSTACK_PLUGIN_SDK_10002";

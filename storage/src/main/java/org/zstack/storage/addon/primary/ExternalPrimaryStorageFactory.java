@@ -119,9 +119,6 @@ public class ExternalPrimaryStorageFactory implements PrimaryStorageFactory, Com
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         List<ExternalPrimaryStorageSvcBuilder> builders = buildersOf(plugin);
-        if (!builders.isEmpty()) {
-            plugin.requireContractMinor(6, ExternalPrimaryStorageSvcBuilder.class);
-        }
         Map<String, ExternalPrimaryStorageSvcBuilder> byIdentity = new HashMap<>();
         for (ExternalPrimaryStorageSvcBuilder builder : builders) {
             String identity = builder.getIdentity();

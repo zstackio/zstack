@@ -262,14 +262,13 @@ public class TestDeclaredDefaults {
     @Test
     public void whatCannotBeReadAtTheStartKeepsThePlatformsValueAndStopsNothing() throws Exception {
         install("a-later-contract", 'a', ">=1.99", "mn:\n  jars: []\n", group(entry(RETENTION, "12")));
-        install("b-earlier-contract", 'a', ">=1.7", "mn:\n  jars: []\n", group(entry(RETENTION, "12")));
         install("c-no-xml", group(entry(RETENTION, "12")) + "<bean");
         install("d-unknown", group(entry(RETENTION, "12"), entry("host.gone", "1")));
         install("e-good", group(entry("host.ping.interval", "30")));
         defaults.readInstalled();
         assertEquals("6", retention.value());
         assertEquals("30", interval.value());
-        assertEquals(4, coordinator.apply().size());
+        assertEquals(3, coordinator.apply().size());
         assertEquals("6", retention.value());
         assertEquals("30", interval.value());
         assertTold();

@@ -165,7 +165,7 @@ org.zstack.header.plugin.contract.MessageDoneHook
 org.zstack.header.plugin.contract.AgentCommandPayload
 # Declared count limits for local, account-owned ResourceVO entities.
 org.zstack.header.plugin.contract.ResourceQuota
-# LongJobFor targets the plugin's own API. ProgressReportService only exposes static reportProgress.
+# LongJobFor targets the plugin's own API. ProgressReportService only exposes reportProgress and the stages of a job.
 org.zstack.header.longjob.LongJob
 org.zstack.header.longjob.LongJobFor
 org.zstack.core.progress.ProgressReportService
@@ -252,7 +252,6 @@ org.zstack.core.config.GlobalConfigUpdateExtensionPoint
 !org.zstack.header.message.BeforePublishEventInterceptor
 !org.zstack.header.message.AbstractBeforePublishEventInterceptor
 
-# @since 1.6
 # Conversion for volumes of the plugin owning the external storage.
 org.zstack.kvm.ExternalPrimaryStorageVolumeTOExtensionPoint
 
@@ -277,7 +276,6 @@ org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo
 
 # Conditions exposed by APIQueryMessage.getConditions().
 org.zstack.header.query.QueryCondition
-# @since 1.7
 # The cloud router runtime: a plugin's own commands to its program, and its fill-ins in zvr's configuration.
 org.zstack.header.plugin.contract.RouterPluginCommands
 org.zstack.header.plugin.contract.RouterFillIns
@@ -292,19 +290,6 @@ org.zstack.resourceconfig.ResourceConfig
 org.zstack.resourceconfig.ResourceConfigValidatorExtensionPoint
 org.zstack.resourceconfig.ResourceConfigUpdateExtensionPoint
 org.zstack.resourceconfig.ResourceConfigDeleteExtensionPoint
-# @since 1.8
-# Four types of earlier contracts in the form they have since 1.8; the management node refuses a package made for the
-# earlier form when it loads.
-# HostCandidateFilterAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
-# beans of the plugin's own context that implement HostCandidateFilter into its table, featurePluginUnloading drops
-# them; as the platform's HostAllocatorFilterExtensionPoint, which FilterFlow reads from the registry at each host
-# allocation (FilterFlow.java:26), it asks the table's filters at each allocation, after every platform filter (its
-# order -10000 is below all of theirs; PluginRegistryImpl sorts by order, the greatest first)
-org.zstack.header.plugin.contract.HostCandidateFilter
-# the same adapter handles preferences at SoftAvoidHostSortFlow
-org.zstack.header.plugin.contract.HostCandidatePreference
-# a check refuses a named operation of a VM, a volume or a snapshot, a live migration among them
-org.zstack.header.plugin.contract.OperationCheck
 # defaults a plugin gives to global settings of the platform, in effect while it is loaded
 org.zstack.header.plugin.contract.DeclaredDefault
 # findings about the VMs of a host, which the platform's high availability acts on
@@ -321,7 +306,7 @@ org.zstack.core.thread.CoalesceQueue
 org.zstack.core.thread.ReturnValueCoalesceQueue
 # what SystemTag.newSystemTagCreator() returns: a plugin writes a tag of its own with it
 org.zstack.tag.SystemTagCreator
-# What the services above take and return, until 1.8 a gap: each belongs to one call or to an object of the plugin.
+# What the services above take and return: each belongs to one call or to an object of the plugin.
 # Joined queries (Q.New of several entities), a query in pages, messages sent so many at a time, tasks, HTTP calls
 org.zstack.core.db.QueryMore
 org.zstack.core.db.QueryMore$TableOption
@@ -399,6 +384,19 @@ org.zstack.header.volume.block.AccessPathInfo
 org.zstack.header.volumeCache.HostCacheStoreDeviceRef
 org.zstack.utils.network.NicIpAddressInfo
 org.zstack.zql.ZQLQueryReturn
+# @since 1.8
+# Three types of earlier contracts in the form they have since 1.8; the management node refuses a package made for the
+# earlier form when it loads.
+# HostCandidateFilterAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
+# beans of the plugin's own context that implement HostCandidateFilter into its table, featurePluginUnloading drops
+# them; as the platform's HostAllocatorFilterExtensionPoint, which FilterFlow reads from the registry at each host
+# allocation (FilterFlow.java:26), it asks the table's filters at each allocation, after every platform filter (its
+# order -10000 is below all of theirs; PluginRegistryImpl sorts by order, the greatest first)
+org.zstack.header.plugin.contract.HostCandidateFilter
+# the same adapter handles preferences at SoftAvoidHostSortFlow
+org.zstack.header.plugin.contract.HostCandidatePreference
+# a check refuses a named operation of a VM, a volume or a snapshot, a live migration among them
+org.zstack.header.plugin.contract.OperationCheck
 # @since 1.9
 # bytes between a browser and the plugin's part on a host, through the console proxy
 org.zstack.header.plugin.contract.ConsoleStream
