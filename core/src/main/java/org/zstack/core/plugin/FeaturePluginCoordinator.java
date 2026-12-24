@@ -736,11 +736,16 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         return failures;
     }
 
-    private void addPackage(String packageName, byte[] content) throws IOException {
+    void addPackage(String packageName, byte[] content) throws IOException {
         File dir = Files.createTempDirectory("feature-plugin").toFile();
         try {
             File pkg = new File(dir, new File(packageName).getName());
-            FileUtils.writeByteArrayToFile(pkg, content);
+            try {
+                FileUtils.writeByteArrayToFile(pkg, content);
+            } catch (IOException e) {
+                // a full disk does not say where
+                throw new IOException(String.format("cannot write %s: %s", pkg, e.getMessage()), e);
+            }
             runCtl(String.format("add %s", pkg.getAbsolutePath()));
         } finally {
             FileUtils.deleteQuietly(dir);

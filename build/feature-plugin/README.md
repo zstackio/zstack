@@ -795,6 +795,8 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
 Test two projects with different owners, group and direct assignments, revocation in the same session,
 a failed package switch and an unload. Remove assignments before uninstall. The installer refuses to
 silently replace or omit an installed role's policy. Rehearse rollback before changing a deployed grant.
+`zstack-ctl plugin uninstall <id> --rollback` keeps the role and its assignments: it grants nothing until the package
+is installed again, and goes when that is uninstalled.
 
 ### Told when an API is done
 

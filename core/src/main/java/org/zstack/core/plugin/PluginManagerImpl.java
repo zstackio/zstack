@@ -56,7 +56,6 @@ import java.lang.reflect.Modifier;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -968,14 +967,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private void handle(APIAddFeaturePluginPackageMsg msg) {
         APIAddFeaturePluginPackageEvent event = new APIAddFeaturePluginPackageEvent(msg.getId());
         submitFeaturePluginOperation(msg, event, String.format("add-feature-plugin-package-%s", msg.getName()), () -> {
-            File dir = Files.createTempDirectory("feature-plugin").toFile();
-            try {
-                File pkg = new File(dir, msg.getName());
-                FileUtils.writeByteArrayToFile(pkg, Base64.getDecoder().decode(msg.getContent()));
-                coordinator.runCtl(String.format("add %s", pkg.getAbsolutePath()));
-            } finally {
-                FileUtils.deleteQuietly(dir);
-            }
+            coordinator.addPackage(msg.getName(), Base64.getDecoder().decode(msg.getContent()));
 
             event.setInventory(listFeaturePluginPackages().stream()
                     .filter(p -> FeaturePluginPackageInventory.SOURCE_UPLOAD.equals(p.getSource())

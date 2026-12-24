@@ -17,6 +17,8 @@ import org.zstack.header.identity.SharedResourceVO_
 import org.zstack.header.identity.rbac.RBAC
 import org.zstack.header.identity.role.RoleVO
 import org.zstack.sdk.AccountInventory
+import org.zstack.sdk.SessionInventory
+import org.zstack.sdk.identity.role.RoleInventory
 import org.zstack.test.integration.ZStackTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
@@ -52,8 +54,7 @@ class FeaturePluginRoleCase extends SubCase {
             roles = bean(PluginRegistry.class).getExtensionList(FeaturePluginRoleExtensionPoint.class)[0]
             project = env.inventoryByName("project") as AccountInventory
 
-            dbf.persist(new FeaturePluginVO(id: PLUGIN, version: "1.0.0", sha256: "0" * 64,
-                    packageName: "sample-plugin-1.0.0.zpkg", descriptor: "{}"))
+            install()
             load("0")
             // the row that a project gets when one of its members is given the role
             shareResource {
@@ -64,6 +65,7 @@ class FeaturePluginRoleCase extends SubCase {
             testRoleOfAProjectIsKept()
             testChangedRoleIsRefused()
             testRoleInUseStays()
+            testAccountWorksOnWithoutThePlugin()
             testReturnedRoleIsRemoved()
         }
     }
@@ -121,6 +123,31 @@ class FeaturePluginRoleCase extends SubCase {
         refused("is still assigned") { roles.checkFeaturePluginRolesUnused(PLUGIN) }
     }
 
+    /** What zstack-ctl plugin uninstall --rollback leaves: no node loads the plugin, the account keeps its role. */
+    void testAccountWorksOnWithoutThePlugin() {
+        SQL.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, PLUGIN).hardDelete()
+
+        SessionInventory session = logInByAccount {
+            accountName = project.name
+            password = "password"
+        }
+        createUser {
+            name = "user"
+            password = "password"
+            sessionId = session.uuid
+        }
+        RoleInventory role = queryRole {
+            conditions = ["uuid=${ROLE}"]
+            sessionId = session.uuid
+        }[0]
+        assert role.sourceName == PLUGIN
+
+        // the same package takes its role back, still assigned
+        install()
+        load("2")
+        refused("is still assigned") { roles.checkFeaturePluginRolesUnused(PLUGIN) }
+    }
+
     void testReturnedRoleIsRemoved() {
         detachRoleFromAccount {
             roleUuid = ROLE
@@ -144,6 +171,11 @@ class FeaturePluginRoleCase extends SubCase {
         roles.removeFeaturePluginRoles(PLUGIN, sha, [ROLE])
         sql("delete from FeaturePluginRemovalVO where id = '${PLUGIN}'")
         assert left() == []
+    }
+
+    private void install() {
+        dbf.persist(new FeaturePluginVO(id: PLUGIN, version: "1.0.0", sha256: "0" * 64,
+                packageName: "sample-plugin-1.0.0.zpkg", descriptor: "{}"))
     }
 
     /** What a management node does with the roles of a package that it loaded, for a new version and at each start. */
