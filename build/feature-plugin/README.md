@@ -507,7 +507,7 @@ answer in five seconds the user reads the refusal of the platform, the same as w
 | `drs.cpuModel` | 动态资源调度 of a cluster whose hosts have different CPU models | `clusterUuid`, `cpuModels` (one model per line) |
 | `portForwarding.multipleVips` | a port forwarding rule for a VM that has rules of another VIP | `vipUuid`, `vmNicUuid`, `vmUuid` (null when the NIC has no VM) |
 | `localStorage.liveMigrate.guestPlatform` | the live migration of a VM on local storage whose platform is not Linux | `vmUuid`, `platform` |
-| `host.portDown` | a host on which a port of the VM's networks is down, while 业务网卡状态 is on in 高可用策略 | `hostUuid`, `interfaces` (the ports that are down) and `l3NetworkUuids`, both comma-separated, `vmUuid` (null before the VM exists) |
+| `host.portDown` | a host on which a port of the VM's networks is down, while 业务网卡状态 is on in 高可用策略 | `hostUuid`, `interfaces` (the ports that are down or missing, it can be empty) and `l3NetworkUuids`, both comma-separated, `vmUuid` (null before the VM exists) |
 
 ```xml
 <bean id="drs.cpuModel" class="org.zstack.plugin.sample.SameBaseline"/>
@@ -1519,7 +1519,8 @@ The names marked 1.9 are reserved (see [Contents](#contents)) and require `requi
 - `snapshot.delete` is asked about each snapshot of a group and of a batch. Those it does not refuse are deleted.
 - `vm.expunge` and `volume.expunge` are asked when a user expunges the resource and at each clean-up of the platform
   after `expungePeriod`. With the deletion policy `Direct` a deletion is final at once: `vm.destroy` and `volume.delete`
-  are asked about it.
+  are asked about it. VMs and volumes that the platform makes for fault tolerance, V2V or a backup are expunged as well,
+  and a refusal can make that work fail: refuse only what the package knows.
 
 Silence lets a deletion go on, so a check can hold a deletion back but is no proof that a resource stays.
 
@@ -2205,7 +2206,7 @@ try {
 
 `getStdout()` has what the command printed, its errors too. For a login other than root `sudoCommand` drops the errors
 unless the command redirects them itself, as here. Without a connection, or without an answer in time, the reason is in
-`getExitErrorMessage()`, which is null otherwise.
+`getExitErrorMessage()`, which is null otherwise. A script for `shell(…)` passes a first shell: write `\$` for each `$`.
 
 The package holds the password of a server of the platform, so:
 
