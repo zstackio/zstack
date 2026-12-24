@@ -124,5 +124,4 @@
     <import resource="springConfigXml/upgrade.xml"/>
     <import resource="springConfigXml/plugin.xml"/>
     <import resource="springConfigXml/telemetry.xml"/>
-    <import resource="classpath*:pluginSpringConfigXml/*.xml"/>
 </beans>

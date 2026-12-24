@@ -893,6 +893,12 @@ subscribed keeps the plugin's classes loaded and is still called after the unloa
 platform's pool, one per event, so calls can overlap; a callback must return quickly (long work is the plugin's own
 task).
 
+Events of its own a plugin adds to a namespace of the platform with a bean of
+`org.zstack.zwatch.namespace.NamespaceEventExtensionPoint`, and the alarm page lists them with the platform's: each is
+an `EventFamily` collected from a path the plugin fires (`onCanonicalEvent`; one collected from messages or tasks is
+refused), named in both languages by a line `<namespace>/<event>: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
+`classes/zwatch/<id>.zwatch_i18n_en`.
+
 ### Agent command hooks
 
 A plugin's kvmagent part calls `sdk.register_before_command(plugin_id, uri, fn, timeout=30)` to run `fn(cmd)` before

@@ -2796,7 +2796,7 @@ def staging(plugin_dir, tmp, ui_dir=None):
     with open(os.path.join(plugin_dir, DESCRIPTOR)) as f:
         drivers = (yaml.safe_load(f) or {}).get('drivers') or []
     for jar in jars:
-        # a jar declared in drivers is hot loaded as a plugin driver, the others go to WEB-INF/lib
+        # a jar declared in drivers is hot loaded as a plugin driver
         folder = 'drivers' if 'drivers/%s' % os.path.basename(jar) in drivers else 'lib'
         os.makedirs(os.path.join(stage, folder), exist_ok=True)
         shutil.copy(jar, os.path.join(stage, folder))
