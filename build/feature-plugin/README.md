@@ -71,7 +71,7 @@ packed, not run.
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
 | run a long task with progress | [Plugin long jobs](#plugin-long-jobs) | `@LongJobFor` (reserved) |
 | send many small changes in a few commands | [Requests that can go together](#requests-that-can-go-together) | `CoalesceQueue` (reserved) |
-| name an operation and its resource in the audit | [Operation records](#operation-records) | `<id>.auditApi.<message class>`; `APIAuditor` (reserved) |
+| name an operation and its resource in the audit | [Operation records](#operation-records) | `<id>.auditApi.<message class>`; `APIAuditor` |
 | keep a password or a key | [Secrets](#secrets) | `@EncryptColumn`, `@NoLogging`; `secretCommand`, `<secret>true</secret>` (both reserved) |
 | bring a storage of a kind of its own | [Page slots](#page-slots) | `ExternalPrimaryStorageSvcBuilder`, `form.variant` (both reserved) |
 | hand log records to a log server | [Plugin pages call the management node](#plugin-pages-call-the-management-node), "Plugin log categories" | `LogCategoryDriver` |
@@ -2158,8 +2158,6 @@ and support reading existing job data on upgrade.
 
 ### Operation records
 
-*Reserved, see [Contents](#contents): `APIAuditor`.*
-
 The audit list, detail and CSV export can display a label for a plugin's asynchronous API. For example,
 `cluster-cpu-baseline.auditApi.org.zstack.plugin.clustercpubaseline.APISetClusterCpuBaselineMsg` in both
 `ui/locale/zh-CN.json` and `ui/locale/en-US.json` labels that operation. Use the full message class after
@@ -2173,11 +2171,12 @@ A plugin's API message answered by an event (an asynchronous API) that implement
 its call's audit record is kept on; fields marked `@APIParam(resourceType = ...)` give a record per resource too.
 Both are registered when the plugin is loaded and dropped when it is unloaded. An `APIAuditor` of a plugin's
 synchronous API (one answered by a reply) is never called: such calls are not audited, as the platform's own
-synchronous APIs are not. What `audit` may answer: a result, the record on that resource (`new Result(null, type)`
+synchronous APIs are not. It is called for a refused or failed call too: ask `rsp.isSuccess()` before you read the
+event's inventory. What `audit` may answer: a result, the record on that resource (`new Result(null, type)`
 keeps the record on resource "" of that type); or null, no record of the auditor for the call (the platform's rule
 for an API with an auditor: the call then has only its `@APIParam` resources' records, or none). A throw, a result
-whose `resourceUuid` or `resourceType` is null, an `audit` that does not end within 10 seconds, or a call that
-could not be run (its plugin unloaded meanwhile): the call gets the records it would have without the auditor (its
+without a `resourceType` or whose `resourceUuid` was set to null, an `audit` that does not end within 10 seconds, or a
+call that could not be run (its plugin unloaded meanwhile): the call gets the records it would have without the auditor (its
 `@APIParam` resources' records, or the record without a resource) and the management node logs `feature
 plugin[<id>] failed in APIAuditor: <cause>; the audit of <API class> is written without it`. While a call that
 passed the 10 seconds has not ended, every next call of that auditor is answered the same way at once. For an API
