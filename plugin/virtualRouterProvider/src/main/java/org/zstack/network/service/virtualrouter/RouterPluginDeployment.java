@@ -5,9 +5,11 @@ import org.zstack.core.plugin.RouterPluginSnapshot;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -56,6 +58,8 @@ class RouterPluginDeployment {
         private final RouterPluginChannel.Provider readers;
         private final AtomicReference<RouterPluginSnapshot.Receipt> acknowledged = new AtomicReference<>();
         private long deliveredAt;
+        // the states of the plugins the last delivery left out: the router does not know why. Its own states name a package.
+        private Map<String, Map<String, String>> refusals = Collections.emptyMap();
         // the attempt that a router refused whose system never takes plugins
         private RouterPluginSnapshot.Receipt refused;
 
@@ -170,7 +174,9 @@ class RouterPluginDeployment {
             if (reuse) {
                 receipt = cached;
                 try {
-                    snapshots.recordRuntime(routerUuid, binding.controller.status(routerUuid));
+                    Map<String, Map<String, String>> states = new TreeMap<>(binding.controller.status(routerUuid));
+                    states.putAll(binding.refusals);
+                    snapshots.recordRuntime(routerUuid, states);
                 } catch (IOException | RuntimeException unavailable) {
                     // the next lifecycle event or poll delivers again
                 }
@@ -183,7 +189,10 @@ class RouterPluginDeployment {
                     if (binding != directory.apply(routerUuid) || !snapshots.current(receipt)) {
                         throw new IllegalStateException("Router plugin binding expired before deployment");
                     }
-                    snapshots.recordRuntime(routerUuid, binding.controller.reconcile(routerUuid, routerSet(snapshots, snapshot), lifecycle));
+                    Map<String, Map<String, String>> states = binding.controller.reconcile(routerUuid, routerSet(snapshots, snapshot), lifecycle);
+                    binding.refusals = new TreeMap<>(states);
+                    binding.refusals.values().removeIf(state -> state.containsKey("sha256"));
+                    snapshots.recordRuntime(routerUuid, states);
                     // The sender can lose ownership or an active peer while waiting for the guest.
                     if (!snapshots.canReuse(routerUuid, receipt) || binding != directory.apply(routerUuid)) {
                         throw new IllegalStateException("Router plugin binding expired during deployment");
@@ -212,7 +221,7 @@ class RouterPluginDeployment {
         return new RouterPluginChannel.Provider() {
             @Override
             public RouterPluginChannel forInstalledPlugin(String router, String id) {
-                if (!routerUuid.equals(router) || !receipt.contains(id) || binding.acknowledged.get() != receipt) {
+                if (!routerUuid.equals(router) || !receipt.active(id) || binding.acknowledged.get() != receipt) {
                     return null;
                 }
                 try {

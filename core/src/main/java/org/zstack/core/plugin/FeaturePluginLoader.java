@@ -875,9 +875,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         ClassLoader cl = p.classLoader;
         FeaturePluginClasses.remove(cl);
         FeaturePlugins.released(cl);
-        JSONObjectUtil.forgetTypes(cl);
-        CloudBusGson.forgetTypes(cl);
-        LogSafeGson.forgetTypes(cl);
+        forgetTypes(cl);
         LogSafeGson.removeClasses(cl);
         ((ThreadFacadeImpl) thdf).purgeTimers();
         CachedIntrospectionResults.clearClassLoader(cl);
@@ -894,6 +892,12 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
                 throw new CloudRuntimeException(e);
             }
         });
+    }
+
+    private static void forgetTypes(ClassLoader cl) {
+        JSONObjectUtil.forgetTypes(cl);
+        CloudBusGson.forgetTypes(cl);
+        LogSafeGson.forgetTypes(cl);
     }
 
     private void closeContext(Plugin p) {
@@ -923,6 +927,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
      * the plugin used still refers to them.
      */
     private void reportKeptClassLoaders() {
+        // an answer read after the unload puts the types of the plugin back
+        unloaded.stream().map(u -> u.classLoader.get()).filter(Objects::nonNull).forEach(FeaturePluginLoader::forgetTypes);
         unloaded.removeIf(u -> u.classLoader.get() == null);
         long now = fullGcCount();
         List<String> kept = unloaded.stream().filter(u -> now > u.fullGcCount).map(u -> u.id).collect(Collectors.toList());

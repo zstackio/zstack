@@ -73,9 +73,10 @@ public final class RouterPluginSnapshot {
         private final String router;
         private final Map<String, Target> targets;
         private final Set<String> members;
-        private final JsonObject removals;
+        // of the targets, those that did not run on every management node when the set was made
+        private final Set<String> inactive;
 
-        Receipt(String router, String owner, long revision, long attempt, Map<String, Target> targets, Set<String> members, JsonObject removals, String desired) {
+        Receipt(String router, String owner, long revision, long attempt, Map<String, Target> targets, Set<String> members, Set<String> inactive, String desired) {
             this.desired = desired;
             this.router = router;
             this.owner = owner;
@@ -83,11 +84,16 @@ public final class RouterPluginSnapshot {
             this.attempt = attempt;
             this.targets = targets;
             this.members = members;
-            this.removals = removals;
+            this.inactive = inactive;
         }
 
         public boolean contains(String id) {
             return targets.containsKey(id);
+        }
+
+        /** Whether the plugin runs on every management node and may talk to its part on the router. */
+        public boolean active(String id) {
+            return contains(id) && !inactive.contains(id);
         }
     }
 
@@ -134,7 +140,9 @@ public final class RouterPluginSnapshot {
         public Map<String, String> unsupported(String os, String architecture, int minor) {
             Map<String, String> refused = new TreeMap<>();
             receipt.targets.forEach((id, target) -> {
-                if (target.binary && !target.architectures.contains(architecture)) {
+                if (receipt.inactive.contains(id)) {
+                    refused.put(id, Delivery.Inactive.reason);
+                } else if (target.binary && !target.architectures.contains(architecture)) {
                     refused.put(id, Delivery.MissingExecutable.reason);
                 } else if (!target.guestOsTypes.contains(os)) {
                     refused.put(id, Delivery.UnsupportedOS.reason);
@@ -354,9 +362,12 @@ public final class RouterPluginSnapshot {
         return new HashSet<>(owners.getManagementNodesInHashRing());
     }
 
-    private void verifyNodes(Map<String, Target> wanted, JsonObject previous, Set<String> members) {
-        if (wanted.isEmpty() && previous.size() == 0) {
-            return;
+    // The plugins that do not run on every management node. A router keeps what it has of them; the others and the
+    // removals do not wait for them.
+    private Set<String> inactive(Map<String, Target> wanted, Set<String> members) {
+        Set<String> inactive = new HashSet<>();
+        if (wanted.isEmpty()) {
+            return inactive;
         }
         Map<String, String> silent = new HashMap<>();
         Map<String, GetFeaturePluginsOnNodeReply> nodes = coordinator.pluginsOnNodes(silent);
@@ -372,21 +383,16 @@ public final class RouterPluginSnapshot {
             }
             wanted.forEach((id, target) -> {
                 FeaturePluginInventory inv = records.get(id);
-                require(inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
-                        && target.version.equals(inv.getVersion()) && target.sha.equals(inv.getSha256())
-                        && Objects.equals(target.addon, inv.getLicenseAddon())
-                        && (!target.management || (node.getLoadedIds().contains(id)
-                        && node.getLoadedSha256() != null && target.sha.equals(node.getLoadedSha256().get(id)))), "Package not active on every node");
-            });
-            previous.entrySet().forEach(entry -> {
-                String id = entry.getKey();
-                if (!wanted.containsKey(id)) {
-                    FeaturePluginInventory inv = records.get(id); // a disabled plugin keeps its record
-                    require((inv == null || FeaturePluginInventory.STATUS_DISABLED.equals(inv.getStatus())) && !node.getLoadedIds().contains(id)
-                            && (node.getLoadedSha256() == null || !node.getLoadedSha256().containsKey(id)), "Removal not yet confirmed");
+                if (inv == null || !FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
+                        || !target.version.equals(inv.getVersion()) || !target.sha.equals(inv.getSha256())
+                        || !Objects.equals(target.addon, inv.getLicenseAddon())
+                        || target.management && (!node.getLoadedIds().contains(id)
+                        || node.getLoadedSha256() == null || !target.sha.equals(node.getLoadedSha256().get(id)))) {
+                    inactive.add(id);
                 }
             });
         }
+        return inactive;
     }
 
     private void verifyLicense(String id, Target target) {
@@ -442,6 +448,7 @@ public final class RouterPluginSnapshot {
         ContractMismatch("Refused", "The plugin requires a newer router runtime"),
         UnverifiedCut("Refused", "The plugin's router cut failed the management node's signature check"),
         IncompatibleTarget("Refused", "Incompatible router plugin target"),
+        Inactive("Refused", "The plugin does not run on every management node"),
         Unreported("Waiting", "The management node of this router has not reported the state of the plugin"),
         PackageRefused("Refused", "Router refused the plugin set"),
         Unconfirmed("Failed", "Router did not confirm the complete plugin set");
@@ -787,19 +794,18 @@ public final class RouterPluginSnapshot {
         String owner = owners.makeDestination(router);
         require(owns(router, owner), "Router owned by another management node");
         State before;
-        Map<String, Target> installed, wanted;
+        Map<String, Target> wanted;
         try (Connection db = dbf.getDataSource().getConnection()) {
             before = state(db, router, false);
-            installed = readTargets(db, false);
-            wanted = takenBy(db, router, installed);
+            wanted = readTargets(db, router, false);
         }
         JsonObject previous = removals(before.desired, before.removals, wanted.keySet());
-        // the nodes keep a package that only this kind of router no longer takes
-        JsonObject uninstalled = removals(before.desired, before.removals, installed.keySet());
         Set<String> members = membership();
         require(members.contains(owner), "Router owner absent from ring");
-        verifyNodes(wanted, uninstalled, members);
-        materialize(wanted);
+        Set<String> inactive = inactive(wanted, members);
+        Map<String, Target> active = new TreeMap<>(wanted);
+        active.keySet().removeAll(inactive);
+        materialize(active);
         String desired = desired(wanted);
         // Never hold a GLock over a peer call, package read or router request.
         GLock lock = new GLock(PluginManagerImpl.FEATURE_PLUGIN_OPERATION_SIGNATURE, 0, dbf);
@@ -841,7 +847,7 @@ public final class RouterPluginSnapshot {
                     require(stmt.executeUpdate() == 1, "Cannot start router delivery");
                 }
                 db.commit();
-                return new Snapshot(new Receipt(router, owner, revision, attempt, wanted, members, uninstalled, desired), cuts, trust);
+                return new Snapshot(new Receipt(router, owner, revision, attempt, wanted, members, inactive, desired), cuts, trust);
             } catch (SQLException | RuntimeException failure) {
                 db.rollback();
                 throw failure;
@@ -947,8 +953,7 @@ public final class RouterPluginSnapshot {
         if (!router.equals(receipt.router) || !current(receipt)) {
             return false;
         }
-        verifyNodes(receipt.targets, receipt.removals, receipt.members);
-        return current(receipt);
+        return receipt.inactive.equals(inactive(receipt.targets, receipt.members)) && current(receipt);
     }
 
     public boolean current(Receipt receipt) throws SQLException {
@@ -966,7 +971,7 @@ public final class RouterPluginSnapshot {
         if (!receipt.desired.equals(desired(receipt.targets))) {
             return false;
         }
-        receipt.targets.forEach(this::verifyLicense);
+        receipt.targets.keySet().stream().filter(receipt::active).forEach(id -> verifyLicense(id, receipt.targets.get(id)));
         return owns(receipt.router, receipt.owner) && receipt.members.equals(membership());
     }
 }
