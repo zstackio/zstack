@@ -1276,8 +1276,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         synchronized (this) {
             disabled.retainAll(loader.loadedIds());
             if (!disabled.isEmpty()) {
-                apply(FeaturePlugins.records().stream().filter(r -> disabled.contains(r.getId())).collect(Collectors.toList()),
-                        disabled);
+                List<FeaturePluginInventory> records = FeaturePlugins.records();
+                apply(records.stream().filter(r -> disabled.contains(r.getId())).collect(Collectors.toList()), disabled);
+                FeaturePlugins.keepStates(records);
             }
         }
     }
@@ -1387,8 +1388,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         });
     }
 
-    // overridden by tests, which have no database; zstack-ctl plugin reconcile has no lock of its own, and an operation
-    // may run on a node that has just joined
+    // overridden by tests, which have no database; zstack-ctl's own lock covers the commands of this node only, and an
+    // operation may run on a node that has just joined
     void withOperationLock(Runnable change) {
         GLock lock = new GLock(PluginManagerImpl.FEATURE_PLUGIN_OPERATION_SIGNATURE, OPERATION_WAIT_SECONDS);
         // with it an operation of a user on this node would wait as long as this one, instead of being refused

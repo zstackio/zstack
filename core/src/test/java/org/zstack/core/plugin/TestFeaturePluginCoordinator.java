@@ -1446,6 +1446,7 @@ public class TestFeaturePluginCoordinator {
 
         disabled.clear();
         record("p", "1.0.0", SHA_OLD);
+        assertEquals("the list goes on naming it until it is loaded", FeaturePluginInventory.STATUS_DISABLED, installed("p").getStatus());
         assertTrue(coordinator.apply().isEmpty());
         assertTrue(loader.isLoaded("p"));
         assertEquals(FeaturePluginInventory.STATUS_LOADED, installed("p").getStatus());
