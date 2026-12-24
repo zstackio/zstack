@@ -8,7 +8,7 @@ import org.zstack.header.other.APIAuditor;
 import org.zstack.header.rest.RestRequest;
 
 /**
- * a plugin in use, or a plugin declaring that it cannot be uninstalled once loaded, is refused;
+ * a plugin in use is refused;
  * every management node unloads the plugin without restarting
  */
 @RestRequest(
