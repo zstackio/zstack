@@ -30,7 +30,8 @@ public class TestKvmFeaturePluginMarks {
         final Map<String, Set<String>> tags = new TreeMap<>();
         // hosts whose every tag write fails, as a database that is gone
         final Set<String> unwritable = new HashSet<>();
-        final List<String> enabled = new ArrayList<>();
+        // plugin id -> sha256
+        final Map<String, String> enabled = new HashMap<>();
         String index;
 
         @Override
@@ -65,7 +66,7 @@ public class TestKvmFeaturePluginMarks {
         }
 
         @Override
-        List<String> enabledPlugins() {
+        Map<String, String> enabledPlugins() {
             return enabled;
         }
 

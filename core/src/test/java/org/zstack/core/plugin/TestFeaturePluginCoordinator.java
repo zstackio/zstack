@@ -211,7 +211,8 @@ public class TestFeaturePluginCoordinator {
         Map<String, String> ret = new HashMap<>();
         FeaturePlugins.refresh();
         FeaturePlugins.records().forEach(r ->
-                ret.put(r.getId(), FeaturePluginInventory.STATUS_DISABLED.equals(r.getStatus()) ? "" : r.getSha256()));
+                ret.put(r.getId(), FeaturePluginCoordinator.desiredPackage(
+                        FeaturePluginInventory.STATUS_DISABLED.equals(r.getStatus()), r.getSha256())));
         return ret;
     }
 
@@ -493,6 +494,7 @@ public class TestFeaturePluginCoordinator {
     @Test
     public void writesRolesOnceAfterPeerSuccessAndReportsProviderFailure() throws Exception {
         Map<String, String> peers = new HashMap<>();
+        List<Boolean> packageLooks = new ArrayList<>();
         coordinator = new FeaturePluginCoordinator() {
             @Override
             Map<String, String> syncToPeers(String path, String id) {
@@ -501,7 +503,13 @@ public class TestFeaturePluginCoordinator {
 
             @Override
             Map<String, String> applyAndPublish(boolean agentChanged) {
+                assertTrue("a by-hand command may have changed the agent parts of this node", agentChanged);
                 return apply();
+            }
+
+            @Override
+            void fetchMissingPackagesLater() {
+                packageLooks.add(true);
             }
 
             @Override
@@ -522,19 +530,20 @@ public class TestFeaturePluginCoordinator {
         record("tenant", "1.0.0", SHA_NEW);
         loader.roles.put("tenant", Collections.singletonList(new RBAC.Role()));
         peers.put("peer", "refused");
-        assertEquals(peers, coordinator.applyOnAllNodes(null, false, "tenant"));
+        assertEquals(peers, coordinator.applyOnAllNodes(null, "tenant"));
+        assertEquals(1, packageLooks.size());
         assertTrue(writes.isEmpty());
         peers.clear();
-        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").isEmpty());
+        assertTrue(coordinator.applyOnAllNodes(null, "tenant").isEmpty());
         assertEquals(Collections.singletonList("tenant/" + SHA_NEW), writes);
         providers.clear();
-        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").containsKey("here"));
+        assertTrue(coordinator.applyOnAllNodes(null, "tenant").containsKey("here"));
         provider.refuse = true;
         providers.add(provider);
-        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").containsKey("here"));
+        assertTrue(coordinator.applyOnAllNodes(null, "tenant").containsKey("here"));
         loader.roles.remove("tenant");
         // Dropping the whole role list on upgrade must still reach the ownership check.
-        assertTrue(coordinator.applyOnAllNodes(null, false, "tenant").containsKey("here"));
+        assertTrue(coordinator.applyOnAllNodes(null, "tenant").containsKey("here"));
         loader.cannotUnload = "tenant";
         coordinator.loadInstalledPlugins();
         assertTrue(loader.isLoaded("tenant"));
@@ -614,7 +623,7 @@ public class TestFeaturePluginCoordinator {
         Map<String, String> applyFailures = new HashMap<>();
         // what applying a change on all nodes throws, null: it returns applyFailures
         RuntimeException applyError;
-        // whether each change applied on all nodes deploys the agent parts
+        // whether each change applied on this node deploys the agent parts
         final List<Boolean> agentChanges = new ArrayList<>();
         // what zstack-ctl changes on this node with a command
         final Map<String, Runnable> effects = new HashMap<>();
@@ -684,9 +693,8 @@ public class TestFeaturePluginCoordinator {
         }
 
         @Override
-        Map<String, String> applyOnAllNodes(String packagePath, boolean agentChanged, String pluginId) {
+        Map<String, String> applyOnAllNodes(String packagePath, String pluginId) {
             calls.add("APPLY " + packagePath);
-            agentChanges.add(agentChanged);
             if (applyError != null) {
                 throw applyError;
             }
@@ -972,8 +980,6 @@ public class TestFeaturePluginCoordinator {
         c.peerPlugins = Collections.singletonList(other);
         assertEquals("/b/net-t.sql.gz", c.uninstall("net"));
         assertEquals(Arrays.asList("uninstall net --json", "APPLY null", "remove-data net --json --sha256 " + SHA_OLD), c.calls);
-        // zstack-ctl changed no agent part
-        assertEquals(Collections.singletonList(false), c.agentChanges);
     }
 
     private static final String EARLIER = "{\"id\": \"net\", \"agentChanged\": false, \"uiChanged\": false,"
@@ -981,15 +987,13 @@ public class TestFeaturePluginCoordinator {
             + " \"earlier\": true}";
 
     @Test
-    public void anUninstallThatFinishesAnEarlierOneDeploysTheAgentParts() throws Exception {
-        // the earlier uninstall took the agent part out of the index without deploying it to the hosts
+    public void anUninstallThatFinishesAnEarlierOneBringsThisNodeToTheDesiredState() throws Exception {
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.answers.put("uninstall net --json", EARLIER);
         c.answers.put("remove-data net --json --sha256 " + SHA_OLD, "{\"id\": \"net\", \"backup\": \"/b/net-t.sql.gz\"}");
         assertEquals("/b/net-t.sql.gz", c.uninstall("net"));
         assertEquals(Arrays.asList("uninstall net --json", "reconcile --json", "APPLY null",
                 "remove-data net --json --sha256 " + SHA_OLD), c.calls);
-        assertEquals(Collections.singletonList(true), c.agentChanges);
     }
 
     private static void loaded(String id) throws Exception {
@@ -1261,11 +1265,17 @@ public class TestFeaturePluginCoordinator {
     @Test
     public void aPeerComparesItsAgentPartsAtEverySync() throws Exception {
         // a by-hand command changed this node's index without a push: its reconcile reports no change
-        ScriptedCoordinator c = new ScriptedCoordinator();
+        ScriptedCoordinator c = new ScriptedCoordinator() {
+            @Override
+            void fetchMissingPackagesLater() {
+                calls.add("FETCH LATER");
+            }
+        };
         c.answers.put("reconcile --json", "{\"agentChanged\": false}");
         List<Object> replies = captureReplies(c);
         c.syncFromPeer(new SyncFeaturePluginPackageMsg());
-        assertEquals(Arrays.asList("reconcile --json", "APPLY HERE"), c.calls);
+        // the next look finds no difference any more, also when a package a by-hand command named is missing here
+        assertEquals(Arrays.asList("reconcile --json", "APPLY HERE", "FETCH LATER"), c.calls);
         assertEquals(Collections.singletonList(true), c.agentChanges);
         assertEquals(1, replies.size());
         assertTrue(((MessageReply) replies.get(0)).isSuccess());
@@ -1455,6 +1465,16 @@ public class TestFeaturePluginCoordinator {
         assertTrue(coordinator.apply().isEmpty());
         assertTrue(loader.isLoaded("p"));
         assertEquals(FeaturePluginInventory.STATUS_LOADED, installed("p").getStatus());
+
+        // uninstalled by hand while a hook runs: no record names it any more
+        loader.cannotUnload = "p";
+        removeRecord("p");
+        coordinator.apply();
+        coordinator.followStates();
+        assertTrue(loader.isLoaded("p"));
+        loader.cannotUnload = null;
+        coordinator.followStates();
+        assertFalse(loader.isLoaded("p"));
     }
 
     @Test
@@ -1515,6 +1535,15 @@ public class TestFeaturePluginCoordinator {
             c.followStates();
             assertEquals(FeaturePlugins.pluginDir("p", SHA_NEW), c.stubLoader.loaded.get("p"));
             assertEquals(Arrays.asList(true, true, true), c.agentChanges);
+
+            // another version of a disabled one: its package comes to this node before the plugin is enabled
+            disabledRecord("p", "1.0.1", SHA_NEW);
+            c.followStates();
+            c.calls.clear();
+            disabledRecord("p", "1.0.0", SHA_OLD);
+            c.followStates();
+            assertEquals(Arrays.asList("reconcile --json --dry-run", "reconcile --json --dry-run", "reconcile --json",
+                    "APPLY HERE"), c.calls);
         } finally {
             removeRecord("p");
         }
@@ -1530,7 +1559,6 @@ public class TestFeaturePluginCoordinator {
         List<String> ids = Arrays.asList("a", "b");
         c.disable(ids);
         assertEquals(Arrays.asList("disable a,b --json", "APPLY null"), c.calls);
-        assertEquals(Collections.singletonList(true), c.agentChanges);
 
         String error = "feature plugins are disabled, but these management nodes may still run them, each stops them by itself"
                 + " once the cause is gone: ";

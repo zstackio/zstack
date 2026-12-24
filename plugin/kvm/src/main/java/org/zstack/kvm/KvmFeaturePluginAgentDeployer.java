@@ -435,6 +435,9 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         }, parallelism).run(new WhileDoneCompletion(null) {
             @Override
             public void done(ErrorCodeList errorCodeList) {
+                // a change this node is still to follow, or took over since, brings its own pushes
+                Map<String, String> enabled = enabledPlugins();
+                pushes.removeIf(push -> !Objects.equals(enabled.get(push[1]), index.get(push[1])));
                 if (pushes.isEmpty()) {
                     return;
                 }
@@ -789,7 +792,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         Set<String> ret = new TreeSet<>(reported.keySet());
         ret.removeAll(index.keySet());
         if (!ret.isEmpty()) {
-            ret.removeAll(enabledPlugins());
+            ret.removeAll(enabledPlugins().keySet());
         }
         index.forEach((id, sha256) -> {
             Map<String, String> status = reported.get(id);
@@ -800,10 +803,11 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         return ret;
     }
 
-    // overridden by tests, which have no database
-    List<String> enabledPlugins() {
-        return Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id)
-                .eq(FeaturePluginVO_.state, FeaturePluginState.Enabled).listValues();
+    // plugin id -> sha256 of its package; overridden by tests, which have no database
+    Map<String, String> enabledPlugins() {
+        List<Tuple> plugins = Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id, FeaturePluginVO_.sha256)
+                .eq(FeaturePluginVO_.state, FeaturePluginState.Enabled).listTuple();
+        return plugins.stream().collect(Collectors.toMap(t -> t.get(0, String.class), t -> t.get(1, String.class)));
     }
 
     // the kvm playbook deployed the host's agent parts by the time its connection reaches here

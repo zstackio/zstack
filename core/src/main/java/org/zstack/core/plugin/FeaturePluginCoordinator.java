@@ -2,6 +2,7 @@ package org.zstack.core.plugin;
 
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.Platform;
 import org.zstack.header.exception.CloudRuntimeException;
@@ -80,8 +81,10 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     private static final long PEER_APPLY_SECONDS = 300;
     // how long what this node missed waits for a plugin operation that runs on this or another node
     private static final long OPERATION_WAIT_SECONDS = 600;
-    // how often this node looks whether zstack-ctl plugin disable or enable changed the database
+    // how often this node looks whether zstack-ctl plugin changed the database
     private static final long STATE_LOOK_SECONDS = 30;
+    // before the package of a disabled plugin
+    private static final String DISABLED_MARK = "disabled ";
 
     // plugin id -> sha256 of the package this node has loaded
     private final Map<String, String> loadedSha = new ConcurrentHashMap<>();
@@ -92,7 +95,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     private final Map<String, String> checkedAddonSha = new HashMap<>();
     private boolean licensedPluginPublicationPending;
     private volatile boolean ready;
-    // the package of each plugin in the records applied last, "" for a disabled one
+    // the package of each plugin in the records applied last, see desiredPackage()
     private volatile Map<String, String> desiredHere = Collections.emptyMap();
 
     // what zstack-ctl install reports a first install created, as remove-data --created takes it
@@ -237,11 +240,17 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         licensedSha.clear();
         List<FeaturePluginInventory> records = FeaturePlugins.records();
         Map<String, String> desired = new HashMap<>();
-        records.forEach(r -> desired.put(r.getId(), FeaturePluginInventory.STATUS_DISABLED.equals(r.getStatus()) ? "" : r.getSha256()));
+        records.forEach(r -> desired.put(r.getId(),
+                desiredPackage(FeaturePluginInventory.STATUS_DISABLED.equals(r.getStatus()), r.getSha256())));
         desiredHere = desired;
         Map<String, String> failures = apply(records, null);
         FeaturePlugins.keepStates(records);
         return failures;
+    }
+
+    // the package of a disabled plugin counts too: each node is to have it by the time the plugin is enabled
+    static String desiredPackage(boolean disabled, String sha256) {
+        return disabled ? DISABLED_MARK + sha256 : sha256;
     }
 
     private Map<String, String> apply(List<FeaturePluginInventory> records, Set<String> selectedIds) {
@@ -646,7 +655,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      * @param pluginId the plugin whose load failure here counts as a failure, null if none does
      * @return host name of a node -&gt; why it could not apply the change
      */
-    Map<String, String> applyOnAllNodes(String packagePath, boolean agentChanged, String pluginId) {
+    Map<String, String> applyOnAllNodes(String packagePath, String pluginId) {
         Future<Map<String, String>> peers = thdf.submit(new Task<Map<String, String>>() {
             @Override
             public Map<String, String> call() {
@@ -659,7 +668,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         });
         Map<String, String> failures = new LinkedHashMap<>();
-        Map<String, String> here = applyAndPublish(agentChanged);
+        // also what a by-hand zstack-ctl command changed in this node's index of agent parts, see syncFromPeer
+        Map<String, String> here = applyAndPublish(true);
+        fetchMissingPackagesLater();
         String local = pluginId == null ? null : here.get(pluginId);
         if (local != null) {
             failures.put(managementNodeIp(), local);
@@ -853,6 +864,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             reply.setError(unexpected(t));
         }
         bus.reply(msg, reply);
+        fetchMissingPackagesLater();
     }
 
     void handle(FetchFeaturePluginPackageMsg msg) {
@@ -929,9 +941,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             logger.info(String.format("feature plugin %s uninstalled: %s", pluginId, ret.get("dataKept")));
         }
         refreshDrivers();
-        // the earlier uninstall may have taken the agent part out of the index without deploying that to the hosts;
-        // the deployers compare and do nothing when the hosts are up to date
-        Map<String, String> failures = applyOnAllNodes(null, earlier || agentChanged(ret), null);
+        Map<String, String> failures = applyOnAllNodes(null, null);
         if (!Boolean.TRUE.equals(ret.get("removal"))) {
             // a node that could not apply the change unloads the plugin when it restarts
             if (!failures.isEmpty()) {
@@ -983,9 +993,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     private void changeState(String action, Collection<String> ids) {
-        Map<String, Object> ret = runCtlJson(String.format("%s %s --json", action, String.join(",", ids)));
+        runCtlJson(String.format("%s %s --json", action, String.join(",", ids)));
         refreshDrivers();
-        applyOnAllNodes(null, agentChanged(ret), null);
+        applyOnAllNodes(null, null);
     }
 
     /**
@@ -1135,7 +1145,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 packagePath = (String) runCtlJson(String.format("install %s --json --rollback", path)).get("package");
             }
             refreshDrivers();
-            failures = applyOnAllNodes(packagePath, true, null);
+            failures = applyOnAllNodes(packagePath, null);
         } catch (Throwable t) {
             logger.warn(String.format("failed to undo the install of feature plugin %s", pluginId), t);
             String why = t instanceof OperationFailureException ? ((OperationFailureException) t).getErrorCode().getDetails()
@@ -1257,19 +1267,19 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         FeaturePlugins.fire(ManagementNodeCanonicalEvent.FEATURE_PLUGIN_LOAD_FAILED_PATH, pluginIds);
     }
 
-    // the package of each plugin in the database, "" for a disabled one; overridden by tests, which have no database
+    // the package of each plugin in the database, see desiredPackage(); overridden by tests, which have no database
     Map<String, String> desiredPlugins() {
         Map<String, String> ret = new HashMap<>();
         List<Tuple> plugins = Q.New(FeaturePluginVO.class)
                 .select(FeaturePluginVO_.id, FeaturePluginVO_.state, FeaturePluginVO_.sha256).listTuple();
         plugins.forEach(t -> ret.put(t.get(0, String.class),
-                t.get(1, FeaturePluginState.class) == FeaturePluginState.Disabled ? "" : t.get(2, String.class)));
+                desiredPackage(t.get(1, FeaturePluginState.class) == FeaturePluginState.Disabled, t.get(2, String.class))));
         return ret;
     }
 
     /**
-     * What zstack-ctl plugin changes by hand, on any node, takes effect on this running node; a disabled plugin whose
-     * hooks still ran when it was to be unloaded is unloaded once they are done.
+     * What zstack-ctl plugin changes by hand, on any node, takes effect on this running node; a disabled or uninstalled
+     * plugin whose hooks still ran when it was to be unloaded is unloaded once they are done.
      */
     void followStates() throws IOException {
         if (!desiredPlugins().equals(desiredHere)) {
@@ -1279,12 +1289,12 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             return;
         }
         synchronized (this) {
-            Set<String> disabled = new HashSet<>(loader.loadedIds());
-            disabled.removeIf(id -> !"".equals(desiredHere.get(id)));
-            if (!disabled.isEmpty()) {
+            Set<String> stopped = new HashSet<>(loader.loadedIds());
+            stopped.removeIf(id -> desiredHere.containsKey(id) && !StringUtils.startsWith(desiredHere.get(id), DISABLED_MARK));
+            if (!stopped.isEmpty()) {
                 List<FeaturePluginInventory> records = FeaturePlugins.records().stream()
-                        .filter(r -> disabled.contains(r.getId())).collect(Collectors.toList());
-                apply(records, disabled);
+                        .filter(r -> stopped.contains(r.getId())).collect(Collectors.toList());
+                apply(records, stopped);
                 records.stream().filter(r -> r.getStatus() != null)
                         .forEach(r -> FeaturePlugins.setState(r.getId(), r.getStatus(), r.getError()));
             }
@@ -1311,7 +1321,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     public void iJoin(ManagementNodeInventory inv) {
     }
 
-    private void fetchMissingPackagesLater() {
+    // overridden by tests
+    void fetchMissingPackagesLater() {
         if (!ready) {
             // the ready hook does it
             return;

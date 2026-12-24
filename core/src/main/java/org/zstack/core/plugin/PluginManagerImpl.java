@@ -1004,8 +1004,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             Map<String, Object> ret = coordinator.runCtlJson(String.format("install %s --json", pkg.getPath()));
             coordinator.refreshDrivers();
             // every management node loads the plugin now, the install holds only when all of them could
-            Map<String, String> failures = coordinator.applyOnAllNodes((String) ret.get("package"),
-                    FeaturePluginCoordinator.agentChanged(ret), pkg.getId());
+            Map<String, String> failures = coordinator.applyOnAllNodes((String) ret.get("package"), pkg.getId());
             if (!failures.isEmpty()) {
                 // what a first install created is known in this operation only, its undo removes it
                 @SuppressWarnings("unchecked")

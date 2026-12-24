@@ -248,7 +248,7 @@ public class TestKvmFeaturePluginPush {
         Files.write(new File(tmp.getRoot(), "b.tar.gz").toPath(), new byte[]{2});
 
         // d is not removed: this node may lack its package files; e is, it is disabled or uninstalled
-        deployer.enabled.addAll(Arrays.asList("a", "b", "c", "d"));
+        Arrays.asList("a", "b", "c", "d").forEach(id -> deployer.enabled.put(id, id + "1"));
         connect(new String[]{"b", "Loaded", "b0"}, new String[]{"c", "Loaded", "c1"}, new String[]{"d", "Loaded", "d1"},
                 new String[]{"e", "Loaded", "e1"});
         assertEquals("a a1 AQ==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
@@ -282,6 +282,21 @@ public class TestKvmFeaturePluginPush {
         connected.addAll(Arrays.asList("h3", "h4"));
         othersHosts.add("h4");
         Files.write(new File(tmp.getRoot(), "p.tar.gz").toPath(), new byte[]{1});
+        // an upgrade this node is still to follow
+        deployer.enabled.put("p", "bb");
+        compareHosts();
+        assertTrue("the upgrade brings its own pushes", calls.isEmpty());
+
+        deployer.enabled.put("p", "aa");
+        compareHosts();
+        assertEquals(1, calls.size());
+        assertEquals("p aa AQ==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
+        assertEquals("the page shows it until the host has it", 1, deployer.of(HOST).size());
+        agentAnswers(true, "Loaded", null);
+        assertTrue(deployer.of(HOST).isEmpty());
+    }
+
+    private void compareHosts() {
         deployer.compareConnectedHosts();
         for (String sha256 : new String[]{"bb", "aa"}) {
             HostFactResponse rsp = new HostFactResponse();
@@ -294,12 +309,6 @@ public class TestKvmFeaturePluginPush {
         assertTrue("one push for all hosts, once each has answered", calls.isEmpty());
         facts.poll().fail(new ErrorCode());
         assertTrue(facts.isEmpty());
-
-        assertEquals(1, calls.size());
-        assertEquals("p aa AQ==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
-        assertEquals("the page shows it until the host has it", 1, deployer.of(HOST).size());
-        agentAnswers(true, "Loaded", null);
-        assertTrue(deployer.of(HOST).isEmpty());
     }
 
     @Test
