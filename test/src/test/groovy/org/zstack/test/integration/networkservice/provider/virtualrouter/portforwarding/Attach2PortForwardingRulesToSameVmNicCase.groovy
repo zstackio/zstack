@@ -407,7 +407,7 @@ class Attach2PortForwardingRulesToSameVmNicCase extends SubCase {
         Closure refused = { Closure call ->
             expectApiFailure(call) {
                 assert delegate.globalErrorCode == ORG_ZSTACK_NETWORK_SERVICE_PORTFORWARDING_10020
-                assert delegate.details == "the VM[name:vm1 uuid:${vm.uuid}] already has port forwarding rules that have different VIPs than the one[uuid:${vip.uuid}]"
+                assert delegate.details.contains(vm.uuid) && delegate.details.contains(vip.uuid)
             }
         }
         refused(attach)

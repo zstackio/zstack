@@ -123,8 +123,9 @@ class GuestOsMetadataCase extends SubCase {
         LoadedFeaturePlugin first = sample(["Sample 3": "Linux", "CentOS 7": "Other"], ["Sample 3", "CentOS 7"])
         load(first)
         Map brought = table()
-        assert brought - platform == ["Sample 3": [brought["Sample 3"][0], "Linux", "Sample", "3"]]
+        assert (brought - platform).keySet() == ["Sample 3"].toSet()
         assert brought.size() == platform.size() + 1
+        assert brought["Sample 3"].drop(1) == ["Linux", "Sample", "3"]
         assert known()
         assert GuestOsHelper.instance.getGuestOsCharacter("x86_64", "Linux", "Sample 3").acpi == false
         assert GuestOsHelper.instance.getGuestOsCharacter("x86_64", "Linux", "CentOS 7").acpi == null

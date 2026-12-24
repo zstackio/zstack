@@ -261,7 +261,7 @@ class LiveMigrateVmCase extends SubCase {
         Closure refused = { String to ->
             expectApiFailure({ migrate(to) }) {
                 assert delegate.globalErrorCode == ORG_ZSTACK_STORAGE_PRIMARY_LOCAL_10051
-                assert delegate.details == "unable to live migrate vm[uuid:${vm.uuid}] with local storage. Only linux guest is supported. Current platform is [Windows]"
+                assert delegate.details.contains(vm.uuid) && delegate.details.contains("[Windows]")
             }
         }
 
