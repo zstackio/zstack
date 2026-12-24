@@ -1276,9 +1276,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         synchronized (this) {
             disabled.retainAll(loader.loadedIds());
             if (!disabled.isEmpty()) {
-                List<FeaturePluginInventory> records = FeaturePlugins.records();
-                apply(records.stream().filter(r -> disabled.contains(r.getId())).collect(Collectors.toList()), disabled);
-                FeaturePlugins.keepStates(records);
+                List<FeaturePluginInventory> records = FeaturePlugins.records().stream()
+                        .filter(r -> disabled.contains(r.getId())).collect(Collectors.toList());
+                apply(records, disabled);
+                records.stream().filter(r -> r.getStatus() != null)
+                        .forEach(r -> FeaturePlugins.setState(r.getId(), r.getStatus(), r.getError()));
             }
         }
     }
