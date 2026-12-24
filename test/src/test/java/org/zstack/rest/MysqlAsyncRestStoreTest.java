@@ -21,9 +21,10 @@ import static org.mockito.Mockito.when;
 
 /** Results of the asynchronous APIs of feature plugins, which can be unloaded while the store lives on. */
 public class MysqlAsyncRestStoreTest {
-    private final MysqlAsyncRestStore store = new MysqlAsyncRestStore();
+    private MysqlAsyncRestStore store;
     private final AsyncRestVO job = new AsyncRestVO();
     private final boolean unitTestOn = CoreGlobalProperty.UNIT_TEST_ON;
+    private final int maxCached = RestGlobalProperty.MAX_CACHED_API_RESULTS;
 
     public static class Event extends APIEvent {
         public Event() {
@@ -34,6 +35,8 @@ public class MysqlAsyncRestStoreTest {
     @Before
     public void setUp() throws Exception {
         CoreGlobalProperty.UNIT_TEST_ON = false; // nothing is cached otherwise
+        RestGlobalProperty.MAX_CACHED_API_RESULTS = 2; // 0 until a test has started the platform
+        store = new MysqlAsyncRestStore();
         ResourceDestinationMaker ring = mock(ResourceDestinationMaker.class);
         when(ring.isManagedByUs("job")).thenReturn(true);
         DatabaseFacade dbf = mock(DatabaseFacade.class);
@@ -46,6 +49,7 @@ public class MysqlAsyncRestStoreTest {
     @After
     public void tearDown() {
         CoreGlobalProperty.UNIT_TEST_ON = unitTestOn;
+        RestGlobalProperty.MAX_CACHED_API_RESULTS = maxCached;
     }
 
     private static Field field(String name) throws Exception {
