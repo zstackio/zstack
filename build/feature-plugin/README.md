@@ -208,11 +208,11 @@ vrouter:
 The router receives only the signed router part of the package. The management node checks it before sending (the
 publisher signature, the manifest digest of each file, and the id and version installed) and the router checks the
 signature again, against the public keys the management node puts on it before each delivery. A plugin a router
-cannot take (its CPU type, OS or runtime) or whose part fails a check stays out of that router's set and shows
-Refused there; the other plugins and removals still go. zvr runs the program as an unprivileged uid under the limits, with a
-private /tmp and a data folder of `dataMiB` (its working directory, which it can also use by the path the system gives
-for it; no other plugin can read it), restarts it after a crash (1, 2, 4 s, then Failed), and passes it the plugin's
-commands and the router's events.
+cannot take (its CPU type, OS or runtime), whose part fails a check or that does not run on every management node
+stays out of that router's set and shows Refused there: the router keeps the version it has, and the other plugins and
+removals still go. zvr runs the program as an unprivileged uid under the limits, with a private /tmp and a data folder of
+`dataMiB` (its working directory, which it can also use by the path the system gives for it; no other plugin can read
+it), restarts it after a crash (1, 2, 4 s, then Failed), and passes it the plugin's commands and the router's events.
 
 The program serves HTTP on the unix socket given by `--socket <path>`:
 - `POST /<op>`: a command the plugin's management node part sent with `RouterPluginCommands.post(router, op, json,
@@ -913,7 +913,9 @@ Events of its own a plugin adds to a namespace of the platform with a bean of
 `org.zstack.zwatch.namespace.NamespaceEventExtensionPoint`, and the alarm page lists them with the platform's: each is
 an `EventFamily` collected from a path the plugin fires (`onCanonicalEvent`; one collected from messages or tasks is
 refused), named in both languages by a line `<namespace>/<event>: <name>` in `classes/zwatch/<id>.zwatch_i18n_cn` and
-`classes/zwatch/<id>.zwatch_i18n_en`.
+`classes/zwatch/<id>.zwatch_i18n_en`. The node that manages an alarm sends it, and one that has not loaded the plugin yet
+does not hear the event. A running node may load the plugin up to a minute after this one: what is told only once is
+fired two minutes after `managementNodeReady()` at the earliest.
 
 ### Agent command hooks
 
@@ -3752,6 +3754,11 @@ the tenant quota stay unchanged. An older management node ignores the subscripti
 no native input or output sections. Unloading withdraws the category and stops new records. Existing
 buffers may still drain. The subscription remains available for the same plugin id and category on reinstall.
 
+**The platform's own logs.** A package may read, and only read, two logs of its node: `logs/management-server.log` of the
+management node's Tomcat (the system property `catalina.home`) and `zstack-ui/logs/zstack-ui-server.log` in the home
+folder of the user zstack. The platform moves a full log away and starts a new file of the same name. The form of the
+lines may change with any version.
+
 **Updating an existing resource setting.** Declare the exact category and name on
 the slot or route in the package. The VM detail field in `vm-boot-delay` uses this entry in `slots.json`.
 
@@ -4263,7 +4270,8 @@ running management node follows it within 30 seconds.
   ([State of the agent part](#state-of-the-agent-part)). So the management node part gives the hosts what they need
   each time it starts, not only when it changes.
 - A plugin that an enabled one requires (`requires.plugins`) is disabled together with that one or not at all, and no
-  plugin is installed or enabled while one it requires is disabled. The driver of a storage in use cannot be disabled.
+  plugin is installed or enabled while one it requires is disabled. The driver of a storage in use cannot be disabled;
+  `zstack-ctl` does it all the same and names the driver: the volumes on that storage cannot be used until it is enabled.
 - A plugin whose hook still runs stays loaded on that management node. The answer names the node, and the node unloads
   the plugin once the hook is done. A node that does not answer is named too and follows as soon as it can.
 - An enable needs an answer of every running management node, or it changes nothing. A plugin that one of them cannot
@@ -4276,9 +4284,9 @@ running management node follows it within 30 seconds.
 - The management nodes load a plugin first; then each node pushes its kvmagent part to the connected hosts it
   manages, and a host that is connecting or disconnected gets it from the kvm playbook when it connects. The other
   node may have run that playbook with other packages: the node that connects the host pushes what the host then
-  lacks. A part the connecting node does not list stays on the host until the host's next playbook. What a
-  host answers never fails or undoes the install or upgrade: "installed on the platform, not yet on every host" is
-  a normal state, and the plugin list shows it.
+  lacks and takes out the part of a plugin that is disabled or uninstalled. What a host answers never fails or undoes
+  the install or upgrade: "installed on the platform, not yet on every host" is a normal state, and the plugin list
+  shows it.
 - Both ways lay the same archive, which zstack-ctl cuts from the package: its files owned by root, each with its
   mode in the package less group and other write (644, or 755 for an executable, as usually packed); folders 755.
   The agent imports a plugin's modules without writing a bytecode cache, and first removes any `__pycache__` folder
