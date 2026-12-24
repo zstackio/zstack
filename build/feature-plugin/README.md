@@ -1820,8 +1820,8 @@ each architecture, with any of `acpi`, `x2apic`, `cpuModel` and `nicDriver`:
   package does not load otherwise.
 - A system of the platform stays as it is, also when a package names it. Of two packages with the same system the first in
   the order of the ids counts.
-- With the package its systems leave the list. Images and VMs keep the name, and a VM keeps its CPU model and NIC drivers;
-  for `acpi` and `x2apic` it has the platform's default from its next start.
+- With the package, or when it is disabled, its systems leave the list. Images and VMs keep the name, and a VM keeps its
+  CPU model and NIC drivers; for `acpi` and `x2apic` it has the platform's default from its next start.
 
 ### System tags on existing operations
 

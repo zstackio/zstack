@@ -9,9 +9,11 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.schema.GuestOsCategory;
 import org.zstack.core.config.schema.GuestOsCharacter;
 import org.zstack.core.db.DatabaseFacade;
+import org.zstack.core.db.GLock;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.header.core.external.plugin.FeaturePluginState;
 import org.zstack.header.core.external.plugin.FeaturePluginVO;
 import org.zstack.header.core.external.plugin.FeaturePluginVO_;
 import org.zstack.header.exception.CloudRuntimeException;
@@ -171,25 +173,31 @@ public class GuestOsHelper {
         return Platform.getUuidFromBytes((pluginId + ":" + osRelease).getBytes(StandardCharsets.UTF_8));
     }
 
+    public synchronized void syncPluginSystems() {
+        // several management nodes may load or unload a plugin at the same time
+        GLock lock = new GLock(GlobalConfigConstant.LOCK, GlobalConfigConstant.LOCK_TIMEOUT_SECONDS, dbf);
+        lock.lock();
+        try {
+            writePluginSystems();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /**
      * Brings the table to the systems of the platform and those of the feature plugins loaded on this node. The platform
-     * wins a name, then the first plugin. A row of a plugin that is installed but not loaded here stays: the plugin may
-     * run on another management node, or this one is about to load it.
+     * wins a name, then the first plugin. An enabled plugin that is not loaded here may run on another management node, or
+     * this one is about to load it: its row stays, unless a plugin loaded here comes before it.
      */
-    public synchronized void syncPluginSystems() {
+    private void writePluginSystems() {
         Map<String, String> owners = new HashMap<>();
+        Map<String, GuestOsCategory.Config> rows = new LinkedHashMap<>();
         Map<String, GuestOsCharacter.Config> characters = new HashMap<>();
         pluginSystems.forEach((id, systems) -> {
             for (GuestOsCategory.Config config : systems.categories) {
                 if (!allGuestOsCategory.containsKey(config.getOsRelease())
                         && owners.putIfAbsent(config.getOsRelease(), id) == null) {
-                    String uuid = systemUuid(id, config.getOsRelease());
-                    persistIfAbsent(config, uuid);
-                    // another version of the plugin may have described it otherwise
-                    SQL.New(GuestOsCategoryVO.class).eq(GuestOsCategoryVO_.uuid, uuid)
-                            .set(GuestOsCategoryVO_.platform, config.getPlatform())
-                            .set(GuestOsCategoryVO_.name, config.getName())
-                            .set(GuestOsCategoryVO_.version, config.getVersion()).update();
+                    rows.put(systemUuid(id, config.getOsRelease()), config);
                 }
             }
             for (GuestOsCharacter.Config config : systems.characters) {
@@ -201,19 +209,29 @@ public class GuestOsHelper {
         pluginCharacters = characters;
 
         //delete release not in config
-        Set<String> kept = new HashSet<>(allGuestOsCategory.keySet());
-        kept.addAll(owners.keySet());
-        List<GuestOsCategoryVO> others = Q.New(GuestOsCategoryVO.class).notIn(GuestOsCategoryVO_.osRelease, kept).list();
-        if (others.isEmpty()) {
-            return;
+        List<GuestOsCategoryVO> others = Q.New(GuestOsCategoryVO.class)
+                .notIn(GuestOsCategoryVO_.osRelease, allGuestOsCategory.keySet()).list();
+        others.removeIf(vo -> rows.containsKey(vo.getUuid()));
+        if (!others.isEmpty()) {
+            Set<String> elsewhere = new HashSet<>(Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id)
+                    .eq(FeaturePluginVO_.state, FeaturePluginState.Enabled).listValues());
+            elsewhere.removeAll(pluginSystems.keySet());
+            others.removeIf(vo -> elsewhere.stream().anyMatch(id -> systemUuid(id, vo.getOsRelease()).equals(vo.getUuid())
+                    && id.compareTo(owners.getOrDefault(vo.getOsRelease(), id)) <= 0));
         }
-        Set<String> elsewhere = new HashSet<>(Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id).listValues());
-        elsewhere.removeAll(pluginSystems.keySet());
-        others.removeIf(vo -> elsewhere.stream().anyMatch(id -> systemUuid(id, vo.getOsRelease()).equals(vo.getUuid())));
         if (!others.isEmpty()) {
             SQL.New(GuestOsCategoryVO.class).in(GuestOsCategoryVO_.uuid,
                     others.stream().map(GuestOsCategoryVO::getUuid).collect(Collectors.toList())).delete();
         }
+
+        rows.forEach((uuid, config) -> {
+            persistIfAbsent(config, uuid);
+            // another version of the plugin may have described it otherwise
+            SQL.New(GuestOsCategoryVO.class).eq(GuestOsCategoryVO_.uuid, uuid)
+                    .set(GuestOsCategoryVO_.platform, config.getPlatform())
+                    .set(GuestOsCategoryVO_.name, config.getName())
+                    .set(GuestOsCategoryVO_.version, config.getVersion()).update();
+        });
     }
 
     private void validateGuestOsCharacter(GuestOsCharacter.Config config) {

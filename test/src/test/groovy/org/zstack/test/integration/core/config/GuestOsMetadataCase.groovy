@@ -6,9 +6,13 @@ import org.zstack.core.config.GuestOsHelper
 import org.zstack.core.config.RefreshGuestOsMetadataMsg
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
+import org.zstack.core.db.SQL
 import org.zstack.core.plugin.LoadedFeaturePlugin
+import org.zstack.header.core.external.plugin.FeaturePluginState
 import org.zstack.header.core.external.plugin.FeaturePluginVO
+import org.zstack.header.core.external.plugin.FeaturePluginVO_
 import org.zstack.header.image.GuestOsCategoryVO
+import org.zstack.header.image.GuestOsCategoryVO_
 import org.zstack.header.managementnode.ManagementNodeInventory
 import org.zstack.header.managementnode.ManagementNodeState
 import org.zstack.header.managementnode.ManagementNodeVO
@@ -94,7 +98,7 @@ class GuestOsMetadataCase extends SubCase {
             Q.New(GuestOsCategoryVO.class).list().collectEntries { [it.osRelease, [it.uuid, it.platform, it.name, it.version]] }
         }
         Closure<Boolean> known = { getGuestOsMetadata {}.any { it.osRelease == "Sample 3" } }
-        Closure<LoadedFeaturePlugin> sample = { Map<String, String> platforms, List<String> characters = [] ->
+        Closure<LoadedFeaturePlugin> sample = { Map<String, String> platforms, List<String> characters = [], String id = "sample" ->
             File folder = Files.createTempDirectory("guest-os").toFile()
             Map<String, String> texts = [
                     category : platforms.collect { osRelease, platform ->
@@ -111,17 +115,24 @@ class GuestOsMetadataCase extends SubCase {
                 file.text = text
                 return ["guestOs/" + file.name, file]
             }
-            return new LoadedFeaturePlugin("sample", getClass().classLoader, [], files, [], null)
+            return new LoadedFeaturePlugin(id, getClass().classLoader, [], files, [], null)
         }
         Closure load = { LoadedFeaturePlugin plugin ->
             registry.featurePluginLoaded(plugin)
             registry.featurePluginActivated(plugin)
         }
+        Closure install = { LoadedFeaturePlugin plugin ->
+            dbf.persist(new FeaturePluginVO(id: plugin.id, version: "1.0.0", sha256: "0" * 64, packageName: "sample.zpkg", descriptor: "{}"))
+            load(plugin)
+        }
+        Closure uninstall = { LoadedFeaturePlugin plugin ->
+            dbf.removeByPrimaryKey(plugin.id, FeaturePluginVO.class)
+            registry.featurePluginUnloading(plugin)
+        }
 
         Map platform = table()
-        dbf.persist(new FeaturePluginVO(id: "sample", version: "1.0.0", sha256: "0" * 64, packageName: "sample.zpkg", descriptor: "{}"))
         LoadedFeaturePlugin first = sample(["Sample 3": "Linux", "CentOS 7": "Linux"], ["Sample 3", "CentOS 7"])
-        load(first)
+        install(first)
         Map brought = table()
         assert (brought - platform).keySet() == ["Sample 3"].toSet()
         assert brought.size() == platform.size() + 1
@@ -145,8 +156,7 @@ class GuestOsMetadataCase extends SubCase {
         load(third)
         assert (table() - platform).keySet() == ["Sample"].toSet()
 
-        dbf.removeByPrimaryKey("sample", FeaturePluginVO.class)
-        registry.featurePluginUnloading(third)
+        uninstall(third)
         assert table() == platform
 
         [sample(["Sample 3": "Solaris"]), sample(["": "Linux"]), sample([("S" * 65): "Linux"]),
@@ -157,6 +167,42 @@ class GuestOsMetadataCase extends SubCase {
             registry.featurePluginUnloading(wrong)
         }
         assert table() == platform
+
+        // two packages with one system: the first in the order of the ids has it
+        Closure<List<String>> listed = {
+            Q.New(GuestOsCategoryVO.class).eq(GuestOsCategoryVO_.osRelease, "Sample 3").list()*.platform
+        }
+        Closure changeA = { FeaturePluginState state ->
+            SQL.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, "a").set(FeaturePluginVO_.state, state).update()
+        }
+        LoadedFeaturePlugin a = sample(["Sample 3": "Linux"], [], "a")
+        LoadedFeaturePlugin b = sample(["Sample 3": "Other"], [], "b")
+        install(b)
+        install(a)
+        assert listed() == ["Linux"]
+        uninstall(a)
+        assert listed() == ["Other"]
+
+        // b runs on another management node alone, then a does
+        registry.featurePluginUnloading(b)
+        install(a)
+        assert listed() == ["Linux"]
+        load(b)
+        assert listed() == ["Linux"]
+        registry.featurePluginUnloading(a)
+        assert listed() == ["Linux"]
+
+        changeA(FeaturePluginState.Disabled)
+        refreshGuestOsMetadata {}
+        assert listed() == ["Other"]
+        uninstall(b)
+        changeA(FeaturePluginState.Enabled)
+        load(a)
+        assert listed() == ["Linux"]
+        changeA(FeaturePluginState.Disabled)
+        registry.featurePluginUnloading(a)
+        assert table() == platform
+        dbf.removeByPrimaryKey("a", FeaturePluginVO.class)
     }
 
     void testGuestOsMetadataApi() {
