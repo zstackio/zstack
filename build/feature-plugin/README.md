@@ -936,8 +936,8 @@ class BackupPorts(kvmagent.KvmAgent):
 
 The check leaves them out: no VM is stopped when only such a port is down, and every other port counts as before.
 
-- A name is taken as it is: a bond does not stand for its members, nor a member for its bond. A name without a port has
-  no effect until the host has one.
+- A name is taken as it is. Of a bond name the bond alone: the VMs are on it, so its members stop no VM when they are
+  down, and naming them does not leave out the bond. A name without a port has no effect until the host has one.
 - A call replaces the plugin's list, an empty list ends it, and the lists of several plugins add up. Anything but a list
   of names is refused (`ValueError`), and the list before stays.
 - A list ends when the plugin is unloaded, and the agent has none after it was restarted or the plugin upgraded. So call
