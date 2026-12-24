@@ -36,6 +36,7 @@ import org.zstack.header.tag.SystemTagVO_;
 import org.zstack.header.tpm.entity.TpmVO;
 import org.zstack.header.tpm.entity.TpmVO_;
 import org.zstack.header.vm.APICreateVmInstanceMsg.DiskAO;
+import org.zstack.header.vm.APIStartVmInstanceMsg;
 import org.zstack.header.vm.PreVmInstantiateResourceExtensionPoint;
 import org.zstack.header.vm.VmInstanceVO;
 import org.zstack.header.vm.VmInstanceVO_;
@@ -43,6 +44,7 @@ import org.zstack.header.vm.VmInstanceConstant;
 import org.zstack.header.vm.BeforeHaStartVmInstanceExtensionPoint;
 import org.zstack.header.vm.HaStartVmInstanceMsg;
 import org.zstack.header.vm.RestoreVmInstanceMsg;
+import org.zstack.header.vm.StartVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.header.vm.VmInstanceMigrateExtensionPoint;
 import org.zstack.header.vm.VmInstanceSpec;
@@ -298,19 +300,20 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         cmd.setHostFiles(context.hostFiles);
         cmd.setCleanupNewFilesOnFailure(context.cleanupNewFilesOnFailure);
 
+        boolean plainNvRam = context.hostFiles.stream().anyMatch(file ->
+                NvRam.toString().equals(file.getType()) && file.getVmUuid() != null
+                        && VmHostFileOperation.Write.toString().equals(file.getOperation()));
         sender.send(cmd, WRITE_VM_HOST_FILE_PATH, wrapper -> {
             KVMAgentCommands.WriteVmHostFileContentResponse writeRsp = wrapper.getResponse(KVMAgentCommands.WriteVmHostFileContentResponse.class);
-            return writeRsp.isSuccess() ? null :
-                    operr(ORG_ZSTACK_KVM_10165, "failed to write file content response: %s", writeRsp.getError());
+            if (writeRsp == null || !writeRsp.isSuccess()
+                    || (plainNvRam && (!wrapper.hasExplicitSuccess() || StringUtils.isNotEmpty(writeRsp.getError())))) {
+                return operr(ORG_ZSTACK_KVM_10165, "failed to write file content response: %s",
+                        writeRsp == null ? "empty response" : StringUtils.defaultIfBlank(writeRsp.getError(), "invalid response"));
+            }
+            return null;
         }, new ReturnValueCompletion<KvmResponseWrapper>(completion) {
             @Override
             public void success(KvmResponseWrapper wrapper) {
-                KVMAgentCommands.WriteVmHostFileContentResponse writeRsp = wrapper.getResponse(KVMAgentCommands.WriteVmHostFileContentResponse.class);
-                if (!writeRsp.isSuccess()) {
-                    completion.fail(operr(ORG_ZSTACK_KVM_10165,
-                            "failed to write file content response: %s", writeRsp.getError()));
-                    return;
-                }
                 completion.success();
             }
 
@@ -369,6 +372,13 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         String vmUuid = vm.getUuid();
         NvRamSpec nvRamSpec = spec.getDevicesSpec() == null ? null : spec.getDevicesSpec().getNvRam();
         boolean managed = nvRamSpec != null && nvRamSpec.isNeedRegister();
+        String bootMode = spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.NewCreate ? null :
+                VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN);
+        if (!managed && ImageBootMode.UEFI_WITH_CSM.toString().equals(bootMode)) {
+            prepareCsmNvRamOnStart(spec, completion);
+            return;
+        }
+
         PrepareHostFileContext context = new PrepareHostFileContext();
         context.hostUuid = spec.getDestHost().getUuid();
         context.vmUuid = vmUuid;
@@ -376,9 +386,7 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
         context.backupUuid = managed ? nvRamSpec.getBackupFileUuid() : null;
         context.syncReason = "pre-instantiate VM resource";
 
-        boolean x86Uefi = spec.getCurrentVmOperation() != VmInstanceConstant.VmOperation.NewCreate
-                && isX86Uefi(vm.getArchitecture(),
-                        VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN));
+        boolean x86Uefi = isX86Uefi(vm.getArchitecture(), bootMode);
         boolean registered = x86Uefi && hasRegisteredNvRam(vmUuid);
         boolean fromPlain = x86Uefi && !registered && StringUtils.isBlank(context.backupUuid);
         String source = null;
@@ -422,6 +430,32 @@ public class KvmSecureBootExtensions implements KVMStartVmExtensionPoint,
                 completion.fail(errorCode);
             }
         });
+    }
+
+    private void prepareCsmNvRamOnStart(VmInstanceSpec spec, Completion completion) {
+        VmInstanceInventory vm = spec.getVmInventory();
+        String vmUuid = vm.getUuid();
+        // Snapshot group recovery also uses Start, without a start message.
+        boolean ordinaryStart = spec.getCurrentVmOperation() == VmInstanceConstant.VmOperation.Start
+                && (spec.getMessage() instanceof APIStartVmInstanceMsg || spec.getMessage() instanceof StartVmInstanceMsg);
+        if (!ordinaryStart || !ImageArchitecture.x86_64.toString().equals(vm.getArchitecture())
+                || hasRegisteredNvRam(vmUuid)) {
+            completion.success();
+            return;
+        }
+
+        String source = getNvRamSourceHost(vm.getRootVolumeUuid(), vm.getLastHostUuid());
+        String target = spec.getDestHost().getUuid();
+        // A missing EDK tag permits local initialization but cannot rule out a remote store.
+        if ((source == null || source.equals(target)) && !KVMSystemTags.VM_EDK.hasTag(vmUuid)) {
+            completion.success();
+            return;
+        }
+        if (source == null) {
+            completion.fail(operr(ORG_ZSTACK_KVM_10165, "cannot locate the NVRAM source for VM[uuid:%s]", vmUuid));
+            return;
+        }
+        preparePlainNvRam(vmUuid, source, target, false, completion);
     }
 
     public static class PrepareHostFileContext {
