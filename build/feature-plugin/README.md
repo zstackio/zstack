@@ -3097,8 +3097,9 @@ and other pages that show the same value keep it. Use permissions for what a use
   packages is gone.
 - Not to be hidden: the memory optimization of a cluster and of a host; the settings of 高可用策略; the fields of the
   detail pages that take a `detail.tab` and are not in the line `1.9 field.hide`, such as `IAM2Project` and `Ticket`; the
-  columns of the lists that are not in the line `1.9 column.hide`, such as `VpcNetwork.Auditing`; the fields `IPv4 CIDR` and
-  `IPv6 CIDR` of a network.
+  columns of the lists that are not in the line `1.9 column.hide`, such as `VpcNetwork.Auditing`; the columns by which a page
+  of the platform opens a list with a filter, such as `state` of `VmInstance` and `status` of `CdpTask`; the fields
+  `IPv4 CIDR` and `IPv6 CIDR` of a network.
 
 Use the packages `vm-description-search` and `vm-name-setting` under `premium/feature-plugins` as
 working examples. An unknown key grants no capability. To support a new action, first determine
