@@ -16,17 +16,12 @@ public abstract class TimeBasedGarbageCollector extends GarbageCollector {
     public volatile TimeUnit NEXT_TIME_UNIT;
 
     private TimerTask currentTimer;
-    private Timer timer;
 
     public TimeBasedGarbageCollector() {
         canceller = this::destroy;
     }
 
-    protected synchronized void setupTimer() {
-        if (released) {
-            return;
-        }
-
+    protected void setupTimer() {
         logger.debug(String.format("[GC] schedule a GC job[name:%s, id:%s] to run after %s %s",
                 NAME, uuid, NEXT_TIME, NEXT_TIME_UNIT));
 
@@ -37,17 +32,7 @@ public abstract class TimeBasedGarbageCollector extends GarbageCollector {
             }
         };
 
-        timer = new Timer();
-        timer.schedule(currentTimer, NEXT_TIME_UNIT.toMillis(NEXT_TIME));
-    }
-
-    @Override
-    synchronized void release() {
-        // with its thread: a cancelled task alone keeps the old class until its time
-        if (timer != null) {
-            timer.cancel();
-        }
-        super.release();
+        new Timer().schedule(currentTimer, NEXT_TIME_UNIT.toMillis(NEXT_TIME));
     }
 
     @Override

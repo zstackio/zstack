@@ -84,13 +84,6 @@ public class RoleUtils {
             // Loading a ResourceVO joins the table of every resource type, more than MariaDB allows in a query.
             boolean taken = Q.New(ResourceVO.class).eq(ResourceVO_.uuid, uuid).isExists();
             SystemRoleVO existing = taken ? em.find(SystemRoleVO.class, uuid) : null;
-            // The original preset remains a platform role. Never turn it into a plugin-owned deletion target.
-            if (!role.legacyActions().isEmpty() && taken) {
-                if (existing == null || !matchesModuleRole(em, existing, role)) {
-                    throw new CloudRuntimeException("platform module role differs from its catalog: " + uuid);
-                }
-                continue;
-            }
             if (owned.remove(uuid)) {
                 if (existing == null || !matches(em, id, existing, role.toStatement())) {
                     throw new CloudRuntimeException("feature plugin role ownership or policy changed: " + uuid);
@@ -102,9 +95,6 @@ public class RoleUtils {
                 throw new CloudRuntimeException("feature plugin role already exists: " + uuid);
             }
             createPredefinedRole(em, role);
-            if (!role.legacyActions().isEmpty()) {
-                continue;
-            }
             ResourceSourceRefVO source = new ResourceSourceRefVO();
             source.setUuid(sourceUuid(id, uuid, role.toStatement()));
             source.setResourceUuid(uuid);
@@ -131,15 +121,6 @@ public class RoleUtils {
     private static String sourceUuid(String id, String uuid, PolicyStatement statement) {
         Collections.sort(statement.getActions());
         return Platform.getUuidFromBytes((id + "/" + uuid + "/" + statement.toJSON()).getBytes(StandardCharsets.UTF_8));
-    }
-
-    // Provenance is supplied only by the project-scoped role query, never by policy JSON.
-    @NoSDK
-    private static class UnscopedGroupStatement extends PolicyStatement {
-    }
-
-    public static PolicyStatement unscopedGroupStatement(RolePolicyStatementVO row) {
-        return JSONObjectUtil.toObject(row.getStatement(), UnscopedGroupStatement.class);
     }
 
     @NoSDK
@@ -173,33 +154,7 @@ public class RoleUtils {
             return FeaturePlugins.tenantApiReady(plugin.pluginId, target)
                     && RBAC.contractRoleAllows(api, target, plugin.pluginId, plugin.roleUuid);
         }
-        if (!RBAC.isContractTenantAPI(api) || AccountConstant.isAdmin(session)) {
-            return true;
-        }
-        if (statement instanceof UnscopedGroupStatement) {
-            return false;
-        }
-        // Only catalogued APIs keep matching existing platform policies. The caller still evaluates the
-        // statement, principal and resource permissions. A stale loader cannot inherit the permission.
-        Class<?> target = type != null ? type : APIMessage.apiMessageClasses.stream()
-                .filter(candidate -> candidate.getName().equals(api)).findFirst().orElse(null);
-        return target != null && api.equals(target.getName()) && RBAC.isAdoptedAPI(target)
-                && FeaturePlugins.tenantApiReady(RBAC.contractTenantOwner(api), target);
-    }
-
-    private static boolean matchesModuleRole(EntityManager em, SystemRoleVO stored, RBAC.Role role) {
-        if (!stored.getSourceRefs().isEmpty() || !matchesPreset(em, stored, role.toStatement())) {
-            return false;
-        }
-        PolicyStatement actual = PolicyStatement.fromJSON(stored.getStatements().iterator().next().getStatement());
-        if (actual.getActions() == null) {
-            return false;
-        }
-        PolicyStatement legacy = role.toStatement();
-        legacy.setActions(new ArrayList<>(role.legacyActions()));
-        String actualId = sourceUuid("", role.getUuid(), actual);
-        return actualId.equals(sourceUuid("", role.getUuid(), legacy))
-                || actualId.equals(sourceUuid("", role.getUuid(), role.toStatement()));
+        return !RBAC.isContractTenantAPI(api) || AccountConstant.isAdmin(session);
     }
 
     private static boolean matchesPreset(EntityManager em, SystemRoleVO stored, PolicyStatement expected) {

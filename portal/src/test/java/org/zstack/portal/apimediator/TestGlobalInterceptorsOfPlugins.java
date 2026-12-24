@@ -1,5 +1,6 @@
 package org.zstack.portal.apimediator;
 
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.zstack.header.apimediator.ApiMessageInterceptor;
 import org.zstack.header.apimediator.GlobalApiMessageInterceptor;
@@ -66,6 +67,12 @@ public class TestGlobalInterceptorsOfPlugins {
         set(p, "namedInterceptors", new ConcurrentHashMap<>(Collections.singletonMap(APIQueryZoneMsg.class, new ArrayList<>())));
         set(p, "msgInterceptorComparator", (Comparator<ApiMessageInterceptor>) (a, b) -> 0);
         return p;
+    }
+
+    @BeforeClass
+    public static void scanThePlatform() {
+        // the first message scans every class of the platform, which alone can take a minute on a busy machine
+        new APIQueryZoneMsg();
     }
 
     @Test(timeout = 60000)

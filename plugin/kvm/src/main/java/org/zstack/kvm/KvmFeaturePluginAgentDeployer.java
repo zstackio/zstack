@@ -86,7 +86,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         KVMHostConnectExtensionPoint, ManagementNodeReadyExtensionPoint {
     private static final CLogger logger = Utils.getLogger(KvmFeaturePluginAgentDeployer.class);
     // where the kvm playbook keeps the index of the feature plugins it deployed
-    private static final String HOST_INDEX = "/var/lib/zstack/kvm/package/feature-plugins/index";
+    private static final String HOST_INDEX = "/var/lib/zstack/kvm/feature-plugin-packages/index";
     // for the answer of a connecting host, whose connection waits for it
     private static final long APPLY_TIMEOUT = TimeUnit.SECONDS.toMillis(8);
     // for the answer of a connected host: an agent part may take 60 s to clean up and 10 s to stop
@@ -120,8 +120,6 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     private final Set<String[]> unanswered = ConcurrentHashMap.newKeySet();
     // plugin ids whose agent parts changed while a host was connecting, after its playbook may have deployed the old ones
     private final Map<String, Set<String>> missedByConnectingHosts = new ConcurrentHashMap<>();
-    // Latest health per host, captured only when its agent reports the package on connect.
-    private final Map<String, Map<String, Map<String, String>>> hostHealthSnapshots = new ConcurrentHashMap<>();
     // the index this management node had when it stopped, null before its start deployed the module
     private volatile Map<String, String> indexOfLastRun;
 
@@ -255,12 +253,6 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         if (changed.isEmpty()) {
             return;
         }
-        hostHealthSnapshots.forEach((hostUuid, snapshot) -> {
-            changed.forEach(snapshot::remove);
-            if (snapshot.isEmpty()) {
-                hostHealthSnapshots.remove(hostUuid, snapshot);
-            }
-        });
 
         List<String> connecting = Q.New(HostVO.class).select(HostVO_.uuid)
                 .eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
@@ -731,83 +723,6 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         return ret;
     }
 
-    static boolean reportedHealth(Map<String, String> status, String sha) {
-        return status != null && FeaturePluginInventory.STATUS_LOADED.equals(status.get("status"))
-                && sha != null && sha.equals(status.get("sha256")) && status.get("version") != null
-                && ("Healthy".equals(status.get("health")) || "Unhealthy".equals(status.get("health")));
-    }
-
-    private void snapshotHostHealth(KVMHostConnectedContext context, Map<String, String> agentIndex) {
-        String hostUuid = context.getInventory().getUuid();
-        Map<String, Map<String, String>> snapshot = new ConcurrentHashMap<>();
-        if (context.getFeaturePlugins() != null) {
-            context.getFeaturePlugins().forEach((id, status) -> {
-                if (reportedHealth(status, agentIndex.get(id))) {
-                    Map<String, String> row = new LinkedHashMap<>();
-                    row.put("health", status.get("health"));
-                    row.put("version", status.get("version"));
-                    row.put("checkedAt", String.valueOf(System.currentTimeMillis()));
-                    row.put("pluginSha", status.get("sha256"));
-                    snapshot.put(id, row);
-                }
-            });
-        }
-        if (snapshot.isEmpty()) {
-            hostHealthSnapshots.remove(hostUuid);
-        } else {
-            hostHealthSnapshots.put(hostUuid, snapshot);
-        }
-    }
-
-    static boolean mayKeepHealthSnapshot(HostStatus status, boolean managedByThisNode) {
-        return managedByThisNode && (status == HostStatus.Connected || status == HostStatus.Connecting);
-    }
-
-    @Override
-    public Map<String, List<Map<String, String>>> hostHealth() {
-        Map<String, List<Map<String, String>>> ret = new HashMap<>();
-        if (hostHealthSnapshots.isEmpty()) {
-            return ret;
-        }
-        Map<String, String> currentAgent = readIndex(new File(index()));
-        Map<String, Map<String, Map<String, String>>> samples = new HashMap<>(hostHealthSnapshots);
-        List<String> hostUuids = new ArrayList<>(samples.keySet());
-        List<Tuple> hosts = Q.New(HostVO.class)
-                .select(HostVO_.uuid, HostVO_.name, HostVO_.status)
-                .in(HostVO_.uuid, hostUuids)
-                .eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE).listTuple();
-        Set<String> found = new HashSet<>();
-        for (Tuple tuple : hosts) {
-            String hostUuid = tuple.get(0, String.class);
-            found.add(hostUuid);
-            Map<String, Map<String, String>> snapshot = samples.get(hostUuid);
-            HostStatus hostStatus = tuple.get(2, HostStatus.class);
-            if (!mayKeepHealthSnapshot(hostStatus, destMaker.isManagedByUs(hostUuid))) {
-                hostHealthSnapshots.remove(hostUuid, snapshot);
-                continue;
-            }
-            if (hostStatus != HostStatus.Connected) {
-                continue;
-            }
-            String hostName = tuple.get(1, String.class);
-            snapshot.forEach((id, saved) -> {
-                if (!saved.get("pluginSha").equals(currentAgent.get(id))) {
-                    return;
-                }
-                Map<String, String> row = new LinkedHashMap<>(saved);
-                row.put("hostUuid", hostUuid);
-                row.put("hostName", hostName);
-                ret.computeIfAbsent(id, k -> new ArrayList<>()).add(row);
-            });
-        }
-        for (String hostUuid : hostUuids) {
-            if (!found.contains(hostUuid)) {
-                hostHealthSnapshots.remove(hostUuid, samples.get(hostUuid));
-            }
-        }
-        return ret;
-    }
-
     // the kvm playbook deployed the host's agent parts by the time its connection reaches here
     @Override
     public Flow createKvmHostConnectingFlow(KVMHostConnectedContext context) {
@@ -820,7 +735,6 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 // both forms of every mark of the host
                 deleteQuietly(hostUuid, "*", MARK_PREFIX + "%");
                 Map<String, String> installed = readIndex(new File(index()));
-                snapshotHostHealth(context, installed);
                 // an agent part the host refused or could not load when its agent started: it runs nothing of it
                 if (context.getFeaturePlugins() != null) {
                     context.getFeaturePlugins().forEach((id, status) -> {

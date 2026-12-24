@@ -2,8 +2,6 @@ package org.zstack.test.integration.core.gc
 
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
-import org.zstack.core.Platform
-import org.zstack.core.cloudbus.EventFacade
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.SQL
 import org.zstack.core.gc.GCCompletion
@@ -13,16 +11,11 @@ import org.zstack.core.gc.GarbageCollector
 import org.zstack.core.gc.GarbageCollectorVO
 import org.zstack.core.gc.GarbageCollectorManagerImpl
 import org.zstack.core.gc.TimeBasedGarbageCollector
-import org.zstack.core.plugin.FeaturePluginLoader
 import org.zstack.sdk.GarbageCollectorInventory
 import org.zstack.testlib.SubCase
 import org.zstack.utils.TaskContext
 
-import javax.tools.ToolProvider
-import java.nio.file.Files
 import java.util.concurrent.TimeUnit
-import java.util.jar.JarEntry
-import java.util.jar.JarOutputStream
 import static org.zstack.core.Platform.operr
 
 /**
@@ -81,45 +74,6 @@ class TimeBasedGarbageCollectorCase extends SubCase {
         void save() {
             saveToDb()
         }
-    }
-
-    static List<String> probeRuns = Collections.synchronizedList([])
-    static Map<String, GCCompletion> heldRuns = Collections.synchronizedMap([:])
-
-    // the jobs of the probe plugin end up here, each version of the plugin with its own classes of the same names
-    static void probeRan(String version, GarbageCollector gc, GCCompletion completion) {
-        probeRuns.add("${version} ${gc.uuid}".toString())
-        if (gc.NAME == "held") {
-            heldRuns[gc.uuid] = completion
-        } else {
-            completion.success()
-        }
-    }
-
-    private static File probePlugin(String version) {
-        File dir = Files.createTempDirectory("gc-probe").toFile()
-        File classes = new File(dir, "build")
-        [classes, new File(dir, "lib")].each { it.mkdirs() }
-        def types = [TimerJob: "TimeBasedGarbageCollector {",
-                     EventJob: "EventBasedGarbageCollector { protected void setup() { onEvent(\"/test/gc-probe\", (tokens, data) -> true); }"]
-        def options = ["-proc:none", "-cp", System.getProperty("java.class.path"), "-d", classes.path]
-        types.each { type, body ->
-            File source = new File(dir, "${type}.java")
-            source.text = "package org.zstack.plugin.gcprobe; import org.zstack.core.gc.*; public class ${type} extends ${body}" +
-                    " protected void triggerNow(GCCompletion completion) { ${TimeBasedGarbageCollectorCase.name}.probeRan(\"${version}\", this, completion); } }"
-            options.add(source.path)
-        }
-        assert ToolProvider.systemJavaCompiler.run(null, null, null, options as String[]) == 0
-        new JarOutputStream(new FileOutputStream(new File(dir, "lib/gc-probe.jar"))).withStream { jar ->
-            types.keySet().each {
-                String entry = "org/zstack/plugin/gcprobe/${it}.class"
-                jar.putNextEntry(new JarEntry(entry))
-                jar.write(new File(classes, entry).bytes)
-            }
-        }
-        new File(dir, "plugin.yaml").text = "id: gc-probe\nrequires: {contract: '>=1.5'}\nmn:\n  jars: [lib/gc-probe.jar]\n" +
-                "  gc: [org.zstack.plugin.gcprobe.TimerJob, org.zstack.plugin.gcprobe.EventJob]\n"
-        return dir
     }
 
     @Override
@@ -418,84 +372,6 @@ class TimeBasedGarbageCollectorCase extends SubCase {
         TaskContext.removeTaskContext()
     }
 
-    void testPluginJobsGoOnWithTheNextVersion() {
-        def loader = bean(FeaturePluginLoader.class)
-        def job = { type -> loader.classLoaders()["gc-probe"].loadClass("org.zstack.plugin.gcprobe.${type}").newInstance() }
-        def versions = { gc -> probeRuns.findAll { it.endsWith(gc.uuid) }.collect { it[0] } }
-        def row = { gc -> dbFindByUuid(gc.uuid, GarbageCollectorVO.class) }
-        def managed = { gc -> gcMgr.managedGarbageCollectors[gc.uuid] }
-        def dirs = ["1", "2"].collect { probePlugin(it) }
-        GCGlobalConfig.SCAN_ORPHAN_JOB_INTERVAL.updateValue(3600)
-
-        loader.load("gc-probe", dirs[0])
-        def timer = job("TimerJob")
-        timer.submit(3, TimeUnit.SECONDS)
-        def event = job("EventJob")
-        event.submit()
-        // two runs in progress when the version changes
-        def failing = job("TimerJob")
-        failing.NAME = "held"
-        failing.submit(1, TimeUnit.MILLISECONDS)
-        def late = job("TimerJob")
-        late.NAME = "held"
-        late.submit(1, TimeUnit.DAYS)
-        triggerGCJob {
-            uuid = late.uuid
-            sessionId = adminSessionUuid
-        }
-        int platformRuns = 0
-        def platform = new TimeBasedGC1()
-        platform.NAME = "testPluginJobsGoOnWithTheNextVersion"
-        platform.triggerNowLogic = {
-            platformRuns ++
-            return Behavior.SUCCESS
-        }
-        platform.submit(5, TimeUnit.SECONDS)
-        retryInSecs {
-            assert heldRuns.keySet() == [failing.uuid, late.uuid] as Set
-        }
-        def platformRow = row(platform)
-
-        loader.switchTo("gc-probe", dirs[1])
-        [timer, event, failing, late].each {
-            assert row(it).status == GCStatus.Idle
-            assert row(it).managementNodeUuid == null
-            assert managed(it) == null
-        }
-        heldRuns[failing.uuid].fail(operr(ORG_ZSTACK_TEST_INTEGRATION_CORE_GC_10012, "failure"))
-
-        // a job of the platform goes on through the switch
-        assert managed(platform).is(platform)
-        assert row(platform).managementNodeUuid == Platform.managementServerId
-        assert row(platform).lastOpDate == platformRow.lastOpDate
-
-        gcMgr.managementNodeReady()
-        retryInSecs(15) {
-            assert versions(timer) == ["2"]
-            assert versions(event) == ["2"]
-            assert versions(failing) == ["1", "2"]
-            assert [timer, event, failing, platform].every { row(it).status == GCStatus.Done }
-            assert managed(late) != null
-        }
-
-        // the old run that succeeds only now ends the job, but leaves the one that took over to the next unload
-        def next = managed(late)
-        assert !next.is(late)
-        heldRuns[late.uuid].success()
-        assert row(late).status == GCStatus.Done
-        assert managed(late).is(next)
-
-        // neither a timer nor the event starts the old classes any more
-        bean(EventFacade.class).fire("/test/gc-probe", "trigger it")
-        TimeUnit.SECONDS.sleep(4)
-        assert probeRuns.size() == 5
-        assert platformRuns == 1
-
-        loader.unload("gc-probe")
-        assert managed(late) == null
-        dirs.each { it.deleteDir() }
-    }
-
     @Override
     void test() {
         dbf = bean(DatabaseFacade.class)
@@ -513,7 +389,6 @@ class TimeBasedGarbageCollectorCase extends SubCase {
         testGCInDBTriggeredByApiWithMgmtUuidNotNull()
         testQueryGCJob()
         testTimeBasedGCJobContext()
-        testPluginJobsGoOnWithTheNextVersion()
     }
 
     @Override
