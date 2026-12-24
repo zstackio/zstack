@@ -328,6 +328,16 @@ public class FeaturePlugins {
         return state != null && FeaturePluginInventory.STATUS_FAILED.equals(state[0]);
     }
 
+    /**
+     * Keeps what these records say of a plugin that is not laid out (Disabled, PackageMissing and so on): when zstack-ctl
+     * writes the record anew, the list goes on showing that until the plugin is loaded. A plugin without a record has no
+     * state.
+     */
+    static void keepStates(List<FeaturePluginInventory> records) {
+        states.keySet().retainAll(records.stream().map(FeaturePluginInventory::getId).collect(Collectors.toSet()));
+        records.stream().filter(r -> r.getStatus() != null).forEach(r -> setState(r.getId(), r.getStatus(), r.getError()));
+    }
+
     static void clearState(String id) {
         states.remove(id);
         notResponding.remove(id);
@@ -378,7 +388,10 @@ public class FeaturePlugins {
         File[] files = recordDir().listFiles((d, n) -> n.endsWith(".yaml"));
         if (files != null) {
             for (File f : files) {
-                ret.add(loadRecord(f, withMn));
+                FeaturePluginInventory inv = loadRecord(f, withMn);
+                if (inv != null) {
+                    ret.add(inv);
+                }
             }
         }
         ret.sort(Comparator.comparing(FeaturePluginInventory::getId));
@@ -439,6 +452,10 @@ public class FeaturePlugins {
                 inv.setError(skip.get("reason") == null ? null : String.valueOf(skip.get("reason")));
             }
         } catch (Throwable t) {
+            if (!file.exists()) {
+                // zstack-ctl is laying the plugin out again, or removes it: it takes the record away first
+                return null;
+            }
             inv.setStatus(FeaturePluginInventory.STATUS_FAILED);
             inv.setError(t.toString());
             logger.warn(String.format("failed to read the record of feature plugin %s", file.getAbsolutePath()), t);
