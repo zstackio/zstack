@@ -20,6 +20,7 @@ import org.zstack.header.volume.VolumeVO
 import org.zstack.header.volume.VolumeVO_
 import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMConstant
+import org.zstack.sdk.BatchDeleteVolumeSnapshotResult
 import org.zstack.sdk.DiskOfferingInventory
 import org.zstack.sdk.KVMHostInventory
 import org.zstack.sdk.PrimaryStorageInventory
@@ -146,7 +147,7 @@ class CreateSnapshotOnDataVolumeCase extends SubCase{
         bean(OperationChecks.class).featurePluginLoaded(plugin)
         Closure refused = { String operation, Closure call ->
             expectApiFailure(call) {
-                assert JSONObjectUtil.toJsonString(delegate).contains(operation + " is refused")
+                assert delegate.details == operation + " is refused"
             }
         }
 
@@ -155,8 +156,12 @@ class CreateSnapshotOnDataVolumeCase extends SubCase{
                 uuid = chain[1]
             }
         }
+        BatchDeleteVolumeSnapshotResult answer = batchDeleteVolumeSnapshot {
+            uuids = [chain[1]]
+        } as BatchDeleteVolumeSnapshotResult
+        assert answer.results.error.details == ["snapshot.delete is refused"]
         assert asked[OperationCheck.SNAPSHOT_DELETE] == [[snapshotUuid: chain[1], volumeUuid: dataVolUuid,
-                                                          snapshotUuids: chain[1] + "," + chain[2], snapshotGroupUuid: null]]
+                                                          snapshotUuids: chain[1] + "," + chain[2], snapshotGroupUuid: null]] * 2
         assert Q.New(VolumeSnapshotVO.class).count() == 3
 
         detachDataVolumeFromVm {
@@ -177,7 +182,7 @@ class CreateSnapshotOnDataVolumeCase extends SubCase{
         assert asked[OperationCheck.VOLUME_EXPUNGE] == [[volumeUuid: dataVolUuid]] * 2
         assert dbFindByUuid(dataVolUuid, VolumeVO.class) == null
         assert Q.New(VolumeSnapshotVO.class).count() == 0
-        assert asked[OperationCheck.SNAPSHOT_DELETE].size() == 1
+        assert asked[OperationCheck.SNAPSHOT_DELETE].size() == 2
 
         destroyVmInstance {
             uuid = vm.uuid
