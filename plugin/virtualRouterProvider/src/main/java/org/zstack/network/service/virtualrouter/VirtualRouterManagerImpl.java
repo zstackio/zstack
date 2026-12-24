@@ -2292,17 +2292,15 @@ public class VirtualRouterManagerImpl extends AbstractService implements Virtual
             return;
         }
 
-        if (vrVo.getHaStatus() == ApplianceVmHaStatus.Backup) {
-            reconenctVirtualRouter(inv.getUuid(), true);
-            return;
-        }
-
         vyosVersionManager.vyosRouterVersionCheck(inv.getUuid(), new ReturnValueCompletion<VyosVersionCheckResult>(cmsg) {
             @Override
             public void success(VyosVersionCheckResult returnValue) {
                 if (returnValue.isNeedReconnect()) {
                     logger.warn(String.format("virtual router[uuid: %s] need to be reconnected", inv.getUuid()));
                     reconenctVirtualRouter(inv.getUuid(), true);
+                } else if (vrVo.getHaStatus() == ApplianceVmHaStatus.Backup) {
+                    // up to date: it stays as it is, without an alarm, while its host is still connecting
+                    reconenctVirtualRouter(inv.getUuid(), false);
                 }
             }
 

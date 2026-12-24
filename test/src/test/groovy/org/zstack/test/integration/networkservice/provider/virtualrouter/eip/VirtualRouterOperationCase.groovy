@@ -17,10 +17,13 @@ import org.zstack.sdk.ApplianceVmInventory
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
 import org.zstack.network.service.virtualrouter.PingVirtualRouterVmMsg
+import org.zstack.network.service.virtualrouter.ReconnectVirtualRouterVmMsg
 import org.zstack.network.service.virtualrouter.VirtualRouterCommands
 import org.zstack.network.service.virtualrouter.VirtualRouterConstant
 import org.zstack.network.service.virtualrouter.VirtualRouterGlobalConfig
 import org.zstack.network.service.virtualrouter.VirtualRouterManagerImpl
+import org.zstack.network.service.virtualrouter.VirtualRouterMetadataOperator
+import org.zstack.network.service.virtualrouter.VirtualRouterMetadataStruct
 import org.zstack.network.service.virtualrouter.VirtualRouterVmVO
 import org.zstack.network.service.virtualrouter.VirtualRouterVmVO_
 import org.zstack.sdk.EipInventory
@@ -271,6 +274,15 @@ class VirtualRouterOperationCase extends SubCase {
     // a management node that starts checks its routers while their hosts are still connecting
     void testRoutersOfAStartingNodeAreReconnected() {
         String vrUuid = Q.New(VirtualRouterVmVO.class).select(VirtualRouterVmVO_.uuid).listValues().get(0)
+        String upToDate = new VirtualRouterMetadataOperator().getManagementVersion()
+        def startNode = { String version, ApplianceVmHaStatus haStatus, ApplianceVmStatus status ->
+            new VirtualRouterMetadataOperator().updateVirtualRouterMetadata(
+                    new VirtualRouterMetadataStruct(vrUuid: vrUuid, zvrVersion: version))
+            SQL.New(ApplianceVmVO.class).eq(ApplianceVmVO_.uuid, vrUuid)
+                    .set(ApplianceVmVO_.state, VmInstanceState.Unknown)
+                    .set(ApplianceVmVO_.haStatus, haStatus).set(ApplianceVmVO_.status, status).update()
+            bean(VirtualRouterManagerImpl.class).managementNodeReady()
+        }
         def assertStatus = { ApplianceVmStatus status ->
             assert dbFindByUuid(vrUuid, VirtualRouterVmVO.class).status == status
         }
@@ -281,13 +293,25 @@ class VirtualRouterOperationCase extends SubCase {
         }
 
         try {
-            // the backup of a pair, and a router whose last connect did not end
-            [[ApplianceVmHaStatus.Backup, ApplianceVmStatus.Connected],
-             [ApplianceVmHaStatus.NoHa, ApplianceVmStatus.Connecting]].each { haStatus, status ->
-                SQL.New(ApplianceVmVO.class).eq(ApplianceVmVO_.uuid, vrUuid)
-                        .set(ApplianceVmVO_.state, VmInstanceState.Unknown)
-                        .set(ApplianceVmVO_.haStatus, haStatus).set(ApplianceVmVO_.status, status).update()
-                bean(VirtualRouterManagerImpl.class).managementNodeReady()
+            // the backup of a pair whose program is up to date stays connected
+            List<Boolean> statusChanges = Collections.synchronizedList([])
+            def cleanup = notifyWhenReceivedMessage(ReconnectVirtualRouterVmMsg.class) { ReconnectVirtualRouterVmMsg msg ->
+                statusChanges.add(msg.statusChange)
+            }
+            startNode(upToDate, ApplianceVmHaStatus.Backup, ApplianceVmStatus.Connected)
+            retryInSecs {
+                assert statusChanges == [false]
+            }
+            cleanup()
+            // this ping waits behind the refused reconnect
+            PingVirtualRouterVmMsg ping = new PingVirtualRouterVmMsg(virtualRouterVmUuid: vrUuid)
+            bean(CloudBus.class).makeTargetServiceIdByResourceUuid(ping, VmInstanceConstant.SERVICE_ID, vrUuid)
+            assert bean(CloudBus.class).call(ping).connected
+
+            // one with an old program, and a router whose last connect did not end
+            [["3.9.0.0", ApplianceVmHaStatus.Backup, ApplianceVmStatus.Connected],
+             [upToDate, ApplianceVmHaStatus.NoHa, ApplianceVmStatus.Connecting]].each { version, haStatus, status ->
+                startNode(version, haStatus, status)
                 retryInSecs {
                     assertStatus(ApplianceVmStatus.Disconnected)
                 }
