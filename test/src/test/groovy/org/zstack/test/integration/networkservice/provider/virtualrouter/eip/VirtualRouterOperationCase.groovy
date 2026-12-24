@@ -1,8 +1,10 @@
 package org.zstack.test.integration.networkservice.provider.virtualrouter.eip
 
 import org.zstack.appliancevm.ApplianceVmGlobalConfig
+import org.zstack.appliancevm.ApplianceVmHaStatus
 import org.zstack.appliancevm.ApplianceVmStatus
 import org.zstack.appliancevm.ApplianceVmVO
+import org.zstack.appliancevm.ApplianceVmVO_
 import org.zstack.core.cloudbus.CloudBus
 import org.zstack.core.cloudbus.CloudBusCallBack
 import org.zstack.core.db.DatabaseFacade
@@ -13,10 +15,12 @@ import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmNicVO
 import org.zstack.sdk.ApplianceVmInventory
 import org.zstack.core.db.Q
+import org.zstack.core.db.SQL
 import org.zstack.network.service.virtualrouter.PingVirtualRouterVmMsg
 import org.zstack.network.service.virtualrouter.VirtualRouterCommands
 import org.zstack.network.service.virtualrouter.VirtualRouterConstant
 import org.zstack.network.service.virtualrouter.VirtualRouterGlobalConfig
+import org.zstack.network.service.virtualrouter.VirtualRouterManagerImpl
 import org.zstack.network.service.virtualrouter.VirtualRouterVmVO
 import org.zstack.network.service.virtualrouter.VirtualRouterVmVO_
 import org.zstack.sdk.EipInventory
@@ -59,6 +63,7 @@ class VirtualRouterOperationCase extends SubCase {
             testVirtualRouterReconnect()
             testUpdateGlobalConfigAndPingVirtualRouter()
             testPingTimeoutDoesNotBlockReboot()
+            testRoutersOfAStartingNodeAreReconnected()
             testQueryVirtualRouterVm()
             testQueryVRImage()
         }
@@ -260,6 +265,46 @@ class VirtualRouterOperationCase extends SubCase {
                 value = 15
                 sessionId = adminSession()
             }
+        }
+    }
+
+    // a management node that starts checks its routers while their hosts are still connecting
+    void testRoutersOfAStartingNodeAreReconnected() {
+        String vrUuid = Q.New(VirtualRouterVmVO.class).select(VirtualRouterVmVO_.uuid).listValues().get(0)
+        def assertStatus = { ApplianceVmStatus status ->
+            assert dbFindByUuid(vrUuid, VirtualRouterVmVO.class).status == status
+        }
+        boolean initialized = false
+        env.afterSimulator(VirtualRouterConstant.VR_INIT) { rsp, HttpEntity<String> e ->
+            initialized = true
+            return rsp
+        }
+
+        try {
+            // the backup of a pair, and a router whose last connect did not end
+            [[ApplianceVmHaStatus.Backup, ApplianceVmStatus.Connected],
+             [ApplianceVmHaStatus.NoHa, ApplianceVmStatus.Connecting]].each { haStatus, status ->
+                SQL.New(ApplianceVmVO.class).eq(ApplianceVmVO_.uuid, vrUuid)
+                        .set(ApplianceVmVO_.state, VmInstanceState.Unknown)
+                        .set(ApplianceVmVO_.haStatus, haStatus).set(ApplianceVmVO_.status, status).update()
+                bean(VirtualRouterManagerImpl.class).managementNodeReady()
+                retryInSecs {
+                    assertStatus(ApplianceVmStatus.Disconnected)
+                }
+
+                // the host is back
+                initialized = false
+                SQL.New(ApplianceVmVO.class).eq(ApplianceVmVO_.uuid, vrUuid)
+                        .set(ApplianceVmVO_.state, VmInstanceState.Running).update()
+                VirtualRouterGlobalConfig.PING_INTERVAL.updateValue(1)
+                retryInSecs {
+                    assert initialized
+                    assertStatus(ApplianceVmStatus.Connected)
+                }
+            }
+        } finally {
+            env.cleanSimulatorAndMessageHandlers()
+            VirtualRouterGlobalConfig.PING_INTERVAL.updateValue(15)
         }
     }
 }

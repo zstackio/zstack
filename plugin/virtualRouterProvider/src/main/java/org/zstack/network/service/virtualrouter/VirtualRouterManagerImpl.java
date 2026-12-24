@@ -2288,12 +2288,12 @@ public class VirtualRouterManagerImpl extends AbstractService implements Virtual
         }
 
         if (vrVo.getStatus() == ApplianceVmStatus.Connecting) {
-            reconenctVirtualRouter(inv.getUuid(), false);
+            reconenctVirtualRouter(inv.getUuid(), true);
             return;
         }
 
         if (vrVo.getHaStatus() == ApplianceVmHaStatus.Backup) {
-            reconenctVirtualRouter(inv.getUuid(), false);
+            reconenctVirtualRouter(inv.getUuid(), true);
             return;
         }
 
