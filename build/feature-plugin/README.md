@@ -3023,8 +3023,9 @@ an error, never answered with a part of the VMs.
 ones above. The line `1.8 list.filter` of `ui-exports.txt` has them as `<name>/<key>`, for example `Host/serverUuid` or
 `Cluster.Host/ipmiAddress`: fields of the rows as the management node calls them. A text finds every row that contains
 it, a number and a date take a range, sizes in GiB. A key that the list can search already adds nothing. Fields that are
-true or false and the tags of the rows are not among them, use a condition of a toolbar. With `"requiredApis": []` a key
-that is a column of the list is there for the users who may see the column, any other key for every user of the list.
+true or false are not among them. The tags of the rows, `__systemTag__` and `__userTag__`, still stand in that line, but
+the packer refuses them. For both use a condition of a toolbar. With `"requiredApis": []` a key that is a column of the
+list is there for the users who may see the column, any other key for every user of the list.
 
 **Search fields of a related object (contract 1.9).** The rows of a list belong to other objects: a load balancer has a
 virtual IP, a VM has an image. `<relation>.<field>` finds the rows by a field of such an object:
