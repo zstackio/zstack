@@ -30,6 +30,7 @@ import org.zstack.kvm.KVMAgentCommands.HostFactResponse;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -68,6 +69,16 @@ public class TestKvmFeaturePluginPush {
         @Override
         List<String> connectedHosts() {
             return new ArrayList<>(new TreeSet<>(connected));
+        }
+
+        // takes over what zstack-ctl laid out
+        @Override
+        public void agentPartsChanged() {
+            try {
+                TestKvmFeaturePluginPush.this.index("p aa\n");
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
     };
     private final Map<String, Deque<ChainTask>> queues = new HashMap<>();
@@ -282,6 +293,8 @@ public class TestKvmFeaturePluginPush {
         connected.addAll(Arrays.asList("h3", "h4"));
         othersHosts.add("h4");
         Files.write(new File(tmp.getRoot(), "p.tar.gz").toPath(), new byte[]{1});
+        // a command laid p out while the node started, the module got its parts before
+        index("p cc\n");
         // an upgrade this node is still to follow
         deployer.enabled.put("p", "bb");
         compareHosts();

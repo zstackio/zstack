@@ -397,6 +397,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
      * may have the agent part of a change that was undone, from a node that was cut off from the others meanwhile.
      */
     void compareConnectedHosts() {
+        // zstack-ctl, typed by hand while this node started, may have changed the parts after the module got them
+        agentPartsChanged();
         if (!new File(index()).exists()) {
             // no agent part ever came to this node
             return;

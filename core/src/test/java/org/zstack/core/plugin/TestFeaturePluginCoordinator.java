@@ -1430,6 +1430,11 @@ public class TestFeaturePluginCoordinator {
         c.fetchMissingPackages();
         assertFalse(c.calls.toString(), c.calls.contains("reconcile --json"));
 
+        // it is taken out here, and still no node has the package
+        c.answers.put("reconcile --json --dry-run", String.format(plan, missing, "PackageMissing").replace("[\"net\"]", "[]"));
+        c.fetchMissingPackages();
+        assertFalse(c.calls.toString(), c.calls.contains("reconcile --json"));
+
         // the node is back
         c.answers.put("reconcile --json --dry-run", String.format(plan, missing, "PackageMissing"));
         answer[0] = content;

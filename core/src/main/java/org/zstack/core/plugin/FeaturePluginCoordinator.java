@@ -1398,6 +1398,11 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                         + " they stay and nothing is changed: %s", stuck));
                 return;
             }
+            List<String> arrived = (List<String>) now.getOrDefault("materialized", new ArrayList<>());
+            if (leaving.isEmpty() && arrived.isEmpty() && desiredPlugins().equals(desiredHere)) {
+                // no node gives the missing packages: an operation of a user would wait for a pass that changes nothing
+                return;
+            }
             Map<String, Object> result = runCtlJson("reconcile --json");
             refreshDrivers();
             Map<String, String> failures = applyAndPublish(!told || agentChanged(result));
