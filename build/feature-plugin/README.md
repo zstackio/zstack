@@ -107,6 +107,7 @@ packed, not run.
 | You want to | Read | With |
 | --- | --- | --- |
 | run a program on the routers, add lines to their haproxy, firewall and dnsmasq | [Router plugins](#router-plugins-contract-17) | `RouterConnectHook`, `RouterPluginCommands`, `RouterFillIns` |
+| the same on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) | `vrouter.loadBalancerInstances` |
 | look into the console connections | [A part in the console proxy](#a-part-in-the-console-proxy-contract-15) | `consoleproxy` (reserved) |
 | carry bytes between a browser and a host, for a terminal for example | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) | `ConsoleStream` |
 
@@ -210,6 +211,7 @@ vrouter:
   limits: {memoryMiB: 64, cpuPercent: 10, pids: 32, dataMiB: 64}   # ceilings 128, 20, 64, 256
   permissions: [kernel-log, network]   # journal reading; the router's network namespace
   fillIns: [haproxy, firewall, dnsmasq]
+  loadBalancerInstances: true           # contract 1.9: also on the instances of dedicated load balancers
 ```
 
 The router receives only the signed router part of the package. The management node checks it before sending (the
@@ -329,6 +331,23 @@ for pair in amd64:x86_64 arm64:aarch64 loong64:loongarch64; do
         go build -trimpath -ldflags='-s -w -buildid=' -o "$out/plugin" ./src/main/go || exit 1
 done
 ```
+
+### Instances of dedicated load balancers (contract 1.9)
+
+An instance of a dedicated load balancer runs the same program as a router. With `loadBalancerInstances: true` under
+`vrouter` the package goes to the instances as well, by the rules for routers: at each create, start, reboot and
+reconnect, and with the next ping after it was installed, upgraded or uninstalled. The calls, commands and fill-ins
+above take the UUID of the instance where they take that of a router. Without the word nothing of a package reaches an
+instance, and its hooks are not called for one.
+
+- An instance calls a hook only when the package's part is there. A router calls `onConnected` also without it.
+- A UUID with a row in `SlbVmInstanceVO` is an instance's. It serves the load balancers of its group
+  (`SlbLoadBalancerVO.slbGroupUuid`).
+- `postWithPeer` and `setWithPeer` know pairs of routers only and reach just the instance named. Each instance of a
+  dedicated pair gets its own calls of the hooks; to reach both at once, call each instance with the same
+  `slbGroupUuid`.
+- When a later version of the package leaves the word out, the instances lose it and the routers keep it.
+- Uninstall such a package before the platform goes back to contract 1.8: that platform takes nothing off an instance.
 
 ## Build
 
@@ -552,6 +571,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | bytes in both directions between a page and the plugin's part on a host | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) |
 | another certificate for an HTTPS listener in one step | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) |
+| the router part on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) |
 
 ### What contract 1.8 changes for earlier packages
 

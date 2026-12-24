@@ -10,8 +10,10 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.db.DatabaseFacade;
+import org.zstack.core.db.DatabaseGlobalProperty;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginPackageInventory;
+import org.zstack.header.core.external.plugin.GetFeaturePluginsOnNodeReply;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
@@ -42,7 +44,9 @@ import java.util.function.Supplier;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class TestRouterPluginSnapshot {
@@ -382,6 +386,186 @@ public class TestRouterPluginSnapshot {
         }
         assertEquals(expected, rows);
         assertNull("a plugin without a part for routers", onNode("n2").notRunning("a", asked, targets, routers, Collections.emptyMap()));
+    }
+
+    private static final String PROGRAM = "\"binary\":\"agent/vrouter/{arch}/plugin\"";
+    private static final String OTHER_SHA = SHA.replace('0', 'e');
+
+    private static Map<String, String> instance(String uuid, String desired) {
+        Map<String, String> row = delivered(uuid, desired);
+        row.put("applianceVmType", "SLB");
+        return row;
+    }
+
+    @Test
+    public void theListNamesAnInstanceOnlyForAPackageThatAsksForInstances() {
+        Map<String, RouterPluginSnapshot.Target> targets = new TreeMap<>();
+        targets.put("asks", target("{" + PROGRAM + ",\"loadBalancerInstances\":true}", ">=1.9"));
+        targets.put("declines", target("{" + PROGRAM + ",\"loadBalancerInstances\":false}", ">=1.9"));
+        targets.put("silent", target("{" + PROGRAM + "}", ">=1.7"));
+        String all = String.format("{\"asks\":\"%s\",\"declines\":\"%s\",\"silent\":\"%s\"}", SHA, SHA, SHA);
+        String one = String.format("{\"asks\":\"%s\"}", SHA);
+        Map<String, Map<String, Map<String, Map<String, String>>>> reports = Collections.singletonMap("n1", ImmutableMap.of(
+                "n1-router", Collections.emptyMap(), "n1-instance", Collections.emptyMap()));
+        assertEquals("both have what they take", Collections.emptyMap(), onNode("n1").deployingRouters(targets,
+                Arrays.asList(delivered("n1-router", all), instance("n1-instance", one)), reports));
+
+        Map<String, List<Map<String, String>>> listed = onNode("n1").deployingRouters(targets,
+                Arrays.asList(delivered("n1-router", one), instance("n1-instance", "{\"silent\":\"" + SHA + "\"}")), reports);
+        Map<String, List<String>> waiting = new TreeMap<>();
+        listed.forEach((id, rows) -> rows.forEach(row -> waiting.computeIfAbsent(id, k -> new ArrayList<>())
+                .add(row.get("routerUuid") + (row.containsKey("pluginSha") ? "" : " loses it"))));
+        assertEquals(ImmutableMap.of("asks", Arrays.asList("n1-router", "n1-instance"), "declines", Arrays.asList("n1-router"),
+                "silent", Arrays.asList("n1-router", "n1-instance loses it")), waiting);
+
+        List<Map<String, String>> routers = Collections.singletonList(instance("n1-instance", one));
+        assertEquals(Collections.emptyList(), onNode("n1").notRunning("asks", Arrays.asList("n1-instance"), targets, routers, reports));
+        assertEquals("a package that is not there does not run", "Unbound", onNode("n1").notRunning("silent",
+                Arrays.asList("n1-instance"), targets, routers, reports).get(0).get("state"));
+    }
+
+    /** What the statements of a delivery find: the packages installed, the kind of each router, and its revision. */
+    private static class Tables {
+        final Map<String, Map<String, Object>> packages = new TreeMap<>();
+        final Map<String, String> kinds = new HashMap<>();
+        final Map<String, Map<String, Object>> revisions = new HashMap<>();
+
+        void install(String id, String vrouter, String contract, String sha) {
+            packages.put(id, ImmutableMap.of("id", id, "version", "1.0.0", "sha256", sha, "descriptor",
+                    target(vrouter, contract, sha).descriptor.replace("router-probe", id)));
+        }
+
+        private List<Map<String, Object>> select(String sql, Map<Object, Object> args) {
+            if (sql.contains("FROM FeaturePluginVO")) {
+                return new ArrayList<>(packages.values());
+            }
+            if (sql.contains("FROM ApplianceVmVO")) {
+                return Collections.singletonList(ImmutableMap.of("applianceVmType", kinds.get(args.get(1))));
+            }
+            if (sql.contains("FROM RouterPluginRevisionVO")) {
+                return revisions.containsKey(args.get(1)) ? Collections.singletonList(revisions.get(args.get(1))) : Collections.emptyList();
+            }
+            return Collections.singletonList(ImmutableMap.of("a lock of the database", 1));
+        }
+
+        private int update(String sql, Map<Object, Object> args) {
+            if (sql.startsWith("INSERT")) {
+                Map<String, Object> row = revisions.computeIfAbsent((String) args.get(1), k -> new LinkedHashMap<>());
+                row.put("revision", args.get(2));
+                row.put("ownerUuid", args.get(3));
+                row.put("desired", args.get(4));
+                row.putIfAbsent("attempt", 0L);
+            } else if (sql.contains("attempt=?, removals=?")) {
+                revisions.get(args.get(3)).put("attempt", args.get(1));
+                revisions.get(args.get(3)).put("removals", args.get(2));
+            } else {
+                revisions.get(args.get(2)).put("removals", null);
+            }
+            return 1;
+        }
+
+        private static ResultSet rows(List<Map<String, Object>> rows) {
+            int[] at = {-1};
+            return (ResultSet) Proxy.newProxyInstance(Tables.class.getClassLoader(), new Class[]{ResultSet.class}, (proxy, method, args) -> {
+                if (method.getName().equals("next") || method.getName().equals("first")) {
+                    return ++at[0] < rows.size();
+                }
+                return !method.getName().startsWith("get") ? null : args[0] instanceof Integer
+                        ? new ArrayList<>(rows.get(at[0]).values()).get((Integer) args[0] - 1) : rows.get(at[0]).get(args[0]);
+            });
+        }
+
+        DatabaseFacade dbf() {
+            Connection connection = (Connection) Proxy.newProxyInstance(Tables.class.getClassLoader(), new Class[]{Connection.class},
+                    (proxy, method, args) -> {
+                        if (!method.getName().equals("prepareStatement")) {
+                            return method.getName().equals("isValid") ? true : null;
+                        }
+                        Map<Object, Object> values = new HashMap<>();
+                        return Proxy.newProxyInstance(Tables.class.getClassLoader(), new Class[]{PreparedStatement.class}, (p, call, given) -> {
+                            if (call.getName().startsWith("set")) {
+                                values.put(given[0], given[1]);
+                            }
+                            return call.getName().equals("executeQuery") ? rows(select((String) args[0], values))
+                                    : call.getName().equals("executeUpdate") ? (Object) update((String) args[0], values)
+                                    : call.getName().equals("execute") ? true : null;
+                        });
+                    });
+            DataSource source = answering(DataSource.class, ImmutableMap.of("getConnection", () -> connection));
+            return answering(DatabaseFacade.class, ImmutableMap.of("getDataSource", () -> source));
+        }
+    }
+
+    @Test
+    public void anInstanceTakesOnlyThePackagesThatAskForInstances() throws Exception {
+        DatabaseGlobalProperty.GLockWaitTimeout = 0L; // the class of the lock reads it when it is loaded
+        Tables tables = new Tables();
+        tables.kinds.put("router", "vpcvrouter");
+        tables.kinds.put("instance", "SLB");
+        RouterPluginSnapshot snapshots = new RouterPluginSnapshot(tables.dbf(), new FeaturePluginCoordinator() {
+            @Override
+            Map<String, GetFeaturePluginsOnNodeReply> pluginsOnNodes(Map<String, String> silent) {
+                GetFeaturePluginsOnNodeReply node = new GetFeaturePluginsOnNodeReply();
+                node.setNodeUuid("n1");
+                node.setLoadedIds(new ArrayList<>(tables.packages.keySet()));
+                node.setInventories(new ArrayList<>());
+                tables.packages.forEach((id, row) -> {
+                    FeaturePluginInventory inv = new FeaturePluginInventory();
+                    inv.setId(id);
+                    inv.setVersion("1.0.0");
+                    inv.setSha256((String) row.get("sha256"));
+                    inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
+                    inv.setActivation(FeaturePluginInventory.ACTIVATION_HOT);
+                    node.getInventories().add(inv);
+                });
+                return Collections.singletonMap("n1", node);
+            }
+
+            @Override
+            List<FeaturePluginPackageInventory> packages() {
+                List<FeaturePluginPackageInventory> packages = new ArrayList<>();
+                tables.packages.forEach((id, row) -> {
+                    FeaturePluginPackageInventory pkg = listed((String) row.get("sha256"));
+                    pkg.setId(id);
+                    pkg.setRouterContract(((String) row.get("descriptor")).contains(">=1.9") ? ">=1.9" : ">=1.7");
+                    packages.add(pkg);
+                });
+                return packages;
+            }
+
+            @Override
+            ErrorCode licenseError(PluginDescriptor plugin, LicenseCheckPoint point) {
+                return null;
+            }
+        }, answering(ResourceDestinationMaker.class, ImmutableMap.of("isManagedByUs", () -> true, "makeDestination", () -> "n1",
+                "getManagementNodesInHashRing", () -> Collections.singletonList("n1"))), folder.getRoot().toPath(), Collections::emptyList);
+
+        tables.install("silent", "{" + PROGRAM + "}", ">=1.7", SHA);
+        assertTrue("an instance is never contacted for it", snapshots.idle("instance"));
+        assertFalse(snapshots.takes("instance", "silent"));
+        snapshots.unbound("instance", () -> true);
+        assertNull("nor listed as waiting", tables.revisions.get("instance"));
+        assertFalse(snapshots.idle("router"));
+
+        tables.install("asks", "{" + PROGRAM + ",\"loadBalancerInstances\":true}", ">=1.9", SHA);
+        assertTrue(snapshots.takes("instance", "asks"));
+        RouterPluginSnapshot.Snapshot sent = snapshots.prepare("instance");
+        assertEquals(Collections.singleton("asks"), sent.ids());
+        assertTrue(snapshots.canReuse("instance", sent.receipt));
+        snapshots.prepare("router");
+        assertEquals("the set of a router", String.format("{\"asks\":\"%s\",\"silent\":\"%s\"}", SHA, SHA),
+                tables.revisions.get("router").get("desired"));
+
+        // its next version does not ask any more: the instance has to lose it, while routers and nodes keep the package
+        tables.install("asks", "{" + PROGRAM + "}", ">=1.7", OTHER_SHA);
+        assertFalse(snapshots.canReuse("instance", sent.receipt));
+        assertFalse(snapshots.idle("instance"));
+        sent = snapshots.prepare("instance");
+        assertEquals(Collections.emptySet(), sent.ids());
+        assertEquals("{\"asks\":true}", tables.revisions.get("instance").get("removals"));
+        assertTrue(snapshots.canReuse("instance", sent.receipt));
+        snapshots.finish(sent.receipt, null);
+        assertTrue("nothing is left there", snapshots.idle("instance"));
     }
 
     private static FeaturePluginPackageInventory listed(String sha) {

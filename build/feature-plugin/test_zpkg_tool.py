@@ -1841,6 +1841,13 @@ class TestAgentCheck(CheckCase):
                 del desc['vrouter'][key]
             else:
                 desc['vrouter'][key] = saved
+        desc['vrouter']['loadBalancerInstances'] = True
+        self.assertEqual(['vrouter.loadBalancerInstances requires contract >=1.9'], check())
+        desc['requires']['contract'] = '>=1.9'
+        self.assertEqual([], check())
+        desc['vrouter']['loadBalancerInstances'] = 'some'
+        self.assertTrue(check(), 'neither true nor false')
+        del desc['vrouter']['loadBalancerInstances']
         del desc['vrouter']['binary']
         self.assertTrue(check(), 'a program the descriptor does not declare')
         os.remove(program)
