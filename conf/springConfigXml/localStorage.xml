@@ -11,6 +11,11 @@
     http://zstack.org/schema/zstack/plugin.xsd"
        default-init-method="init" default-destroy-method="destroy">
 
+    <bean class="org.zstack.core.plugin.DeclaredCheck$Point">
+        <constructor-arg value="localStorage.liveMigrate.guestPlatform"/>
+        <constructor-arg value="9"/>
+    </bean>
+
     <bean id="LocalStorageFactory" class="org.zstack.storage.primary.local.LocalStorageFactory">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.storage.primary.PrimaryStorageFactory"/>

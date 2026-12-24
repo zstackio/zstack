@@ -1,5 +1,6 @@
 package org.zstack.core.config;
 
+import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -10,18 +11,22 @@ import org.zstack.core.config.schema.GuestOsCharacter;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.db.Q;
 import org.zstack.core.db.SQL;
+import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.header.core.external.plugin.FeaturePluginVO;
+import org.zstack.header.core.external.plugin.FeaturePluginVO_;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.image.GuestOsCategoryVO;
 import org.zstack.header.image.GuestOsCategoryVO_;
+import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.path.PathUtil;
 
 import javax.xml.bind.JAXBContext;
 import javax.xml.bind.Unmarshaller;
 import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 @Configurable(preConstruction = true, autowire = Autowire.BY_TYPE)
 public class GuestOsHelper {
@@ -40,6 +45,17 @@ public class GuestOsHelper {
     private static final String GUEST_OS_CHARACTER_FILE = "guestOs/guestOsCharacter.xml";
     private static final Map<String, GuestOsCategory.Config> allGuestOsCategory = new ConcurrentHashMap<>();
     private static final Map<String, GuestOsCharacter.Config> allGuestOsCharacter = new ConcurrentHashMap<>();
+    // those the pages offer
+    private static final List<String> PLATFORMS = Arrays.asList("Linux", "Windows", "Other");
+
+    // by plugin id, for each feature plugin loaded on this node
+    private final Map<String, PluginSystems> pluginSystems = new TreeMap<>();
+    private volatile Map<String, GuestOsCharacter.Config> pluginCharacters = Collections.emptyMap();
+
+    private static class PluginSystems {
+        List<GuestOsCategory.Config> categories = Collections.emptyList();
+        List<GuestOsCharacter.Config> characters = Collections.emptyList();
+    }
 
     public synchronized void initGuestOsRelatedDb() {
         initGuestOsCategory();
@@ -47,54 +63,157 @@ public class GuestOsHelper {
     }
 
     public List<GuestOsCharacter.Config> getAllGuestOsCharacter() {
-        return new ArrayList<>(allGuestOsCharacter.values());
+        List<GuestOsCharacter.Config> all = new ArrayList<>(allGuestOsCharacter.values());
+        all.addAll(pluginCharacters.values());
+        return all;
     }
 
     public GuestOsCharacter.Config getGuestOsCharacter(String architecture, String platform, String osRelease) {
-        return allGuestOsCharacter.get(String.format("%s_%s_%s", architecture, platform, osRelease));
+        String key = characterKey(architecture, platform, osRelease);
+        return allGuestOsCharacter.getOrDefault(key, pluginCharacters.get(key));
     }
 
-    private void initGuestOsCharacter() {
-        GuestOsCharacter configs;
-        File guestOsCharacterFile = PathUtil.findFileOnClassPath(GUEST_OS_CHARACTER_FILE);
+    private static String characterKey(String architecture, String platform, String osRelease) {
+        return String.format("%s_%s_%s", architecture, platform, osRelease);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T read(File file) {
         try {
             JAXBContext context = JAXBContext.newInstance("org.zstack.core.config.schema");
             Unmarshaller unmarshaller = context.createUnmarshaller();
-            configs = (GuestOsCharacter) unmarshaller.unmarshal(guestOsCharacterFile);
+            return (T) unmarshaller.unmarshal(file);
         } catch (Exception e){
             throw new CloudRuntimeException(e);
         }
+    }
+
+    private void initGuestOsCharacter() {
+        GuestOsCharacter configs = read(PathUtil.findFileOnClassPath(GUEST_OS_CHARACTER_FILE));
         for (GuestOsCharacter.Config config : configs.getOsInfo()) {
             validateGuestOsCharacter(config);
-            allGuestOsCharacter.put(String.format("%s_%s_%s", config.getArchitecture(), config.getPlatform(), config.getOsRelease()), config);
+            allGuestOsCharacter.put(characterKey(config.getArchitecture(), config.getPlatform(), config.getOsRelease()), config);
         }
     }
 
     private void initGuestOsCategory() {
-        GuestOsCategory configs;
-        File guestOsCategoryFile = PathUtil.findFileOnClassPath(GUEST_OS_CATEGORY_FILE);
-        try {
-            JAXBContext context = JAXBContext.newInstance("org.zstack.core.config.schema");
-            Unmarshaller unmarshaller = context.createUnmarshaller();
-            configs = (GuestOsCategory) unmarshaller.unmarshal(guestOsCategoryFile);
-        } catch (Exception e){
-            throw new CloudRuntimeException(e);
-        }
+        GuestOsCategory configs = read(PathUtil.findFileOnClassPath(GUEST_OS_CATEGORY_FILE));
         for (GuestOsCategory.Config config : configs.getOsInfo()) {
             allGuestOsCategory.put(config.getOsRelease(), config);
-            if (!Q.New(GuestOsCategoryVO.class).eq(GuestOsCategoryVO_.osRelease, config.getOsRelease()).isExists()) {
-                GuestOsCategoryVO vo = new GuestOsCategoryVO();
-                vo.setPlatform(config.getPlatform());
-                vo.setName(config.getName());
-                vo.setVersion(config.getVersion());
-                vo.setOsRelease(config.getOsRelease());
-                vo.setUuid(Platform.getUuid());
-                dbf.persist(vo);
+            persistIfAbsent(config, Platform.getUuid());
+        }
+
+        syncPluginSystems();
+    }
+
+    private void persistIfAbsent(GuestOsCategory.Config config, String uuid) {
+        if (!Q.New(GuestOsCategoryVO.class).eq(GuestOsCategoryVO_.osRelease, config.getOsRelease()).isExists()) {
+            GuestOsCategoryVO vo = new GuestOsCategoryVO();
+            vo.setPlatform(config.getPlatform());
+            vo.setName(config.getName());
+            vo.setVersion(config.getVersion());
+            vo.setOsRelease(config.getOsRelease());
+            vo.setUuid(uuid);
+            dbf.persist(vo);
+        }
+    }
+
+    /**
+     * Reads the systems a feature plugin brings, in the same two files as the platform's.
+     */
+    public synchronized void addPluginSystems(LoadedFeaturePlugin plugin) {
+        PluginSystems systems = new PluginSystems();
+        for (File file : plugin.filesUnder("guestOs/")) {
+            String name = "guestOs/" + file.getName();
+            plugin.requireContractMinor(9, name);
+            if (GUEST_OS_CATEGORY_FILE.equals(name)) {
+                systems.categories = GuestOsHelper.<GuestOsCategory>read(file).getOsInfo();
+            } else if (GUEST_OS_CHARACTER_FILE.equals(name)) {
+                List<GuestOsCharacter.Config> characters = GuestOsHelper.<GuestOsCharacter>read(file).getOsInfo();
+                systems.characters = characters == null ? Collections.emptyList() : characters;
             }
         }
 
+        Map<String, String> platforms = new HashMap<>();
+        for (GuestOsCategory.Config config : systems.categories) {
+            // the lengths of the columns
+            if (!fits(config.getOsRelease(), 64) || !fits(config.getName(), 32) || config.getVersion() == null
+                    || config.getVersion().length() > 32 || !PLATFORMS.contains(config.getPlatform())) {
+                throw new IllegalArgumentException(String.format("%s of feature plugin %s: %s needs an osRelease of at most"
+                                + " 64 characters, a name and a version of at most 32, the version may be empty, and a platform of %s",
+                        GUEST_OS_CATEGORY_FILE, plugin.getId(), JSONObjectUtil.toJsonString(config), PLATFORMS));
+            }
+            platforms.put(config.getOsRelease(), config.getPlatform());
+        }
+        for (GuestOsCharacter.Config config : systems.characters) {
+            if (config.getPlatform() == null || !config.getPlatform().equals(platforms.get(config.getOsRelease()))) {
+                throw new IllegalArgumentException(String.format("%s of feature plugin %s names %s of %s, which its %s does not have",
+                        GUEST_OS_CHARACTER_FILE, plugin.getId(), config.getOsRelease(), config.getPlatform(), GUEST_OS_CATEGORY_FILE));
+            }
+            validateGuestOsCharacter(config);
+        }
+        pluginSystems.put(plugin.getId(), systems);
+    }
+
+    private static boolean fits(String value, int length) {
+        return StringUtils.isNotBlank(value) && value.length() <= length;
+    }
+
+    public synchronized void removePluginSystems(String pluginId) {
+        PluginSystems systems = pluginSystems.remove(pluginId);
+        if (systems != null && !systems.categories.isEmpty()) {
+            syncPluginSystems();
+        }
+    }
+
+    // the uuid of a row tells every management node which plugin it is from
+    private static String systemUuid(String pluginId, String osRelease) {
+        return Platform.getUuidFromBytes((pluginId + ":" + osRelease).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Brings the table to the systems of the platform and those of the feature plugins loaded on this node. The platform
+     * wins a name, then the first plugin. A row of a plugin that is installed but not loaded here stays: the plugin may
+     * run on another management node, or this one is about to load it.
+     */
+    public synchronized void syncPluginSystems() {
+        Map<String, String> owners = new HashMap<>();
+        Map<String, GuestOsCharacter.Config> characters = new HashMap<>();
+        pluginSystems.forEach((id, systems) -> {
+            for (GuestOsCategory.Config config : systems.categories) {
+                if (!allGuestOsCategory.containsKey(config.getOsRelease())
+                        && owners.putIfAbsent(config.getOsRelease(), id) == null) {
+                    String uuid = systemUuid(id, config.getOsRelease());
+                    persistIfAbsent(config, uuid);
+                    // another version of the plugin may have described it otherwise
+                    SQL.New(GuestOsCategoryVO.class).eq(GuestOsCategoryVO_.uuid, uuid)
+                            .set(GuestOsCategoryVO_.platform, config.getPlatform())
+                            .set(GuestOsCategoryVO_.name, config.getName())
+                            .set(GuestOsCategoryVO_.version, config.getVersion()).update();
+                }
+            }
+            for (GuestOsCharacter.Config config : systems.characters) {
+                if (id.equals(owners.get(config.getOsRelease()))) {
+                    characters.put(characterKey(config.getArchitecture(), config.getPlatform(), config.getOsRelease()), config);
+                }
+            }
+        });
+        pluginCharacters = characters;
+
         //delete release not in config
-        SQL.New(GuestOsCategoryVO.class).notIn(GuestOsCategoryVO_.osRelease, allGuestOsCategory.keySet()).delete();
+        Set<String> kept = new HashSet<>(allGuestOsCategory.keySet());
+        kept.addAll(owners.keySet());
+        List<GuestOsCategoryVO> others = Q.New(GuestOsCategoryVO.class).notIn(GuestOsCategoryVO_.osRelease, kept).list();
+        if (others.isEmpty()) {
+            return;
+        }
+        Set<String> elsewhere = new HashSet<>(Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id).listValues());
+        elsewhere.removeAll(pluginSystems.keySet());
+        others.removeIf(vo -> elsewhere.stream().anyMatch(id -> systemUuid(id, vo.getOsRelease()).equals(vo.getUuid())));
+        if (!others.isEmpty()) {
+            SQL.New(GuestOsCategoryVO.class).in(GuestOsCategoryVO_.uuid,
+                    others.stream().map(GuestOsCategoryVO::getUuid).collect(Collectors.toList())).delete();
+        }
     }
 
     private void validateGuestOsCharacter(GuestOsCharacter.Config config) {

@@ -1177,6 +1177,14 @@ public class VolumeBase extends AbstractVolume implements Volume {
             return;
         }
 
+        // the volumes of a VM go with it, which vm.expunge is about
+        ErrorCode refusal = self.getType() != VolumeType.Data ? null : operationChecks.check(OperationCheck.VOLUME_EXPUNGE,
+                () -> Collections.singletonMap("volumeUuid", self.getUuid()));
+        if (refusal != null) {
+            completion.fail(refusal);
+            return;
+        }
+
         final VolumeInventory inv = getSelfInventory();
         String accountUuid = self.getAccountUuid();
         List<VolumeBeforeExpungeExtensionPoint> exts = pluginRgty.getExtensionList(VolumeBeforeExpungeExtensionPoint.class);
