@@ -31,6 +31,9 @@ import org.zstack.header.tag.SystemTagVO_;
 import org.zstack.tag.PatternedSystemTag;
 import org.zstack.tag.SystemTagCreator;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.core.external.plugin.FeaturePluginState;
+import org.zstack.header.core.external.plugin.FeaturePluginVO;
+import org.zstack.header.core.external.plugin.FeaturePluginVO_;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.exception.CloudRuntimeException;
@@ -728,11 +731,15 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
      * list different agent parts while a change goes from node to node, and while a node lacks its package files.
      *
      * @param reported what the host's agent loaded, plugin id -&gt; {status, sha256}; an older agent gives no sha256
-     * @return the plugins of the index the host does not have, or has from another package; not those only the host has,
-     * for this node may be the one that lacks its files
+     * @return the plugins of the index the host does not have, or has from another package, and those the host has that
+     * are uninstalled or disabled; not another one only the host has, for this node may be the one that lacks its files
      */
-    static Set<String> deployedOtherwise(Map<String, Map<String, String>> reported, Map<String, String> index) {
-        Set<String> ret = new TreeSet<>();
+    Set<String> deployedOtherwise(Map<String, Map<String, String>> reported, Map<String, String> index) {
+        Set<String> ret = new TreeSet<>(reported.keySet());
+        ret.removeAll(index.keySet());
+        if (!ret.isEmpty()) {
+            ret.removeAll(enabledPlugins());
+        }
         index.forEach((id, sha256) -> {
             Map<String, String> status = reported.get(id);
             if (status == null || status.get("sha256") != null && !status.get("sha256").equals(sha256)) {
@@ -740,6 +747,12 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             }
         });
         return ret;
+    }
+
+    // overridden by tests, which have no database
+    List<String> enabledPlugins() {
+        return Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.id)
+                .eq(FeaturePluginVO_.state, FeaturePluginState.Enabled).listValues();
     }
 
     // the kvm playbook deployed the host's agent parts by the time its connection reaches here
@@ -766,7 +779,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                     Set<String> others = deployedOtherwise(context.getFeaturePlugins(), installed);
                     if (!others.isEmpty()) {
                         logger.warn(String.format("the playbook of host[uuid:%s] ran on a management node that listed"
-                                + " other kvmagent parts of feature plugins, pushed to the host now: %s", hostUuid, others));
+                                + " other kvmagent parts of feature plugins, changed on the host now: %s", hostUuid, others));
                         missed.addAll(others);
                     }
                 }

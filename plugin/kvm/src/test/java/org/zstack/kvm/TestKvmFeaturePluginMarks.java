@@ -30,6 +30,7 @@ public class TestKvmFeaturePluginMarks {
         final Map<String, Set<String>> tags = new TreeMap<>();
         // hosts whose every tag write fails, as a database that is gone
         final Set<String> unwritable = new HashSet<>();
+        final List<String> enabled = new ArrayList<>();
         String index;
 
         @Override
@@ -61,6 +62,11 @@ public class TestKvmFeaturePluginMarks {
         @Override
         String index() {
             return index;
+        }
+
+        @Override
+        List<String> enabledPlugins() {
+            return enabled;
         }
 
         Set<String> of(String host) {

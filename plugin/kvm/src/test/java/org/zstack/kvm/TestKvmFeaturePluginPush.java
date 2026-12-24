@@ -236,13 +236,18 @@ public class TestKvmFeaturePluginPush {
         Files.write(new File(tmp.getRoot(), "a.tar.gz").toPath(), new byte[]{1});
         Files.write(new File(tmp.getRoot(), "b.tar.gz").toPath(), new byte[]{2});
 
-        // d is not removed: this node may lack its package files
-        connect(new String[]{"b", "Loaded", "b0"}, new String[]{"c", "Loaded", "c1"}, new String[]{"d", "Loaded", "d1"});
+        // d is not removed: this node may lack its package files; e is, it is disabled or uninstalled
+        deployer.enabled.addAll(Arrays.asList("a", "b", "c", "d"));
+        connect(new String[]{"b", "Loaded", "b0"}, new String[]{"c", "Loaded", "c1"}, new String[]{"d", "Loaded", "d1"},
+                new String[]{"e", "Loaded", "e1"});
         assertEquals("a a1 AQ==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
         agentAnswers(true, "Loaded", null);
         assertEquals("b b1 Ag==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
-        assertEquals(0, trigger.next);
         agentGivesNoAnswer();
+        assertEquals("e", calls.peek().cmd.pluginId);
+        assertNull(calls.peek().cmd.sha256);
+        assertEquals(0, trigger.next);
+        agentAnswers(true, null, null);
         assertTrue(calls.isEmpty());
         assertEquals(1, trigger.next);
         assertEquals(Collections.singleton("featurePlugin::deploying::b"), deployer.of(HOST));
