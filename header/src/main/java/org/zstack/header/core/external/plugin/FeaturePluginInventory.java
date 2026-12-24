@@ -44,8 +44,6 @@ public class FeaturePluginInventory {
     // at most 20 of those hosts, those that refused or failed it first: [{hostUuid, hostName, state, version, reason}];
     // state is Waiting, Refused or Failed, version the one the host still runs (none if it runs nothing of the plugin)
     private List<Map<String, String>> hostStates;
-    // latest agent health reported by connected hosts: [{hostUuid, hostName, health, version, checkedAt}]
-    private List<Map<String, String>> hostHealth;
     private String activation;
     private String pendingAction;
     private String type;
@@ -129,14 +127,6 @@ public class FeaturePluginInventory {
 
     public void setHostStates(List<Map<String, String>> hostStates) {
         this.hostStates = hostStates;
-    }
-
-    public List<Map<String, String>> getHostHealth() {
-        return hostHealth;
-    }
-
-    public void setHostHealth(List<Map<String, String>> hostHealth) {
-        this.hostHealth = hostHealth;
     }
 
     public String getId() {

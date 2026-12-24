@@ -183,7 +183,6 @@
 
     <bean id="VmInstanceExtensionPointEmitter" class="org.zstack.compute.vm.VmInstanceExtensionPointEmitter">
         <zstack:plugin>
-            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
             <zstack:extension interface="org.zstack.header.Component" />
         </zstack:plugin>
     </bean>
@@ -364,13 +363,6 @@
     <bean id="VmMigrationCheckAdapter" class="org.zstack.compute.vm.VmMigrationCheckAdapter">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.vm.VmInstanceMigrateExtensionPoint" />
-        </zstack:plugin>
-    </bean>
-
-    <bean id="VmOperationStepAdapter" class="org.zstack.compute.vm.VmOperationStepAdapter">
-        <zstack:plugin>
-            <zstack:extension interface="org.zstack.header.vm.VmOperationAdditionalFlowExtensionPoint" />
-            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
         </zstack:plugin>
     </bean>
 </beans>

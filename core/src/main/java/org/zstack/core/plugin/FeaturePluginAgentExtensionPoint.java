@@ -71,9 +71,4 @@ public interface FeaturePluginAgentExtensionPoint {
     default Map<String, Map<String, Map<String, String>>> routerProblems() {
         return Collections.emptyMap();
     }
-
-    /** Latest in-memory health snapshots for connected hosts, keyed by plugin id. */
-    default Map<String, List<Map<String, String>>> hostHealth() {
-        return Collections.emptyMap();
-    }
 }

@@ -594,7 +594,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     GetFeaturePluginsOnNodeReply onThisNode() {
         GetFeaturePluginsOnNodeReply reply = new GetFeaturePluginsOnNodeReply();
         List<FeaturePluginInventory> inventories = FeaturePlugins.installed();
-        FeaturePlugins.setHostHealth(inventories, hostHealth());
         inventories.forEach(inv -> inv.setDeclaredDefaults(declaredDefaults.rows(inv.getId())));
         reply.setInventories(inventories);
         reply.setLoadedIds(new ArrayList<>(new TreeSet<>(loader.loadedIds())));
@@ -614,18 +613,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             } catch (Throwable t) {
                 logger.warn(String.format("%s could not read what routers report of feature plugins", ext.getClass().getSimpleName()), t);
                 return null;
-            }
-        }
-        return ret;
-    }
-
-    private Map<String, List<Map<String, String>>> hostHealth() {
-        Map<String, List<Map<String, String>>> ret = new HashMap<>();
-        for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
-            try {
-                ext.hostHealth().forEach((id, hosts) -> ret.computeIfAbsent(id, k -> new ArrayList<>()).addAll(hosts));
-            } catch (Throwable t) {
-                logger.warn(String.format("%s could not read feature plugin host health", ext.getClass().getSimpleName()), t);
             }
         }
         return ret;

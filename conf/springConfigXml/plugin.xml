@@ -22,12 +22,6 @@
         </zstack:plugin>
     </bean>
 
-    <bean id="ListColumnFilters" class="org.zstack.core.plugin.ListColumnFilters">
-        <zstack:plugin>
-            <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint"/>
-        </zstack:plugin>
-    </bean>
-
     <bean id="OperationChecks" class="org.zstack.core.plugin.OperationChecks">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint"/>
