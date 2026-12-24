@@ -244,7 +244,9 @@ only at IP addresses outside the router), firewall chains `ZSP<first 8 hex of sh
 jumps (IPv4 and IPv6), and dnsmasq records. A set with a line or a slot that is not allowed, or that zvr cannot store,
 changes nothing: the plugin's previous set stays in effect. Then the checker of haproxy, the firewall or dnsmasq reads
 the resulting configuration. Where it refuses the plugin's lines, that listener, table or service runs without them, and
-without those of the previous set. In both cases the plugin is Failed on that router with the reason. So check what a
+without those of the previous set. In both cases the plugin is Failed on that router with the reason. The plugin list
+(`GET /feature-plugins`) shows this in `routerStates`: at most 20 routers that do not run the plugin as they should,
+each with `routerUuid`, `routerName`, `state` and `reason`. So check what a
 user types before it goes into a line. Call `set` in `RouterConnectHook.onConnected`, in `onPoll` and whenever the
 plugin's data changes, and use `postWithPeer`/`setWithPeer` for HA pairs. A set
 the router already has is sent again only after a reconnect and every five minutes, so a plugin keeps no record of
