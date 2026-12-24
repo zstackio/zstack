@@ -2902,7 +2902,9 @@ Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugin
 
 **Cards of the other pages (contract 1.9).** `Monitor` is the screen of an administrator, `Tenant` that of an account or a
 project. The platform's part of the administrator's screen stays as high as the window: the cards follow when the user
-scrolls. `Inspection` takes page code only (`./Name`), before, during and after an inspection.
+scrolls. `Inspection` takes page code only (`./Name`), before, during and after an inspection. On `Monitor` and `Tenant`
+the platform asks the numbers of counting cards again every 30 seconds; a card with page code renews its own, for
+example with `pollInterval`.
 
 ```json
 [{"slot":"dashboard.card","resource":"Monitor","module":"count","title":"bare-metal.nodes","count":{"lists":["BareMetalNode"]}},
@@ -3168,6 +3170,17 @@ tag, for example `metrics::watched`, keeps the rows that have it. A toolbar in a
 `filterCondition` nor `setFilterCondition`. These are lists the page server does not fill with one plain query: roles,
 virtual IDs and owners, bills, the performance and operation log lists, trash, IP ranges and IP statistics, services and
 data sets of the AI products, sensors and disks of a host.
+
+**A part of a text (contract 1.9).** `op: "like"` keeps the rows whose text contains `value`:
+
+```tsx
+setFilterCondition({ key: "installPath", op: "like", value: "ceph://pool-1/" });
+```
+
+`%` and `_` in `value` are plain characters. The keys are the text fields `list.filter` takes for the same list, own
+ones and those of a related object such as `allVolumes.installPath` for VMs: the lines `1.8 list.filter` and
+`1.9 list.filter` of `ui-exports.txt`. A field of a related object needs the same right as there; without it the call
+does nothing.
 
 **Lines for the confirm step.** A `form.field`, required or not, can hand `onChange` a second argument:
 what the user entered, for the step in which the page shows everything before the submit.
