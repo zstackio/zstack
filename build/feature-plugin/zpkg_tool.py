@@ -185,10 +185,9 @@ def jdeps_references(output, platform_jars):
     return refs
 
 
-def _constant_pool(data, refs=None, strings=None):
+def _constant_pool(data, refs=None):
     """The UTF-8 and class entries of a class file's constant pool, and where the pool ends; refs, if given, gets
-    the field, method and name-and-type entries: index -> (tag, first index, second index); strings, if given, the
-    UTF-8 index of each string constant."""
+    the field, method and name-and-type entries: index -> (tag, first index, second index)."""
     count = struct.unpack('>H', data[8:10])[0]
     pos, index = 10, 1
     utf8, classes = {}, {}
@@ -202,8 +201,6 @@ def _constant_pool(data, refs=None, strings=None):
         else:
             if tag == 7:
                 classes[index] = struct.unpack('>H', data[pos + 1:pos + 3])[0]
-            elif strings is not None and tag == 8:
-                strings.append(struct.unpack('>H', data[pos + 1:pos + 3])[0])
             elif refs is not None and tag in (9, 10, 11, 12):
                 refs[index] = (tag,) + struct.unpack('>HH', data[pos + 1:pos + 5])
             pos += 1 + sizes[tag]
@@ -278,17 +275,6 @@ def class_members(data):
 def static_methods(data):
     """The names of the static methods of a class file that are not private."""
     return [n for flags, n, _ in _members(data)[2] if flags & ACC_STATIC and not flags & ACC_PRIVATE]
-
-
-def groovy_member_names(class_bytes):
-    """The names a Groovy class calls or reads by name at run time, which no member reference records: the string
-    constants of a class with call sites ($getCallSiteArray), its call site names among them; empty for other
-    classes."""
-    strings = []
-    utf8, _, _ = _constant_pool(class_bytes, strings=strings)
-    if not any(name == '$getCallSiteArray' for name, _ in class_members(class_bytes)[2]):
-        return set()
-    return set(utf8[i] for i in strings)
 
 
 def _class_names(data):
