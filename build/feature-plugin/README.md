@@ -246,6 +246,28 @@ no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
 
+Since 1.9 a plugin can keep a client on one server of its own backend and limit what one client does. Both need a table
+in a backend of the plugin: `stick-table type ip|ipv6|string [len <n>] size <n> expire <time> [store <counters>]`.
+`stick on <sample>` in that backend keeps a client on its server. Among the listener's lines `http-request track-sc0
+<sample> table <backend>`, or `tcp-request content|connection track-sc0 ...`, counts a client. The counters are `conn_cur`
+and, each with its period, `conn_rate`, `http_req_rate`, `http_err_rate`, `bytes_in_rate` and `bytes_out_rate`; a condition
+reads one with `sc0_` before its name.
+
+```java
+String app = "zsp-" + id8 + "-app", rates = "zsp-" + id8 + "-rates";    // id8: first 8 hex of sha256(id)
+set.haproxyFrontend(listenerUuid, "http-request track-sc0 src table " + rates,
+        "http-request deny deny_status 429 if { sc0_http_req_rate(" + rates + ") gt 100 }", "use_backend " + app);
+set.haproxyBackend(listenerUuid, "backend " + app, "mode http", "stick-table type ip size 20k expire 30m", "stick on src",
+        "server s1 192.0.2.10:80", "server s2 192.0.2.11:80",
+        "backend " + rates, "stick-table type ip size 20k expire 60s store http_req_rate(10s)");
+```
+
+The tables of a plugin at one listener hold at most 100k entries together, about 35 MB of the router's memory when they are
+full; an entry stays at most 24 hours and a string has at most 128 characters. The tables live in the haproxy process. They
+are empty again after a change of the listener and on the router that takes over in an HA pair, and an old router whose
+haproxy 1.6 runs as several processes gives a client the limit once in each. Where two plugins count the clients of one
+listener, only the first in the order of the ids does, and the limit of the other never applies.
+
 A DNS record is a line of dnsmasq: `address`, `host-record`, `cname`, `txt-record`, `srv-host`, `ptr-record`, `domain`,
 `server` and `local` for a named domain, and since 1.9 `mx-host` with its host, `naptr-record` and `caa-record`. No
 record has a blank in it. A router whose dnsmasq is older than 2.80 does not know `caa-record`; the plugin is Failed there
@@ -559,6 +581,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | MX, NAPTR and CAA records in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
+| a client kept on one server, and limits per client, in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
 
 What a package gives or asks a router while it runs is not in the package for the packer to see. A router of contract 1.8
 refuses such a line, so the package has to say `>=1.9` itself.
