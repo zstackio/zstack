@@ -219,11 +219,11 @@ public class RoleUtils {
             SystemRoleVO role = em.find(SystemRoleVO.class, uuid);
             if (role == null || role.getStatements().size() != 1
                     || !matches(em, id, role, PolicyStatement.fromJSON(role.getStatements().iterator().next().getStatement()))) {
-                throw new CloudRuntimeException("feature plugin role ownership or policy changed: " + uuid);
+                throw new CloudRuntimeException("feature plugin role ownership or policy changed: " + (role == null ? uuid : role.getName()));
             }
             List<DeleteRoleExtensionPoint> extensions = registry.getExtensionList(DeleteRoleExtensionPoint.class);
             if (assigned(em, uuid) || extensions.stream().anyMatch(ext -> ext.isRoleAssigned(uuid))) {
-                throw new CloudRuntimeException("feature plugin role is still assigned: " + uuid);
+                throw new CloudRuntimeException("feature plugin role is still assigned: " + role.getName());
             }
             if (remove) {
                 extensions.forEach(ext -> ext.beforeDeleteRole(uuid));

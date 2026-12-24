@@ -1051,7 +1051,7 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                 provider.checkFeaturePluginRolesUnused(pluginId);
             } catch (RuntimeException e) {
                 logger.warn("failed to verify roles of feature plugin " + pluginId, e);
-                reasons.add("cannot remove plugin roles: check role assignments and ownership");
+                reasons.add("cannot remove plugin roles: " + e.getMessage());
             }
         }
         for (PluginUsageChecker checker : pluginRgty.getExtensionList(PluginUsageChecker.class)) {

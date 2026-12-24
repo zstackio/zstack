@@ -1207,6 +1207,10 @@ A hook that hangs for one VM, host or router is still called for the others. Onl
 places it has, is it not called: a host connect, a router connect, a host allocation and an operation then go on at
 once, the start of a VM fails at once with the cause `an earlier call has not finished`.
 
+A hook that works but is slow can pass its bound as well when many calls wait for its four places: with half a second
+for each router connect, about 80 routers that connect to one node at once are enough. Ask other systems beforehand, in
+a periodic task, and let the hook use what is there.
+
 `VmNicCleanTrafficIpExtensionPoint`, which adds addresses to those the clean traffic of a NIC lets through, has 5
 seconds. Without an answer, or when it throws, the NIC keeps the addresses it has and the VM starts. The log names the
 class, and a missing answer raises the alarm.
@@ -4429,8 +4433,8 @@ question whose states cannot be read.
   `Component.stop()` and for closing its beans. The steps run on a thread of the platform. What the platform reads from
   the plugin while it loads (paths, message classes, event namespaces, positions) has no limit: return constants.
 - A step that throws or does not come back within its limit fails the plugin. At the start of a node the plugin is left
-  `Failed` with the reason, the node starts without it, and the alarm "Feature Plugin Load Failed" names every plugin
-  that did not load. An install fails and is undone. While the step still hangs, the same package is refused at once; a
+  `Failed` with the reason, the node starts without it, and half a minute later the alarm "Feature Plugin Load Failed"
+  names every plugin that did not load. An install fails and is undone. While the step still hangs, the same package is refused at once; a
   corrected package loads without a restart of the node. What the step registers later is taken off when it ends.
 - The `managementNodeReady()` of the plugins run after those of the platform, once at each start of a node; of a plugin
   loaded into a running node, at the end of its load.

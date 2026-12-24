@@ -1,7 +1,5 @@
 package org.zstack.core.plugin;
 
-import org.zstack.core.Platform;
-import org.zstack.core.cloudbus.CanonicalEventEmitter;
 import org.zstack.core.thread.SyncTask;
 import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
@@ -11,7 +9,6 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.managementnode.ManagementNodeCanonicalEvent;
-import org.zstack.header.managementnode.ManagementNodeCanonicalEvent.FeaturePluginNotRespondingData;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -279,11 +276,7 @@ public class FeaturePluginHookCalls {
 
     // overridden by tests, which have neither a node nor an event facade
     protected void fire(String pluginId) {
-        FeaturePluginNotRespondingData data = new FeaturePluginNotRespondingData();
-        data.setNodeUuid(Platform.getManagementServerId());
-        data.setHostname(Platform.getManagementServerIp());
-        data.setPluginId(pluginId);
-        new CanonicalEventEmitter().fire(ManagementNodeCanonicalEvent.FEATURE_PLUGIN_NOT_RESPONDING_PATH, data);
+        FeaturePlugins.fire(ManagementNodeCanonicalEvent.FEATURE_PLUGIN_NOT_RESPONDING_PATH, pluginId);
     }
 
     private <T> T noAnswer(String pluginId, String cause, Consumer<String> pass) {

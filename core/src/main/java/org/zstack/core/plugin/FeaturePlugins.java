@@ -2,8 +2,11 @@ package org.zstack.core.plugin;
 
 import org.apache.commons.io.FileUtils;
 import org.zstack.core.CoreGlobalProperty;
+import org.zstack.core.Platform;
+import org.zstack.core.cloudbus.CanonicalEventEmitter;
 import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.managementnode.ManagementNodeCanonicalEvent.FeaturePluginData;
 import org.zstack.utils.Utils;
 import org.zstack.utils.YamlUtils;
 import org.zstack.utils.logging.CLogger;
@@ -272,9 +275,18 @@ public class FeaturePlugins {
      * The plugins this node did not load, for the alarm at its start. Never put exception details in alarm labels. A
      * missing package does not count: it is fetched after the start.
      */
-    public static synchronized List<String> failedToLoad() {
+    static synchronized List<String> failedToLoad() {
         return installed().stream().filter(FeaturePluginInventory::notLaidOut)
                 .map(FeaturePluginInventory::getId).collect(Collectors.toList());
+    }
+
+    /** Tells every node: the one in charge of the alarm makes it, whichever node the plugins are on. */
+    static void fire(String path, String pluginIds) {
+        FeaturePluginData data = new FeaturePluginData();
+        data.setNodeUuid(Platform.getManagementServerId());
+        data.setHostname(Platform.getManagementServerIp());
+        data.setPluginIds(pluginIds);
+        new CanonicalEventEmitter().fire(path, data);
     }
 
     static boolean hasMnPart(String id) {
