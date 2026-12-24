@@ -2448,7 +2448,6 @@
   "ORG_ZSTACK_CORE_PLUGIN_10006": "功能插件[%s]正在使用中：%s",
   "ORG_ZSTACK_CORE_PLUGIN_10007": "没有等待重启管理节点生效的功能插件",
   "ORG_ZSTACK_CORE_PLUGIN_10008": "无法重启管理节点使功能插件生效：%s",
-  "ORG_ZSTACK_PLUGIN_SDK_10001": "插件 %s 的 %s 失败",
   "ORG_ZSTACK_PLUGIN_SDK_10002": "插件 %s 的 %s 失败：%s",
   "ORG_ZSTACK_PLUGIN_SDK_10003": "%s",
   "ORG_ZSTACK_PLUGIN_SDK_10004": "插件 %s 的筛选结果超过 %s 行，请缩小筛选范围",

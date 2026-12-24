@@ -853,7 +853,7 @@ public class TestFeaturePluginHookCalls {
         for (File f : files) {
             Map<String, String> t = templates(f);
             // the locale files that carry the plugin errors at all
-            if (!t.containsKey("ORG_ZSTACK_PLUGIN_SDK_10001")) {
+            if (!t.containsKey("ORG_ZSTACK_PLUGIN_SDK_10003")) {
                 continue;
             }
             String template = t.get(CODE);
