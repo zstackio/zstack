@@ -1438,6 +1438,14 @@ class TestAgentCheck(CheckCase):
         self.assertEqual([], self.agent_stage({
             'tpm.py': 'from prometheus_client.core import GaugeMetricFamily\n'}))
 
+    def test_a_part_of_the_descriptor_that_is_no_map_is_named(self):
+        self.assertEqual([], self.agent_stage({'tpm.py': ''}))
+        stage, jdeps = os.path.join(self.tmp, 'agent-stage'), os.path.join(self.tmp, 'jdeps.txt')
+        for part in ('agent/kvmagent/', ['agent/kvmagent/']):
+            with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
+                yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.0'}, 'kvmagent': part}, f)
+            self.assertEqual(['kvmagent must be a map'], zpkg_tool.check(stage, {BUILD: self.war}, {BUILD: jdeps}))
+
     def test_agent_path_outside_the_plugins_prefix_is_refused(self):
         # what the agent refuses at load (an agent part registers paths only under /plugin/<id>/), where the path is
         # a constant: as given, a module's or a class's name bound to one, or constants joined with +
@@ -1855,6 +1863,17 @@ class TestUiCheck(CheckCase):
                             declaration)
         menu = {'key': 'tpm.x', 'route': '/plugin/tpm/x', 'resourceConfigs': [{'category': 'vm', 'name': 'bootMenuSplashTimeout'}]}
         self.assertEqual(['ui-menu-resource-configs: tpm.x'], self.ui_stage(files={'ui/menus.json': json.dumps([menu])}))
+
+    def test_an_entry_of_the_menus_that_is_no_map_is_refused(self):
+        for text in ('["tpm.x"]', '{"key": "tpm.x"}', '[null]'):
+            self.assertEqual(['ui-menu: invalid entry'], self.ui_stage(files={'ui/menus.json': text}))
+        self.assertEqual(['each file of ui/locale must be a map'], self.ui_stage(files={'ui/locale/en-US.json': '["tpm.x"]'}))
+
+    def test_a_broken_page_file_is_named(self):
+        for name, text, problem in (('ui/menus.json', '', 'Expecting value: line 1 column 1 (char 0)'),
+                                    ('ui/slots.json', '[{]', 'Expecting property name enclosed in double quotes: line 1 column 3 (char 2)'),
+                                    ('ui/locale/en-US.json', '', 'Expecting value: line 1 column 1 (char 0)')):
+            self.assertEqual(['%s is not valid JSON: %s' % (name, problem)], self.ui_stage(files={name: text}))
 
     def test_route_and_slot_required_apis_must_be_package_api_message_classes(self):
         base = 'org.zstack.plugin.tpm.APIBaseMsg'

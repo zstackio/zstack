@@ -4211,7 +4211,8 @@ if (!license.isAuthorized("<module-id>")) {
   still has it loaded or does not answer) the data stays and the install's error says so, naming those nodes and
   why, and gives the undo's own removal: stop every management node, run `zstack-ctl plugin remove-data <id>
   --sha256 <sha256> --created <the names sent>`, then start them (`zsha2 stop-node` and `zsha2 start-node` on a
-  zsha2 pair); not an uninstall through the platform (below). If the
+  zsha2 pair); not an uninstall through the platform (below). Installing the same package again, once the reason is gone
+  (a full disk, a node that hangs), is the short way: that install takes over the data that stayed. If the
   removal runs and fails (its backup refused, a statement failed), a plugin with cleanup statements' error says its
   data may be partly removed (the statements run after the backup and before the tables are dropped), quotes
   zstack-ctl's error and gives the way that finishes it: stop every management node, run `zstack-ctl plugin
@@ -4220,7 +4221,7 @@ if (!license.isAuthorized("<module-id>")) {
   only what the install created, and finds nothing without a schema history table. A plugin without them says the
   data is kept, with zstack-ctl's error, and gives the same removal (run again, it finishes what a stopped one
   left). When the undo itself does not finish after its rollback, the error says what is kept and gives the same
-  removal; when its rollback fails, it names none (the plugin may still be installed, and remove-data refuses an
+  two ways; when its rollback fails, it names none (the plugin may still be installed, and remove-data refuses an
   installed plugin).
 - `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps a plugin's data and runs none of its
   cleanup statements (above). zstack-ctl cannot unload a plugin from a running management node, so by hand its

@@ -1630,7 +1630,8 @@ public class TestFeaturePluginCoordinator {
         c.applyError = new CloudRuntimeException("bus timeout");
         assertEquals("the data the install created is kept, the undo did not finish: bus timeout; to remove it, stop"
                 + " every management node, run zstack-ctl plugin remove-data net --sha256 " + SHA_NEW + " --created"
-                + " table:NetTaskVO, then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
+                + " table:NetTaskVO, then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair), or install"
+                + " the same package again",
                 c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
     }
 
@@ -1689,7 +1690,8 @@ public class TestFeaturePluginCoordinator {
         c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
         assertEquals("the data the plugin made in platform tables is kept: management nodes [10.0.0.2] could not unload"
                 + " the plugin: {10.0.0.2=timeout}; to remove it, stop every management node, run zstack-ctl plugin"
-                + " remove-data net --sha256 " + SHA_NEW + " --created '', then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
+                + " remove-data net --sha256 " + SHA_NEW + " --created '', then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair),"
+                + " or install the same package again",
                 c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
 
@@ -1699,7 +1701,8 @@ public class TestFeaturePluginCoordinator {
         c.stubLoader.loaded.put("net", FeaturePlugins.pluginDir("net", SHA_NEW));
         assertEquals("the data the plugin made in platform tables is kept: management nodes [10.0.0.1] could not unload"
                 + " the plugin: {10.0.0.1=it still has the plugin loaded}; to remove it, stop every management node,"
-                + " run zstack-ctl plugin remove-data net --sha256 " + SHA_NEW + " --created '', then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
+                + " run zstack-ctl plugin remove-data net --sha256 " + SHA_NEW + " --created '', then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair),"
+                + " or install the same package again",
                 c.undoInstall("net", null, SHA_NEW, null));
 
         // the removal refused or failed: its cleanup statements may have run (a DROP TABLE after them failed), so the
@@ -1768,7 +1771,8 @@ public class TestFeaturePluginCoordinator {
         c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
         assertEquals("the data the install created is kept: management nodes [10.0.0.2] could not unload the plugin:"
                 + " {10.0.0.2=timeout}; to remove it, stop every management node, run zstack-ctl plugin remove-data net"
-                + " --sha256 " + SHA_NEW + " --created table:NetTaskVO, then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair)",
+                + " --sha256 " + SHA_NEW + " --created table:NetTaskVO, then start them (zsha2 stop-node and zsha2 start-node on a zsha2 pair),"
+                + " or install the same package again",
                 c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
 
         // the removal threw
