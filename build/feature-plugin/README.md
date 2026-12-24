@@ -89,7 +89,7 @@ packed, not run.
 | You want to | Read | With |
 | --- | --- | --- |
 | send data to the agent part and back | [Data for the agent part](#data-for-the-agent-part) | `KVMHostAsyncHttpCallMsg`, `AgentCommandPayload`; `RESTFacade`, `sdk.report`, `sdk.mask_reply_fields` (all reserved) |
-| run something before or after a command of the agent | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command` |
+| run something before or after a command of the agent, change a field of the command | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command`; `fields` with `kvmagent.commandFields` (reserved) |
 | change the definition of a VM, a disk or a NIC | [VM definition and host facts](#vm-definition-and-host-facts) | `sdk.register_vm_xml_contributor`; with `operation`, for a running VM, reserved |
 | report facts of the host, read its bonds and NUMA nodes | [VM definition and host facts](#vm-definition-and-host-facts), [Reading Linux bond members](#reading-linux-bond-members) | `sdk.register_host_fact_provider`, `sdk.get_bond_members`, `sdk.get_numa_topology` |
 | keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` (reserved) |
@@ -605,6 +605,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| a field of a command to the hosts, such as the port of a VXLAN network, that a before hook changes | [Agent command hooks](#agent-command-hooks) |
 | MX, NAPTR and CAA records in the DNS of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | server options for one port of a server in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
 | a client kept on one server, and limits per client, in the haproxy lines of a cloud router | [Router plugins](#router-plugins-contract-17) |
@@ -863,6 +864,44 @@ only when the handler replies: a handler that raises fails the command as before
 runs outside the handler's own locks: before hooks before the handler takes them, after hooks once it has released
 them. At unload the plugin's `stop()` runs first and its uris and hooks are dropped after it, so its hooks can still
 run while `stop()` runs.
+
+From contract 1.9 on a before hook can change these fields of a command:
+
+| Command | Field | What it is |
+| --- | --- | --- |
+| `/network/l2vxlan/createbridge` | `dstport` | the port of a VXLAN network |
+| `/network/l2vxlan/createbridges` | `bridgeCmds.dstport` | the same for several networks |
+| `/storagedevice/iscsi/login` | `iscsiTargets` | the targets a host logs in to; without it all that the server offers |
+| `/vm/configsync/ports` | `portsConfig` | the network settings written into a guest |
+| `/vm/volume/takecbtbackup`, `/vm/volume/exportnbdvolumes` | `volumeInfos.nbdServer` | the address a backup program reads the volumes from |
+
+The package names the fields in `plugin.yaml` and where it registers the hook. A field in a list, as `dstport` in
+`bridgeCmds`, stands for the field of every element:
+
+```yaml
+kvmagent:
+  plugins: agent/kvmagent/
+  commandFields:
+    /network/l2vxlan/createbridges: [bridgeCmds.dstport]
+```
+
+```python
+    def start(self):
+        sdk.register_before_command(ID, '/network/l2vxlan/createbridges', self.before, fields=['bridgeCmds.dstport'])
+
+    def before(self, cmd):
+        for bridge in cmd.bridgeCmds:
+            bridge.dstport = 4789
+```
+
+The handler and the hooks after this one get the command with the new values; whatever else `before` sets in `cmd` is
+dropped. A hook that fails changes nothing, the command fails as above. The agent's log names the plugin and the fields
+it changed, never the values. The management node is not told: its log shows the command as it was sent, and a host
+without the plugin runs it so.
+
+The packer refuses a field that is not in the table. The table is `COMMAND_FIELDS` in `zpkg_tool.py`: a field added
+there needs no newer platform. One plugin changes a field of a command: the installation refuses a second one, and so
+does each host.
 
 ### VM definition and host facts
 
