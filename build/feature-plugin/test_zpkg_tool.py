@@ -1677,6 +1677,14 @@ class TestUiCheck(CheckCase):
                              check(inner))
         self.assertEqual('ui-shared: unsupported module @zstack/gql-cloud-other', check('@zstack/gql-cloud-other'))
 
+    def test_an_entry_names_a_module_the_remote_has(self):
+        def check(*names):
+            exposes = [{'name': name, 'path': './' + name} for name in names]
+            return self.ui_stage(files={'ui/remote/mf-manifest.json': json.dumps({'shared': [], 'exposes': exposes})})
+
+        self.assertEqual([], check('X', 'Tab'))
+        self.assertEqual(['ui-module: the remote does not have ./Tab (detail.tab Host)'], check('X', 'Tabs'))
+
     def test_remote_takes_the_react_of_the_shell(self):
         def check(module, required):
             shared = [{'name': module, 'singleton': True, 'requiredVersion': required}]
