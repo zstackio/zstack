@@ -35,7 +35,7 @@ class KvmAgentRestartGlobalConfigCase {
 
             // Exercise the real XML -> Java definition -> link path without a database.
             Class initializerClass = Class.forName(
-                    'org.zstack.core.config.GlobalConfigFacadeImpl$1GlobalConfigInitializer')
+                    'org.zstack.core.config.GlobalConfigFacadeImpl$GlobalConfigInitializer')
             def constructor = initializerClass.getDeclaredConstructor(GlobalConfigFacadeImpl.class)
             constructor.accessible = true
             Object initializer = constructor.newInstance(facade)

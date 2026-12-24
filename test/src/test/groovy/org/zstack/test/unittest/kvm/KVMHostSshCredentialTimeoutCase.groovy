@@ -207,7 +207,7 @@ class KVMHostSshCredentialTimeoutCase {
                 JAXBContext.newInstance("org.zstack.core.config.schema"))
         // Test/API generation resources can override the production XML. Follow
         // startup's XML -> Java definitions -> validators -> link sequence.
-        Class<?> initializerClass = Class.forName('org.zstack.core.config.GlobalConfigFacadeImpl$1GlobalConfigInitializer')
+        Class<?> initializerClass = Class.forName('org.zstack.core.config.GlobalConfigFacadeImpl$GlobalConfigInitializer')
         Constructor<?> constructor = initializerClass.getDeclaredConstructor(GlobalConfigFacadeImpl.class)
         constructor.setAccessible(true)
         Object initializer = constructor.newInstance(facade)

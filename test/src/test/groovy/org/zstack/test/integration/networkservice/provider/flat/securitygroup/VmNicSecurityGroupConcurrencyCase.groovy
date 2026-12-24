@@ -614,7 +614,7 @@ class VmNicSecurityGroupConcurrencyCase extends SubCase {
             assert releaseTransfer.await(30, TimeUnit.SECONDS)
 
             return invocation.callRealMethod()
-        }.when(checker).checkVmOwnerChange(eq(tenantVm.uuid), eq(accountB.uuid))
+        }.when(checker).checkVmOwnerChange(eq(tenantVm.uuid), eq(accountB.uuid), anyBoolean())
         bean(SecurityGroupVmInstanceExtension.class).permissionChecker = checker
         FutureTask transfer
         try {
