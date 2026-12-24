@@ -1,7 +1,9 @@
 package org.zstack.test.integration.core.config
 
+import org.zstack.compute.host.HostGlobalConfig
 import org.zstack.compute.vm.VmGlobalConfig
 import org.zstack.core.Platform
+import org.zstack.core.cloudbus.EventCallback
 import org.zstack.core.cloudbus.EventFacade
 import org.zstack.core.config.GlobalConfigCanonicalEvents
 import org.zstack.core.config.GlobalConfigException
@@ -16,6 +18,7 @@ import org.zstack.core.db.UpdateQuery
 import org.zstack.header.vm.APICreateVmNicMsg
 import org.zstack.image.ImageGlobalConfig
 import org.zstack.kvm.KVMGlobalConfig
+import org.zstack.resourceconfig.ResourceConfigCanonicalEvents
 import org.zstack.sdk.*
 import org.zstack.test.integration.kvm.KvmTest
 import org.zstack.testlib.EnvSpec
@@ -64,6 +67,7 @@ class GlobalConfigCase extends SubCase {
             testImageGlobalConfig()
             testResetGlobalConfig()
             testSyncConfigUponEvent()
+            testDeleteResourceConfigFiresDeleteEvent()
             testNormalized()
             testUpdateApiTimeoutDefaultValue()
             testUpdateValueSkipValidation()
@@ -279,6 +283,43 @@ class GlobalConfigCase extends SubCase {
         retryInSecs {
             // get from db not from event.
             assert KVMGlobalConfig.LIBVIRT_CACHE_MODE.value() == "writeback"
+        }
+    }
+
+    void testDeleteResourceConfigFiresDeleteEvent() {
+        def zone = env.inventoryByName("zone") as ZoneInventory
+        EventFacade evtf = bean(EventFacade.class)
+        def events = Collections.synchronizedList([])
+        // the path on which the other management nodes wait for a deletion
+        def callback = new EventCallback() {
+            @Override
+            protected void run(Map tokens, Object data) {
+                events.add(data)
+            }
+        }
+        evtf.on(ResourceConfigCanonicalEvents.DELETE_EVENT_PATH, callback)
+
+        try {
+            updateResourceConfig {
+                category = HostGlobalConfig.CATEGORY
+                name = HostGlobalConfig.HOST_CPU_OVER_PROVISIONING_RATIO.name
+                resourceUuid = zone.uuid
+                value = "5"
+            }
+            deleteResourceConfig {
+                category = HostGlobalConfig.CATEGORY
+                name = HostGlobalConfig.HOST_CPU_OVER_PROVISIONING_RATIO.name
+                resourceUuid = zone.uuid
+            }
+
+            retryInSecs {
+                assert events.size() == 1
+                def event = events[0] as ResourceConfigCanonicalEvents.DeleteEvent
+                assert event.resourceUuid == zone.uuid
+                assert event.oldValue == "5"
+            }
+        } finally {
+            evtf.off(callback)
         }
     }
 
