@@ -4,6 +4,7 @@ import org.apache.commons.lang.StringUtils;
 import org.junit.Test;
 import org.zstack.header.core.external.plugin.APIAddFeaturePluginPackageEvent;
 import org.zstack.header.core.external.plugin.APIAddFeaturePluginPackageMsg;
+import org.zstack.header.core.external.plugin.APIChangeFeaturePluginStateMsg;
 import org.zstack.header.core.external.plugin.APIInstallFeaturePluginEvent;
 import org.zstack.header.core.external.plugin.APIInstallFeaturePluginMsg;
 import org.zstack.header.core.external.plugin.APIUninstallFeaturePluginEvent;
@@ -13,6 +14,9 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.message.APIEvent;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.other.APIAuditor;
+
+import java.util.Arrays;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
 
@@ -54,6 +58,14 @@ public class TestFeaturePluginApiAuditors {
         assertEquals("FeaturePluginVO flow-meter", named(new APIInstallFeaturePluginMsg(), installed("flow-meter")));
         assertEquals("FeaturePluginVO flow-meter",
                 named(uninstall("flow-meter"), new APIUninstallFeaturePluginEvent("api-uuid")));
+    }
+
+    @Test
+    public void aChangeOfStateLeavesARecordForEachPlugin() {
+        APIChangeFeaturePluginStateMsg msg = new APIChangeFeaturePluginStateMsg();
+        msg.setPluginIds(Arrays.asList("flow-meter", "net-probe"));
+        assertEquals(Arrays.asList("flow-meter", "net-probe"), msg.multiAudit(msg, failed(new APIEvent("api-uuid"))).stream()
+                .map(APIAuditor.Result::getResourceUuid).collect(Collectors.toList()));
     }
 
     @Test

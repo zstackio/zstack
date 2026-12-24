@@ -78,7 +78,7 @@ public class FeaturePlugins {
         return ret;
     }
 
-    // the states a node reports, the worst first; any other state is better, Loaded without a hook that hangs the best
+    // the states a node reports, the worst first; Disabled is better, Loaded the best, each without an error before one with
     private static final List<String> WORST_FIRST = Arrays.asList(FeaturePluginInventory.STATUS_FAILED,
             FeaturePluginInventory.STATUS_INCOMPATIBLE, FeaturePluginInventory.STATUS_PACKAGE_MISSING,
             FeaturePluginInventory.STATUS_UNLICENSED);
@@ -88,8 +88,8 @@ public class FeaturePlugins {
         if (i >= 0) {
             return i;
         }
-        return FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus()) && inv.getError() == null
-                ? WORST_FIRST.size() + 1 : WORST_FIRST.size();
+        return WORST_FIRST.size() + (FeaturePluginInventory.STATUS_DISABLED.equals(inv.getStatus()) ? 0 : 2)
+                + (inv.getError() == null ? 1 : 0);
     }
 
     /**
@@ -152,8 +152,9 @@ public class FeaturePlugins {
             // no node has applied it yet: not listed, as before its record was written
             return null;
         }
-        // which node a hook hangs on is told also when all run the plugin
-        if (worst.getError() != null && (!agree || FeaturePluginInventory.STATUS_LOADED.equals(worst.getStatus()))) {
+        // which node a hook hangs on is told also when all run the plugin, or have it disabled
+        if (worst.getError() != null && (!agree || FeaturePluginInventory.STATUS_LOADED.equals(worst.getStatus())
+                || FeaturePluginInventory.STATUS_DISABLED.equals(worst.getStatus()))) {
             worst.setError(String.format("%s: %s", worstNode, worst.getError()));
         }
         if (agree) {
@@ -422,7 +423,7 @@ public class FeaturePlugins {
             Map<String, Object> skip = (Map<String, Object>) desc.get("skip");
             if (skip != null) {
                 inv.setStatus(String.valueOf(skip.get("status")));
-                inv.setError(String.valueOf(skip.get("reason")));
+                inv.setError(skip.get("reason") == null ? null : String.valueOf(skip.get("reason")));
             }
         } catch (Throwable t) {
             inv.setStatus(FeaturePluginInventory.STATUS_FAILED);

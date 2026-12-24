@@ -11,11 +11,13 @@ import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginExtension;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.componentloader.PluginRegistryImpl;
+import org.zstack.core.thread.PeriodicTask;
 import org.zstack.core.thread.Task;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.core.ReturnValueCompletion;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
+import org.zstack.header.core.external.plugin.FeaturePluginState;
 import org.zstack.header.core.external.plugin.FeaturePluginVO;
 import org.zstack.header.core.external.plugin.FetchFeaturePluginPackageMsg;
 import org.zstack.header.core.external.plugin.FetchFeaturePluginPackageReply;
@@ -66,6 +68,8 @@ public class TestFeaturePluginCoordinator {
 
     private StubLoader loader;
     private FeaturePluginCoordinator coordinator;
+    // the plugins the database says are disabled
+    private final Set<String> disabled = new TreeSet<>();
 
     private static String repeat(char c) {
         char[] chars = new char[64];
@@ -149,7 +153,17 @@ public class TestFeaturePluginCoordinator {
     @Before
     public void setUp() throws Exception {
         loader = new StubLoader();
-        coordinator = new FeaturePluginCoordinator();
+        coordinator = new FeaturePluginCoordinator() {
+            @Override
+            Set<String> disabledPlugins() {
+                return new TreeSet<>(disabled);
+            }
+
+            @Override
+            String managementNodeUuid() {
+                return "node-one";
+            }
+        };
         set("loader", loader);
         set("declaredDefaults", new DeclaredDefaults());
         // no license checker
@@ -169,6 +183,13 @@ public class TestFeaturePluginCoordinator {
                 + "sha256: %s\nmn:\n  jars: []\n", id, id, version, sha256), StandardCharsets.UTF_8);
         // the records are read again when their folder changed
         dir.setLastModified(dir.lastModified() + 1000);
+    }
+
+    // as zstack-ctl leaves the record of a disabled plugin, which has no files
+    private static void disabledRecord(String id, String version, String sha256) throws Exception {
+        record(id, version, sha256);
+        FileUtils.writeStringToFile(new File(FeaturePlugins.recordDir(), id + ".yaml"),
+                "skip: {status: Disabled, reason: null}\n", StandardCharsets.UTF_8, true);
     }
 
     private static FeaturePluginInventory installed(String id) {
@@ -654,6 +675,11 @@ public class TestFeaturePluginCoordinator {
             calls.add("APPLY HERE");
             agentChanges.add(agentChanged);
             return new HashMap<>();
+        }
+
+        @Override
+        Set<String> disabledPlugins() {
+            return new TreeSet<>();
         }
 
         @Override
@@ -1277,8 +1303,13 @@ public class TestFeaturePluginCoordinator {
         c.effects.put("reconcile --json", () -> assertTrue("beside an operation of a node", c.locked));
         Field thdf = FeaturePluginCoordinator.class.getDeclaredField("thdf");
         thdf.setAccessible(true);
+        PeriodicTask[] look = {null};
         thdf.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class}, (proxy, method, args) -> {
-            ((Callable<?>) args[0]).call();
+            if (args[0] instanceof PeriodicTask) {
+                look[0] = (PeriodicTask) args[0];
+            } else {
+                ((Callable<?>) args[0]).call();
+            }
             return null;
         }));
 
@@ -1288,6 +1319,8 @@ public class TestFeaturePluginCoordinator {
         c.managementNodeReady();
         assertEquals(done, c.calls);
         c.calls.clear();
+        look[0].run();
+        assertEquals("no state changed", Collections.emptyList(), c.calls);
         c.nodeJoin(null);
         assertEquals(done, c.calls);
         c.calls.clear();
@@ -1333,6 +1366,166 @@ public class TestFeaturePluginCoordinator {
         answer[0] = content;
         c.fetchMissingPackages();
         assertEquals(Arrays.asList("reconcile --json", "APPLY HERE"), c.calls.subList(c.calls.size() - 2, c.calls.size()));
+    }
+
+    @Test
+    public void aDisabledPluginIsUnloadedOnceItsHooksAreDone() throws Exception {
+        record("p", "1.0.0", SHA_OLD);
+        assertTrue(coordinator.apply().isEmpty());
+
+        disabledRecord("p", "1.0.0", SHA_OLD);
+        disabled.add("p");
+        loader.cannotUnload = "p";
+        coordinator.apply();
+        assertEquals(FeaturePluginInventory.STATUS_DISABLED, installed("p").getStatus());
+        assertNull(installed("p").getError());
+        // the list tells that it still runs
+        FeaturePluginInventory listed = coordinator.onThisNode().getInventories().get(0);
+        assertEquals(FeaturePluginInventory.STATUS_DISABLED, listed.getStatus());
+        assertEquals("feature plugin p still has running hooks, the management node stops it when they are done", listed.getError());
+        coordinator.followStates();
+        assertTrue(loader.isLoaded("p"));
+
+        loader.cannotUnload = null;
+        coordinator.followStates();
+        assertFalse(loader.isLoaded("p"));
+        assertEquals(FeaturePluginInventory.STATUS_DISABLED, installed("p").getStatus());
+        assertNull(coordinator.onThisNode().getInventories().get(0).getError());
+
+        disabled.clear();
+        record("p", "1.0.0", SHA_OLD);
+        assertTrue(coordinator.apply().isEmpty());
+        assertTrue(loader.isLoaded("p"));
+        assertEquals(FeaturePluginInventory.STATUS_LOADED, installed("p").getStatus());
+    }
+
+    @Test
+    public void aStateChangedByHandTakesEffectAtTheNextLook() throws Exception {
+        // zstack-ctl disable or enable has brought the files of this node to the desired state, its reconcile changes nothing
+        ScriptedCoordinator c = new ScriptedCoordinator() {
+            @Override
+            Set<String> disabledPlugins() {
+                return new TreeSet<>(disabled);
+            }
+
+            @Override
+            Map<String, String> applyAndPublish(boolean agentChanged) {
+                super.applyAndPublish(agentChanged);
+                return apply();
+            }
+        };
+        c.stubLoader.load("p", dataDir);
+        disabledRecord("p", "1.0.0", SHA_OLD);
+        disabled.add("p");
+        try {
+            c.followStates();
+            assertFalse(c.stubLoader.isLoaded("p"));
+            // the hosts have not been told either
+            assertEquals(Collections.singletonList(true), c.agentChanges);
+            c.calls.clear();
+            c.followStates();
+            assertEquals("nothing changed since", Collections.emptyList(), c.calls);
+
+            disabled.clear();
+            record("p", "1.0.0", SHA_OLD);
+            c.followStates();
+            assertTrue(c.stubLoader.isLoaded("p"));
+            assertEquals(Arrays.asList(true, true), c.agentChanges);
+        } finally {
+            removeRecord("p");
+        }
+    }
+
+    @Test
+    public void aDisableNamesTheNodesThatMayStillRunThePlugins() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("disable a,b --json", "{\"ids\": [\"a\", \"b\"], \"agentChanged\": true}");
+        FeaturePluginInventory a = listed("a", FeaturePluginInventory.STATUS_DISABLED, null);
+        FeaturePluginInventory b = listed("b", FeaturePluginInventory.STATUS_DISABLED, null);
+        c.peerPlugins = Arrays.asList(a, b);
+        List<String> ids = Arrays.asList("a", "b");
+        c.disable(ids);
+        assertEquals(Arrays.asList("disable a,b --json", "APPLY null"), c.calls);
+        assertEquals(Collections.singletonList(true), c.agentChanges);
+
+        String error = "feature plugins are disabled, but these management nodes may still run them, each stops them by itself"
+                + " once the cause is gone: ";
+        a.setError("feature plugin a still has running hooks, the management node stops it when they are done");
+        b.setStatus(FeaturePluginInventory.STATUS_LOADED);
+        assertEquals(error + "{10.0.0.2=" + a.getError() + "; it still lists b as Loaded}", refusal(() -> c.disable(ids)));
+        c.peerPlugins = null;
+        assertEquals(error + "{10.0.0.2=it did not answer: no reply in 10s}", refusal(() -> c.disable(ids)));
+    }
+
+    @Test
+    public void aPluginNotEveryNodeRunsIsDisabledAgainAndTheOthersStayEnabled() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        Map<String, String> plugins = new HashMap<>();
+        List<FeaturePluginInventory> peer = new ArrayList<>();
+        try {
+            for (String id : Arrays.asList("a", "b", "c")) {
+                record(id, "1.0.0", SHA_OLD);
+                plugins.put(id, SHA_OLD);
+                peer.add(listed(id, FeaturePluginInventory.STATUS_LOADED, null));
+            }
+            FileUtils.writeStringToFile(new File(FeaturePlugins.recordDir(), "c.yaml"), "requires: {plugins: [b]}\n",
+                    StandardCharsets.UTF_8, true);
+            FeaturePlugins.refresh();
+            plugins.keySet().forEach(id -> FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_LOADED, null));
+
+            c.peerPlugins = null;
+            assertEquals("a management node does not answer, no feature plugin is enabled: 10.0.0.2", refusal(() -> c.enable(plugins)));
+            assertEquals(Collections.emptyList(), c.calls);
+
+            c.peerPlugins = peer;
+            c.enable(plugins);
+            assertEquals(Arrays.asList("enable a,b,c --json", "APPLY null"), c.calls);
+
+            c.calls.clear();
+            peer.get(1).setStatus(FeaturePluginInventory.STATUS_FAILED);
+            peer.get(1).setError("disk full");
+            assertEquals("feature plugin b cannot be enabled: {10.0.0.2=it lists version 1.0.0 as Failed: disk full}; feature"
+                    + " plugin c cannot be enabled: a feature plugin it requires cannot be enabled", refusal(() -> c.enable(plugins)));
+            assertEquals(Arrays.asList("enable a,b,c --json", "APPLY null", "disable b,c --json", "APPLY null"), c.calls);
+        } finally {
+            for (String id : plugins.keySet()) {
+                removeRecord(id);
+            }
+        }
+    }
+
+    private static FeaturePluginInventory listed(String id, String status, String error) {
+        FeaturePluginInventory inv = new FeaturePluginInventory();
+        inv.setId(id);
+        inv.setVersion("1.0.0");
+        inv.setSha256(SHA_OLD);
+        inv.setStatus(status);
+        inv.setError(error);
+        return inv;
+    }
+
+    private static String refusal(Runnable operation) {
+        try {
+            operation.run();
+        } catch (OperationFailureException e) {
+            return e.getErrorCode().getDetails();
+        }
+        throw new AssertionError("no refusal");
+    }
+
+    @Test
+    public void theUndoOfAnUpgradeLeavesADisabledPluginDisabled() throws Exception {
+        FeaturePluginVO previous = new FeaturePluginVO();
+        previous.setSha256(SHA_OLD);
+        previous.setVersion("0.9.0");
+        previous.setState(FeaturePluginState.Disabled);
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("list --json", "[{\"path\": \"/repo/net-0.9.0.zpkg\", \"sha256\": \"" + SHA_OLD + "\"}]");
+        c.answers.put("install /repo/net-0.9.0.zpkg --json --rollback", "{\"package\": \"/repo/net-0.9.0.zpkg\"}");
+        c.peerPlugins = Collections.singletonList(listed("net", FeaturePluginInventory.STATUS_DISABLED, null));
+        assertNull(c.undoInstall("net", previous, SHA_NEW, null));
+        assertEquals(Arrays.asList("list --json", "disable net --json", "install /repo/net-0.9.0.zpkg --json --rollback",
+                "APPLY /repo/net-0.9.0.zpkg"), c.calls);
     }
 
     @Test

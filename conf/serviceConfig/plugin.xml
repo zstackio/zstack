@@ -31,6 +31,9 @@
         <name>org.zstack.header.core.external.plugin.APIUninstallFeaturePluginMsg</name>
     </message>
     <message>
+        <name>org.zstack.header.core.external.plugin.APIChangeFeaturePluginStateMsg</name>
+    </message>
+    <message>
         <name>org.zstack.header.core.external.plugin.APICheckFeaturePluginUninstallMsg</name>
     </message>
 </service>

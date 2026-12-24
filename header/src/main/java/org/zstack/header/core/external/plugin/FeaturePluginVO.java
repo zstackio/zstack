@@ -4,6 +4,8 @@ import org.zstack.header.other.APIAuditor;
 
 import javax.persistence.Column;
 import javax.persistence.Entity;
+import javax.persistence.EnumType;
+import javax.persistence.Enumerated;
 import javax.persistence.Id;
 import javax.persistence.Table;
 import java.sql.Timestamp;
@@ -26,6 +28,9 @@ public class FeaturePluginVO {
     private String packageName;
     @Column
     private String descriptor;
+    @Column
+    @Enumerated(EnumType.STRING)
+    private FeaturePluginState state = FeaturePluginState.Enabled;
     @Column
     private Timestamp createDate;
     @Column
@@ -77,6 +82,14 @@ public class FeaturePluginVO {
 
     public void setDescriptor(String descriptor) {
         this.descriptor = descriptor;
+    }
+
+    public FeaturePluginState getState() {
+        return state;
+    }
+
+    public void setState(FeaturePluginState state) {
+        this.state = state;
     }
 
     public Timestamp getCreateDate() {

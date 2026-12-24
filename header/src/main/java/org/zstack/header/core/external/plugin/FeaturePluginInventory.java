@@ -9,6 +9,8 @@ public class FeaturePluginInventory {
     // set by zstack-ctl plugin reconcile when it cannot bring a plugin to its desired state
     public static final String STATUS_INCOMPATIBLE = "Incompatible";
     public static final String STATUS_PACKAGE_MISSING = "PackageMissing";
+    // set by it for a plugin the administrator disabled; the error then says that a node still runs it
+    public static final String STATUS_DISABLED = "Disabled";
     // a license checker refused the plugin when the management node started
     public static final String STATUS_UNLICENSED = "Unlicensed";
 
