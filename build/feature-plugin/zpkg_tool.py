@@ -1986,10 +1986,13 @@ UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
 UI_TEXTS = '@zstack/i18n/src/zstack/cloud/locale/%s.json'
 # Those of the login page, which everybody can read.
 UI_PUBLIC_TEXTS = ('project.login', 'enterprise.management')
+# The kinds of contract 1.9 that hide a field, a column or a setting, with "for": "users" from all but administrators.
+UI_HIDE_KINDS = ('field.hide', 'column.hide', 'setting.hide')
 UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', 'detail.tab', 'detail.field',
-                  'globalConfig.field', 'action.hide')
+                  'globalConfig.field', 'action.hide') + UI_HIDE_KINDS
 # The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
-UI_PLACE_KEYS = {'action.hide': 'actions', 'list.filter': 'searchKeys', 'list.defaultOrder': 'sortKeys'}
+UI_PLACE_KEYS = {'action.hide': 'actions', 'field.hide': 'fields', 'column.hide': 'columns', 'setting.hide': 'settings',
+                 'list.filter': 'searchKeys', 'list.defaultOrder': 'sortKeys'}
 # What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card,
 # and to open in the order of a plugin's setting.
 UI_LIST_FEATURES = ('export', 'filter', 'count', 'list.defaultOrder')
@@ -2010,7 +2013,7 @@ def ui_own_code(entry):
 
 
 def ui_platform_drawn(entry):
-    return entry.get('slot') in ('globalConfig.field', 'list.filter', 'action.hide') or \
+    return entry.get('slot') in ('globalConfig.field', 'list.filter', 'action.hide') + UI_HIDE_KINDS or \
         entry.get('slot') in ('console.action', 'list.column', 'dashboard.card') and not ui_own_code(entry)
 
 
@@ -2098,7 +2101,7 @@ def ui_entry_titles(entry):
 
 def ui_entry_places(entry):
     """What an entry occupies or uses on the page: its slot, with the key of a native control, which one package may
-    hold, and what it asks of a list."""
+    hold and any number may hide, and what it asks of a list."""
     kind, resource = entry['slot'], entry['resource']
     if kind in UI_REPLACED_SLOTS:
         return []
@@ -2123,7 +2126,7 @@ def ui_order_places(settings):
 
 def ui_named_places(places):
     """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
-    for the native buttons a package may hide, the fields it may add to the search and the columns it may sort a list by.
+    for what a package may hide, the fields it may add to the search and the columns it may sort a list by.
     Lists that one query fills have the fields of the search once, at the list the others name in keysOf."""
     offered = {name: place['slots'] + [f for f in UI_LIST_FEATURES if place.get(UI_PLACE_KEYS.get(f, f))]
                for name, place in places.items()}
@@ -2932,7 +2935,11 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                 optional = {'columnLayout', 'export', 'filter', 'requiredApis', 'iam2Identities'} if kind == 'list.column' else {'count'}
             elif kind == 'list.filter' and version >= (1, 8):
                 optional = {'requiredApis'}
-            if (not fields <= set(entry) <= fields | optional
+            elif kind in UI_HIDE_KINDS:
+                if version < (1, 9):
+                    return problems + ['ui slot %s %s in this form requires contract >=1.9' % (kind, resource)]
+                optional = {'for'}
+            if (not fields <= set(entry) <= fields | optional or entry.get('for', 'users') != 'users'
                     or not ui_platform_drawn(entry) or not isinstance(action, str) or binding in actions
                     or not isinstance(title, str)
                     or not re.fullmatch(re.escape(pid) + r'\.[A-Za-z][A-Za-z0-9_-]*', title)):
@@ -2952,7 +2959,7 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
             elif kind == 'list.filter':
                 if not re.fullmatch(UI_KEY, action):
                     return problems + ['invalid %s field' % kind]
-            else:
+            elif kind == 'globalConfig.field':
                 reason = setting_reason(pid, action, own, version)
                 if reason:
                     return problems + [reason]
