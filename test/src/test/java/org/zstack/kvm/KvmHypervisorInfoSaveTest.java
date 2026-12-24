@@ -108,7 +108,7 @@ public class KvmHypervisorInfoSaveTest {
 
         CriteriaBuilder builder = mock(CriteriaBuilder.class, RETURNS_DEEP_STUBS);
         EntityManager entityManager = mock(EntityManager.class);
-        when(db.getCriteriaBuilder()).thenReturn(builder);
+        when(db.getCriteriaBuilder(any())).thenReturn(builder);
         when(db.getEntityManager()).thenReturn(entityManager);
         TypedQuery emptyQuery = mock(TypedQuery.class);
         when(emptyQuery.getResultList()).thenReturn(Collections.emptyList());
