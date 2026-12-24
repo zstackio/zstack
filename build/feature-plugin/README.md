@@ -1836,8 +1836,6 @@ each architecture, with any of `acpi`, `x2apic`, `cpuModel` and `nicDriver`:
 
 ### System tags on existing operations
 
-*Reserved, see [Contents](#contents): `@AdminOnlyTag`.*
-
 A plugin class annotated `@TagDefinition` declares system tags as the platform's do: static `SystemTag` or
 `PatternedSystemTag` fields with a format and a resource class (`new PatternedSystemTag("tpm::option::{value}",
 VmInstanceVO.class)`), `@AdminOnlyTag` on a field for a tag only an admin may give. Only the fields the plugin's own
@@ -2062,6 +2060,11 @@ of the plugin, or whose `@Parent` names an inventory not of the plugin, and a qu
 inventory not of the plugin, fail the load, naming the plugin and both classes; nothing of the plugin is added then.
 When the plugin is unloaded, its route goes first, then its metadata, then its permission and hidden field entries
 (the platform caches nothing of a plugin's query): the path then answers as an unknown one.
+
+For every API of a plugin: a field named in `@RestResponse` needs a public getter, a name in the path of `@RestRequest`
+a public setter, and a class of the plugin inside a message between management nodes a getter for each field. Neither
+the compiler nor the packer sees that one is missing. The call then fails when it runs, over REST or, on a pair, with
+`unable to parse message from HTTP` on the other node. So call each API of a plugin once over REST on a pair.
 
 A reason a plugin stores (why a job of it failed, say) is kept as an error, so that each caller reads it in its own
 language: the plugin makes it with a code of its own and format arguments (`Platform.operr(code,
@@ -4260,7 +4263,7 @@ through the API (`ChangeFeaturePluginState`, `PUT /zstack/v1/feature-plugins/act
 `{"changeFeaturePluginState": {"pluginIds": ["flow-meter"], "stateEvent": "disable"}}`), or on a management node with
 `zstack-ctl plugin disable <id>,<id>` or `zstack-ctl plugin disable --all`, and `enable` in the same way. The command
 needs the database alone: it works without the pages and the API, and while the management nodes are stopped. Every
-running management node follows it within 30 seconds.
+running management node follows it within a minute.
 
 - A disabled plugin stays installed and runs nowhere. The management nodes unload it without a restart, and the hosts,
   the cloud routers and the pages drop it as at an uninstall. Its tables, settings, secrets, API timeouts and roles
@@ -4274,11 +4277,77 @@ running management node follows it within 30 seconds.
   plugin is installed or enabled while one it requires is disabled. The driver of a storage in use cannot be disabled;
   `zstack-ctl` does it all the same and names the driver: the volumes on that storage cannot be used until it is enabled.
 - A plugin whose hook still runs stays loaded on that management node. The answer names the node, and the node unloads
-  the plugin once the hook is done. A node that does not answer is named too and follows as soon as it can.
+  the plugin once the hook is done. Its parts on the hosts and routers may be gone by then, and what the hook sends them
+  is refused. A node that does not answer is named too and follows as soon as it can.
 - An enable needs an answer of every running management node, or it changes nothing. A plugin that one of them cannot
   run is disabled again, with the ones that require it; the answer says why, and the others stay enabled.
 - The installation of another version enables a disabled plugin. An uninstall takes a disabled plugin as any other and
   makes the checks of `lifecycle.inUseQueries`; its `PluginUsageChecker` is not loaded and not asked.
+
+## When a plugin causes trouble
+
+Look first. 许可证管理 (user menu at the top right) > 插件和模块 shows for each plugin whether it runs, the management nodes
+with another version and up to 20 hosts that do not run its part, each with the reason. Without the page, also while
+the management node is stopped:
+`zstack-ctl plugin list` and `zstack-ctl plugin status <id>` on a management node.
+
+A plugin that cannot start does not keep the platform from starting: it is left out, shown as `Failed` with the
+reason, and an alarm names it. A hook that gives no answer lets the operation go on after its limit. So look for
+another cause first when a management node does not start (`management-server.log`).
+
+| What you want | What to do |
+| --- | --- |
+| switch a plugin off | 停用 on the page, or `zstack-ctl plugin disable <id>` on one management node. It stops on every management node, host and router within seconds from the page and within a minute by the command, nothing is restarted, its data and settings stay |
+| switch all plugins off | 全部停用 on the page, or `zstack-ctl plugin disable --all` on one management node |
+| switch it on again | 启用, or `zstack-ctl plugin enable <id>` (`--all` for every plugin). If it cannot run on a management node, it is off again and the page says why: the message shows two lines, click it to read all of it. In the list, rest the pointer on the state |
+| remove it, its data may go | uninstall it on the page. Its data is saved in a file first, then deleted |
+| go back to the version before | switch the plugin off. A minute later run `zstack-ctl plugin install <package of that version>.zpkg --rollback` on one management node, then switch it on again. It takes about two minutes, nothing is restarted, data, settings and roles stay, and a later upgrade goes as usual. While the plugin is enabled the command is refused: the management nodes would go on with the newer version. The page does not take a lower version |
+| a management node does not start, and its log names a plugin | on that node `zstack-ctl plugin disable <id>`, then start it: `zstack-ctl start`, on a pair `zsha2 start-node` |
+| a package file is missing or damaged on a running management node | the list names the node and the file. On that node, as root, `zstack-ctl plugin add <file>` with the same package, then 启用, or 停用 and 启用 if the plugin runs on the other node. The name of the file has to end with `.zpkg`. It replaces a damaged file of the same name; if an installed plugin refers to other content under this name, give the file another name |
+| one host does not run it | remove the cause named in the list, then reconnect that host |
+| one router does not run it | remove the cause named in the list, then reconnect that router |
+| package files are lost on one node of a pair | nothing, the node gets them from the other one when it starts. 49 packages ran again 4 minutes after its server was up |
+| package files are lost on both nodes, or on a single node | the platform starts without these plugins and names them, their data stays. `zstack-ctl plugin add <file>` with the same packages on one node, then start that node. 49 packages ran again on both nodes 8 minutes after that start. Put the files back before the hosts connect: a management node without them takes the plugins' parts, their rpm packages and their data folders off every host it deploys meanwhile. The trusted keys do not come back by themselves: copy `/var/lib/zstack/feature-plugins/keys/` too, a new package is refused without them |
+
+The two commands need the database and nothing else: they work without the page and the API, and with the management
+nodes stopped. A plugin stays off after a restart and after an upgrade of the platform until it is switched on.
+
+### When the upgrade of a pair was cut
+
+`zsha2 upgrade-mn` upgrades one management node after the other and starts both at its end. If its terminal is closed
+or its connection breaks before that, both management nodes stay stopped. The virtual machines go on running, the
+databases too.
+
+1. Do not start the finished node alone. `zsha2 start-node` refuses it with `MN_START_BLOCKED [DB_URL_MISMATCH]:
+   DB.url must use database VIP <VIP>; correct DB.url and retry`: during the upgrade each node uses its own database,
+   and only the end of the upgrade puts the shared address back.
+2. On the node where you started it, run the same command again: `zsha2 upgrade-mn <installer>`. The VIP may have
+   moved to the other node meanwhile, that does no harm.
+3. If it ends with `installer precheck gate failed.` and says `Reason: /tmp/zstack_upgrade.lock exist. If no other
+   upgrading operation, please manually remove /tmp/zstack_upgrade.lock.`, the first installation left this file
+   behind on the node named above that line. Make sure that no installation runs there (`ps -ef | grep
+   ZStack-Cloud-installer`), delete the file on that node (`rm /tmp/zstack_upgrade.lock`) and repeat step 2.
+4. The command upgrades both nodes again from the start and takes as long as a whole upgrade. The plugins and their
+   data are there again when it is through. The hosts are connected again up to ten minutes later. `zsha2 status` then
+   shows `MN DB configuration: ready` and `MN status: Running` for both.
+
+### When the disk of a management node is full
+
+Below about 1 % of free space (5 GB on a disk of 500 GB) `zstack-ctl` refuses every command, also those that have
+nothing to do with plugins: `There is not enough disk space available for zstack-ctl!`. `zsha2 stop-node` then ends
+with `exit status 1` and `zsha2 start-node` with `MN_START_BLOCKED [DB_CONFIG_UNAVAILABLE]`. This is a check of the
+platform itself. The management node runs on, and so do the plugins it has loaded; installs and upgrades of plugins
+are refused and undone.
+
+1. Make room first. These may go: installers of earlier versions (`/root/*.bin`), the older folders in
+   `/usr/local/zstack/upgrade` (each holds the program from before one upgrade, about 3.6 GB; keep the newest), packed
+   old logs (`management-server-*.gz` in `/usr/local/zstack/apache-tomcat/logs`, `*.gz` in `/var/log/zstack`), and
+   older database backups in `/var/lib/zstack/mysql-backup` (keep the newest). Leave `/var/lib/mysql`,
+   `/var/lib/zstack/feature-plugins` and `/usr/local/zstack/plugin-repo` alone.
+2. On a pair run `zsha2 start-node` on that node when you had tried to stop it: the attempt ended the watch over the
+   management node, and this starts it again.
+3. Repeat what was refused. If the answer said that data of the plugin was kept, install the same package again, it
+   takes the data over.
 
 ## Hosts that refuse or fail a plugin's kvmagent part
 
