@@ -426,3 +426,7 @@ org.zstack.zql.ZQLQueryReturn
 # @since 1.9
 # the image in the messages that bring a template or an ISO to a primary storage
 org.zstack.header.vm.VmInstanceSpec$ImageSpec
+# commands on a server that has no agent part, such as an image server
+org.zstack.utils.ssh.Ssh
+org.zstack.utils.ssh.SshException
+org.zstack.utils.ssh.SshResult

@@ -1430,6 +1430,14 @@ class TestContractList(CheckCase):
         desc['requires']['contract'] = '>=1.8'
         self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
 
+    def test_commands_over_ssh_contract_floor(self):
+        refs = ['org.zstack.utils.ssh.' + name for name in ('Ssh', 'SshException', 'SshResult')]
+        self.plain(*refs)
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.8'})
+        self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
+        desc['requires']['contract'] = '>=1.9'
+        self.assertEqual(([], 'H', []), self.run_full(refs=refs, desc=desc))
+
     def test_a_check_the_platform_added_later_has_its_own_contract_floor(self):
         def refused(contract, *beans):
             xml = '<beans xmlns="http://www.springframework.org/schema/beans">%s</beans>' % ''.join(

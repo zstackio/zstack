@@ -66,6 +66,7 @@ packed, not run.
 | give an error of the platform other words | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) | `global-error-<locale>.<plugin id>.json` (reserved for the platform's codes) |
 | offer more guest systems for images and VMs | [More guest systems](#more-guest-systems-contract-19) | `classes/guestOs/` (reserved) |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
+| run a command on an image server | [Commands on a server over SSH](#commands-on-a-server-over-ssh-contract-19) | `Ssh` (reserved) |
 
 **Data, settings and jobs of the plugin (management node)**
 
@@ -607,6 +608,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | guest systems in the lists for images and VMs | [More guest systems](#more-guest-systems-contract-19) |
 | other words for an error of the platform | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) |
 | the image in the messages that bring a template or an ISO to a primary storage | `VmInstanceSpec.ImageSpec` in [Contract mode](#contract-mode) |
+| commands on a server that has no agent part, such as an image server | [Commands on a server over SSH](#commands-on-a-server-over-ssh-contract-19) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -2294,6 +2296,37 @@ bus.send(msg, new CloudBusCallBack(completion) {
 ```
 
 The platform does not check the license for this message ("Licensed platform capabilities").
+
+### Commands on a server over SSH (contract 1.9)
+
+*Reserved, see [Contents](#contents).*
+
+`org.zstack.utils.ssh.Ssh` runs commands on a server that has no agent part of the plugin and copies files there, with
+the login the platform has for it. That of an image server stands in `ImageStoreBackupStorageVO`:
+
+```java
+Ssh ssh = new Ssh().setHostname(server.getHostname()).setPort(server.getSshPort())
+        .setUsername(server.getUsername()).setPassword(server.getPassword())
+        .setExecutionTimeout(TimeUnit.SECONDS.toMillis(30));
+try {
+    SshResult result = ssh.sudoCommand("mount " + quoted(directory)).run();
+    if (result.getReturnCode() != 0) {
+        return operr("cannot mount %s on %s: %s", directory, server.getName(), result.getStderr());
+    }
+} finally {
+    ssh.close();
+}
+```
+
+The package holds the password of a server of the platform, so:
+
+- The password goes into `setPassword` and nowhere else: not into a command, a script, a log, a file or the text of an
+  error. `SshResult.toString()` has the whole command and what it printed, and the management node's log can have both a
+  command and a script.
+- The `description` in `plugin.yaml` says that the package logs in to these servers and what it does there.
+- Only administrators may start it: list its APIs in `adminOnlyAPIs`.
+- Every value in a command is quoted, or it can be a command of its own: `'` around it, and each `'` in it as `'\''`.
+- `run()` waits for the server. Call it on a thread of its own (`ThreadFacade`), with `setExecutionTimeout`.
 
 ### Secrets
 
