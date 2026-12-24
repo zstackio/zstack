@@ -467,8 +467,9 @@ The other checks of the operation stay as they are:
 
 - The `drs` checks are made when the page asks for a cluster, when 动态资源调度 is created and before each of its runs, so they
   refuse the next run after the uninstall. Each migration is checked as before.
-- `portForwarding.multipleVips` is asked when a rule is created for a NIC and when it is attached to one. Rules that
-  exist work on after the uninstall.
+- `portForwarding.multipleVips` is asked when a rule is created for a NIC and when it is attached to one, and once for
+  the list of NICs a rule can be attached to, with `vmNicUuid` and `vmUuid` null: `ALLOW` leaves the VMs with rules of
+  another VIP in that list. Rules that exist work on after the uninstall.
 - A VM with data volumes on local storage or with an ISO still does not migrate, nor does any while the setting
   `liveMigrationWithStorage.allow` is off. The platform has never moved another guest than Linux in this way, so try it
   on real hosts with the systems you allow.

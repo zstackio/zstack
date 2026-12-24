@@ -19,6 +19,7 @@ import org.zstack.sdk.L3NetworkInventory
 import org.zstack.sdk.PortForwardingRuleInventory
 import org.zstack.sdk.VipInventory
 import org.zstack.sdk.VmInstanceInventory
+import org.zstack.sdk.VmNicInventory
 import org.zstack.test.integration.networkservice.provider.NetworkServiceProviderTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
@@ -410,18 +411,35 @@ class Attach2PortForwardingRulesToSameVmNicCase extends SubCase {
                 assert delegate.details.contains(vm.uuid) && delegate.details.contains(vip.uuid)
             }
         }
+        // the list of the dialog that attaches the rule
+        Closure offered = {
+            List<VmNicInventory> nics = getPortForwardingAttachableVmNics { ruleUuid = rule.uuid }
+            return nics.any { it.uuid == nic }
+        }
         refused(attach)
         refused { create(45) }
+        assert !offered()
 
-        Map<String, String> facts = [vipUuid: vip.uuid, vmNicUuid: nic, vmUuid: vm.uuid]
+        List<Map<String, String>> asked = []
+        Closure answer = { CheckDecider.Decision.DENY }
         StaticApplicationContext context = new StaticApplicationContext()
-        context.beanFactory.registerSingleton("portForwarding.multipleVips", { Map<String, String> given ->
-            return given == facts ? CheckDecider.Decision.ALLOW : CheckDecider.Decision.DEFAULT
+        context.beanFactory.registerSingleton("portForwarding.multipleVips", { Map<String, String> facts ->
+            asked.add(facts)
+            return answer()
         } as CheckDecider)
         LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("sample", getClass().classLoader, [], [:], [], context)
         bean(DeclaredCheck.class).featurePluginLoaded(plugin)
+        assert !offered()
+        answer = { throw new RuntimeException("on purpose") }
+        assert !offered()
+        answer = { CheckDecider.Decision.ALLOW }
+        assert offered()
+        assert asked == [[vipUuid: vip.uuid, vmNicUuid: null, vmUuid: null]] * 3
+
+        asked.clear()
         attach()
         create(45)
+        assert asked == [[vipUuid: vip.uuid, vmNicUuid: nic, vmUuid: vm.uuid]] * 2
         bean(DeclaredCheck.class).featurePluginUnloading(plugin)
 
         assert Q.New(PortForwardingRuleVO.class).eq(PortForwardingRuleVO_.vmNicUuid, nic)

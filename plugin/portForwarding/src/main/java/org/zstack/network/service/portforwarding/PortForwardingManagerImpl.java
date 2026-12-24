@@ -9,6 +9,7 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.*;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.plugin.DeclaredCheck;
 import org.zstack.core.thread.ChainTask;
 import org.zstack.core.thread.SyncTaskChain;
 import org.zstack.core.thread.ThreadFacade;
@@ -60,7 +61,9 @@ import static java.util.Arrays.asList;
 import static org.zstack.core.Platform.argerr;
 import static org.zstack.core.Platform.err;
 import static org.zstack.core.Platform.operr;
+import static org.zstack.utils.CollectionDSL.e;
 import static org.zstack.utils.CollectionDSL.list;
+import static org.zstack.utils.CollectionDSL.map;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 public class PortForwardingManagerImpl extends AbstractService implements PortForwardingManager,
@@ -88,6 +91,8 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
     private ThreadFacade thdf;
     @Autowired
     private L3NetworkManager l3Mgr;
+    @Autowired
+    private DeclaredCheck declaredCheck;
 
     private Map<String, PortForwardingBackend> backends = new HashMap<String, PortForwardingBackend>();
     private List<AttachPortForwardingRuleExtensionPoint> attachRuleExts = new ArrayList<AttachPortForwardingRuleExtensionPoint>();
@@ -246,7 +251,8 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
     }
 
     private List<VmNicInventory> getAttachableVmNics(String ruleUuid) {
-        return new SQLBatchWithReturn<List<VmNicInventory>>(){
+        List<VmNicInventory> excluded = new ArrayList<>();
+        List<VmNicInventory> attachable = new SQLBatchWithReturn<List<VmNicInventory>>(){
 
             @Override
             protected List<VmNicInventory> scripts() {
@@ -414,20 +420,33 @@ public class PortForwardingManagerImpl extends AbstractService implements PortFo
                         " and pf1.vmNicUuid = nic.uuid")
                         .param("vipUuid",vipUuid).list();
 
-                /* TODO: only ipv4 portforwarding is supported */
-                List<VmNicInventory> nicInvs = VmNicInventory.valueOf(nics.stream().filter(nic -> !usedVm.contains(nic.getVmInstanceUuid())).collect(Collectors.toList()));
-                List<VmNicInventory> filtered = l3Mgr.filterVmNicByIpVersion(nicInvs, IPv6Constants.IPv4);
-
-                // Filter out NICs whose primary IP is outside L3 CIDR
-                filtered = filtered.stream().filter(nic -> {
-                    String nicIp = nic.getIp();
-                    String nicL3 = nic.getL3NetworkUuid();
-                    return nicIp == null || IpRangeHelper.isIpInL3NetworkCidr(nicIp, nicL3);
-                }).collect(Collectors.toList());
-
-                return filtered;
+                Map<Boolean, List<VmNicInventory>> nicInvs = VmNicInventory.valueOf(nics).stream()
+                        .collect(Collectors.partitioningBy(nic -> usedVm.contains(nic.getVmInstanceUuid())));
+                excluded.addAll(nicInvs.get(true));
+                return filterByIp(nicInvs.get(false));
             }
         }.execute();
+
+        // after the transaction, a package may take its time to answer
+        if (!excluded.isEmpty() && declaredCheck.waives("portForwarding.multipleVips", () -> map(
+                e("vipUuid", Q.New(PortForwardingRuleVO.class).select(PortForwardingRuleVO_.vipUuid)
+                        .eq(PortForwardingRuleVO_.uuid, ruleUuid).findValue()),
+                e("vmNicUuid", null), e("vmUuid", null)))) {
+            attachable.addAll(filterByIp(excluded));
+        }
+        return attachable;
+    }
+
+    private List<VmNicInventory> filterByIp(List<VmNicInventory> nics) {
+        /* TODO: only ipv4 portforwarding is supported */
+        List<VmNicInventory> filtered = l3Mgr.filterVmNicByIpVersion(nics, IPv6Constants.IPv4);
+
+        // Filter out NICs whose primary IP is outside L3 CIDR
+        return filtered.stream().filter(nic -> {
+            String nicIp = nic.getIp();
+            String nicL3 = nic.getL3NetworkUuid();
+            return nicIp == null || IpRangeHelper.isIpInL3NetworkCidr(nicIp, nicL3);
+        }).collect(Collectors.toList());
     }
 
     private void handle(APIGetPortForwardingAttachableVmNicsMsg msg) {
