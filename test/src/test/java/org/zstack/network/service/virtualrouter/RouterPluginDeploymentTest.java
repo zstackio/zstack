@@ -16,7 +16,6 @@ import java.util.concurrent.CountDownLatch;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -123,6 +122,7 @@ public class RouterPluginDeploymentTest {
     @Test
     public void aPluginLeftOutIsShownUntilTheNextDelivery() throws Exception {
         Map<String, String> running = ImmutableMap.of("state", "Running", "sha256", "s"),
+                kept = ImmutableMap.of("state", "Running", "sha256", "s", "fillInDigest", "d"),
                 refused = ImmutableMap.of("state", "Refused", "reason", "why");
         Map<String, Map<String, String>> sent = ImmutableMap.of("runs", running, "kept", refused, "absent", refused);
         RouterPluginSnapshot snapshots = mock(RouterPluginSnapshot.class);
@@ -139,7 +139,7 @@ public class RouterPluginDeploymentTest {
 
             @Override
             public Map<String, Map<String, String>> status(String router) {
-                return ImmutableMap.of("runs", running, "kept", running);
+                return ImmutableMap.of("runs", running, "kept", kept);
             }
         }, null);
         RouterPluginDeployment deployment = new RouterPluginDeployment(snapshots, router -> binding, router -> {
@@ -147,7 +147,10 @@ public class RouterPluginDeploymentTest {
 
         deliver(deployment, false);
         deliver(deployment, true);
-        verify(snapshots, times(2)).recordRuntime("router-1", sent);
+        verify(snapshots).recordRuntime("router-1", sent);
+        // with the fill-ins the router reports, or every poll would send them again
+        verify(snapshots).recordRuntime("router-1", ImmutableMap.of("runs", running, "kept", ImmutableMap.of("state", "Refused",
+                "reason", "why", "runs", "s", "fillInDigest", "d"), "absent", refused));
     }
 
     private static RouterPluginDeployment refusing(RouterPluginSnapshot snapshots, List<Boolean> asked, boolean permanent) {

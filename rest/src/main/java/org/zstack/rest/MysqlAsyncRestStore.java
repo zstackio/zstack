@@ -30,13 +30,6 @@ import java.util.concurrent.TimeUnit;
  * Created by xing5 on 2016/12/8.
  */
 public class MysqlAsyncRestStore implements AsyncRestApiStore, Component {
-    @Override
-    public void forgetResultsOf(ClassLoader cl) {
-        synchronized (results) {
-            results.values().removeIf(r -> r.getResult() != null && r.getResult().getClass().getClassLoader() == cl);
-        }
-    }
-
     private static final CLogger logger = Utils.getLogger(MysqlAsyncRestStore.class);
 
     @Autowired
@@ -92,7 +85,7 @@ public class MysqlAsyncRestStore implements AsyncRestApiStore, Component {
             result.setState(AsyncRestState.done);
             result.setResult(evt);
             setOwner(result, d);
-            results.put(evt.getApiId(), result);
+            cache(result);
         }
 
         return d;
@@ -130,12 +123,24 @@ public class MysqlAsyncRestStore implements AsyncRestApiStore, Component {
             result.setState(AsyncRestState.done);
             result.setResult(ApiEventResult.fromJson(vo.getResult()));
 
-            results.put(uuid, result);
+            cache(result);
         } catch (Exception e) {
+            if (e.getCause() instanceof ClassNotFoundException) {
+                // the API of a feature plugin that is gone
+                result.setState(AsyncRestState.expired);
+                return result;
+            }
             throw new CloudRuntimeException(e);
         }
 
         return result;
+    }
+
+    // The result of a feature plugin's API would keep the plugin's classes after its unload; it is read from the database.
+    private void cache(AsyncRestQueryResult result) {
+        if (result.getResult().getClass().getClassLoader() == getClass().getClassLoader()) {
+            results.put(result.getUuid(), result);
+        }
     }
 
     private static void setOwner(AsyncRestQueryResult result, RequestData request) {

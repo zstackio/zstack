@@ -212,6 +212,16 @@ public class TestRouterPluginChannel {
         assertTrue("the others still apply", poster.paths.contains("/pluginruntime/apply"));
         assertEquals(installed, set.sent.get(0).get("tampered"));
         assertTrue(states.get("tampered").get("reason").contains("keeps its installed version"));
+        assertEquals("it runs on", installed, states.get("tampered").get("runs"));
+
+        // a version the router refused or never started is missing there too
+        poster.replies.put("/pluginruntime/reconcile", "{\"success\":true,\"missing\":[\"router-probe\",\"tampered\"]}");
+        poster.replies.put("/pluginruntime/status", "{\"success\":true,\"states\":{\"tampered\":{\"sha256\":\""
+                + installed + "\",\"state\":\"Refused\"}}}");
+        poster.paths.clear();
+        states = new RouterPluginChannel.Sender(poster).reconcile(ROUTER, set, true);
+        assertEquals("the others still apply", 1, poster.paths.stream().filter("/pluginruntime/apply"::equals).count());
+        assertFalse("it does not run", states.get("tampered").containsKey("runs"));
     }
 
     @Test

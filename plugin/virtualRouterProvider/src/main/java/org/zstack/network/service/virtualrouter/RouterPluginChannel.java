@@ -288,6 +288,9 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                     ? new Gson().<List<String>>fromJson(reconcile.get("missing"), new TypeToken<List<String>>() {}.getType())
                     : Collections.emptyList();
             for (String id : missing) {
+                if (kept.containsKey(id)) {
+                    continue; // left out, and the router never ran the version it names
+                }
                 if (!cuts.containsKey(id)) {
                     throw new IllegalStateException("Router asked for a package outside its set");
                 }
@@ -308,15 +311,23 @@ final class RouterPluginChannel implements BiFunction<String, String, String> {
                 succeeded(reply);
             }
             Map<String, Map<String, String>> states = new TreeMap<>(status(routerUuid));
-            refused.forEach((id, reason) -> {
-                Map<String, String> state = new TreeMap<>();
-                state.put("state", "Refused");
-                state.put("reason", kept.containsKey(id) ? reason + "; the router keeps its installed version" : reason);
-                states.put(id, state);
-            });
+            refused.forEach((id, reason) -> leaveOut(states, id,
+                    kept.containsKey(id) ? reason + "; the router keeps its installed version" : reason));
             // after a delivery, so at each reconnect and every five minutes, a set of fill-ins goes out once more
             states.values().forEach(state -> state.remove("fillInDigest"));
             return states;
+        }
+
+        /** Why a plugin is left out, over what the router reports of it: "runs" is the version from before, if it runs. */
+        static void leaveOut(Map<String, Map<String, String>> states, String id, String reason) {
+            Map<String, String> state = new TreeMap<>(states.getOrDefault(id, Collections.emptyMap()));
+            String installed = state.remove("sha256");
+            if (installed != null && !"Refused".equals(state.get("state")) && !"Failed".equals(state.get("state"))) {
+                state.put("runs", installed);
+            }
+            state.put("state", "Refused");
+            state.put("reason", reason);
+            states.put(id, state);
         }
 
         private JsonObject offer(String routerUuid, long revision, Map<String, String> desired, boolean lifecycle) throws IOException {

@@ -175,7 +175,7 @@ class RouterPluginDeployment {
                 receipt = cached;
                 try {
                     Map<String, Map<String, String>> states = new TreeMap<>(binding.controller.status(routerUuid));
-                    states.putAll(binding.refusals);
+                    binding.refusals.forEach((id, left) -> RouterPluginChannel.Sender.leaveOut(states, id, left.get("reason")));
                     snapshots.recordRuntime(routerUuid, states);
                 } catch (IOException | RuntimeException unavailable) {
                     // the next lifecycle event or poll delivers again

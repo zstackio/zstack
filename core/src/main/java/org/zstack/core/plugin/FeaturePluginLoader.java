@@ -319,6 +319,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         deactivate(p);
         release(p);
         logger.info(String.format("unloaded feature plugin %s", p.id));
+        reportKeptClassLoaders();
     }
 
     /**
