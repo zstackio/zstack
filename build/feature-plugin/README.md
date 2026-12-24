@@ -4135,10 +4135,9 @@ if (!license.isAuthorized("<module-id>")) {
   package and prints the ways to remove the data: an uninstall through the platform's API (the call above; the
   License page lists installed plugins only), which unloads the plugin on every node and then removes the data,
   or stopping every management node, running `zstack-ctl plugin remove-data <id> --sha256 <sha256>`, then
-  starting them (`zsha2 stop-node` and `zsha2 start-node` on a zsha2 pair). The plugin's code stays loaded on the
-  running management nodes until they restart or the next plugin operation through the platform; while another
-  management node runs, that remove-data is refused (above), also after a restart; on a single management node
-  it runs after that node restarts (its start removes the plugin's folder).
+  starting them (`zsha2 stop-node` and `zsha2 start-node` on a zsha2 pair). The running management nodes unload the
+  plugin within a minute; while another management node runs, that remove-data is refused (above), also after a
+  restart; on a single management node it runs once that node has unloaded the plugin.
 - The tables an uninstall takes are those the plugin's schema history marks: the history must record the installed
   package's schema files as they are (else the uninstall is refused, nothing changed). After an upgrade that ran
   its migrations and was undone (a node could not load the new version), the history records the newer version's
@@ -4267,7 +4266,8 @@ through the API (`ChangeFeaturePluginState`, `PUT /zstack/v1/feature-plugins/act
 `{"changeFeaturePluginState": {"pluginIds": ["flow-meter"], "stateEvent": "disable"}}`), or on a management node with
 `zstack-ctl plugin disable <id>,<id>` or `zstack-ctl plugin disable --all`, and `enable` in the same way. The command
 needs the database alone: it works without the pages and the API, and while the management nodes are stopped. Every
-running management node follows it within a minute.
+running management node looks every 30 seconds what was changed by hand and follows it: within a minute, within two when
+dozens of plugins are enabled at once.
 
 - A disabled plugin stays installed and runs nowhere. The management nodes unload it without a restart, and the hosts,
   the cloud routers and the pages drop it as at an uninstall. Its tables, settings, secrets, API timeouts and roles
@@ -4303,13 +4303,13 @@ another cause first when a management node does not start (`management-server.lo
 | --- | --- |
 | switch a plugin off | 停用 on the page, or `zstack-ctl plugin disable <id>` on one management node. It stops on every management node, host and router within seconds from the page and within a minute by the command, nothing is restarted, its data and settings stay |
 | switch all plugins off | 全部停用 on the page, or `zstack-ctl plugin disable --all` on one management node |
-| switch it on again | 启用, or `zstack-ctl plugin enable <id>` (`--all` for every plugin). If it cannot run on a management node, it is off again and the page says why: the message shows two lines, click it to read all of it. In the list, rest the pointer on the state |
+| switch it on again | 启用, or `zstack-ctl plugin enable <id>` (`--all` for every plugin). Dozens of plugins at once take one to two minutes. If it cannot run on a management node, it is off again and the page says why: the message shows two lines, click it to read all of it. In the list, rest the pointer on the state |
 | remove it, its data may go | uninstall it on the page. Its data is saved in a file first, then deleted |
-| go back to the version before | switch the plugin off. A minute later run `zstack-ctl plugin install <package of that version>.zpkg --rollback` on one management node, then switch it on again. It takes about two minutes, nothing is restarted, data, settings and roles stay, and a later upgrade goes as usual. While the plugin is enabled the command is refused: the management nodes would go on with the newer version. The page does not take a lower version |
+| go back to the version before | switch the plugin off, run `zstack-ctl plugin install <package of that version>.zpkg --rollback` on one management node, then switch it on again. It takes about two minutes, nothing is restarted, data, settings and roles stay, and a later upgrade goes as usual. While the plugin is enabled the command is refused: the management nodes would go on with the newer version. The page does not take a lower version |
 | a management node does not start, and its log names a plugin | on that node `zstack-ctl plugin disable <id>`, then start it: `zstack-ctl start`, on a pair `zsha2 start-node` |
-| a package file is missing or damaged on a running management node | the list names the node and the file. On that node, as root, `zstack-ctl plugin add <file>` with the same package, then 启用, or 停用 and 启用 if the plugin runs on the other node. The name of the file has to end with `.zpkg`. It replaces a damaged file of the same name; if an installed plugin refers to other content under this name, give the file another name |
+| a package file is missing or damaged on a running management node | the list names the file, and the nodes that lack it when others have it. On each node that lacks it, as root, `zstack-ctl plugin add <file>` with the same package, then 启用 if the plugin is off, 停用 and 启用 if it is on: enabling a plugin that is on changes nothing. The name of the file has to end with `.zpkg`. It replaces a damaged file of the same name; if an installed plugin refers to other content under this name, give the file another name |
 | one host does not run it | remove the cause named in the list, then reconnect that host |
-| one router does not run it | remove the cause named in the list, then reconnect that router |
+| one router does not run it | remove the cause named in the list, then reconnect that router. A router whose system is not in `guestOsTypes` of the package takes no part of it |
 | package files are lost on one node of a pair | nothing, the node gets them from the other one when it starts. 49 packages ran again 4 minutes after its server was up |
 | package files are lost on both nodes, or on a single node | the platform starts without these plugins and names them, their data stays. `zstack-ctl plugin add <file>` with the same packages on one node, then start that node. 49 packages ran again on both nodes 8 minutes after that start. Put the files back before the hosts connect: a management node without them takes the plugins' parts, their rpm packages and their data folders off every host it deploys meanwhile. The trusted keys do not come back by themselves: copy `/var/lib/zstack/feature-plugins/keys/` too, a new package is refused without them |
 
@@ -4565,5 +4565,6 @@ question whose states cannot be read.
   Invalid lists fail verification. Removing a local key alone leaves any built-in copy trusted.
   Revocation affects future signature checks. It does not unload running code. The existing development
   setting `featurePlugin.allowUnsigned = true` bypasses all signature checks including revocation.
-- Install and uninstall through the License page or the API: `zstack-ctl plugin install` on a running node
-  does not load the plugin until the next plugin operation or restart.
+- Install and uninstall through the License page or the API: an installation that a management node cannot load is undone
+  there. The running management nodes follow `zstack-ctl plugin install` within a minute or two, and a plugin they cannot
+  load stays in the list as Failed.

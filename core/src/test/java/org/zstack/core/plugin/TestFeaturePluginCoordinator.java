@@ -68,8 +68,6 @@ public class TestFeaturePluginCoordinator {
 
     private StubLoader loader;
     private FeaturePluginCoordinator coordinator;
-    // the plugins the database says are disabled
-    private final Set<String> disabled = new TreeSet<>();
 
     private static String repeat(char c) {
         char[] chars = new char[64];
@@ -155,8 +153,8 @@ public class TestFeaturePluginCoordinator {
         loader = new StubLoader();
         coordinator = new FeaturePluginCoordinator() {
             @Override
-            Set<String> disabledPlugins() {
-                return new TreeSet<>(disabled);
+            Map<String, String> desiredPlugins() {
+                return desired();
             }
 
             @Override
@@ -206,6 +204,15 @@ public class TestFeaturePluginCoordinator {
         record(id, version, sha256);
         FileUtils.writeStringToFile(new File(FeaturePlugins.recordDir(), id + ".yaml"),
                 "skip: {status: Disabled, reason: null}\n", StandardCharsets.UTF_8, true);
+    }
+
+    // what the database names, with which zstack-ctl has brought the records in line
+    private static Map<String, String> desired() {
+        Map<String, String> ret = new HashMap<>();
+        FeaturePlugins.refresh();
+        FeaturePlugins.records().forEach(r ->
+                ret.put(r.getId(), FeaturePluginInventory.STATUS_DISABLED.equals(r.getStatus()) ? "" : r.getSha256()));
+        return ret;
     }
 
     private static FeaturePluginInventory installed(String id) {
@@ -694,8 +701,8 @@ public class TestFeaturePluginCoordinator {
         }
 
         @Override
-        Set<String> disabledPlugins() {
-            return new TreeSet<>();
+        Map<String, String> desiredPlugins() {
+            return new HashMap<>();
         }
 
         @Override
@@ -1426,7 +1433,6 @@ public class TestFeaturePluginCoordinator {
         assertTrue(coordinator.apply().isEmpty());
 
         disabledRecord("p", "1.0.0", SHA_OLD);
-        disabled.add("p");
         loader.cannotUnload = "p";
         coordinator.apply();
         assertEquals(FeaturePluginInventory.STATUS_DISABLED, installed("p").getStatus());
@@ -1444,7 +1450,6 @@ public class TestFeaturePluginCoordinator {
         assertEquals(FeaturePluginInventory.STATUS_DISABLED, installed("p").getStatus());
         assertNull(coordinator.onThisNode().getInventories().get(0).getError());
 
-        disabled.clear();
         record("p", "1.0.0", SHA_OLD);
         assertEquals("the list goes on naming it until it is loaded", FeaturePluginInventory.STATUS_DISABLED, installed("p").getStatus());
         assertTrue(coordinator.apply().isEmpty());
@@ -1475,12 +1480,12 @@ public class TestFeaturePluginCoordinator {
     }
 
     @Test
-    public void aStateChangedByHandTakesEffectAtTheNextLook() throws Exception {
-        // zstack-ctl disable or enable has brought the files of this node to the desired state, its reconcile changes nothing
+    public void whatIsChangedByHandTakesEffectAtTheNextLook() throws Exception {
+        // zstack-ctl has brought the files of this node to the desired state, its reconcile changes nothing
         ScriptedCoordinator c = new ScriptedCoordinator() {
             @Override
-            Set<String> disabledPlugins() {
-                return new TreeSet<>(disabled);
+            Map<String, String> desiredPlugins() {
+                return desired();
             }
 
             @Override
@@ -1491,7 +1496,6 @@ public class TestFeaturePluginCoordinator {
         };
         c.stubLoader.load("p", dataDir);
         disabledRecord("p", "1.0.0", SHA_OLD);
-        disabled.add("p");
         try {
             c.followStates();
             assertFalse(c.stubLoader.isLoaded("p"));
@@ -1501,11 +1505,16 @@ public class TestFeaturePluginCoordinator {
             c.followStates();
             assertEquals("nothing changed since", Collections.emptyList(), c.calls);
 
-            disabled.clear();
             record("p", "1.0.0", SHA_OLD);
             c.followStates();
             assertTrue(c.stubLoader.isLoaded("p"));
             assertEquals(Arrays.asList(true, true), c.agentChanges);
+
+            // disabled, installed in another version and enabled between two looks
+            record("p", "1.0.1", SHA_NEW);
+            c.followStates();
+            assertEquals(FeaturePlugins.pluginDir("p", SHA_NEW), c.stubLoader.loaded.get("p"));
+            assertEquals(Arrays.asList(true, true, true), c.agentChanges);
         } finally {
             removeRecord("p");
         }
