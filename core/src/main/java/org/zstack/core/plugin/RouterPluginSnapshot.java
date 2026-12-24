@@ -381,7 +381,8 @@ public final class RouterPluginSnapshot {
             previous.entrySet().forEach(entry -> {
                 String id = entry.getKey();
                 if (!wanted.containsKey(id)) {
-                    require(!records.containsKey(id) && !node.getLoadedIds().contains(id)
+                    FeaturePluginInventory inv = records.get(id); // a disabled plugin keeps its record
+                    require((inv == null || FeaturePluginInventory.STATUS_DISABLED.equals(inv.getStatus())) && !node.getLoadedIds().contains(id)
                             && (node.getLoadedSha256() == null || !node.getLoadedSha256().containsKey(id)), "Removal not yet confirmed");
                 }
             });

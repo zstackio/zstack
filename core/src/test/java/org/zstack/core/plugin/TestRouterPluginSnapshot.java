@@ -34,13 +34,16 @@ import java.util.zip.GZIPOutputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -426,6 +429,7 @@ public class TestRouterPluginSnapshot {
     /** What the statements of a delivery find: the packages installed, the kind of each router, and its revision. */
     private static class Tables {
         final Map<String, Map<String, Object>> packages = new TreeMap<>();
+        final Set<String> disabled = new HashSet<>();
         final Map<String, String> kinds = new HashMap<>();
         final Map<String, Map<String, Object>> revisions = new HashMap<>();
 
@@ -435,8 +439,8 @@ public class TestRouterPluginSnapshot {
         }
 
         private List<Map<String, Object>> select(String sql, Map<Object, Object> args) {
-            if (sql.contains("FROM FeaturePluginVO")) {
-                return new ArrayList<>(packages.values());
+            if (sql.contains("FROM FeaturePluginVO WHERE state='Enabled'")) {
+                return packages.values().stream().filter(row -> !disabled.contains(row.get("id"))).collect(Collectors.toList());
             }
             if (sql.contains("FROM ApplianceVmVO")) {
                 return Collections.singletonList(ImmutableMap.of("applianceVmType", kinds.get(args.get(1))));
@@ -495,25 +499,22 @@ public class TestRouterPluginSnapshot {
         }
     }
 
-    @Test
-    public void anInstanceTakesOnlyThePackagesThatAskForInstances() throws Exception {
+    // The one node n1 lists every package, the disabled ones too; loaded are those that run on it.
+    private RouterPluginSnapshot onOneNode(Tables tables, Supplier<Collection<String>> loaded) {
         DatabaseGlobalProperty.GLockWaitTimeout = 0L; // the class of the lock reads it when it is loaded
-        Tables tables = new Tables();
-        tables.kinds.put("router", "vpcvrouter");
-        tables.kinds.put("instance", "SLB");
-        RouterPluginSnapshot snapshots = new RouterPluginSnapshot(tables.dbf(), new FeaturePluginCoordinator() {
+        return new RouterPluginSnapshot(tables.dbf(), new FeaturePluginCoordinator() {
             @Override
             Map<String, GetFeaturePluginsOnNodeReply> pluginsOnNodes(Map<String, String> silent) {
                 GetFeaturePluginsOnNodeReply node = new GetFeaturePluginsOnNodeReply();
                 node.setNodeUuid("n1");
-                node.setLoadedIds(new ArrayList<>(tables.packages.keySet()));
+                node.setLoadedIds(new ArrayList<>(loaded.get()));
                 node.setInventories(new ArrayList<>());
                 tables.packages.forEach((id, row) -> {
                     FeaturePluginInventory inv = new FeaturePluginInventory();
                     inv.setId(id);
                     inv.setVersion("1.0.0");
                     inv.setSha256((String) row.get("sha256"));
-                    inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
+                    inv.setStatus(tables.disabled.contains(id) ? FeaturePluginInventory.STATUS_DISABLED : FeaturePluginInventory.STATUS_LOADED);
                     node.getInventories().add(inv);
                 });
                 return Collections.singletonMap("n1", node);
@@ -537,7 +538,45 @@ public class TestRouterPluginSnapshot {
             }
         }, answering(ResourceDestinationMaker.class, ImmutableMap.of("isManagedByUs", () -> true, "makeDestination", () -> "n1",
                 "getManagementNodesInHashRing", () -> Collections.singletonList("n1"))), folder.getRoot().toPath(), Collections::emptyList);
+    }
 
+    // The nodes keep the record of a disabled plugin.
+    @Test
+    public void aRouterLosesADisabledPluginOnceNoNodeRunsIt() throws Exception {
+        Tables tables = new Tables();
+        tables.kinds.put("router", "vpcvrouter");
+        Set<String> loaded = new HashSet<>(Arrays.asList("off", "on"));
+        RouterPluginSnapshot snapshots = onOneNode(tables, () -> loaded);
+        tables.install("off", "{" + PROGRAM + "}", ">=1.7", SHA);
+        tables.install("on", "{" + PROGRAM + "}", ">=1.7", SHA);
+        RouterPluginSnapshot.Snapshot sent = snapshots.prepare("router");
+        assertEquals(new HashSet<>(Arrays.asList("off", "on")), sent.ids());
+        snapshots.finish(sent.receipt, null);
+
+        tables.disabled.add("off");
+        try {
+            snapshots.prepare("router");
+            fail("the router lost a plugin a node still runs");
+        } catch (IllegalStateException expected) {
+        }
+        loaded.remove("off");
+        sent = snapshots.prepare("router");
+        assertEquals(Collections.singleton("on"), sent.ids());
+        assertEquals("{\"off\":true}", tables.revisions.get("router").get("removals"));
+        assertTrue(snapshots.canReuse("router", sent.receipt));
+        snapshots.finish(sent.receipt, null);
+
+        tables.disabled.clear();
+        loaded.add("off");
+        assertEquals(loaded, snapshots.prepare("router").ids());
+    }
+
+    @Test
+    public void anInstanceTakesOnlyThePackagesThatAskForInstances() throws Exception {
+        Tables tables = new Tables();
+        tables.kinds.put("router", "vpcvrouter");
+        tables.kinds.put("instance", "SLB");
+        RouterPluginSnapshot snapshots = onOneNode(tables, tables.packages::keySet);
         tables.install("silent", "{" + PROGRAM + "}", ">=1.7", SHA);
         assertTrue("an instance is never contacted for it", snapshots.idle("instance"));
         assertFalse(snapshots.takes("instance", "silent"));

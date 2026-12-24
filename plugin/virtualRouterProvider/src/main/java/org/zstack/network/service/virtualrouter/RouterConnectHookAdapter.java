@@ -490,8 +490,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                             }
                         }
                     } catch (Exception e) {
-                        logger.warn(String.format("Router plugin poll unavailable for %s (%s)", uuid,
-                                e.getClass().getSimpleName()));
+                        logger.warn(String.format("Router plugin poll unavailable for %s (%s)", uuid, e));
                     } finally {
                         if (!dispatched) {
                             finished(uuid);
@@ -612,8 +611,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                                     undelivered.remove(uuid, event); // the router gets no plugins
                                 }
                             } catch (Exception failure) {
-                                logger.warn(String.format("Router plugin sync unavailable for %s (%s)", uuid,
-                                        failure.getClass().getSimpleName()));
+                                logger.warn(String.format("Router plugin sync unavailable for %s (%s)", uuid, failure));
                             }
                             completion.success();
                         }, new Completion(trigger) {
