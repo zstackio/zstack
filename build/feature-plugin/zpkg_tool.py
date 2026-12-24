@@ -1772,11 +1772,12 @@ def ui_place_problems(rules, places, version):
     return problems
 
 
-def shared_modules(stage):
-    """The modules the remote of a package takes from the shell, as its federation manifest declares them."""
+def shared_modules(stage, part='shared'):
+    """The modules the remote of a package takes from the shell, or its own (exposes), as its federation manifest
+    declares them."""
     try:
         with open(os.path.join(stage, 'ui', 'remote', 'mf-manifest.json')) as f:
-            return [m for m in json.load(f)['shared'] if isinstance(m, dict) and isinstance(m.get('name'), str)]
+            return [m for m in json.load(f)[part] if isinstance(m, dict) and isinstance(m.get('name'), str)]
     except (OSError, ValueError, KeyError, TypeError):
         return []
 
@@ -1855,7 +1856,10 @@ def ui_problems(stage, desc, contract, rules, platform_lib, mn_supers):
     apis = plugin_api_message_classes(mn_supers, [platform_lib]) if any('requiredApis' in e for _, e in entries) else set()
     operations = {n for _, e in entries for n in e.get('platformActions', ())}
     unusable = platform_operation_problems(operations, [platform_lib]) if operations else {}
+    own = {m.get('path') for m in shared_modules(stage, 'exposes')}
     for where, entry in entries:
+        if own and rules.ui_own_code(entry) and entry['module'] not in own:
+            problems.append('ui-module: the remote does not have %s (%s)' % (entry['module'], where))
         problems += ['ui-required-apis: %s is not a plugin APIMessage class' % n for n in sorted(set(entry.get('requiredApis', ())) - apis)]
         problems += _resource_config_problems(entry, where)
         problems += ['ui-platform-actions: %s %s' % (n, unusable[n]) for n in entry.get('platformActions', ()) if n in unusable]

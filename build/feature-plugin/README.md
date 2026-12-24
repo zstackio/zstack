@@ -2587,7 +2587,8 @@ A new Cloud remote takes its components from `@zstack/design-biz-cloud/feature-p
 Keep the existing workspace dependencies on `@zstack/design-biz-cloud` and `@zstack/mf-hub`.
 In `rsbuild.config.ts` import `{ featurePluginShared }` from `"@zstack/mf-hub"` and pass
 `shared: featurePluginShared` to the existing `pluginModuleFederation` call. Keep the remote
-name, exposes, asset prefix and routes. Import the components from the v1 entry in the example below.
+name, exposes, asset prefix and routes; `check` refuses an entry whose `module` the remote does not expose. Import the
+components from the v1 entry in the example below.
 It uses the shell's implementation without a local fallback.
 
 **Check the host before publishing a new page.** The management contract and the UI
