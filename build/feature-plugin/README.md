@@ -1399,8 +1399,15 @@ streams.open("sample-" + vmUuid, hostUuid, port, 60, completion);
   `proxy.idleTimeout`, 60 s by default, also while the token is good. After a refused connection open the stream again.
 - Use the same token for the same target every time, as here for one VM. Opening it again renews its time, and the
   proxy keeps a record of every token it was ever given, so a new one for each window would pile up.
+- Do it in this order: the part on the host listens, then `open`, then the page gets the port and the token.
 - The token says where to and is no secret. The part on the host listens only as long as it is needed, takes
-  connections from the management node alone, and asks for a secret of its own before it gives anything away.
+  connections from the management nodes alone, and asks for a secret of its own before it gives anything away. Make
+  the secret good for one connection and about a minute, and send it as the first bytes, never in the address, which
+  logs keep.
+- The part on the host sees the address the node has on its way there; with several networks that can be another one
+  than `Platform.getManagementServerIp()`.
+- The page learns of a refusal and of an end only as `close`, without a reason. Let the part on the host send its
+  reason as text before it closes the connection.
 - A host the platform does not know, a port outside 20000 to 30000 (what the hosts' firewall has open, setting
   `kvmagent.allow.ports`), more than 600 seconds and a token with other characters are refused.
 - Check who may open it before the call: the platform does not know what the port offers.
