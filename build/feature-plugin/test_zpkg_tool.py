@@ -143,14 +143,12 @@ class TestCheck(CheckCase):
         self.assertEqual(['activation must be H'], self.run_check(desc={'activation': 'R'}))
         self.assertEqual([], self.run_check(desc={'activation': 'H'}))
 
-    def test_host_targets_require_explicit_pairs_and_contract(self):
+    def test_host_targets_require_explicit_pairs(self):
         pair = {'hosts': ['ky10sp3-x86_64', 'h84r-aarch64']}
-        d = {'requires': {'contract': '>=1.6'}}
-        self.assertEqual([], self.run_check(desc=dict(d, applicability=pair)))
-        self.assertIn('host applicability requires contract >=1.6', self.run_check(desc={'applicability': pair}))
+        self.assertEqual([], self.run_check(desc={'applicability': pair}))
         for bad in ({'hosts': []}, {'hosts': 'h84r-x86_64'}, {'hosts': ['h84r-*']},
                     dict(pair, arch=['x86_64']), {'hostOs': ['h84r'], 'arch': ['aarch64']}):
-            self.assertTrue(any('applicability' in e for e in self.run_check(desc=dict(d, applicability=bad))))
+            self.assertTrue(any('applicability' in e for e in self.run_check(desc={'applicability': bad})))
 
     def test_migrations_change_only_tables_the_package_creates(self):
         # reading a table of the platform, a temporary table and a procedure are the package's own business
@@ -414,20 +412,14 @@ SET FOREIGN_KEY_CHECKS = 1;
         self.assertEqual(['entity-name-taken: org.zstack.tpm.VmInstanceVO'], problems)
 
     def test_what_the_platform_takes_only_at_its_start_is_refused(self):
-        classes = {'org.zstack.tpm.TpmVO': (zpkg_tool.ENTITY,),
-                   'org.zstack.tpm.TpmJob': ('Lorg/zstack/header/longjob/LongJobFor;',),
-                   'org.zstack.tpm.TpmNamespace': (),
+        classes = {'org.zstack.tpm.TpmNamespace': (),
                    'org.zstack.tpm.TpmMetrics': ()}
-        supers = {'org.zstack.tpm.TpmVO': ['org.zstack.header.vo.ResourceVO'],
-                  'org.zstack.tpm.TpmNamespace': ['org.zstack.zwatch.namespace.AbstractNamespace'],
+        supers = {'org.zstack.tpm.TpmNamespace': ['org.zstack.zwatch.namespace.AbstractNamespace'],
                   'org.zstack.tpm.TpmMetrics': ['java.lang.Object', 'org.zstack.zwatch.datatype.Namespace']}
-        self.platform_has('org.zstack.header.vo.ResourceVO', 'org.zstack.zwatch.namespace.AbstractNamespace',
-                          'org.zstack.zwatch.datatype.Namespace')
-        self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmJob (long job)',
-                          'contract-startup-registration: org.zstack.tpm.TpmMetrics (zwatch namespace)',
-                          'contract-startup-registration: org.zstack.tpm.TpmNamespace (zwatch namespace)',
-                          'contract-startup-registration: org.zstack.tpm.TpmVO (resource)'],
-                         self.run_check(classes=classes, supers=supers, desc={'mn': {'entities': ['org.zstack.tpm.TpmVO']}}))
+        self.platform_has('org.zstack.zwatch.namespace.AbstractNamespace', 'org.zstack.zwatch.datatype.Namespace')
+        self.assertEqual(['contract-startup-registration: org.zstack.tpm.TpmMetrics (zwatch namespace)',
+                          'contract-startup-registration: org.zstack.tpm.TpmNamespace (zwatch namespace)'],
+                         self.run_check(classes=classes, supers=supers))
 
     def test_write_api_paths_must_start_with_the_plugin_id(self):
         # the upgrade gate holds and the UI channel lets through only writes under /<plugin id>/
@@ -701,7 +693,7 @@ class TestContractPermissions(unittest.TestCase):
     def test_contract_mode_refuses_normal_apis(self):
         self.assertEqual([NORMAL_LINE], zpkg_tool.non_admin_permissions(self.stage(NORMAL, CONTRACT)))
 
-    def test_check_uses_contract_15_rbac_allowlist(self):
+    def test_check_uses_the_rbac_allowlist(self):
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         open(jdeps, 'w').close()
         body = ('new RBAC.PermissionBuilder().normalAPIs(String.class);')
@@ -714,45 +706,31 @@ class TestContractPermissions(unittest.TestCase):
         problems = zpkg_tool.check(denied, {BUILD: self.war}, {BUILD: jdeps})
         self.assertIn(NORMAL_LINE, problems)
 
-    def test_contract_15_allows_only_the_class_overload_of_normal_apis(self):
+    def test_only_the_class_overload_of_normal_apis_is_allowed(self):
         self.assertEqual([], zpkg_tool.non_admin_permissions(
-            self.stage('new RBAC.PermissionBuilder().normalAPIs(String.class);', {'contract': '>=1.5'}),
-            {'requires': {'contract': '>=1.5'}}))
+            self.stage('new RBAC.PermissionBuilder().normalAPIs(String.class);', CONTRACT)))
         self.assertEqual([NORMAL_LINE], zpkg_tool.non_admin_permissions(
-            self.stage('new RBAC.PermissionBuilder().normalAPIs("org.zstack.plugin.tpm.**");',
-                       {'contract': '>=1.5'}), {'requires': {'contract': '>=1.5'}}))
+            self.stage('new RBAC.PermissionBuilder().normalAPIs("org.zstack.plugin.tpm.**");', CONTRACT)))
 
     def test_a_permission_of_a_plugin_names_no_target_resources(self):
-        desc = {'requires': {'contract': '>=1.5'}}
-        stage = self.stage('new RBAC.PermissionBuilder().targetResources(String.class);', desc['requires'])
+        stage = self.stage('new RBAC.PermissionBuilder().targetResources(String.class);', CONTRACT)
         self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.targetResources')],
-                         zpkg_tool.non_admin_permissions(stage, desc))
+                         zpkg_tool.non_admin_permissions(stage))
 
-    def test_contract_15_allows_only_role_builder_contract_methods(self):
+    def test_only_role_builder_contract_methods_are_allowed(self):
         body = ('new RBACInfo().roleBuilder().name("trial.reader").uuid("12345678901234567890123456789012")'
                 '.permissionsByName("trial.read").build();')
         self.assertEqual([], zpkg_tool.non_admin_permissions(
-            self.stage('', {'contract': '>=1.5'}, rbac_info(body)), {'requires': {'contract': '>=1.5'}}))
+            self.stage('', CONTRACT, rbac_info(body))))
         self.assertEqual([line('Rbac', RBAC_CLASS + '$RoleBuilder.actions')], zpkg_tool.non_admin_permissions(
-            self.stage('new RBACInfo().roleBuilder().actions("*");', {'contract': '>=1.5'}, rbac_info('')),
-            {'requires': {'contract': '>=1.5'}}))
-
-    def test_contract_14_does_not_admit_contract_15_rbac_members(self):
-        body = ('new RBAC.PermissionBuilder().normalAPIs(String.class);')
-        self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.normalAPIs')],
-                         zpkg_tool.non_admin_permissions(self.stage(body, {'contract': '>=1.4'}),
-                                                        {'requires': {'contract': '>=1.4'}}))
-        self.assertEqual([line('Rbac', RBAC_PACKAGE + 'RBAC$RoleBuilder')],
-                         zpkg_tool.non_admin_permissions(
-                             self.stage('new RBACInfo().roleBuilder();', {'contract': '>=1.4'}, rbac_info('')),
-                             {'requires': {'contract': '>=1.4'}}))
+            self.stage('new RBACInfo().roleBuilder().actions("*");', CONTRACT, rbac_info(''))))
 
     def test_contract_mode_refuses_roles_role_contributions_and_readable_resources(self):
         body = ('new RBAC.RoleBuilder().name("r").build(); new RBAC.RoleContributorBuilder().roleName("r").build();'
                 ' new RBAC.GlobalReadableResourceBuilder().build();')
         self.assertEqual(['contract-non-admin-permission: org.zstack.plugin.tpm.Rbac uses '
                           'org.zstack.header.identity.rbac.RBAC$%s' % b
-                          for b in ('GlobalReadableResourceBuilder', 'RoleBuilder', 'RoleContributorBuilder')],
+                          for b in ('GlobalReadableResourceBuilder', 'RoleBuilder.<init>', 'RoleContributorBuilder')],
                          zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
 
     def test_contract_mode_refuses_a_permission_builder_subclass(self):
@@ -767,14 +745,13 @@ class TestContractPermissions(unittest.TestCase):
 
     def test_contract_mode_refuses_other_rbac_classes_without_a_call(self):
         # class constants, an instanceof, a cast, and a type only in a generic signature
-        body = ('Object o = RBAC.Role.class; Object e = RBACEntityFormatter.class;'
+        body = ('Object o = "a"; Object e = RBACEntityFormatter.class;'
                 ' boolean b = o instanceof APIPermissionChecker; Object g = (RBAC.GlobalReadableResource) o;')
         sources = {'org/zstack/plugin/tpm/Holder.java':
                    'package org.zstack.plugin.tpm; '
                    'public class Holder { java.util.List<org.zstack.header.identity.rbac.PolicyMatcher> l; }'}
         self.assertEqual(sorted([line('Holder', RBAC_PACKAGE + 'PolicyMatcher')] +
-                                [line('Rbac', RBAC_PACKAGE + c) for c in ('RBAC$Role', 'RBACEntityFormatter',
-                                                                         'APIPermissionChecker',
+                                [line('Rbac', RBAC_PACKAGE + c) for c in ('RBACEntityFormatter', 'APIPermissionChecker',
                                                                          'RBAC$GlobalReadableResource')]),
                          zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT, sources)))
 
@@ -820,12 +797,6 @@ class TestContractPermissions(unittest.TestCase):
     def test_admin_only_api_class_overload_remains_supported(self):
         body = 'new RBAC.PermissionBuilder().name("tpm").adminOnlyAPIs(String.class).build();'
         self.assertEqual([], zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT)))
-
-    def test_contract_2_does_not_implicitly_enable_contract_15_members(self):
-        desc = {'requires': {'contract': '>=2.0'}}
-        stage = self.stage('new RBAC.PermissionBuilder().normalAPIs(String.class);', {'contract': '>=2.0'})
-        self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.normalAPIs')],
-                         zpkg_tool.non_admin_permissions(stage, desc))
 
     def test_an_rbac_info_like_the_existing_plugins_passes(self):
         sources = rbac_info('permissionBuilder().name("tpm").adminOnlyAPIs("org.zstack.plugin.tpm.**").build();')
@@ -1353,9 +1324,8 @@ class TestContractList(CheckCase):
             return self.run_check(classes=given, supers=supers, desc={
                 'requires': {'contract': contract}, 'mn': {'entities': [thing, plain]}})
         text = ('the package opens APIs to projects and stores resources (TpmVO): declare all its APIs in adminOnlyAPIs, or'
-                ' require contract >=1.8 and let every one of these resources implement OwnedByAccount')
+                ' let every one of these resources implement OwnedByAccount')
         self.assertEqual([], refused('>=1.8', {thing: [base, owner]}))
-        self.assertEqual([text], refused('>=1.7', {thing: [base, owner]}))
         self.assertEqual([text], refused('>=1.8', {thing: [base]}))
         self.assertEqual([], refused('>=1.7', {thing: [base]}, dict(classes, **{rights: ('adminOnlyAPIs',)})))
         self.assertEqual(['a plugin entity that implements OwnedByAccount must extend ResourceVO, the platform keeps an'
@@ -1852,7 +1822,6 @@ SETTING_XML = '<globalConfig>%s</globalConfig>' % ''.join(
         ('pin', 'String', '<secret>true</secret>'), ('ratio', 'Double', '<defaultValue>0.5</defaultValue>')))
 SETTING_SHAPE = 'globalConfig.field takes <category>.<name> of a setting, not %s'
 SETTING_UNKNOWN = 'globalConfig.field %s is no setting of type Boolean, Integer, Long or String that this package declares'
-SETTING_CONTRACT = 'globalConfig.field %s needs requires.contract >=1.8: before it a page shows only the true/false settings of a plugin'
 SETTING_SECRET = 'globalConfig.field %s is a secret setting of the platform, which a plugin cannot show'
 SETTING_LABEL = 'invalid native UI label'
 SETTING_CASES = [
@@ -1864,10 +1833,6 @@ SETTING_CASES = [
     ('tpm.maxRows', '>=1.8', {}, None),
     ('tpm.server', '>=1.8', {'empty': 'not forwarded', 'value.udp': 'UDP', 'value.a.b:1': 'A'}, None),
     ('tpm.pin', '>=1.8', {}, None),
-    ('tpm.keepDays', '>=1.7', {}, SETTING_CONTRACT % 'tpm.keepDays'),
-    ('tpm.maxRows', '>=1.5', {}, SETTING_CONTRACT % 'tpm.maxRows'),
-    ('tpm.server', '>=1.7', {}, SETTING_CONTRACT % 'tpm.server'),
-    ('tpm.pin', '>=1.7', {}, SETTING_CONTRACT % 'tpm.pin'),
     ('tpm.absent', '>=1.8', {}, SETTING_UNKNOWN % 'tpm.absent'),
     ('tpm.ratio', '>=1.8', {}, SETTING_UNKNOWN % 'tpm.ratio'),
     ('virtualRouter.vrouter.password', '>=1.8', {}, SETTING_SECRET % 'virtualRouter.vrouter.password'),
@@ -1879,7 +1844,6 @@ SETTING_CASES = [
     ('vm.', '>=1.8', {}, SETTING_SHAPE % 'vm.'),
     ('vm.name\n', '>=1.8', {}, SETTING_SHAPE % 'vm.name\n'),
     ([], '>=1.8', {}, 'invalid native UI declaration'),
-    ('vm.uniqueVmName', '>=1.7', {'unit': 'days'}, SETTING_LABEL),
     ('vm.uniqueVmName', '>=1.8', {'value': 'x'}, SETTING_LABEL),
     ('vm.uniqueVmName', '>=1.8', {'value.': 'x'}, SETTING_LABEL),
     ('vm.uniqueVmName', '>=1.8', {'units': 'x'}, SETTING_LABEL),
@@ -1927,24 +1891,20 @@ class TestUiCheck(CheckCase):
         return zpkg_tool.check(stage, {BUILD: self.war}, {BUILD: jdeps})
 
     def test_project_landing_declaration_is_data_only(self):
-        def check(value, version='>=1.5', extra=None):
+        def check(value, extra=None):
             files = dict.fromkeys(['ui/remote/mf-manifest.json', 'ui/routes.json', 'ui/menus.json',
                                    'ui/slots.json', 'ui/locale/en-US.json', 'ui/locale/zh-CN.json'])
             files['ui/defaults.json'] = json.dumps(value) if value is not None else None
             files.update(extra or {})
-            return self.ui_stage(ui={'defaults': 'ui/defaults.json'}, files=files, requires={'contract': version})
+            return self.ui_stage(ui={'defaults': 'ui/defaults.json'}, files=files, requires={'contract': '>=1.6'})
 
         policy = {'iam2.uniqueContext': ['project']}
         self.assertEqual(['ui-defaults: ui default sso.landingProject is no longer supported, declare iam2.uniqueContext'],
                          check({'sso.landingProject': 'soleProject'}))
         for targets in (['project'], ['zone'], ['project', 'zone'], ['zone', 'project']):
-            self.assertEqual([], check({'iam2.uniqueContext': targets}, '>=1.6'))
-            self.assertEqual(['ui-defaults: iam2.uniqueContext requires contract >=1.6'],
-                             check({'iam2.uniqueContext': targets}))
+            self.assertEqual([], check({'iam2.uniqueContext': targets}))
         for targets in ([], 'project', ['project', 'project'], ['account'], ['zone', 'other']):
             self.assertIn('ui-defaults: unsupported declaration', check({'iam2.uniqueContext': targets}))
-        for version in ('>=1.4', '>=2.0'):
-            self.assertIn('ui-defaults: requires contract >=1.5', check(policy, version))
         for bad in ({}, [], dict(policy, projectUuid='a')):
             self.assertIn('ui-defaults: unsupported declaration', check(bad))
         self.assertIn('ui-defaults: expected only ui/defaults.json', check(None))
@@ -1952,32 +1912,26 @@ class TestUiCheck(CheckCase):
 
     def test_only_published_native_actions_and_widgets(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
-        slot = {'slot': 'action.hide', 'resource': 'L3Network', 'module': 'set.share.mode', 'title': 'tpm.flag'}
+        slot = {'slot': 'action.hide', 'resource': 'PublicNetwork', 'module': 'delete', 'title': 'tpm.flag'}
         labels = '{"tpm.flag":"Flag"}'
 
-        def check(entries, contract='>=1.5', **extra):
+        def check(entries, contract='>=1.8', **extra):
             files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels,
                      'ui/locale/zh-CN.json': labels, **extra}
             files.update(dict.fromkeys(['ui/routes.json', 'ui/remote/mf-manifest.json']))
             files.setdefault('ui/menus.json', None)
             return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
 
-        self.assertEqual([], check([slot, dict(slot, module='cancel.share'),
-                                    dict(slot, module='share'), dict(slot, module='revoke')]))
-        self.assertTrue(check([slot], '>=1.4'))
         self.assertTrue(check([slot], **{'ui/remote/app.js': 'unused'}))
-        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='delete')],
-                        [dict(slot, module='./Other')], [dict(slot, module='name\n')],
+        for entries in ([slot, slot], [dict(slot, module='./Other')], [dict(slot, module='name\n')],
                         [dict(slot, title='tpm.absent')], [dict(slot, handler='run')]):
             self.assertTrue(check(entries), entries)
-        # from contract 1.8 a list or detail page has a name, and the names file knows its buttons
-        public = dict(slot, resource='PublicNetwork')
-        self.assertEqual([], check([public, dict(public, module='delete'), dict(slot, resource='FlatNetwork'),
-                                    dict(slot, resource='PublicNetwork.Owner', module='share')], '>=1.8'))
+        # a list or detail page has a name, and the names file knows its buttons
+        self.assertEqual([], check([slot, dict(slot, module='set.share.mode'), dict(slot, resource='FlatNetwork', module='set.share.mode'),
+                                    dict(slot, resource='PublicNetwork.Owner', module='share')]))
         self.assertEqual(['ui-slot: action.hide PublicNetwork share: there is no such key at this place', 'ui-slot: action.hide L3Network'],
-                         check([public, dict(public, module='share'), slot], '>=1.8'))
-        self.assertEqual(['invalid native UI declaration'], check([public, public], '>=1.8'))
-        self.assertEqual(['unpublished action.hide binding'], check([public], '>=1.7'))
+                         check([slot, dict(slot, module='share'), dict(slot, resource='L3Network')]))
+        self.assertEqual(['invalid native UI declaration'], check([slot, slot]))
 
     def test_a_package_hides_what_the_page_names_for_all_or_for_users_only(self):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
@@ -2026,7 +1980,6 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], check([dict(card, count=dict(count, lists=['RouteTable']))]))
         # the rows of this list are not one inventory
         self.assertEqual(['ui-slot: list Host does not support "count"'], check([dict(card, count=dict(count, lists=['Vip', 'Host']))]))
-        self.assertEqual(['ui slot dashboard.card Tenant in this form requires contract >=1.8'], check([card], '>=1.7'))
         for entries in ([card, card], [dict(card, module='vmState')], [dict(card, count={})], [dict(card, resource='Host')],
                         [dict(card, title='tpm.absent')], [dict(card, accountUuid='other')]):
             self.assertTrue(check(entries), entries)
@@ -2055,33 +2008,24 @@ class TestUiCheck(CheckCase):
         native = [cpu, dict(cpu, module='lastHost'),
                   {'slot': 'console.action', 'resource': 'VmInstance', 'module': 'send.file', 'title': 'tpm.sendFile'},
                   {'slot': 'globalConfig.field', 'resource': 'VmInstance', 'module': 'vm.uniqueVmName', 'title': 'tpm.flag'},
-                  {'slot': 'action.hide', 'resource': 'L3Network', 'module': 'set.share.mode', 'title': 'tpm.hide'}]
+                  {'slot': 'action.hide', 'resource': 'PublicNetwork', 'module': 'set.share.mode', 'title': 'tpm.hide'}]
         texts = dict.fromkeys(['tpm.menu', 'tpm.tab'] + [e['title'] for e in native + [column, card]] + ['tpm.flag.description'], 'x')
         manifest = json.dumps({'shared': [
             {'name': name, 'singleton': True, 'requiredVersion': '^19.3.1' if name in ('react', 'react-dom') else None}
             for name in ('react', 'react-dom', 'react-intl', '@zstack/design-biz-cloud/feature-plugin-v1')]})
 
-        def check(entries, version='>=1.6', labels=texts):
+        def check(entries, labels=texts):
             labels = json.dumps(labels)
             return self.ui_stage(files={'ui/slots.json': json.dumps(entries), 'ui/remote/mf-manifest.json': manifest,
                                         'ui/locale/zh-CN.json': labels, 'ui/locale/en-US.json': labels},
-                                 requires={'contract': version})
+                                 requires={'contract': '>=1.8'})
 
-        self.assertEqual([], check([toolbar] + native))
-        # the networks have a name for each of their lists from 1.8 on
-        self.assertEqual(['ui-slot: action.hide L3Network'], check([toolbar, column, card] + native, '>=1.8'))
-        native_18 = [e for e in native if e['slot'] != 'action.hide']
-        self.assertEqual([], check([toolbar, column, card] + native_18, '>=1.8'))
-        for entry in native:
-            self.assertTrue(check([toolbar, entry], '>=1.5'), entry)
-        for entry in (column, card):
-            self.assertTrue(check([toolbar, entry], '>=1.7'), entry)
+        self.assertEqual([], check([toolbar, column, card] + native))
         for title in ('tpm.cpu', 'tpm.vms', 'tpm.metrics', 'tpm.flag.description'):
-            self.assertTrue(check([toolbar, column, card] + native_18, '>=1.8',
-                                  dict((k, v) for k, v in texts.items() if k != title)), title)
+            self.assertTrue(check([toolbar, column, card] + native, dict((k, v) for k, v in texts.items() if k != title)), title)
         for entries in ([toolbar, cpu, cpu], [toolbar, dict(cpu, module='./Cpu')], [toolbar, dict(cpu, title='other.cpu')],
                         [toolbar, dict(native[-1], module='share.other')],
-                        [toolbar, dict(native[-2], module='vm.root.password')], [toolbar, dict(native[-3], module='./Send')]):
+                        [toolbar, dict(native[-2], module='vm.root.password')]):
             self.assertTrue(check(entries), entries)
 
 
@@ -2098,9 +2042,8 @@ class TestUiCheck(CheckCase):
             return self.ui_stage(ui=ui, files=files, requires={'contract': contract})
 
         self.assertEqual([], check([slot]))
-        self.assertTrue(check([slot], '>=1.4'))
         self.assertTrue(check([slot], **{'ui/remote/app.js': 'unused'}))
-        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='vm.name')],
+        for entries in ([slot, slot], [dict(slot, module='vm.name')],
                         [dict(slot, module='./Other')], [dict(slot, module='name\n')],
                         [dict(slot, title='tpm.absent')], [dict(slot, query='a')]):
             self.assertTrue(check(entries), entries)
@@ -2145,11 +2088,8 @@ class TestUiCheck(CheckCase):
         for module, contract, more, reason in SETTING_CASES:
             labels = dict(texts, **{'tpm.flag.' + key: text for key, text in more.items()})
             self.assertEqual([reason] if reason else [], check([dict(slot, module=module)], contract, labels), (module, contract, more))
-        self.assertTrue(check([slot], '>=1.4'))
         self.assertEqual(['ui-slot: globalConfig.field NoSuchPage'], check([dict(slot, resource='NoSuchPage')]))
         self.assertEqual([], check([dict(slot, resource='SecurityGroup')]))
-        self.assertEqual(['ui-slot: globalConfig.field SecurityGroup requires contract >=1.8'],
-                         check([dict(slot, resource='SecurityGroup')], '>=1.7'))
         for entries in ([slot, slot], [dict(slot, title='tpm.other')],
                         [dict(slot, requiredApis=['a.b'])], [dict(slot, title='other.flag')], [dict(slot, unit='days')]):
             self.assertTrue(check(entries), entries)
@@ -2168,7 +2108,6 @@ class TestUiCheck(CheckCase):
                                  requires={'contract': contract})
 
         self.assertEqual([], check([window, dict(window, module='./Other')]))
-        self.assertIn('ui slot console.action VmInstance in this form requires contract >=1.8', check([window], '>=1.7'))
         for entries in ([window, window], [dict(window, module='../Window')], [dict(window, title='tpm.absent')],
                         [dict(window, resource='Host')]):
             self.assertTrue(check(entries), entries)
@@ -2199,7 +2138,6 @@ class TestUiCheck(CheckCase):
                                  files=dict(none, **{'ui/terms.json': json.dumps(value) if value is not None else None}, **files))
 
         self.assertEqual([], check(terms))
-        self.assertEqual(['ui/terms.json requires contract >=1.8'], check(terms, '>=1.7'))
         self.assertEqual([], check(terms, ui={'terms': 'ui/terms.json', 'i18n': 'ui/locale/'},
                                    **{'ui/locale/zh-CN.json': '{"tpm.a": "x"}', 'ui/locale/en-US.json': '{"tpm.a": "x"}'}))
         self.assertEqual(['ui-missing: ui/terms.json'], check(None))
@@ -2287,7 +2225,6 @@ class TestUiCheck(CheckCase):
         self.assertTrue(check(entries))
         self.assertTrue(check([entries[0], dict(second, module=slot['module'])], **both))
         self.assertEqual([], check([slot]))
-        self.assertTrue(check([slot], '>=1.4'))
         for entries in ([], [slot, slot], [dict(slot, module='./Other')], [dict(slot, requiredApis=['a.b'])],
                         [dict(slot, module='https://evil.invalid')], [dict(slot, module=[])],
                         [dict(slot, module='send.file', params={})], [dict(slot, title=None)],
@@ -2303,7 +2240,6 @@ class TestUiCheck(CheckCase):
         missing = 'ui-missing: ui/remote/mf-manifest.json'
         requires = {'contract': '>=1.4'}
         self.assertEqual([], self.ui_stage(ui=ui, files=files, requires=requires))
-        self.assertIn(missing, self.ui_stage(ui=ui, files=files, requires={'contract': '>=1.3'}))
         for extra in ('ui/routes.json', 'ui/remote/app.js', 'ui/slots.json'):
             self.assertIn(missing, self.ui_stage(ui=ui, files={**files, extra: '[]'}, requires=requires))
 
@@ -2388,25 +2324,21 @@ class TestUiCheck(CheckCase):
                 'e.default=()=>(0,a.jsx)(n.FeaturePluginTable,{rows:r.getFileSize(o)})}}])')
         missing = 'ui-export: %s of %s is not in the UI of contract %s (%s)'
         chunk = 'ui/remote/static/js/async/r.js'
-        table = missing % ('FeaturePluginTable', '@zstack/design-biz-cloud', '1.5', chunk)
-        auth = missing % ('useAuth', '@zstack/design-biz-cloud', '1.5', chunk)
-        size = missing % ('getFileSize', '@zstack/utils', '1.5', chunk)
-        self.assertEqual([table, auth, size], self.export_problems(page, '>=1.5'))
+        table = missing % ('FeaturePluginTable', '@zstack/design-biz-cloud', '1.8', chunk)
+        auth = missing % ('useAuth', '@zstack/design-biz-cloud', '1.8', chunk)
+        size = missing % ('getFileSize', '@zstack/utils', '1.8', chunk)
+        self.assertEqual([table, auth, size], self.export_problems(page, '>=1.8'))
         # an older contract has no list of its own and is held to the oldest one
         self.assertEqual([table, auth, size], self.export_problems(page, '>=1.2'))
         known = page.replace('useAuth', 'DetailLink').replace('getFileSize', 'AESCipher')
-        self.assertEqual([table], self.export_problems(known, '>=1.5'))
-        self.assertEqual([], self.export_problems(known.replace('FeaturePluginTable', 'DataTableBiz'), '>=1.5'))
+        self.assertEqual([table], self.export_problems(known, '>=1.8'))
+        self.assertEqual([], self.export_problems(known.replace('FeaturePluginTable', 'DataTableBiz'), '>=1.8'))
         # a contract newer than every list is held to the newest one
         toolkit = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable,n.NotYetThere}}'
-        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.8'), ('>=1.9', '1.9'), ('>=1.10', '1.9')):
+        for contract, held_to in (('>=1.8', '1.8'), ('>=1.9', '1.9'), ('>=1.10', '1.9')):
             self.assertEqual([missing % ('NotYetThere', '@zstack/design-biz-cloud/feature-plugin-v1', held_to, chunk)],
                              self.export_problems(toolkit, contract))
-        help_link = '{Pg(t,e,i){var n=i("cLM");n.HelperDoc}}'
-        self.assertEqual([missing % ('HelperDoc', '@zstack/design-biz-cloud/feature-plugin-v1', '1.6', chunk)],
-                         self.export_problems(help_link, '>=1.6'))
-        self.assertEqual([], self.export_problems(help_link, '>=1.7'))
-        self.assertEqual([table], self.export_problems('{Pg(t,e,i){(0,i("aD").FeaturePluginTable)()}}', '>=1.5'))
+        self.assertEqual([table], self.export_problems('{Pg(t,e,i){(0,i("aD").FeaturePluginTable)()}}', '>=1.8'))
 
     def test_reused_short_names_are_not_shared_exports(self):
         # A minifier gives inner functions and other modules the short name of an import they do not use.
@@ -2476,14 +2408,12 @@ class TestUiCheck(CheckCase):
         for slot, resource in (('list.toolbar', 'Cluster'), ('list.column', 'Cluster'), ('detail.tab', 'VpcFirewall'),
                                ('detail.field', 'VpcFirewall')):
             self.assertEqual([], check(slot, resource), slot)
-            self.assertEqual(['ui-slot: %s %s requires contract >=1.8' % (slot, resource)], check(slot, resource, '>=1.7'))
         self.assertEqual(['ui-slot: detail.tab Zone requires contract >=1.9'], check('detail.tab', 'Zone'))
         # a contract without a list of its own is held to the newest one before it
         self.assertEqual([], check('detail.tab', 'Zone', '>=1.10'))
         self.assertEqual(['ui-slot: list.toolbar NoSuchList'], check('list.toolbar', 'NoSuchList'))
-        # what earlier contracts had counts only for them; the kinds without such a name are always the same
-        self.assertEqual([], check('list.toolbar', 'Vip', '>=1.7'))
-        self.assertEqual(['ui-slot: list.toolbar Vip'], check('list.toolbar', 'Vip'))
+        # a contract before the first list is held to that one; the kinds without such a name are always the same
+        self.assertEqual(['ui-slot: list.toolbar Vip'], check('list.toolbar', 'Vip', '>=1.7'))
         self.assertEqual([], check('form.field', 'CreateVmInstance'))
         self.assertEqual(['ui-slot: form.field VpcFirewall'], check('form.field', 'VpcFirewall'))
         # the keys of the things of the platform at a place
@@ -2514,9 +2444,6 @@ class TestUiCheck(CheckCase):
             return [problem for problem in found if problem.startswith('ui-slot')]
         for resource, value in (('Host', 'name.asc'), ('Host', 'name.desc'), ('VmInstance', 'cpuNum.desc')):
             self.assertEqual([], check(resource, value))
-        self.assertEqual([], check('VmInstance', 'memorySize.asc', '>=1.7'))
-        self.assertEqual(['ui-slot: list Host does not support "list.defaultOrder" requires contract >=1.8'],
-                         check('Host', 'name.asc', '>=1.7'))
         self.assertEqual(['ui-slot: list Cluster.Host does not support "list.defaultOrder"'], check('Cluster.Host', 'name.asc'))
         for value, key in (('state.asc', 'state'), ('name.up', "'name.up'"), ('name', "'name'"), ('', "''")):
             self.assertEqual(['ui-slot: list.defaultOrder Host %s: there is no such key at this place' % key], check('Host', value))
@@ -2539,12 +2466,10 @@ class TestUiCheck(CheckCase):
             files = {'ui/slots.json': json.dumps(entries), 'ui/routes.json': json.dumps(routes)}
             return self.ui_stage(files=files, requires={'contract': version})
         self.assertEqual([], check([slot], [page]))
-        self.assertTrue(check([slot], [page], '>=1.4'))
-        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='./Other')]):
-            self.assertTrue(check(entries, [page]))
+        self.assertTrue(check([slot, slot], [page]))
         for path in ('/plugin/other/x', '/plugin/tpm/../x', '/plugin/tpm/:id', '/plugin/tpm/x?y', '/plugin/tpm/x#y'):
             self.assertTrue(check([slot], [dict(page, path=path)]))
-        for routes in ([], [page, dict(page, module='./Other')], [page, dict(page, path='/plugin/tpm/y')],
+        for routes in ([page, dict(page, module='./Other')], [page, dict(page, path='/plugin/tpm/y')],
                        [dict(page, requiredApis=['org.zstack.plugin.tpm.APIReadMsg'])]):
             self.assertTrue(any('list.action' in msg for msg in check([slot], routes)))
 
@@ -2563,17 +2488,13 @@ class TestUiCheck(CheckCase):
                     for r in ('ResizeRootVolume', 'ResizeDataVolume', 'CreateVmInstance', 'CreateL2Network')]
         backup = [dict(item, slot='detail.field', resource='BackupJob')]
         self.assertEqual([], check(backup, '>=1.6'))
-        self.assertTrue(check(backup))
         self.assertEqual([], check(required, '>=1.8'))
         self.assertEqual([], check([dict(required[0], required=False), dict(required[0], module='./Other')], '>=1.8'))
-        self.assertIn('ui slot form.field ResizeRootVolume in this form requires contract >=1.8', check(required, '>=1.7'))
         # the creation forms contract 1.8 opened, with and without "required"
         opened = [dict(item, slot='form.field', resource=r, module='./Field') for r in zpkg_tool.UI_CREATE_FORMS_18]
         self.assertEqual(14, len(opened))
         self.assertEqual([], check(opened, '>=1.8'))
         self.assertEqual([], check([dict(field, required=True) for field in opened], '>=1.8'))
-        self.assertEqual(['ui slot form.field %s in this form requires contract >=1.8' % r
-                          for r in zpkg_tool.UI_CREATE_FORMS_18], check(opened, '>=1.7'))
         field = required[0]
         for invalid in ([field, field], [dict(field, resource='CreateOtherNetwork')], [dict(field, required='true')],
                         [dict(field, module='../Setup')], [dict(field, title='tpm.missing')],
@@ -2582,11 +2503,9 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], check([dict(field, requiredApis=[])], '>=1.8'))
         variant = dict(item, slot='form.variant', resource='CreatePrimaryStorage')
         self.assertEqual([], check([variant], '>=1.6'))
-        self.assertTrue(check([variant]))
         self.assertTrue(check([dict(variant, resource='CreateVmInstance')], '>=1.6'))
         self.assertTrue(check([variant, variant], '>=1.6'))
         self.assertEqual([], check(tools + [dict(item, module='./Extra')]))
-        self.assertTrue(check(tools, '>=1.4'))
         for bad in ([tools[0], tools[0]], [dict(tools[0], resource='CreateVmInstance')],
                     [dict(tools[0], module='../Export')], [dict(tools[1], title='tpm.missing')],
                     [dict(tools[1], title=None)]):
@@ -2605,7 +2524,6 @@ class TestUiCheck(CheckCase):
             self.assertTrue(check(malformed))
         for invalid in ([item, item], [dict(item, resource='Login')], [dict(item, module='../Other')]):
             self.assertTrue(any('invalid or duplicate replace.block' in p for p in check(invalid)))
-        self.assertTrue(check([item], '>=1.4'))
 
     def test_dashboard_card_slot_is_a_supported_platform_slot(self):
         self.assertEqual([], self.ui_stage(files={
@@ -2621,9 +2539,6 @@ class TestUiCheck(CheckCase):
                                   '"resourceConfigs":[{"category":"vm",'
                                   '"name":"bootMenuSplashTimeout"}]}]'}
         self.assertEqual([], self.ui_stage(files=files, requires={'contract': '>=1.5'}))
-        for contract in ('>=1.4', '>=2.0'):
-            self.assertIn('ui-resource-configs: detail.field VmInstance requires contract >=1.5',
-                          self.ui_stage(files=files, requires={'contract': contract}))
         invalid = [
             '[]',
             '[{"category":"vm"}]',
@@ -2694,12 +2609,6 @@ class TestUiCheck(CheckCase):
             files = {'ui/routes.json': '[{"path":"/plugin/tpm/x","module":"./X",'
                                        '"requiredApis":%s}]' % value}
             self.assertIn(expected, self.ui_stage(files=files, requires={'contract': '>=1.5'}))
-        files = {'ui/routes.json': '[{"path":"/plugin/tpm/x","module":"./X",'
-                                   '"requiredApis":["org.zstack.plugin.tpm.APIReadMsg"]}]'}
-        self.assertIn('ui-required-apis: /plugin/tpm/x requires contract >=1.5',
-                      self.ui_stage(files=files, requires={'contract': '>=1.4'}))
-        self.assertIn('ui-required-apis: /plugin/tpm/x requires contract >=1.5',
-                      self.ui_stage(files=files, requires={'contract': '>=2.0'}))
 
     def test_slot_that_calls_no_interface_declares_an_empty_list(self):
         note = {'slot': 'form.field', 'resource': 'CreateVmInstance', 'module': './Note', 'title': 'tpm.tab',
@@ -2719,38 +2628,33 @@ class TestUiCheck(CheckCase):
             self.assertEqual([], check([dict(note, slot=kind, resource=resource)]), kind)
         self.assertEqual([], check([dict(note, iam2Identities=['ProjectNormalUser'])]))
         refused = 'ui-required-apis: %s must be a non-empty list of fully qualified API class names'
-        self.assertEqual([refused % 'form.field CreateVmInstance'], check([note], '>=1.6'))
         page = {'path': '/plugin/tpm/x', 'module': './Page', 'requiredApis': []}
         self.assertIn(refused % '/plugin/tpm/x', check([note], routes=[page]))
-        for kind, resource in (('list.toolbar', 'Host'), ('replace.block', zpkg_tool.REPLACE_BLOCKS[0]),
-                               ('console.action', 'VmInstance')):
-            self.assertIn(refused % ('%s %s' % (kind, resource)), check([dict(note, slot=kind, resource=resource)]))
+        block = dict(note, slot='replace.block', resource=zpkg_tool.REPLACE_BLOCKS[0])
+        self.assertIn(refused % ('replace.block ' + block['resource']), check([block]))
         configs = dict(note, resourceConfigs=[dict(category='vm', name='bootMenuSplashTimeout')])
-        for contract in ('>=1.7', '>=1.8'):
-            self.assertIn(refused % 'form.field CreateVmInstance', check([configs], contract))
-        # from 1.8 the parts of a list may too, but not the button to a page of the plugin, which opens through a role
+        self.assertIn(refused % 'form.field CreateVmInstance', check([configs]))
+        # the parts of a list may too, but not the button to a page of the plugin, which opens through a role
         toolbar, action = (dict(note, slot='list.' + kind, resource='VmInstance') for kind in ('toolbar', 'action'))
         self.assertEqual([], check([toolbar, action], '>=1.8'))
         page = {'path': '/plugin/tpm/x', 'module': './Note'}
         self.assertEqual(['invalid or duplicate list.action: VmInstance'], check([toolbar, action], '>=1.8', [page]))
         del action['requiredApis']
         self.assertEqual([], check([toolbar, action], '>=1.8', [page]))
-        self.assertEqual(['invalid or duplicate list.action: VmInstance'], check([action]))
         # nor a column whose texts come from the plugin's server part
         for column in (dict(note, slot='list.column', resource='VmInstance', module='rate'),
                        dict(note, slot='list.column', resource='VmInstance', column='rate', export=True)):
             self.assertEqual([refused % 'list.column VmInstance'], check([column], '>=1.8'))
-        # from 1.8 it may call operations of the platform
+        # it may call operations of the platform
         self.platform_operations()
         attach = dict(note, slot='detail.field', resource='Cluster', platformActions=[self.ATTACH])
-        self.assertIn(refused % 'detail.field Cluster', check([attach]))
         self.assertEqual([], check([attach], '>=1.8'))
 
-    def test_remote_with_a_slot_that_calls_no_interface_takes_display_components_only(self):
+    def test_remote_with_a_slot_that_calls_no_interface_takes_none_of_the_plugins_own_hooks(self):
         note = {'slot': 'form.field', 'resource': 'CreateVmInstance', 'module': './Note', 'title': 'tpm.tab'}
         chunk = 'ui/remote/static/js/async/r.js'
 
-        def check(names, slot, contract='>=1.7'):
+        def check(names, slot, contract='>=1.8'):
             toolkit = '{Pg(t,e,i){var n=i("cLM");%s}}' % ','.join('n.' + name for name in names)
             problems = self.ui_stage(files={
                 'ui/remote/static/js/index.js': self.CONSUMES, chunk: toolkit, 'ui/routes.json': '[]',
@@ -2760,11 +2664,8 @@ class TestUiCheck(CheckCase):
         silent = dict(note, requiredApis=[])
         self.assertEqual([], check(['Alert', 'HelperDoc', '__esModule'], silent))
         refused = 'ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)'
-        for name in ('useFeaturePluginQuery', 'useFeaturePluginListRead', 'gql', 'Input', 'NotYetThere'):
-            self.assertEqual([refused % (name, chunk)], check(['Alert', name], silent))
-            self.assertEqual([], check(['Alert', name], note))
-        # from 1.8 it takes input and reads the platform as its user; the interface of the plugin stays closed
-        self.assertEqual([], check(['Input', 'gql', 'useFeaturePluginListQuery', 'useFeaturePluginAccount'], silent, '>=1.8'))
+        # it takes input and reads the platform as its user; the interface of the plugin stays closed
+        self.assertEqual([], check(['Input', 'gql', 'useFeaturePluginListQuery', 'useFeaturePluginAccount'], silent))
         operations = dict(silent, platformActions=[self.ATTACH])
         for name in ('useFeaturePluginQuery', 'useFeaturePluginRead', 'FeaturePluginResourceFilter'):
             for slot in (silent, operations):
@@ -2798,7 +2699,7 @@ class TestUiCheck(CheckCase):
             'org.zstack.header.vm.VmInstanceVO': ((), ('java.lang.Object',)),
         })
 
-    def test_every_entry_may_name_operations_of_the_platform_from_contract_1_8(self):
+    def test_every_entry_may_name_operations_of_the_platform(self):
         self.platform_operations()
         names = [self.ATTACH, 'org.zstack.header.image.APIAddImageMsg']
         slot = {'slot': 'detail.tab', 'resource': 'Host', 'module': './Tab', 'title': 'tpm.tab', 'platformActions': names}
@@ -2814,11 +2715,6 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], check(slot))
         self.assertEqual([], check(route, kind='routes'))
         self.assertEqual([], check(dict(slot, requiredApis=[own], iam2Identities=['ProjectNormalUser'])))
-        for contract in ('>=1.5', '>=1.7'):
-            self.assertIn('ui-platform-actions: detail.tab Host requires contract >=1.8', check(slot, contract))
-            self.assertIn('ui-platform-actions: /plugin/tpm/x requires contract >=1.8', check(route, contract, 'routes'))
-        for contract in ('>=1.4', '>=2.0'):
-            self.assertIn('ui-platform-actions: detail.tab Host requires contract >=1.5', check(slot, contract))
         for name, reason in (('org.zstack.header.vm.APINotThereMsg', ' is not a class of the platform'),
                              ('org.zstack.header.longjob.APISubmitLongJobMsg', ': name the operation itself, it may also run as a long job'),
                              *((setting, ': use resourceConfigs for one resource, globalConfig.field for the global value')
@@ -2838,17 +2734,6 @@ class TestUiCheck(CheckCase):
                              check(dict(slot, platformActions=wrong)))
         menu = {'key': 'tpm.x', 'route': '/plugin/tpm/x', 'platformActions': names}
         self.assertIn('ui-menu-platform-actions: tpm.x', check(menu, kind='menus'))
-
-    def test_the_operation_of_contracts_before_1_8_stays(self):
-        entry = {'slot': 'detail.field', 'resource': 'Cluster', 'module': './Field', 'platformActions': [self.ATTACH]}
-        for contract in ('>=1.5', '>=1.7'):
-            self.assertEqual([], self.ui_stage(files={'ui/slots.json': json.dumps([entry])}, requires={'contract': contract})
-                             if contract == '>=1.5' else [p for p in self.ui_stage(
-                                 files={'ui/slots.json': json.dumps([entry])}, requires={'contract': contract}) if 'actions' in p])
-            for other in (dict(entry, requiredApis=['org.zstack.plugin.tpm.APIReadMsg']), dict(entry, resource='VmInstance'),
-                          dict(entry, platformActions=['org.zstack.header.image.APIAddImageMsg'])):
-                self.assertIn('ui-platform-actions: detail.field %s requires contract >=1.8' % other['resource'],
-                              self.ui_stage(files={'ui/slots.json': json.dumps([other])}, requires={'contract': contract}))
 
     def test_route_prefix(self):
         self.assertIn('ui-route: /tpm/x', self.ui_stage(files={
@@ -2895,7 +2780,6 @@ class TestUiCheck(CheckCase):
         for entries in ([column], [both, dict(both, resource='Volume')], [column, dict(column, module='other')],
                         [dict(both, columnLayout={'size': 300})]):
             self.assertEqual([], check(entries), entries)
-        self.assertEqual(['ui slot list.column VmInstance in this form requires contract >=1.8'], check([column], '>=1.7'))
         for entries in ([column, both], [dict(column, export='true')], [dict(column, module='../other')], [dict(column, path='/x')],
                         [dict(column, title='foreign.title')], [dict(column, title='tpm.absent')], [dict(column, resource='NoSuchList')],
                         [dict(both, columnLayout={'size': 79})]):
@@ -2912,7 +2796,6 @@ class TestUiCheck(CheckCase):
 
         self.assertEqual([], check([named]))
         self.assertEqual([], check([cell]))
-        self.assertTrue(check([named], '>=1.7'))
         for entries in ([dict(cell, export=True)], [dict(named, column='a.b')], [named, dict(cell, module='department')]):
             self.assertTrue(check(entries), entries)
 
@@ -2922,8 +2805,8 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.ui_stage(files={'ui/slots.json': '[%s]' % ', '.join(
             '{"slot": "%s", "resource": "%s", "module": "./T", "title": "tpm.tab"}' % s for s in slots)}))
         # another resource of these kinds is still refused
-        self.assertEqual(['ui-slot: list.column Zone requires contract >=1.8'], self.ui_stage(files={
-            'ui/slots.json': '[{"slot": "list.column", "resource": "Zone", "module": "./T", "title": "tpm.tab"}]'}))
+        self.assertEqual(['ui-slot: list.column NoSuchList'], self.ui_stage(files={
+            'ui/slots.json': '[{"slot": "list.column", "resource": "NoSuchList", "module": "./T", "title": "tpm.tab"}]'}))
 
     def test_stage_3_slots_are_platform_slots(self):
         slots = [('form.field', 'CreateVmInstance'), ('form.field', 'CreatePrimaryStorage'), ('detail.field', 'Cluster')]
@@ -2941,8 +2824,6 @@ class TestUiCheck(CheckCase):
                          {'name': '@zstack/design-biz-cloud/feature-plugin-v1', 'singleton': True}]})}
             self.assertEqual('1.6.1', zpkg_tool.UI_TOOLKIT_SLOTS[('form.field', resource)])
             self.assertEqual([], self.ui_stage(files=files, requires={'contract': '>=1.6'}))
-            self.assertIn('invalid or duplicate form.field: ' + resource,
-                          self.ui_stage(files=files, requires={'contract': '>=1.0'}))
         unsupported = dict(entry, resource='CreateOtherNetwork')
         unsupported_files = dict(files, **{'ui/slots.json': json.dumps([unsupported])})
         self.assertIn('ui-slot: form.field CreateOtherNetwork',
@@ -3335,7 +3216,7 @@ class TestOneListOfPageSlots(unittest.TestCase):
             installer = importlib.import_module('zstackctl.feature_plugin')
         finally:
             sys.path.remove(folder)
-        for name in ('UI_PATHS', 'UI_LOCALES', 'REPLACE_BLOCKS', 'UI_HIDEABLE_ACTIONS',
+        for name in ('UI_PATHS', 'UI_LOCALES', 'REPLACE_BLOCKS',
                      'UI_TOOLKIT_SLOTS', 'UI_TOOLKIT_18', 'UI_SLOTS', 'SLOT_KINDS', 'UI_OPEN_KINDS', 'TABLE_CHANGE',
                      'CREATED_TABLE'):
             self.assertEqual(getattr(installer, name), getattr(zpkg_tool, name), name)
