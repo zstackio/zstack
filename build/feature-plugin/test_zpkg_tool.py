@@ -186,7 +186,8 @@ SET FOREIGN_KEY_CHECKS = 1;
                "DELIMITER // CALL ADD_COLUMN('HostEO', 'x', 'int', 1, NULL)// DELIMITER",
                'CREATE PROCEDURE p() BEGIN ALTER TABLE HostEO ADD x int']
         problems = self.run_check(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\nEND;\n'})
-        self.assertEqual(['foreign-table: V2__tpm.sql: %s' % s for s in bad if s != 'END'], problems)
+        self.assertEqual(['foreign-table: V2__tpm.sql: %s' % s for s in bad if s != 'END'],
+                         [p for p in problems if not p.startswith('earlier-version')])
         # the join may only read the table, which a subquery can do as well
         bad = ['UPDATE TpmVO t LEFT JOIN `zstack`.`HostEO` h ON t.uuid = h.uuid SET t.x = h.x', 'UPDATE TpmVO AS t, HostEO AS h SET h.x = 1']
         problems = self.run_check(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
@@ -197,6 +198,33 @@ SET FOREIGN_KEY_CHECKS = 1;
                "CALL ADD_COLUMN(@t, 'x', 'int', 1, NULL)"]
         problems = self.run_check(migrations={'V1__tpm.sql': own, 'V2__tpm.sql': ';\n'.join(bad) + ';\n'})
         self.assertEqual(['foreign-procedure: V2__tpm.sql: %s' % s for s in bad], problems)
+
+    def test_later_migrations_leave_the_version_before_working(self):
+        # it runs on the new tables until its node has switched, and again after an undone upgrade
+        added = """-- DROP TABLE TpmVO;
+CREATE TABLE IF NOT EXISTS TpmKeyVO (uuid varchar(32) NOT NULL, PRIMARY KEY (uuid), UNIQUE KEY (uuid));
+CREATE TEMPORARY TABLE Seen AS SELECT uuid FROM TpmVO; DROP TEMPORARY TABLE Seen;
+ALTER TABLE `TpmVO` ADD COLUMN `name` varchar(255) DEFAULT NULL, ADD COLUMN state varchar(32) NOT NULL DEFAULT 'On';
+ALTER TABLE TpmVO ADD INDEX idxName (name), DROP INDEX idxOld, DROP FOREIGN KEY fkOld, MODIFY note varchar(2048) NOT NULL;
+ALTER TABLE TpmVO ADD CONSTRAINT fkKey FOREIGN KEY (`keyUuid`) REFERENCES TpmKeyVO (`uuid`) ON DELETE CASCADE;
+CALL ADD_COLUMN('TpmVO', 'z', 'varchar(32)', 1, NULL);
+CALL CREATE_INDEX('TpmVO', 'idxZ', 'z');
+INSERT INTO TpmVO (uuid, name) VALUES ('a', 'DROP TABLE x; rename table y');
+"""
+        bad = ['DROP TABLE TpmVO', 'drop view if exists TpmVO', 'ALTER TABLE TpmVO DROP COLUMN name',
+               'ALTER TABLE TpmVO ADD COLUMN a int, DROP name', 'ALTER TABLE TpmVO RENAME TO TpmKeyVO',
+               'ALTER TABLE TpmVO RENAME COLUMN name TO label', 'ALTER TABLE TpmVO CHANGE name name varchar(64)',
+               'ALTER TABLE `TpmVO` ADD COLUMN `size` bigint NOT NULL', 'ALTER TABLE TpmVO ADD size decimal(10, 2) NOT NULL',
+               'ALTER TABLE TpmVO ADD UNIQUE KEY (name)', 'ALTER TABLE TpmVO ADD CONSTRAINT ukName UNIQUE (name)',
+               'CREATE UNIQUE INDEX ukName ON TpmVO (name)', "CALL DROP_COLUMN('TpmVO', 'name')",
+               'CREATE PROCEDURE p() BEGIN ALTER TABLE TpmVO DROP name', 'END']
+        first = 'CREATE TABLE IF NOT EXISTS TpmVO (uuid varchar(32));\n'
+        script = ';\n'.join(bad) + ';\n'
+        self.assertEqual([], self.run_check(migrations={'V1__tpm.sql': first + script, 'V2__tpm.sql': added}))
+        # flyway runs V2 before V10
+        problems = self.run_check(migrations={'V10__tpm.sql': script, 'V2__tpm.sql': first})
+        self.assertEqual([('earlier-version: V10__tpm.sql', s) for s in bad if s != 'END'],
+                         [(p.rsplit(': the version before', 1)[0], p.rsplit('have a default: ', 1)[1]) for p in problems])
 
     def test_in_use_message_may_be_a_map_of_both_locales(self):
         lifecycle = {'inUseQueries': [
@@ -325,10 +353,6 @@ SET FOREIGN_KEY_CHECKS = 1;
                              self.run_check(desc={'version': version}))
         for version in ('1.2.4-rc1', 1.2):
             self.assertEqual([], self.run_check(desc={'version': version}))
-
-    def test_migrations_may_drop_a_table_of_the_package(self):
-        self.assertEqual([], self.run_check(migrations={'V1__tpm.sql': 'CREATE TABLE TpmVO (x int);',
-                                                        'V2__tpm.sql': 'DROP TABLE TpmVO;'}))
 
     def test_jdk_reference_is_not_checked(self):
         self.assertEqual([], self.run_check())
