@@ -27,14 +27,10 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.AccountConstant;
-import org.zstack.header.identity.AccountResourceRefVO;
-import org.zstack.header.identity.AccountResourceRefVO_;
-import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.message.APICreateMessage;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
-import org.zstack.header.plugin.contract.ResourceTagWriter;
 import org.zstack.header.tag.*;
 import org.zstack.header.vo.ResourceVO;
 import org.zstack.query.QueryFacade;
@@ -57,7 +53,7 @@ import static org.zstack.utils.CollectionDSL.list;
 import static org.zstack.utils.CollectionUtils.removeDuplicateFromList;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
-public class TagManagerImpl extends AbstractService implements TagManager, ResourceTagWriter,
+public class TagManagerImpl extends AbstractService implements TagManager,
         SoftDeleteEntityExtensionPoint, GlobalApiMessageInterceptor, SystemTagLifeCycleExtension,
         HardDeleteEntityExtensionPoint, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(TagManagerImpl.class);
@@ -528,30 +524,6 @@ public class TagManagerImpl extends AbstractService implements TagManager, Resou
                 continue;
             }
             createNonInherentSystemTag(resourceUuid, tag, resourceType);
-        }
-    }
-
-    @Override
-    public void createResourceTags(APIMessage request, ResourceVO resource) {
-        Class<?> type = resource.getClass();
-        Class<?> declared = resourceTypeCreateMessageMap.get(request.getClass());
-        boolean transferred = RBAC.isAdoptedAPI(request.getClass());
-        // The old create API may name a different validation type. Never take a target type from the caller.
-        if (declared == null || request.getClass().getClassLoader() != type.getClassLoader()
-                || !FeaturePluginPersistenceUnits.isAccountResource(type)
-                || (transferred ? !RBAC.contractTenantPermission(request.getClass()).getTargetResources().contains(type)
-                                : declared != type || !(request instanceof APICreateMessage))
-                || request.getSession() == null || request.getSession().getAccountUuid() == null
-                || resource.getUuid() == null || !Q.New(AccountResourceRefVO.class)
-                        .eq(AccountResourceRefVO_.resourceUuid, resource.getUuid())
-                        .eq(AccountResourceRefVO_.ownerAccountUuid, request.getSession().getAccountUuid())
-                        .eq(AccountResourceRefVO_.concreteResourceType, type.getName()).isExists()) {
-            throw new CloudRuntimeException("expected a registered create API and its account-owned plugin resource");
-        }
-        if (request instanceof APICreateMessage) {
-            createTagsFromAPICreateMessage((APICreateMessage) request, resource.getUuid(), declared.getSimpleName());
-        } else {
-            createTags(request.getSystemTags(), request.getUserTags(), resource.getUuid(), type.getSimpleName());
         }
     }
 

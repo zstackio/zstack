@@ -70,7 +70,7 @@ packed, not run.
 | --- | --- | --- |
 | open an API to the members of a project | [Project access in contract 1.5](#project-access-in-contract-15) | `RBACInfo` |
 | let users query the plugin's rows | [Query APIs of a plugin](#query-apis-of-a-plugin), [Validating a plugin's query filters](#validating-a-plugins-query-filters-contract-16) | `@Inventory`, `APIQueryMessage` |
-| give a row an owner, a type and tags of its own | [Plugin resource types](#plugin-resource-types-contract-15) | `ResourceVO`, `ResourceTagWriter` (both reserved) |
+| give a row an owner and a type of its own | [Plugin resource types](#plugin-resource-types-contract-15) | `ResourceVO` (reserved) |
 | limit what an account can use | [Limits per account](#limits-per-account-contract-15) | `ResourceQuota` (reserved) |
 | have settings, for the cloud or for one resource | [Per-resource settings](#per-resource-settings) | `@GlobalConfigDefinition`, `@BindResourceConfig` |
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
@@ -1653,27 +1653,6 @@ The platform then goes by the owner of a row, and the plugin has nothing to filt
 - `ChangeResourceOwner` moves a row to another account, with all of this.
 - When an account or a project is deleted, its rows go to the administrator, as the platform's own resources do. A row
   of a package that is not loaded at that moment has no owner afterwards: administrators alone find it.
-
-An API that creates such a resource extends `APICreateMessage` and has `@TagResourceType(PlanVO.class)`. It then takes
-`systemTags` and `userTags`. `ResourceTagWriter` gives them to the resource, once it is stored:
-
-```java
-@Autowired
-private ResourceTagWriter tags;
-
-private void create(APICreatePlanMsg msg) {
-    PlanVO plan = new PlanVO();
-    plan.setUuid(msg.getResourceUuid() == null ? Platform.getUuid() : msg.getResourceUuid());
-    plan.setName(msg.getName());
-    plan.setAccountUuid(msg.getSession().getAccountUuid());
-    dbf.persist(plan);
-    tags.createResourceTags(msg, plan);
-    bus.publish(new APICreatePlanEvent(msg.getId()));
-}
-```
-
-It throws for a message that is no create API of the package, for one with another resource type, and for a resource
-that is not stored or has another owner than the caller.
 
 ### Limits per account (contract 1.5)
 
