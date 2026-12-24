@@ -227,15 +227,15 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         return cmd;
     }
 
-    // base64 of the agent archive of each plugin that changed, read once for all hosts
-    private Map<String, String> archives(Set<String> pluginIds, Map<String, String> index) {
+    // base64 of the agent archive of each plugin that changed, read once for all hosts, not while copyAgentParts() replaces them
+    private synchronized Map<String, String> archives(Set<String> pluginIds, Map<String, String> index) {
         Map<String, String> ret = new HashMap<>();
         for (String id : pluginIds) {
             if (index.get(id) == null) {
                 continue;
             }
             try {
-                ret.put(id, Base64.getEncoder().encodeToString(Files.readAllBytes(Paths.get(moduleDir().getAbsolutePath(), id + ".tar.gz"))));
+                ret.put(id, Base64.getEncoder().encodeToString(Files.readAllBytes(Paths.get(index()).resolveSibling(id + ".tar.gz"))));
             } catch (IOException e) {
                 throw new CloudRuntimeException(String.format("cannot read the agent part of feature plugin %s", id), e);
             }
@@ -723,6 +723,25 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         return ret;
     }
 
+    /**
+     * The node that runs a host's playbook is chosen by the host's address, the node that connects it by its uuid. They
+     * list different agent parts while a change goes from node to node, and while a node lacks its package files.
+     *
+     * @param reported what the host's agent loaded, plugin id -&gt; {status, sha256}; an older agent gives no sha256
+     * @return the plugins of the index the host does not have, or has from another package; not those only the host has,
+     * for this node may be the one that lacks its files
+     */
+    static Set<String> deployedOtherwise(Map<String, Map<String, String>> reported, Map<String, String> index) {
+        Set<String> ret = new TreeSet<>();
+        index.forEach((id, sha256) -> {
+            Map<String, String> status = reported.get(id);
+            if (status == null || status.get("sha256") != null && !status.get("sha256").equals(sha256)) {
+                ret.add(id);
+            }
+        });
+        return ret;
+    }
+
     // the kvm playbook deployed the host's agent parts by the time its connection reaches here
     @Override
     public Flow createKvmHostConnectingFlow(KVMHostConnectedContext context) {
@@ -734,7 +753,8 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                 String hostUuid = context.getInventory().getUuid();
                 // both forms of every mark of the host
                 deleteQuietly(hostUuid, "*", MARK_PREFIX + "%");
-                Map<String, String> installed = readIndex(new File(index()));
+                Set<String> missed = Optional.ofNullable(missedByConnectingHosts.remove(hostUuid)).orElseGet(TreeSet::new);
+                Map<String, String> installed = currentIndex();
                 // an agent part the host refused or could not load when its agent started: it runs nothing of it
                 if (context.getFeaturePlugins() != null) {
                     context.getFeaturePlugins().forEach((id, status) -> {
@@ -743,10 +763,15 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
                             mark(hostUuid, id, state, null, status.get("error"));
                         }
                     });
+                    Set<String> others = deployedOtherwise(context.getFeaturePlugins(), installed);
+                    if (!others.isEmpty()) {
+                        logger.warn(String.format("the playbook of host[uuid:%s] ran on a management node that listed"
+                                + " other kvmagent parts of feature plugins, pushed to the host now: %s", hostUuid, others));
+                        missed.addAll(others);
+                    }
                 }
 
-                Set<String> missed = missedByConnectingHosts.remove(hostUuid);
-                if (missed == null) {
+                if (missed.isEmpty()) {
                     trigger.next();
                     return;
                 }

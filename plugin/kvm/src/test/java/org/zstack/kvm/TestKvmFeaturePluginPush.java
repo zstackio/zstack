@@ -2,7 +2,9 @@ package org.zstack.kvm;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.zstack.compute.host.HostGlobalConfig;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.CloudBusCallBack;
@@ -47,6 +49,8 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestKvmFeaturePluginPush {
     private static final String HOST = "h1";
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
 
     private static class Call {
         ApplyFeaturePluginCmd cmd;
@@ -68,6 +72,7 @@ public class TestKvmFeaturePluginPush {
     private final Set<String> othersHosts = new HashSet<>();
     private final Map<String, CloudBusCallBack> reconnects = new TreeMap<>();
     private final List<String[]> answers = new ArrayList<>();
+    private final TestKvmFeaturePluginMarks.Trigger trigger = new TestKvmFeaturePluginMarks.Trigger();
     private String oldUrlScheme;
     private String oldParallelism;
 
@@ -169,9 +174,7 @@ public class TestKvmFeaturePluginPush {
 
     private void index(String lines) throws IOException {
         if (deployer.index == null) {
-            File index = Files.createTempFile("feature-plugin-index", "").toFile();
-            index.deleteOnExit();
-            deployer.index = index.getAbsolutePath();
+            deployer.index = new File(tmp.getRoot(), "index").getAbsolutePath();
         }
         Files.write(new File(deployer.index).toPath(), lines.getBytes(StandardCharsets.UTF_8));
     }
@@ -203,10 +206,58 @@ public class TestKvmFeaturePluginPush {
         calls.poll().callback.fail(err);
     }
 
+    // each of reported is {plugin id, status, sha256}, null: the agent reports nothing
+    private void connect(String[]... reported) {
+        KVMHostInventory inv = new KVMHostInventory();
+        inv.setUuid(HOST);
+        KVMHostConnectedContext context = new KVMHostConnectedContext();
+        context.setInventory(inv);
+        context.setBaseUrl("http://127.0.0.1:7070");
+        if (reported != null) {
+            context.setFeaturePlugins(Arrays.stream(reported).collect(Collectors.toMap(r -> r[0], r -> {
+                Map<String, String> status = new HashMap<>();
+                status.put("status", r[1]);
+                status.put("sha256", r[2]);
+                return status;
+            })));
+        }
+        deployer.createKvmHostConnectingFlow(context).run(trigger, new HashMap());
+    }
+
     private void waiting(String... hosts) {
         for (String host : hosts) {
             deployer.writeTag(host, true, "featurePlugin::deploying::p");
         }
+    }
+
+    @Test
+    public void aHostWhosePlaybookListedOtherPartsGetsThoseOfTheConnectingNode() throws Exception {
+        index("a a1\nb b1\nc c1\n");
+        Files.write(new File(tmp.getRoot(), "a.tar.gz").toPath(), new byte[]{1});
+        Files.write(new File(tmp.getRoot(), "b.tar.gz").toPath(), new byte[]{2});
+
+        // d is not removed: this node may lack its package files
+        connect(new String[]{"b", "Loaded", "b0"}, new String[]{"c", "Loaded", "c1"}, new String[]{"d", "Loaded", "d1"});
+        assertEquals("a a1 AQ==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
+        agentAnswers(true, "Loaded", null);
+        assertEquals("b b1 Ag==", String.join(" ", calls.peek().cmd.pluginId, calls.peek().cmd.sha256, calls.peek().cmd.archive));
+        assertEquals(0, trigger.next);
+        agentGivesNoAnswer();
+        assertTrue(calls.isEmpty());
+        assertEquals(1, trigger.next);
+        assertEquals(Collections.singleton("featurePlugin::deploying::b"), deployer.of(HOST));
+    }
+
+    @Test
+    public void aHostWithTheListedPartsGetsNothingAtItsConnection() throws Exception {
+        index("p aa\nq bb\n");
+        // q is not meant for this host
+        connect(new String[]{"p", "Loaded", "aa"}, new String[]{"q", "Incompatible", "bb"});
+        // an older agent names no package, the one before it no plugin
+        connect(new String[]{"p", "Loaded", null}, new String[]{"q", "Loaded", null});
+        connect((String[][]) null);
+        assertTrue(calls.isEmpty());
+        assertEquals(3, trigger.next);
     }
 
     @Test

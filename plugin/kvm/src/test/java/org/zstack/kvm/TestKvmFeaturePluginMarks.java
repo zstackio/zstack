@@ -219,7 +219,7 @@ public class TestKvmFeaturePluginMarks {
         assertTrue(pushAndWait(10000) < 5000);
     }
 
-    private static class Trigger implements FlowTrigger {
+    static class Trigger implements FlowTrigger {
         int next;
         ErrorCode failed;
 
