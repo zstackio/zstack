@@ -20,6 +20,7 @@ import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.SysErrors;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.identity.rbac.RBAC;
+import org.zstack.header.managementnode.ManagementNodeCanonicalEvent;
 import org.zstack.header.managementnode.ManagementNodeChangeListener;
 import org.zstack.header.managementnode.ManagementNodeInventory;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
@@ -1211,6 +1212,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         ready = true;
         fetchMissingPackagesLater();
         thdf.submitPeriodicTask(new PeriodicTask() {
+            private boolean told;
+
             @Override
             public TimeUnit getTimeUnit() {
                 return TimeUnit.SECONDS;
@@ -1229,12 +1232,23 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             @Override
             public void run() {
                 try {
+                    // not at the start itself: until the other nodes know of this one, two may be in charge of the alarm
+                    List<String> failed = told ? Collections.emptyList() : FeaturePlugins.failedToLoad();
+                    told = true;
+                    if (!failed.isEmpty()) {
+                        fireLoadFailed(String.join(",", failed));
+                    }
                     followStates();
                 } catch (Exception e) {
                     logger.warn("failed to follow the states of feature plugins", e);
                 }
             }
         }, STATE_LOOK_SECONDS);
+    }
+
+    // overridden by tests, which have no event facade
+    void fireLoadFailed(String pluginIds) {
+        FeaturePlugins.fire(ManagementNodeCanonicalEvent.FEATURE_PLUGIN_LOAD_FAILED_PATH, pluginIds);
     }
 
     // overridden by tests, which have no database

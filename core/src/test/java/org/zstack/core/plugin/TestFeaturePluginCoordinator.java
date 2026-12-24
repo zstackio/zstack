@@ -1293,6 +1293,42 @@ public class TestFeaturePluginCoordinator {
     }
 
     @Test
+    public void thePluginsThatDidNotLoadAreToldOnceAtTheFirstLook() throws Exception {
+        List<String> told = new ArrayList<>();
+        ScriptedCoordinator c = new ScriptedCoordinator() {
+            @Override
+            void fireLoadFailed(String pluginIds) {
+                told.add(pluginIds);
+            }
+        };
+        c.answers.put("reconcile --json --dry-run", "{\"missing\": [], \"removed\": []}");
+        PeriodicTask[] look = {null};
+        Field thdf = FeaturePluginCoordinator.class.getDeclaredField("thdf");
+        thdf.setAccessible(true);
+        thdf.set(c, Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class}, (proxy, method, args) -> {
+            if (args[0] instanceof PeriodicTask) {
+                look[0] = (PeriodicTask) args[0];
+            }
+            return null;
+        }));
+        record("bad", "1.0.0", SHA_OLD);
+        record("good", "1.0.0", SHA_OLD);
+        FeaturePlugins.refresh();
+        FeaturePlugins.setState("bad", FeaturePluginInventory.STATUS_FAILED, "no bean");
+        FeaturePlugins.setState("good", FeaturePluginInventory.STATUS_LOADED, null);
+        try {
+            c.managementNodeReady();
+            assertEquals(Collections.emptyList(), told);
+            look[0].run();
+            look[0].run();
+            assertEquals(Collections.singletonList("bad"), told);
+        } finally {
+            removeRecord("bad");
+            removeRecord("good");
+        }
+    }
+
+    @Test
     public void whatAnotherNodeLeftUndoneIsDoneWhenItLeavesOrIsBack() throws Exception {
         // it changed the desired state and went away before it told this node, which has the package already
         ScriptedCoordinator c = new ScriptedCoordinator();

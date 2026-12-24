@@ -8,6 +8,7 @@ import org.zstack.header.message.NeedJsonSchema;
 public class ManagementNodeCanonicalEvent {
     public static final String NODE_LIFECYCLE_PATH = "/managementnode/lifecycle";
     public static final String NODE_TEMPORAL_REGRESSION_PATH = "/managementnode/temporal/regression";
+    public static final String FEATURE_PLUGIN_LOAD_FAILED_PATH = "/managementnode/featureplugin/loadfailed";
     public static final String FEATURE_PLUGIN_NOT_RESPONDING_PATH = "/managementnode/featureplugin/notresponding";
 
     public enum LifeCycle {
@@ -36,10 +37,10 @@ public class ManagementNodeCanonicalEvent {
         }
     }
 
-    public static class FeaturePluginNotRespondingData {
+    public static class FeaturePluginData {
         private String nodeUuid;
         private String hostname;
-        private String pluginId;
+        private String pluginIds;
 
         public String getNodeUuid() {
             return nodeUuid;
@@ -57,12 +58,12 @@ public class ManagementNodeCanonicalEvent {
             this.hostname = hostname;
         }
 
-        public String getPluginId() {
-            return pluginId;
+        public String getPluginIds() {
+            return pluginIds;
         }
 
-        public void setPluginId(String pluginId) {
-            this.pluginId = pluginId;
+        public void setPluginIds(String pluginIds) {
+            this.pluginIds = pluginIds;
         }
     }
 
