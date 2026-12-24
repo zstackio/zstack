@@ -169,8 +169,6 @@ org.zstack.header.plugin.contract.ListColumnFilter
 org.zstack.header.plugin.contract.ResourceQuota
 # Preserve create-message validators and owner checks without exposing arbitrary TagManager operations.
 org.zstack.header.plugin.contract.ResourceTagWriter
-# The scheduler keeps the action name in its own job data and resolves the current bean at run time.
-org.zstack.header.plugin.contract.ScheduledAction
 # LongJobFor targets the plugin's own API. ProgressReportService only exposes static reportProgress.
 org.zstack.header.longjob.LongJob
 org.zstack.header.longjob.LongJobFor

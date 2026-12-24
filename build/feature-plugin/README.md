@@ -74,7 +74,6 @@ packed, not run.
 | limit what an account can use | [Limits per account](#limits-per-account-contract-15) | `ResourceQuota` (reserved) |
 | have settings, for the cloud or for one resource | [Per-resource settings](#per-resource-settings) | `@GlobalConfigDefinition`, `@BindResourceConfig` |
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
-| do something at fixed times | [Running an action on the platform scheduler](#running-an-action-on-the-platform-scheduler-contract-15) | `ScheduledAction` (reserved) |
 | run a long task with progress | [Plugin long jobs](#plugin-long-jobs-contract-15) | `@LongJobFor` (reserved) |
 | send many small changes in a few commands | [Requests that can go together](#requests-that-can-go-together-contract-18) | `CoalesceQueue` (reserved) |
 | name an operation and its resource in the audit | [Operation records](#operation-records) | `<id>.auditApi.<message class>`; `APIAuditor` (reserved) |
@@ -1855,35 +1854,6 @@ the UUID of the one that the user chooses is the `optionUuid` above:
 ```json
 {"options": {"0123456789abcdef0123456789abcdef": "Finance", "11111111111111111111111111111111": "Sales"}}
 ```
-
-### Running an action on the platform scheduler (contract 1.5)
-
-*Reserved, see [Contents](#contents).*
-
-This requires the scheduler module. Implement `ScheduledAction` in a Spring bean in the package's
-own context. For example, package `schedule-probe` could register `schedule-probe.reclaim`. Start
-the suffix with a lowercase ASCII letter and use letters and digits only. Keep the name stable
-across upgrades. The platform stores the name, never the plugin's class or an API session.
-
-From a plugin API that has checked the caller's permissions, scheduling quota and target, send
-the platform's internal `CreateSchedulerJobMsg` to the scheduler service. Use the caller's account.
-The type and parameter map are set as follows.
-
-```java
-msg.setType(ScheduledAction.TYPE);
-msg.setParameters(Collections.singletonMap(ScheduledAction.ACTION, "schedule-probe.reclaim"));
-```
-
-Use the returned job UUID with the existing scheduler trigger and pause/resume operations.
-Public creation and group type lists are unchanged. This entry point accepts a single owned
-target. Before dispatch, both the job and the target must still belong to the original account.
-A shared reference cannot grant access. The action must recheck its own business conditions,
-handle retries safely and answer the supplied completion exactly once within five minutes.
-A timeout marks the run failed and does not stop a worker already performing an operation.
-
-An unloaded action cannot run. A trigger left enabled records failure while its provider is
-absent. Pause or remove the schedule through the scheduler before permanent removal. Reinstalling
-a package with the same action name lets enabled schedules use the new bean.
 
 ### Requests that can go together (contract 1.8)
 
