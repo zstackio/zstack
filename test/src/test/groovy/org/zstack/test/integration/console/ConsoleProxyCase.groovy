@@ -38,6 +38,7 @@ import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 import org.zstack.utils.gson.JSONObjectUtil
 
+import java.nio.charset.StandardCharsets
 import java.sql.Timestamp
 
 class ConsoleProxyCase extends SubCase {
@@ -223,7 +224,11 @@ class ConsoleProxyCase extends SubCase {
             assertDenied(sessions[1].uuid)
             shared.permission = SharedResourceVO.PERMISSION_WRITE
             shared = dbf.updateAndRefresh(shared)
-            assert request(sessions[1].uuid).error == null
+            def sharedResult = request(sessions[1].uuid)
+            assert sharedResult.error == null
+            // both accounts get the same token: it must not hold the session of the owner
+            assert sharedResult.value.inventory.token == ownerResult.value.inventory.token
+            assert !sharedResult.value.inventory.token.contains(sessions[0].uuid)
             dbf.remove(shared)
             shared = null
             assertDenied(sessions[1].uuid)
@@ -264,6 +269,12 @@ class ConsoleProxyCase extends SubCase {
                     assertDenied(userSession.uuid)
                 }
             }
+
+            // the proxy still goes when the session that opened it logs out
+            assert !proxyState().isEmpty()
+            logOut { sessionUuid = sessions[0].uuid }
+            sessions.remove(0)
+            retryInSecs { assert proxyState().isEmpty() }
         } finally {
             if (shared != null) {
                 dbf.remove(shared)
@@ -277,6 +288,10 @@ class ConsoleProxyCase extends SubCase {
             accounts.each { account -> deleteAccount { uuid = account.uuid; sessionId = adminSession() } }
             env.cleanAfterSimulatorHandlers()
         }
+    }
+
+    String sessionDigest() {
+        return Platform.getUuidFromBytes(env.session.uuid.getBytes(StandardCharsets.UTF_8))
     }
 
     void testExpiredConsoleProxyUsesLegacyRenewal() {
@@ -328,7 +343,7 @@ class ConsoleProxyCase extends SubCase {
 
         assert establishProxyCount == 3
         assert deleteProxyCount == 0
-        assert console.token == "${env.session.uuid}_${vm.uuid}"
+        assert console.token == "${sessionDigest()}_${vm.uuid}"
     }
 
     void testExpiredConsoleProxyUsesExclusiveRenewal() {
@@ -382,7 +397,7 @@ class ConsoleProxyCase extends SubCase {
                 vmInstanceUuid = vm.uuid
             } as ConsoleInventory
             String firstToken = console.token
-            String tokenPrefix = "${env.session.uuid}_${vm.uuid}_"
+            String tokenPrefix = "${sessionDigest()}_${vm.uuid}_"
             assert firstToken.startsWith(tokenPrefix)
             assert firstToken.substring(tokenPrefix.length()) ==~ /[0-9a-f]{32}/
 

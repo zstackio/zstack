@@ -200,7 +200,7 @@ public class ManagementServerConsoleProxyBackend extends AbstractConsoleProxyBac
         inv.setProxyHostname(mgmtIp);
         inv.setAgentIp("127.0.0.1");
         inv.setAgentType(getConsoleBackendType());
-        String token = session.getUuid() + "_" + vm.getUuid();
+        String token = getTokenPrefix(session) + "_" + vm.getUuid();
         if (consoleMgr.getHypervisorConsoleBackend(HypervisorType.valueOf(vm.getHypervisorType())).requireExclusiveConsoleSessionRenewal()) {
             token = token + "_" + Platform.getUuid();
         }
