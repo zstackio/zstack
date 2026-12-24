@@ -92,6 +92,7 @@ packed, not run.
 | run something before or after a command of the agent | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command` |
 | change the definition of a VM, a disk or a NIC | [VM definition and host facts](#vm-definition-and-host-facts) | `sdk.register_vm_xml_contributor`; with `operation`, for a running VM, reserved |
 | report facts of the host, read its bonds and NUMA nodes | [VM definition and host facts](#vm-definition-and-host-facts), [Reading Linux bond members](#reading-linux-bond-members) | `sdk.register_host_fact_provider`, `sdk.get_bond_members`, `sdk.get_numa_topology` |
+| keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` (reserved) |
 | hear the events of libvirt | [Libvirt events](#libvirt-events) | `sdk.register_libvirt_event` (reserved) |
 | know that the packet filter was written anew, or that VMs were fenced | [Data for the agent part](#data-for-the-agent-part) | `sdk.register_firewall_refresh_event`; `sdk.register_ha_cleanup_handler` (reserved) |
 | write a log, clean up before the uninstall, keep state, say whether the part is well | [State and health of the agent part](#state-and-health-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`; `sdk.data_dir`, `sdk.register_health_check` (both reserved) |
@@ -918,6 +919,32 @@ aggregation from these observations. Reading this snapshot does not start a moni
 `sdk.get_numa_topology(plugin_id)` returns the host's NUMA nodes in the same way: each node's `cpus`, `onlineCpus` and
 `coreGroups` with its memory `size` and `free` in bytes. A node that disappears meanwhile raises an OS error. The
 example is `premium/feature-plugins/numa-advisor`.
+
+#### Ports that carry no business network (contract 1.9)
+
+*Reserved, see [Contents](#contents).*
+
+While 业务网卡状态 is on in 高可用策略, the agent looks at every port and bond of its host. When one stays down, it stops
+the highly available VMs on it, so that they start on another host. `sdk.exclude_business_nics(plugin_id, names)` names
+the ports of this host that carry no business network, such as a bond for backups:
+
+```python
+class BackupPorts(kvmagent.KvmAgent):
+    def start(self):
+        sdk.exclude_business_nics('sample', ['bond3'])
+```
+
+The check leaves them out: no VM is stopped when only such a port is down, and every other port counts as before.
+
+- A name is taken as it is: a bond does not stand for its members, nor a member for its bond. A name without a port has
+  no effect until the host has one.
+- A call replaces the plugin's list, an empty list ends it, and the lists of several plugins add up. Anything but a list
+  of names is refused (`ValueError`), and the list before stays.
+- A list ends when the plugin is unloaded, and the agent has none after it was restarted or the plugin upgraded. So call
+  it in `start()`, with names kept on the host (`sdk.data_dir`), not only when the management node sends them. When a
+  list ends while one of its ports is down, the check stops the VMs on this port after its usual time.
+- Two things stay as they are. The VMs of a 业务网络组 follow the rule of their group. And while a port is down, the
+  platform starts no VM with a NIC on this port on the host, also when the check leaves the port out.
 
 ### Libvirt events
 
@@ -4075,6 +4102,10 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   a platform table in a subquery in brackets, not in a join. `CALL ADD_COLUMN`, `CREATE_INDEX` and the platform's other
   procedures that get the table first are judged by that table. A call of any other procedure the package does not
   create is refused (`foreign-procedure`), `RENAME_TABLE` too: an uninstall could not follow the new name.
+- The records of a plugin's own tables (`mn.entities`) stand apart from the platform's. One statement (`SQL.New`,
+  `Q.New` of several entities, `createQuery`) names records of the plugin or of the platform, never both, not in a
+  subquery either: the platform refuses it when it runs, and a unit test that replaces the query does not see it. Read
+  one side first and give its UUIDs to the second statement, as in "Limits per account".
 - A script that was stopped half way runs again from its start, and the database keeps what it did before. Use statements
   that can run twice (`CREATE TABLE IF NOT EXISTS`, `CALL ADD_COLUMN`, `CALL CREATE_INDEX`); the packer names the
   others. A script that was delivered never changes: every platform keeps its checksum.
