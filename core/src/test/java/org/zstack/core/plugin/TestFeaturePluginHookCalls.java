@@ -44,6 +44,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -446,6 +447,40 @@ public class TestFeaturePluginHookCalls {
             Thread.sleep(20);
         }
         assertNull(FeaturePlugins.notResponding("two"));
+    }
+
+    @Test
+    public void aCallOfAnUnloadedPackageMarksNotTheOneLoadedSince() throws Exception {
+        AtomicBoolean loaded = new AtomicBoolean(true);
+        CountDownLatch began = new CountDownLatch(2);
+        CountDownLatch passed = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            Future<?> operation = pool.submit(() -> calls.callOrPass(thdf, "upgraded", "hook of 1.0.0", "for a router",
+                    loaded::get, 300, () -> {
+                        began.countDown();
+                        return release.await(5, TimeUnit.SECONDS);
+                    }));
+            calls.callOrPass(thdf, "upgraded", "other hook of 1.0.0", "for a host", loaded::get, 300,
+                    completion -> began.countDown(), new Completion(null) {
+                        @Override
+                        public void success() {
+                            passed.countDown();
+                        }
+
+                        @Override
+                        public void fail(ErrorCode errorCode) {
+                        }
+                    });
+            assertTrue(began.await(5, TimeUnit.SECONDS));
+            loaded.set(false);
+            assertNull(operation.get(5, TimeUnit.SECONDS));
+            assertTrue(passed.await(5, TimeUnit.SECONDS));
+            assertNull(FeaturePlugins.notResponding("upgraded"));
+            assertNull(alarms.poll(300, TimeUnit.MILLISECONDS));
+        } finally {
+            release.countDown();
+        }
     }
 
     private DeclaredCheck platformChecks(long timeout) {

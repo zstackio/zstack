@@ -234,12 +234,17 @@ public class FeaturePluginHookCalls {
     public <T> T callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                             long boundMillis, Callable<T> fn) {
         return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn,
-                cause -> passed(thdf, pluginId, key, forWhat, boundMillis, cause));
+                cause -> passed(thdf, pluginId, key, forWhat, loaded, boundMillis, cause));
     }
 
     // the log names every operation that goes on, and the plugin's state says until the call ends that it hangs
-    private void passed(ThreadFacade thdf, String pluginId, String key, String forWhat, long boundMillis, String cause) {
+    private void passed(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
+                        long boundMillis, String cause) {
         logger.warn(String.format("%s gave no answer, the operation goes on without it: %s", what(pluginId, key, forWhat), cause));
+        // a call of a package unloaded meanwhile says nothing about the one loaded since
+        if (!loaded.getAsBoolean()) {
+            return;
+        }
         synchronized (this) {
             if (outstanding.containsKey(key)) {
                 FeaturePlugins.notResponding(pluginId, key, hookInterface + " " + bound(boundMillis));
@@ -376,7 +381,7 @@ public class FeaturePluginHookCalls {
     public void callOrPass(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                            long boundMillis, Consumer<Completion> fn, Completion done) {
         call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, done,
-                cause -> passed(thdf, pluginId, key, forWhat, boundMillis, cause));
+                cause -> passed(thdf, pluginId, key, forWhat, loaded, boundMillis, cause));
     }
 
     private void call(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
