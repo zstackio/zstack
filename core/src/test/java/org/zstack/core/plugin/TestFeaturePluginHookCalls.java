@@ -375,6 +375,44 @@ public class TestFeaturePluginHookCalls {
     }
 
     @Test
+    public void anOperationOfALaterContractAsksForThatContract() {
+        OperationChecks checks = new OperationChecks();
+        for (String operation : new String[]{OperationCheck.JOB_START, OperationCheck.SNAPSHOT_DELETE,
+                OperationCheck.VM_EXPUNGE, OperationCheck.VOLUME_EXPUNGE}) {
+            LoadedFeaturePlugin plugin = provider("p", operation, (OperationCheck) facts -> null);
+            IllegalArgumentException refused = org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> checks.featurePluginLoaded(ofContract(8, plugin)));
+            assertEquals("operation check " + operation + " requires contract >=1.9", refused.getMessage());
+            assertFalse(checks.hasChecks(operation));
+            checks.featurePluginLoaded(ofContract(9, plugin));
+            assertTrue(checks.hasChecks(operation));
+        }
+    }
+
+    @Test
+    public void aScheduledJobWaitsFiveSecondsForACheckThatHangs() {
+        OperationChecks checks = new OperationChecks();
+        checks.calls = calls(FeaturePluginHookCalls.CONCURRENT_CALLS);
+        checks.thdf = thdf;
+        CountDownLatch release = new CountDownLatch(1);
+        checks.featurePluginLoaded(provider("p", OperationCheck.JOB_START, (OperationCheck) facts -> {
+            try {
+                release.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return pluginError("ORG_ZSTACK_PLUGIN_P_10001", "not now");
+        }));
+        long start = System.currentTimeMillis();
+        try {
+            assertNull(checks.check(OperationCheck.JOB_START, Collections::emptyMap));
+        } finally {
+            release.countDown();
+        }
+        assertTrue(System.currentTimeMillis() - start < 10000);
+    }
+
+    @Test
     public void aHookThatHangsForOneVmIsStillAskedForTheOthers() throws Exception {
         FeaturePluginHookCalls hooks = calls(FeaturePluginHookCalls.CONCURRENT_CALLS);
         CountDownLatch release = new CountDownLatch(1);

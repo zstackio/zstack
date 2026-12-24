@@ -28,6 +28,21 @@ public interface OperationCheck {
      * chosen and before anything moves. Facts: vmUuid, vmName, vmState, hostUuid, destHostUuid.
      */
     String VM_MIGRATE = "vm.migrate";
+    /**
+     * Since contract 1.9. A run of a scheduled job, before it does anything. Facts: jobUuid, jobType, jobGroupUuid or
+     * null, targetResourceUuid, triggerUuid.
+     */
+    String JOB_START = "job.start";
+    /**
+     * Since contract 1.9. The deletion of a snapshot, by a user, a job or the platform itself, but not when its volume
+     * goes as a whole. Facts: snapshotUuid, volumeUuid, snapshotUuids (it and those that go with it, comma-separated),
+     * snapshotGroupUuid or null.
+     */
+    String SNAPSHOT_DELETE = "snapshot.delete";
+    /** Since contract 1.9. A deleted VM goes for good. Facts: vmUuid, vmState, hostUuid. */
+    String VM_EXPUNGE = "vm.expunge";
+    /** Since contract 1.9. A deleted data volume goes for good. Facts: volumeUuid. */
+    String VOLUME_EXPUNGE = "volume.expunge";
 
     /**
      * Since contract 1.8 the refusal is an ErrorCode; before it was a text.
@@ -36,7 +51,7 @@ public interface OperationCheck {
      * @return the error the user reads, as the plugin made it (its texts come from the plugin's
      * global-error-&lt;locale&gt; files), or null for no objection. An OperationFailureException thrown is the same as
      * its error returned; any other throw refuses the operation with an error that names the plugin. No answer within
-     * 30 seconds refuses nothing: the operation goes on, and the log names the plugin.
+     * 30 seconds, for job.start 5, refuses nothing: the operation goes on, and the log names the plugin.
      */
     ErrorCode refuse(Map<String, String> context);
 }

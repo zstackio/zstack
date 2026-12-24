@@ -55,7 +55,7 @@ packed, not run.
 | know that a resource was created, changed or deleted | [Committed resource changes](#committed-resource-changes-contract-14) | `ResourceChangeHook` (reserved) |
 | hear the events of the platform | [Platform events](#platform-events) | `EventFacade` |
 | decide one of the platform's own checks | [Contract mode](#contract-mode) | `CheckDecider` (the ids of 1.9 reserved) |
-| refuse an operation on a VM, a volume or a snapshot | [Operation checks](#operation-checks-contract-18) | `OperationCheck` |
+| refuse an operation on a VM, a volume or a snapshot, or a run of a scheduled job | [Operation checks](#operation-checks-contract-18) | `OperationCheck` (the names of 1.9 reserved) |
 | keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference-contract-18) | `HostCandidateFilter`, `HostCandidatePreference` |
 | do something while a VM is created or started | [Steps in VM operations](#steps-in-vm-operations) | `VmOperationStep` (reserved) |
 | have ill VMs moved to another host | [Ill VMs](#ill-vms-contract-18) | `VmHealthCheck`; `VmHealthReview` (reserved) |
@@ -587,6 +587,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | 动态资源调度 of a cluster with another storage type or with different CPU models | "Refusals a package may lift" in [Contract mode](#contract-mode) |
 | port forwarding rules of several VIPs for one VM; live migration of other guests than Linux on local storage; a start on a host with a port that is down | the same |
+| a check before a scheduled job runs, before a snapshot is deleted and before a deleted VM or data volume goes for good | [Operation checks](#operation-checks-contract-18) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -1061,9 +1062,9 @@ has entered a native call. Use the SDK only on VMs the management node authorize
 ### A call that does not end
 
 A host connect, a host allocation and an operation do not wait for a plugin longer than its bound (30, 5 and 30
-seconds) and then go on without its answer: silence refuses nothing, only a refusal, a failure or an exception does.
-What must hold in any case does not belong in these hooks alone. A field a plugin adds to the start of a VM stays
-required: without the answer the VM does not start.
+seconds, for a scheduled job 5) and then go on without its answer: silence refuses nothing, only a refusal, a failure
+or an exception does. What must hold in any case does not belong in these hooks alone. A field a plugin adds to the
+start of a VM stays required: without the answer the VM does not start.
 
 The management node's log names each operation that went on this way: `HostConnectHook <bean> of feature plugin <id> for
 host[uuid:<uuid>] gave no answer, the operation goes on without it: did not finish in 30 s`. While a call hangs, the
@@ -1381,11 +1382,28 @@ avoid side effects and do not assume a session or a single call per request.
 | `volume.delete` | `volumeUuid` | Cascade preflight and direct volume deletion, before native deletion callbacks |
 | `snapshot.create` | `volumeUuid`, `primaryStorageUuid`, `size` in bytes | Before the snapshot manager creates the tree |
 | `snapshot.revert` | `snapshotUuid`, `volumeUuid` | Group preflight and the individual volume's revert flow, before any protective snapshot |
+| `snapshot.delete` (1.9) | `snapshotUuid`, `volumeUuid`, `snapshotGroupUuid`, `snapshotUuids`: it and those that go with it, separated by commas | Before a snapshot is deleted, by a user, a job or the platform itself; not when its volume goes as a whole |
+| `vm.expunge` (1.9) | VM fields | Before a destroyed VM goes for good, with its root volume |
+| `volume.expunge` (1.9) | `volumeUuid` | Before a deleted data volume goes for good |
+| `job.start` (1.9) | `jobUuid`, `jobType`, `jobGroupUuid`, `targetResourceUuid`, `triggerUuid` | Each run of a scheduled job, before it does anything |
 
 Optional values can be null. These checks run for internal messages and scheduled tasks reaching the same
 handlers. They do not make a multi-resource operation atomic. A group or cascade can check several resources
 up front and check them again at execution, possibly on another management node. Keep policy consistent
-across nodes. Expunge, storage-driver-specific operations and direct database cleanup are separate paths.
+across nodes. Storage-driver-specific operations and direct database cleanup are separate paths.
+
+The names marked 1.9 are reserved (see [Contents](#contents)) and require `requires.contract: ">=1.9"`:
+
+- `job.start` has 5 seconds. A refused run ends as a failed one: one line in the job's history with the plugin's error,
+  one failed job in the result of its group and in the platform's alarm about it. To let the job run later, send
+  `RunSchedulerTriggerMsg` (`triggerUuid`, `jobUuids`, a new `fireInstanceId`) to `SchedulerConstant.SERVICE_ID` by the
+  uuid of the job; the check is asked about that run too.
+- `snapshot.delete` is asked about each snapshot of a group and of a batch. Those it does not refuse are deleted.
+- `vm.expunge` and `volume.expunge` are asked when a user expunges the resource and at each clean-up of the platform
+  after `expungePeriod`. With the deletion policy `Direct` a deletion is final at once: `vm.destroy` and `volume.delete`
+  are asked about it.
+
+Silence lets a deletion go on, so a check can hold a deletion back but is no proof that a resource stays.
 
 `vm.migrate` is asked for both kinds of live migration, the platform's migrate call and a migration together with its
 storage. A refusal stops either as a migration the platform refuses at that point: nothing has moved (no volume is

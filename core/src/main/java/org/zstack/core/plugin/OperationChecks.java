@@ -26,6 +26,10 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
     private static final List<String> OPERATIONS = Arrays.asList(VM_CREATE, VM_START, VM_STOP, VM_REBOOT,
             VM_DESTROY, VM_ATTACH_VOLUME, VM_DETACH_VOLUME, VOLUME_CREATE, VOLUME_DELETE,
             SNAPSHOT_CREATE, SNAPSHOT_REVERT, VM_MIGRATE);
+    private static final List<String> OPERATIONS_SINCE_9 = Arrays.asList(JOB_START, SNAPSHOT_DELETE, VM_EXPUNGE,
+            VOLUME_EXPUNGE);
+    // it waits in one of the few threads that start all scheduled jobs
+    private static final long JOB_START_BOUND_MILLIS = TimeUnit.SECONDS.toMillis(5);
 
     @Autowired
     ThreadFacade thdf;
@@ -63,7 +67,9 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
         plugin.requireContractMinor(8, OperationCheck.class);
         Map<String, Map<String, Hook>> next = new HashMap<>(hooks);
         beans.forEach((operation, bean) -> {
-            if (!OPERATIONS.contains(operation)) {
+            if (OPERATIONS_SINCE_9.contains(operation)) {
+                plugin.requireContractMinor(9, "operation check " + operation);
+            } else if (!OPERATIONS.contains(operation)) {
                 throw new IllegalArgumentException("unknown plugin operation check: " + operation);
             }
             Map<String, Hook> checks = new TreeMap<>(next.getOrDefault(operation, Collections.emptyMap()));
@@ -104,12 +110,13 @@ public class OperationChecks implements FeaturePluginRuntimeExtensionPoint {
         }
         Map<String, String> context = Collections.unmodifiableMap(new HashMap<>(facts.get()));
         String forWhat = String.format("for %s of %s", operation, context);
+        long bound = JOB_START.equals(operation) ? Math.min(boundMillis, JOB_START_BOUND_MILLIS) : boundMillis;
         for (Hook hook : checks.values()) {
             String id = hook.owner.getId();
             BooleanSupplier current = () -> hooks.getOrDefault(operation, Collections.emptyMap()).get(id) == hook;
             try {
                 // a check that gives no answer in time refuses nothing
-                ErrorCode refusal = calls.callOrPass(thdf, id, hook.key, forWhat, current, boundMillis, () -> {
+                ErrorCode refusal = calls.callOrPass(thdf, id, hook.key, forWhat, current, bound, () -> {
                     try {
                         ErrorCode error = hook.bean.refuse(context);
                         return error == null ? null : calls.refusal(id, error);

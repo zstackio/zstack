@@ -1,13 +1,21 @@
 package org.zstack.test.integration.storage.snapshot
 
+import org.springframework.context.support.StaticApplicationContext
 import org.springframework.http.HttpEntity
+import org.zstack.core.Platform
 import org.zstack.core.db.Q
+import org.zstack.core.plugin.LoadedFeaturePlugin
+import org.zstack.core.plugin.OperationChecks
+import org.zstack.header.plugin.contract.OperationCheck
 import org.zstack.header.storage.primary.PrimaryStorageCapacityVO
 import org.zstack.header.storage.primary.PrimaryStorageCapacityVO_
 import org.zstack.header.storage.snapshot.VolumeSnapshotTreeVO
 import org.zstack.header.storage.snapshot.VolumeSnapshotTreeVO_
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO_
+import org.zstack.header.vm.VmInstanceState
+import org.zstack.header.vm.VmInstanceVO
+import org.zstack.header.volume.VolumeStatus
 import org.zstack.header.volume.VolumeVO
 import org.zstack.header.volume.VolumeVO_
 import org.zstack.kvm.KVMAgentCommands
@@ -61,6 +69,7 @@ class CreateSnapshotOnDataVolumeCase extends SubCase{
             testCreateSnapshotOnDataVolume()
             dataVolAttached = false
             testCreateSnapshotOnDataVolume()
+            testPackageKeepsWhatWouldGoForGood()
             testCreateVolumeSnapshotAndCheckPSCapacity()
         }
     }
@@ -120,6 +129,74 @@ class CreateSnapshotOnDataVolumeCase extends SubCase{
         env.resetAllSimulatorSize()
     }
 
+
+    void testPackageKeepsWhatWouldGoForGood() {
+        List<String> chain = (1..3).collect { createSnapshot(dataVolUuid).uuid }
+        Set<String> kept = [OperationCheck.SNAPSHOT_DELETE, OperationCheck.VOLUME_EXPUNGE, OperationCheck.VM_EXPUNGE].toSet()
+        Map<String, List<Map<String, String>>> asked = [:]
+        StaticApplicationContext context = new StaticApplicationContext()
+        kept.each { String operation ->
+            asked[operation] = [].asSynchronized()
+            context.beanFactory.registerSingleton(operation, { Map<String, String> facts ->
+                asked[operation].add(facts)
+                return kept.contains(operation) ? Platform.operr("ORG_ZSTACK_PLUGIN_SAMPLE_10001", "%s is refused", operation) : null
+            } as OperationCheck)
+        }
+        LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("sample", getClass().classLoader, [], [:], [], context)
+        bean(OperationChecks.class).featurePluginLoaded(plugin)
+        Closure refused = { String operation, Closure call ->
+            expectApiFailure(call) {
+                assert JSONObjectUtil.toJsonString(delegate).contains(operation + " is refused")
+            }
+        }
+
+        refused(OperationCheck.SNAPSHOT_DELETE) {
+            deleteVolumeSnapshot {
+                uuid = chain[1]
+            }
+        }
+        assert asked[OperationCheck.SNAPSHOT_DELETE] == [[snapshotUuid: chain[1], volumeUuid: dataVolUuid,
+                                                          snapshotUuids: chain[1] + "," + chain[2], snapshotGroupUuid: null]]
+        assert Q.New(VolumeSnapshotVO.class).count() == 3
+
+        detachDataVolumeFromVm {
+            uuid = dataVolUuid
+        }
+        deleteDataVolume {
+            uuid = dataVolUuid
+        }
+        Closure expungeVolume = {
+            expungeDataVolume {
+                uuid = dataVolUuid
+            }
+        }
+        refused(OperationCheck.VOLUME_EXPUNGE, expungeVolume)
+        assert dbFindByUuid(dataVolUuid, VolumeVO.class).status == VolumeStatus.Deleted
+        kept.remove(OperationCheck.VOLUME_EXPUNGE)
+        expungeVolume()
+        assert asked[OperationCheck.VOLUME_EXPUNGE] == [[volumeUuid: dataVolUuid]] * 2
+        assert dbFindByUuid(dataVolUuid, VolumeVO.class) == null
+        assert Q.New(VolumeSnapshotVO.class).count() == 0
+        assert asked[OperationCheck.SNAPSHOT_DELETE].size() == 1
+
+        destroyVmInstance {
+            uuid = vm.uuid
+        }
+        Closure expungeVm = {
+            expungeVmInstance {
+                uuid = vm.uuid
+            }
+        }
+        refused(OperationCheck.VM_EXPUNGE, expungeVm)
+        assert dbFindByUuid(vm.uuid, VmInstanceVO.class).state == VmInstanceState.Destroyed
+        kept.remove(OperationCheck.VM_EXPUNGE)
+        expungeVm()
+        assert asked[OperationCheck.VM_EXPUNGE] == [[vmUuid: vm.uuid, vmState: "Destroyed", hostUuid: null]] * 2
+        assert dbFindByUuid(vm.uuid, VmInstanceVO.class) == null
+        assert asked[OperationCheck.VOLUME_EXPUNGE].size() == 2
+        bean(OperationChecks.class).featurePluginUnloading(plugin)
+        env.resetAllSimulatorSize()
+    }
 
     void firstSnapshot(VolumeSnapshotInventory snapshotInv){
         VolumeVO volumeVO = Q.New(VolumeVO.class).eq(VolumeVO_.uuid, vm.getRootVolumeUuid()).find()

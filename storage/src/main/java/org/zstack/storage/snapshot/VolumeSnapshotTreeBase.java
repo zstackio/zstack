@@ -81,6 +81,7 @@ import static org.zstack.core.Platform.operr;
 import static org.zstack.core.progress.ProgressReportService.reportProgress;
 import static org.zstack.utils.CollectionDSL.e;
 import static org.zstack.utils.CollectionDSL.list;
+import static org.zstack.utils.CollectionDSL.map;
 import static org.zstack.utils.CollectionUtils.transform;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
@@ -358,6 +359,12 @@ public class VolumeSnapshotTreeBase {
         });
     }
 
+    private List<String> getDeletionRange(VolumeSnapshotDeletionMsg msg) {
+        return DeleteVolumeSnapshotScope.Single.toString().equals(msg.getScope())
+                ? Collections.singletonList(currentRoot.getUuid())
+                : currentLeaf.getDescendants().stream().map(VolumeSnapshotInventory::getUuid).collect(Collectors.toList());
+    }
+
     // TODO: BUG FIX, when deleting a volume the cascade extension will send messages to all snapshots
     // of this volume, which the oldest snapshot will delete descendant snapshots and set the volumeUuid
     // to NULL for all snapshots, so the after messages are useless
@@ -384,9 +391,7 @@ public class VolumeSnapshotTreeBase {
         // Check the actual deletion range under the volume queue. A batch may
         // name only an ordinary ancestor while its chain includes protected members.
         if (!msg.isVolumeDeletion() && !msg.isDbOnly() && msg.getSnapshotGroupUuid() == null) {
-            List<String> snapshotUuids = DeleteVolumeSnapshotScope.Single.toString().equals(msg.getScope())
-                    ? Collections.singletonList(currentRoot.getUuid())
-                    : currentLeaf.getDescendants().stream().map(VolumeSnapshotInventory::getUuid).collect(Collectors.toList());
+            List<String> snapshotUuids = getDeletionRange(msg);
             List<String> groupUuids = Q.New(VolumeSnapshotGroupRefVO.class)
                     .select(VolumeSnapshotGroupRefVO_.volumeSnapshotGroupUuid)
                     .in(VolumeSnapshotGroupRefVO_.volumeSnapshotUuid, snapshotUuids).listValues();
@@ -399,6 +404,17 @@ public class VolumeSnapshotTreeBase {
                 completion.done();
                 return;
             }
+        }
+
+        err = msg.isVolumeDeletion() || msg.isDbOnly() ? null : operationChecks.check(OperationCheck.SNAPSHOT_DELETE,
+                () -> map(e("snapshotUuid", currentRoot.getUuid()), e("volumeUuid", currentRoot.getVolumeUuid()),
+                        e("snapshotUuids", String.join(",", getDeletionRange(msg))),
+                        e("snapshotGroupUuid", msg.getSnapshotGroupUuid())));
+        if (err != null) {
+            reply.setError(err);
+            bus.reply(msg, reply);
+            completion.done();
+            return;
         }
 
         FlowChain chain = FlowChainBuilder.newShareFlowChain();

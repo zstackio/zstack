@@ -1439,7 +1439,9 @@ class TestContractList(CheckCase):
         self.assertEqual([], refused('>=1.8', 'slb.cidrOverlap', 'tpmManager'))
         self.assertEqual(['check drs.cpuModel requires contract >=1.9', 'check drs.storageType requires contract >=1.9'],
                          refused('>=1.8', 'drs.storageType', 'slb.cidrOverlap', 'drs.cpuModel'))
-        self.assertEqual([], refused('>=1.9', 'drs.storageType', 'drs.cpuModel'))
+        self.assertEqual(['operation check vm.expunge requires contract >=1.9'],
+                         refused('>=1.8', 'vm.expunge', 'vm.migrate'))
+        self.assertEqual([], refused('>=1.9', 'drs.storageType', 'drs.cpuModel', 'vm.expunge'))
 
     def test_types_the_contract_no_longer_has_are_refused_with_what_took_their_place(self):
         package = 'org.zstack.header.plugin.contract.'

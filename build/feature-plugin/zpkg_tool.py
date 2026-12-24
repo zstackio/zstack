@@ -1266,9 +1266,10 @@ def config_entries(stage):
             yield path, fields
 
 
-# What contract 1.9 added for CheckDecider: a package answers it with a bean of that name.
+# What contract 1.9 added for CheckDecider and OperationCheck: a package answers it with a bean of that name.
 CHECKS_1_9 = ('drs.cpuModel', 'drs.storageType', 'host.portDown', 'localStorage.liveMigrate.guestPlatform',
               'portForwarding.multipleVips')
+OPERATIONS_1_9 = ('job.start', 'snapshot.delete', 'vm.expunge', 'volume.expunge')
 
 
 def contract_19_problems(stage, contract):
@@ -1279,6 +1280,7 @@ def contract_19_problems(stage, contract):
         os.path.join(stage, 'classes', 'pluginSpringConfigXml', '**', '*.xml'), recursive=True)
         for bean in ET.parse(path).iter() if bean.tag.split('}')[-1] == 'bean'}
     used = ['check ' + name for name in CHECKS_1_9 if name in beans]
+    used += ['operation check ' + name for name in OPERATIONS_1_9 if name in beans]
     return ['%s requires contract >=1.9' % name for name in used]
 
 
