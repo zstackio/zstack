@@ -29,6 +29,7 @@ public class TestEntityRegistration {
     @Test
     public void everyEntityOfThePluginFrameworkAndTheSettingsIsInEachPersistenceUnit() throws Exception {
         Set<Class<?>> entities = BeanUtils.reflections.getTypesAnnotatedWith(Entity.class).stream()
+                .filter(c -> c.isAnnotationPresent(Entity.class))
                 .filter(c -> PACKAGES.stream().anyMatch(p -> c.getName().startsWith(p)))
                 .collect(Collectors.toSet());
         // the scan sees the entities at all
