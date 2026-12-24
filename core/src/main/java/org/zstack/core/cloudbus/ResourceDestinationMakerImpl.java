@@ -22,6 +22,8 @@ import java.util.*;
 public class ResourceDestinationMakerImpl implements ManagementNodeChangeListener, ResourceDestinationMaker {
     private final ConsistentHash<String> nodeHash = new ConsistentHash<>(new ApacheHash(), 500, new ArrayList<String>()) ;
     private final Map<String, NodeInfo> nodes = new HashMap<>();
+    // raised with every change of the members: a record read before it may belong to a node that has left
+    private long memberChanges;
 
     @Autowired
     private DatabaseFacade dbf;
@@ -30,6 +32,7 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
     public synchronized void nodeJoin(ManagementNodeInventory inv) {
         nodeHash.add(inv.getUuid());
         nodes.put(inv.getUuid(), new NodeInfo(inv));
+        memberChanges++;
     }
 
     @Override
@@ -37,6 +40,7 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
         String nodeId = inv.getUuid();
         nodeHash.remove(nodeId);
         nodes.remove(nodeId);
+        memberChanges++;
     }
 
     @Override
@@ -44,6 +48,7 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
         String nodeId = inv.getUuid();
         nodeHash.remove(nodeId);
         nodes.remove(nodeId);
+        memberChanges++;
     }
 
     @Override
@@ -53,6 +58,7 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
             nodeHash.add(node.getUuid());
             nodes.put(node.getUuid(), new NodeInfo(node));
         });
+        memberChanges++;
     }
 
     @Override
@@ -77,16 +83,29 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
     }
 
     @Override
-    public synchronized NodeInfo getNodeInfo(String nodeUuid) {
-        NodeInfo info = nodes.get(nodeUuid);
+    public NodeInfo getNodeInfo(String nodeUuid) {
+        NodeInfo info;
+        long changesBefore;
+        synchronized (this) {
+            info = nodes.get(nodeUuid);
+            changesBefore = memberChanges;
+        }
+
         if (info == null) {
+            // not under the lock: when the database VIP has just moved, an old connection gives no answer for many minutes,
+            // and every message and the stop of this node need the ring
             ManagementNodeVO vo = dbf.findByUuid(nodeUuid, ManagementNodeVO.class);
             if (vo == null) {
                 throw new ManagementNodeNotFoundException(nodeUuid);
             }
 
-            nodeHash.add(nodeUuid);
-            info = nodes.put(nodeUuid, new NodeInfo(vo));
+            info = new NodeInfo(vo);
+            synchronized (this) {
+                if (memberChanges == changesBefore) {
+                    nodeHash.add(nodeUuid);
+                    nodes.put(nodeUuid, info);
+                }
+            }
         }
 
         return info;
