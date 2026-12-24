@@ -255,6 +255,9 @@ other, the last one counts and both plugins show Running. A router whose network
 no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
+An observe jump sees the packets of its direction before the router's own rules, a policy jump those that these rules
+leave to the default action. zvr puts the jumps in place again after each change it makes to the firewall. When a network
+joins the router, that takes about a second, in which an observe jump misses its packets.
 
 These words of haproxy can be used. Another one is refused, and the reason names it:
 
