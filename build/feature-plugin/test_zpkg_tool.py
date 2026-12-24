@@ -2589,7 +2589,7 @@ class TestUiCheck(CheckCase):
         self.assertEqual([], self.export_problems(known, '>=1.6'))
         # a contract newer than every list is held to the newest one
         toolkit = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable,n.NotYetThere}}'
-        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.8'), ('>=1.9', '1.8')):
+        for contract, held_to in (('>=1.6', '1.6'), ('>=1.7', '1.7'), ('>=1.8', '1.8'), ('>=1.9', '1.9'), ('>=1.10', '1.9')):
             self.assertEqual([missing % ('NotYetThere', '@zstack/design-biz-cloud/feature-plugin-v1', held_to, chunk)],
                              self.export_problems(toolkit, contract))
         help_link = '{Pg(t,e,i){var n=i("cLM");n.HelperDoc}}'
