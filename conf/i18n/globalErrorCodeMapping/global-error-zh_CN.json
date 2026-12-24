@@ -2570,6 +2570,7 @@
   "ORG_ZSTACK_CONSOLE_10007": "建立 VNC: 非预期的 uri: %s",
   "ORG_ZSTACK_COMPUTE_VM_10288": "一个虚拟机不能创建 %s 张光盘，虚拟机只能添加 %s 张光盘",
   "ORG_ZSTACK_CONSOLE_10009": "操作错误，因为:%s",
+  "ORG_ZSTACK_CONSOLE_10018": "无法打开到物理机[uuid:%3$s]端口 %2$s 的连接（令牌 %1$s，有效时间 %4$s 秒）",
   "ORG_ZSTACK_STORAGE_VOLUME_10029": "扩展操作不允许在主机禁用时进行",
   "ORG_ZSTACK_STORAGE_VOLUME_10028": "最小增加大小应大于4MB",
   "ORG_ZSTACK_STORAGE_VOLUME_10025": "无法同时设置读写和总带宽限制。",

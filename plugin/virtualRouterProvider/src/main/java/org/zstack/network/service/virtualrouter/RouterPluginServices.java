@@ -69,7 +69,7 @@ public class RouterPluginServices implements RouterPluginCommands, RouterFillIns
     }
 
     RouterPluginChannel.AsyncPoster posterFor(String routerUuid) {
-        String ip = directory.managementIp(routerUuid);
+        String ip = directory.managementIp(routerUuid, pluginId);
         if (ip == null) {
             throw new IllegalStateException(String.format("router[uuid:%s] is not a running, connected router with plugins", routerUuid));
         }

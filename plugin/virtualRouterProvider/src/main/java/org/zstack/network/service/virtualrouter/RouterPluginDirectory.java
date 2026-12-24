@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.security.PublicKey;
 import java.sql.SQLException;
 import java.util.List;
+import org.zstack.appliancevm.ApplianceVmConstant;
 import org.zstack.appliancevm.ApplianceVmStatus;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
@@ -204,12 +205,18 @@ public class RouterPluginDirectory implements Function<String, RouterPluginDeplo
 
     /** The management IP of a router that is running and connected or at its plugin step, or null. */
     String managementIp(String routerUuid) {
+        return managementIp(dbf.findByUuid(routerUuid, VirtualRouterVmVO.class));
+    }
+
+    /** The same for a call of a plugin; null too for an instance of a dedicated load balancer its package does not go to. */
+    String managementIp(String routerUuid, String pluginId) {
         VirtualRouterVmVO vr = dbf.findByUuid(routerUuid, VirtualRouterVmVO.class);
-        // SLB instances run their own flows, not the VyOS router hooks: router plugins are for VPC routers only
-        if (vr == null || "SLB".equals(vr.getApplianceVmType())) {
-            return null;
-        }
-        if (!connecting.contains(routerUuid)
+        return vr != null && ApplianceVmConstant.APPLIANCE_VM_TYPE_SLB.equals(vr.getApplianceVmType())
+                && !deployment().takes(routerUuid, pluginId) ? null : managementIp(vr);
+    }
+
+    private String managementIp(VirtualRouterVmVO vr) {
+        if (vr == null || !connecting.contains(vr.getUuid())
                 && (vr.getState() != VmInstanceState.Running || vr.getStatus() != ApplianceVmStatus.Connected)) {
             return null;
         }

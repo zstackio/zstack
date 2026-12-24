@@ -270,6 +270,7 @@ public final class RouterPluginSnapshot {
 
     static final class Target {
         final boolean binary;
+        final boolean loadBalancerInstances;
         final String version;
         final String sha;
         final String addon;
@@ -288,6 +289,7 @@ public final class RouterPluginSnapshot {
                     && desc.get("vrouter").isJsonObject(), "Invalid router plugin descriptor");
             JsonObject router = desc.getAsJsonObject("vrouter");
             binary = router.has("binary");
+            loadBalancerInstances = router.has("loadBalancerInstances") && router.get("loadBalancerInstances").getAsBoolean();
             require((!binary || "agent/vrouter/{arch}/plugin".equals(router.get("binary").getAsString()))
                     && (binary || router.has("fillIns")), "Invalid router plugin descriptor");
             JsonObject license = desc.getAsJsonObject("license");
@@ -317,6 +319,32 @@ public final class RouterPluginSnapshot {
         }
         require(targets.size() <= 64, "Too many router packages");
         return targets;
+    }
+
+    // An instance of a dedicated load balancer runs the router's program too, but takes only the packages that ask for it.
+    private static Map<String, Target> takenBy(String applianceVmType, Map<String, Target> targets) {
+        if (!"SLB".equals(applianceVmType)) {
+            return targets;
+        }
+        Map<String, Target> taken = new TreeMap<>(targets);
+        taken.values().removeIf(target -> !target.loadBalancerInstances);
+        return taken;
+    }
+
+    private static Map<String, Target> takenBy(Connection db, String router, Map<String, Target> targets) throws SQLException {
+        if (targets.isEmpty()) {
+            return targets;
+        }
+        try (PreparedStatement stmt = db.prepareStatement("SELECT applianceVmType FROM ApplianceVmVO WHERE uuid=?")) {
+            stmt.setString(1, router);
+            try (ResultSet row = stmt.executeQuery()) {
+                return takenBy(row.next() ? row.getString(1) : null, targets);
+            }
+        }
+    }
+
+    private Map<String, Target> readTargets(Connection db, String router, boolean lock) throws SQLException {
+        return takenBy(db, router, readTargets(db, lock));
     }
 
     private static Map<String, String> hashes(Map<String, Target> targets) {
@@ -475,7 +503,8 @@ public final class RouterPluginSnapshot {
         Map<String, Map<String, String>> outstanding = new HashMap<>();
         // the list says nothing of a router that was never reached, nor of an unknown one
         routerUuids.forEach(uuid -> outstanding.put(uuid, row(Delivery.Unbound)));
-        routers.forEach(router -> outstanding.remove(router.get("routerUuid")));
+        routers.stream().filter(router -> takenBy(router.get("applianceVmType"), targets).containsKey(id))
+                .forEach(router -> outstanding.remove(router.get("routerUuid")));
         deployingRouters(targets, routers, problemsByNode).getOrDefault(id, Collections.emptyList())
                 .forEach(router -> outstanding.put(router.get("routerUuid"), router));
         List<Map<String, String>> result = new ArrayList<>();
@@ -498,8 +527,8 @@ public final class RouterPluginSnapshot {
     private Map<String, Target> read(List<Map<String, String>> routers) throws SQLException {
         // Compare the catalog even before a new attempt. A disconnected router
         // with an older successful receipt must not appear up to date.
-        String sql = "SELECT r.routerUuid, v.name, r.desired, r.delivery, r.removals FROM RouterPluginRevisionVO r "
-                + "JOIN VmInstanceVO v ON v.uuid = r.routerUuid";
+        String sql = "SELECT r.routerUuid, v.name, a.applianceVmType, r.desired, r.delivery, r.removals FROM RouterPluginRevisionVO r "
+                + "JOIN VmInstanceVO v ON v.uuid = r.routerUuid JOIN ApplianceVmVO a ON a.uuid = r.routerUuid";
         try (Connection db = dbf.getDataSource().getConnection()) {
             db.setAutoCommit(false);
             try (PreparedStatement stmt = db.prepareStatement(sql)) {
@@ -507,7 +536,7 @@ public final class RouterPluginSnapshot {
                 try (ResultSet rows = stmt.executeQuery()) {
                     while (rows.next()) {
                         Map<String, String> router = new HashMap<>();
-                        for (String field : new String[]{"routerUuid", "name", "desired", "delivery", "removals"}) {
+                        for (String field : new String[]{"routerUuid", "name", "applianceVmType", "desired", "delivery", "removals"}) {
                             router.put(field, rows.getString(field));
                         }
                         routers.add(router);
@@ -523,10 +552,11 @@ public final class RouterPluginSnapshot {
     Map<String, List<Map<String, String>>> deployingRouters(Map<String, Target> targets, List<Map<String, String>> routers,
             Map<String, Map<String, Map<String, Map<String, String>>>> problemsByNode) {
         Map<String, List<Map<String, String>>> result = new HashMap<>();
-        Map<String, String> desired = hashes(targets);
         for (Map<String, String> router : routers) {
+            Map<String, Target> taken = takenBy(router.get("applianceVmType"), targets);
+            Map<String, String> desired = hashes(taken);
             String sent = router.get("desired");
-            String expected = desired(targets);
+            String expected = desired(taken);
             String status = router.get("delivery");
             if (!expected.equals(sent) && !Delivery.Unbound.name().equals(status)) {
                 status = Delivery.Waiting.name();
@@ -711,7 +741,7 @@ public final class RouterPluginSnapshot {
             db.setAutoCommit(false);
             try {
                 State last = state(db, router, true);
-                if (last.unbound || ("{}".equals(last.desired) && last.removals == null && readTargets(db, false).isEmpty())
+                if (last.unbound || ("{}".equals(last.desired) && last.removals == null && readTargets(db, router, false).isEmpty())
                         || !owns(router, owner) || !stillMissing.getAsBoolean()) {
                     db.rollback();
                     return;
@@ -737,12 +767,12 @@ public final class RouterPluginSnapshot {
     }
 
     /**
-     * True when there is nothing to deliver to the router: no router package is installed and the router has no set
+     * True when there is nothing to deliver to the router: no router package it takes is installed and it has no set
      * to remove. Routers are then never contacted, which is every router while no plugin has a router part.
      */
     public boolean idle(String router) throws SQLException {
         try (Connection db = dbf.getDataSource().getConnection()) {
-            if (!readTargets(db, false).isEmpty()) {
+            if (!readTargets(db, router, false).isEmpty()) {
                 return false;
             }
             State current = state(db, router, false);
@@ -750,19 +780,29 @@ public final class RouterPluginSnapshot {
         }
     }
 
+    /** Whether an installed package goes to this router. */
+    public boolean takes(String router, String id) throws SQLException {
+        try (Connection db = dbf.getDataSource().getConnection()) {
+            return readTargets(db, router, false).containsKey(id);
+        }
+    }
+
     public Snapshot prepare(String router) throws SQLException, IOException {
         String owner = owners.makeDestination(router);
         require(owns(router, owner), "Router owned by another management node");
         State before;
-        Map<String, Target> wanted;
+        Map<String, Target> installed, wanted;
         try (Connection db = dbf.getDataSource().getConnection()) {
             before = state(db, router, false);
-            wanted = readTargets(db, false);
+            installed = readTargets(db, false);
+            wanted = takenBy(db, router, installed);
         }
         JsonObject previous = removals(before.desired, before.removals, wanted.keySet());
+        // the nodes keep a package that only this kind of router no longer takes
+        JsonObject uninstalled = removals(before.desired, before.removals, installed.keySet());
         Set<String> members = membership();
         require(members.contains(owner), "Router owner absent from ring");
-        verifyNodes(wanted, previous, members);
+        verifyNodes(wanted, uninstalled, members);
         materialize(wanted);
         String desired = desired(wanted);
         // Never hold a GLock over a peer call, package read or router request.
@@ -778,7 +818,7 @@ public final class RouterPluginSnapshot {
                 require(current.revision == before.revision && current.attempt == before.attempt
                         && Objects.equals(current.removals, before.removals) && current.desired.equals(before.desired)
                         && Objects.equals(current.owner, before.owner), "Router revision changed while preparing");
-                Map<String, Target> latest = readTargets(db, true);
+                Map<String, Target> latest = readTargets(db, router, true);
                 require(matches(latest, wanted), "Router catalog changed while preparing");
                 require(owns(router, owner), "Router ownership changed while preparing");
                 require(members.equals(membership()), "Management node membership changed while preparing");
@@ -805,7 +845,7 @@ public final class RouterPluginSnapshot {
                     require(stmt.executeUpdate() == 1, "Cannot start router delivery");
                 }
                 db.commit();
-                return new Snapshot(new Receipt(router, owner, revision, attempt, wanted, members, previous, desired), cuts, trust);
+                return new Snapshot(new Receipt(router, owner, revision, attempt, wanted, members, uninstalled, desired), cuts, trust);
             } catch (SQLException | RuntimeException failure) {
                 db.rollback();
                 throw failure;
@@ -923,7 +963,7 @@ public final class RouterPluginSnapshot {
             State latest = state(db, receipt.router, false);
             if (latest.unbound || latest.revision != receipt.revision || latest.attempt != receipt.attempt
                     || !receipt.desired.equals(latest.desired) || !receipt.owner.equals(latest.owner)
-                    || !matches(readTargets(db, false), receipt.targets)) {
+                    || !matches(readTargets(db, receipt.router, false), receipt.targets)) {
                 return false;
             }
         }

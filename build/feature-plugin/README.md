@@ -63,6 +63,7 @@ packed, not run.
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
 | give texts and built-in events of the platform other words | [Contract mode](#contract-mode), "Texts of the platform" | `ui/terms.json` |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
+| give a listener of a load balancer another certificate | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) | `APIChangeLoadBalancerListenerMsg` |
 
 **Data, settings and jobs of the plugin (management node)**
 
@@ -103,7 +104,9 @@ packed, not run.
 | You want to | Read | With |
 | --- | --- | --- |
 | run a program on the routers, add lines to their haproxy, firewall and dnsmasq | [Router plugins](#router-plugins-contract-17) | `RouterConnectHook`, `RouterPluginCommands`, `RouterFillIns` |
+| the same on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) | `vrouter.loadBalancerInstances` |
 | look into the console connections | [A part in the console proxy](#a-part-in-the-console-proxy-contract-15) | `consoleproxy` (reserved) |
+| carry bytes between a browser and a host, for a terminal for example | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) | `ConsoleStream` |
 
 **On the pages**
 
@@ -205,6 +208,7 @@ vrouter:
   limits: {memoryMiB: 64, cpuPercent: 10, pids: 32, dataMiB: 64}   # ceilings 128, 20, 64, 256
   permissions: [kernel-log, network]   # journal reading; the router's network namespace
   fillIns: [haproxy, firewall, dnsmasq]
+  loadBalancerInstances: true           # contract 1.9: also on the instances of dedicated load balancers
 ```
 
 The router receives only the signed router part of the package. The management node checks it before sending (the
@@ -382,6 +386,23 @@ for pair in amd64:x86_64 arm64:aarch64 loong64:loongarch64; do
         go build -trimpath -ldflags='-s -w -buildid=' -o "$out/plugin" ./src/main/go || exit 1
 done
 ```
+
+### Instances of dedicated load balancers (contract 1.9)
+
+An instance of a dedicated load balancer runs the same program as a router. With `loadBalancerInstances: true` under
+`vrouter` the package goes to the instances as well, by the rules for routers: at each create, start, reboot and
+reconnect, and with the next ping after it was installed, upgraded or uninstalled. The calls, commands and fill-ins
+above take the UUID of the instance where they take that of a router. Without the word nothing of a package reaches an
+instance, and its hooks are not called for one.
+
+- An instance calls a hook only when the package's part is there. A router calls `onConnected` also without it.
+- A UUID with a row in `SlbVmInstanceVO` is an instance's. It serves the load balancers of its group
+  (`SlbLoadBalancerVO.slbGroupUuid`).
+- `postWithPeer` and `setWithPeer` know pairs of routers only and reach just the instance named. Each instance of a
+  dedicated pair gets its own calls of the hooks; to reach both at once, call each instance with the same
+  `slbGroupUuid`.
+- When a later version of the package leaves the word out, the instances lose it and the routers keep it.
+- Uninstall such a package before the platform goes back to contract 1.8: that platform takes nothing off an instance.
 
 ## Build
 
@@ -603,6 +624,9 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 |---|---|
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+| bytes in both directions between a page and the plugin's part on a host | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) |
+| another certificate for an HTTPS listener in one step | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) |
+| the router part on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) |
 | a page that deletes the value one resource has of its own for a declared setting | "Deleting the value again" in [Plugin pages call the management node](#plugin-pages-call-the-management-node) |
 | a field, a column or a setting of the platform that a package hides, for everybody or for users only | "Hiding a field, a column or a setting" in [Selecting native controls](#selecting-native-controls-contract-15) |
 | a field of a command to the hosts, such as the port of a VXLAN network, that a before hook changes | [Agent command hooks](#agent-command-hooks) |
@@ -1317,6 +1341,38 @@ Answer answer = restf.syncJsonPost("http://127.0.0.1:7758/plugin/sample/sessions
   later. A new version starts beside the old one and takes its place once it has started; otherwise the old one goes
   on. The page 插件和模块 says nothing about this part.
 
+### Bytes between a browser and a host (contract 1.9)
+
+`org.zstack.header.plugin.contract.ConsoleStream` lets a page talk to the plugin's part on a host in both directions,
+key by key, through the console proxy that carries the consoles of the VMs. No further port is opened on the
+management node.
+
+```java
+@Autowired
+private ConsoleStream streams;
+
+streams.open("sample-" + vmUuid, hostUuid, port, 60, completion);
+```
+
+- The page connects to `ws(s)://<hostname>:<port>/websockify?token=<token>` with the protocol `binary`, `wss` on an
+  https page. The proxy opens a TCP connection to the port on the host's management address and passes the bytes on
+  unchanged. It connects once more for every further window.
+- Connect as soon as the answer is there. With nobody connected, the proxy ends itself after the console's setting
+  `proxy.idleTimeout`, 60 s by default, also while the token is good. After a refused connection open the stream again.
+- Use the same token for the same target every time, as here for one VM. Opening it again renews its time, and the
+  proxy keeps a record of every token it was ever given, so a new one for each window would pile up.
+- The token says where to and is no secret. The part on the host listens only as long as it is needed, takes
+  connections from the management node alone, and asks for a secret of its own before it gives anything away.
+- A host the platform does not know, a port outside 20000 to 30000 (what the hosts' firewall has open, setting
+  `kvmagent.allow.ports`), more than 600 seconds and a token with other characters are refused.
+- Check who may open it before the call: the platform does not know what the port offers.
+- Nothing is stored. After the time the token is gone, also when the plugin is; a restart of the console proxy ends
+  every connection. An open one goes on until the page or the part on the host closes it, so close them in `stop`.
+- Each management node has its own console proxy. On an https page a browser refuses, without a question, a host name
+  whose certificate it has not accepted: open the stream on the node whose address the page uses. A terminal for a VM
+  belongs in the VM's console window (`console.action` in [Page slots](#page-slots)), which the platform opens at that
+  address.
+
 ### Host candidates
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.HostCandidateFilter` (contract 1.8; no
@@ -1871,6 +1927,9 @@ one error, a list or an array of them. A field declared `Object`, a raw collecti
 an error that is itself a field of the reply or event (`APIValidateClusterSupportDRSReply.reason`) keeps its text as
 before. The class table this walk keeps drops a plugin's classes at its unload, after its calls are drained.
 
+The platform reads the files under `classes/` itself. The plugin's Java code sees the jars of its `lib/` and not this
+folder: a file the code reads has to be in the jar as well.
+
 The rule is the same for the platform's own answers, and it changes these: the error held by
 `CloneVmInstanceInventory` (`APICloneVmInstanceEvent`), `TrashCleanupResult` (`APICleanUpTrashOnPrimaryStorageEvent`,
 `APICleanUpTrashOnBackupStorageEvent`), `DeleteSnapshotGroupResult` (`APIDeleteVolumeSnapshotGroupEvent`),
@@ -2038,6 +2097,31 @@ bus.send(msg, new CloudBusCallBack(completion) {
 ```
 
 The platform does not check the license for this message ("Licensed platform capabilities").
+
+### Another certificate for a listener (contract 1.9)
+
+`APIChangeLoadBalancerListenerMsg` takes `certificateUuid`. The HTTPS listener goes over to that certificate in one step
+and is never without one: new connections get the new certificate, open ones go on with the old. From a page whose entry
+names the class in `platformActions`:
+
+```ts
+await run({
+  pluginId: "sample",
+  method: "PUT",
+  path: `/load-balancers/listeners/${listenerUuid}/actions`,
+  body: { changeLoadBalancerListener: { certificateUuid } },
+  name: t("change-certificate"),
+  resourceName: listenerName,
+});
+```
+
+- Without the field, and with the certificate the listener has already, nothing changes for its certificate.
+- Only the owner of the certificate and the administrator can use it, and only for an HTTPS listener. Anything else is
+  refused before something is changed.
+- The router tries the certificate before it uses it. If it cannot, because the key belongs to another certificate for
+  example, the change fails and the listener keeps the old one. Both routers of a pair and all instances of a dedicated
+  load balancer take it or none: the change also fails while one of them is away.
+- A platform with contract 1.8 ignores the field and answers with success. A package that sends it needs `>=1.9`.
 
 ### Secrets
 

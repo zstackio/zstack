@@ -60,6 +60,7 @@ public class TestRouterConnectHookAdapter {
         }
     };
     private boolean connected = true;
+    private String kind = "vpcvrouter";
     // the time of the adapter's own timers, and when each of them ends
     private long clock;
     private final Map<Runnable, Long> timers = new LinkedHashMap<>();
@@ -135,6 +136,7 @@ public class TestRouterConnectHookAdapter {
     private void run(Flow flow, List<String> outcomes) {
         VirtualRouterVmInventory router = new VirtualRouterVmInventory();
         router.setUuid("router-1");
+        router.setApplianceVmType(kind);
         Map<String, Object> data = new HashMap<>();
         data.put(VirtualRouterConstant.Param.VR.toString(), router);
         flow.run(trigger(outcomes), data);
@@ -234,6 +236,24 @@ public class TestRouterConnectHookAdapter {
         assertNull(directory.apply("router-1"));
         status(router, VmInstanceState.Running, ApplianceVmStatus.Connected);
         assertEquals("192.0.2.1", directory.managementIp("router-1"));
+    }
+
+    @Test
+    public void aPluginReachesAnInstanceOnlyWhenItsPackageGoesThere() throws Exception {
+        VirtualRouterVmVO router = router();
+        RouterPluginDirectory directory = directory(router);
+        set(directory, "deployment", new RouterPluginDeployment(null, null, null) {
+            @Override
+            boolean takes(String routerUuid, String pluginId) {
+                assertEquals("only an instance is asked for", "SLB", router.getApplianceVmType());
+                return "on-instances".equals(pluginId);
+            }
+        });
+        status(router, VmInstanceState.Running, ApplianceVmStatus.Connected);
+        assertEquals("192.0.2.1", directory.managementIp("router-1", "only-on-routers"));
+        router.setApplianceVmType("SLB");
+        assertEquals("192.0.2.1", directory.managementIp("router-1", "on-instances"));
+        assertNull(directory.managementIp("router-1", "only-on-routers"));
     }
 
     // a poll sends the whole set again when the binding is a new one
@@ -416,6 +436,27 @@ public class TestRouterConnectHookAdapter {
             assertEquals("no plugin missed the event of a router without plugins",
                     Arrays.asList("RECONNECT false", "poll"), calls.subList(6, calls.size()));
         }
+    }
+
+    @Test
+    public void anInstanceOfALoadBalancerCallsOnlyThePluginsThatAreOnIt() throws Exception {
+        List<String> on = new ArrayList<>(), elsewhere = new ArrayList<>(), outcomes = new ArrayList<>();
+        hooks.add(hookOf("on-instances", on, null));
+        hooks.add(hookOf("only-on-routers", elsewhere, null));
+        deliverTo("on-instances");
+        kind = "SLB";
+        run(adapter.vyosPostCreateFlow(), outcomes);
+        ping("router-1");
+        for (String failure : new String[]{"another operation is running", "late", "none"}) {
+            delivery = failure;
+            run(adapter.vyosPostReconnectFlow(), outcomes);
+            delivery = null;
+            ping("router-1");
+        }
+        assertEquals(Collections.nCopies(4, "next"), outcomes);
+        assertEquals("only with its part, and none after the last: the instance gets no plugins",
+                Arrays.asList("CREATE true", "poll", "RECONNECT true", "RECONNECT true", "poll"), on);
+        assertEquals(Collections.emptyList(), elsewhere);
     }
 
     // A hook that is past its bound for another router is not called for this one until it ends.

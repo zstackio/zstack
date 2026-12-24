@@ -1703,6 +1703,10 @@ public class LoadBalancerApiInterceptor implements ApiMessageInterceptor, Global
             }
         }
 
+        if (msg.getCertificateUuid() != null && !listenerVO.getProtocol().equals(LB_PROTOCOL_HTTPS)) {
+            throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_NETWORK_SERVICE_LB_10096, "loadbalancer listener with type %s does not need certificate", listenerVO.getProtocol()));
+        }
+
         String healthTarget = LoadBalancerSystemTags.HEALTH_TARGET.getTokenByResourceUuid(msg.getLoadBalancerListenerUuid(),
                 LoadBalancerSystemTags.HEALTH_TARGET_TOKEN);
         String currentHealthCheckProtocol = getHealthCheckProtocolFromTarget(healthTarget);

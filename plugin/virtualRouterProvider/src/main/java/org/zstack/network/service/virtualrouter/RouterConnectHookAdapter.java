@@ -2,6 +2,7 @@ package org.zstack.network.service.virtualrouter;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.asyncbatch.While;
+import org.zstack.appliancevm.ApplianceVmConstant;
 import org.zstack.appliancevm.ApplianceVmStatus;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.cloudbus.EventSubscriberReceipt;
@@ -339,8 +340,6 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
     boolean online(String uuid) {
         return Q.New(VirtualRouterVmVO.class)
                 .eq(VirtualRouterVmVO_.uuid, uuid)
-                // pinged like a router, but it takes no router plugins and must not be listed as waiting for them
-                .notEq(VirtualRouterVmVO_.applianceVmType, "SLB")
                 .eq(VirtualRouterVmVO_.state, VmInstanceState.Running)
                 .eq(VirtualRouterVmVO_.status, ApplianceVmStatus.Connected).isExists();
     }
@@ -484,7 +483,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                         if (!stopped && current.getAsBoolean() && online(uuid)) {
                             RouterPluginChannel.Provider channels = deployment.poll(uuid);
                             if (channels != null) {
-                                invokeHooks(uuid, RouterConnectContext.Scenario.POLL, null, channels, parts);
+                                invokeHooks(uuid, RouterConnectContext.Scenario.POLL, null, channels, parts, true);
                                 dispatched = true;
                             }
                         }
@@ -505,8 +504,9 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
         }
     }
 
+    /** @param installedOnly call no hook whose part is not on the router now */
     private void invokeHooks(String uuid, RouterConnectContext.Scenario scenario, FlowTrigger trigger,
-                             RouterPluginChannel.Provider channels, List<String> parts) {
+                             RouterPluginChannel.Provider channels, List<String> parts, boolean installedOnly) {
         List<RouterConnectHook> hooks = new ArrayList<>(pluginRgty.getExtensionList(RouterConnectHook.class));
         hooks.sort(Comparator.comparing(h -> h.getClass().getName()));
         List<Call> all = new ArrayList<>();
@@ -528,7 +528,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                             if (missed && context.hasPluginChannel()) {
                                 event.reached.add(keyOf(hook));
                             }
-                            if (trigger == null && !context.hasPluginChannel()) {
+                            if (installedOnly && !context.hasPluginChannel()) {
                                 c.success();
                             } else if (now != RouterConnectContext.Scenario.POLL) {
                                 hook.onConnected(context, c);
@@ -589,8 +589,9 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                 if (directory != null) {
                     directory.pluginStepBegins(router.getUuid());
                 }
+                boolean instance = ApplianceVmConstant.APPLIANCE_VM_TYPE_SLB.equals(router.getApplianceVmType());
                 if (deployment == null) {
-                    invokeHooks(router.getUuid(), scenario, trigger, null, Collections.singletonList(null));
+                    invokeHooks(router.getUuid(), scenario, trigger, null, Collections.singletonList(null), instance);
                     return;
                 }
                 String uuid = router.getUuid();
@@ -616,12 +617,12 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                         }, new Completion(trigger) {
                             @Override
                             public void success() {
-                                invokeHooks(router.getUuid(), scenario, trigger, ready.get(), Collections.singletonList(null));
+                                invokeHooks(router.getUuid(), scenario, trigger, ready.get(), Collections.singletonList(null), instance);
                             }
 
                             @Override
                             public void fail(ErrorCode errorCode) {
-                                invokeHooks(router.getUuid(), scenario, trigger, null, Collections.singletonList(null));
+                                invokeHooks(router.getUuid(), scenario, trigger, null, Collections.singletonList(null), instance);
                             }
                         });
             }

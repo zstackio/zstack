@@ -1273,7 +1273,7 @@ VROUTER_GUEST_OS_TYPES = ('VyOS 1.2.0', 'openEuler 22.03')
 
 
 ROUTER_CONTRACT_MINOR = 7
-VROUTER_FIELDS = {'binary', 'guestOsTypes', 'runOn', 'limits', 'permissions', 'fillIns'}
+VROUTER_FIELDS = {'binary', 'guestOsTypes', 'runOn', 'limits', 'permissions', 'fillIns', 'loadBalancerInstances'}
 # the ceilings of a program's resources, as zvr enforces them
 VROUTER_LIMITS = {'memoryMiB': 128, 'cpuPercent': 20, 'pids': 64, 'dataMiB': 256}
 VROUTER_PERMISSIONS = ('kernel-log', 'network')
@@ -1311,7 +1311,7 @@ def valid_vrouter(router):
         return False
     if 'fillIns' in router and not _valid_router_list(router['fillIns'], VROUTER_FILL_INS):
         return False
-    return True
+    return isinstance(router.get('loadBalancerInstances', False), bool)
 
 
 def valid_command_fields(fields):
@@ -1533,6 +1533,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 or desc.get('activation', 'H') != 'H' or not valid_vrouter(router) or bool(programs) != binary):
             problems.append('vrouter requires a hot contract >=1.%d plugin with agent/vrouter/{arch}/plugin for a '
                             'declared binary, or fill-ins only' % ROUTER_CONTRACT_MINOR)
+        elif 'loadBalancerInstances' in router and int(spec.group(2)) < 9:
+            problems.append('vrouter.loadBalancerInstances requires contract >=1.9')
         for name in programs:
             path = os.path.join(stage, name)
             if (not re.fullmatch(r'agent/vrouter/[^/]+/plugin', name) or os.path.islink(path)

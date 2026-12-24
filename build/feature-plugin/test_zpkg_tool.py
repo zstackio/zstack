@@ -1762,6 +1762,13 @@ class TestAgentCheck(CheckCase):
                 del desc['vrouter'][key]
             else:
                 desc['vrouter'][key] = saved
+        desc['vrouter']['loadBalancerInstances'] = True
+        self.assertEqual(['vrouter.loadBalancerInstances requires contract >=1.9'], check())
+        desc['requires']['contract'] = '>=1.9'
+        self.assertEqual([], check())
+        desc['vrouter']['loadBalancerInstances'] = 'some'
+        self.assertTrue(check(), 'neither true nor false')
+        del desc['vrouter']['loadBalancerInstances']
         del desc['vrouter']['binary']
         self.assertTrue(check(), 'a program the descriptor does not declare')
         os.remove(program)
@@ -1840,6 +1847,11 @@ class TestAgentCheck(CheckCase):
                      'org.zstack.header.vm.VmInstanceDeletionPolicyManager$VmInstanceDeletionPolicy'):
             self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
             self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 7))), name)
+
+    def test_the_types_of_1_9_need_1_9(self):
+        for name in ('org.zstack.header.plugin.contract.ConsoleStream',):
+            self.assertTrue(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 9))), name)
+            self.assertFalse(zpkg_tool.allowed(name, *zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))), name)
 
     def test_the_licence_checkers_stay_with_the_platform(self):
         services = zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))
