@@ -11,15 +11,16 @@ import org.zstack.header.plugin.sdk.PluginSdk;
 @PluginSdk(since = "1.9")
 public interface ConsoleStream {
     /**
-     * The browser connects to ws(s)://hostname:port/websockify?token=TOKEN, protocol binary, before the time is over; a
-     * connection that is open then goes on until one side ends it. The token only says where to: what listens on the
-     * host lets nobody in without a secret of its own.
+     * The browser connects to ws(s)://hostname:port/websockify?token=TOKEN, protocol binary, as soon as the answer is
+     * there: with nobody connected the proxy ends itself after the console's setting proxy.idleTimeout, also while the
+     * token is good. An open connection goes on until one side ends it. The token only says where to: what listens on
+     * the host lets nobody in without a secret of its own.
      *
      * @param token 16 to 80 letters, digits and '-', beginning with the plugin's id. The same token again replaces the
      * target and the time
      * @param hostUuid a host of the platform, reached at its management address
      * @param port 20000 to 30000, where the plugin's part listens
-     * @param seconds 1 to 600
+     * @param seconds 1 to 600, how long the token is good
      * @param completion hostname, port, scheme and token for the browser. Fails when a value is not as said here, and
      * when the console proxy does not answer
      */

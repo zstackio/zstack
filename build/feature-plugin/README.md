@@ -1253,6 +1253,8 @@ streams.open("sample-" + vmUuid, hostUuid, port, 60, completion);
 - The page connects to `ws(s)://<hostname>:<port>/websockify?token=<token>` with the protocol `binary`, `wss` on an
   https page. The proxy opens a TCP connection to the port on the host's management address and passes the bytes on
   unchanged. It connects once more for every further window.
+- Connect as soon as the answer is there. With nobody connected, the proxy ends itself after the console's setting
+  `proxy.idleTimeout`, 60 s by default, also while the token is good. After a refused connection open the stream again.
 - Use the same token for the same target every time, as here for one VM. Opening it again renews its time, and the
   proxy keeps a record of every token it was ever given, so a new one for each window would pile up.
 - The token says where to and is no secret. The part on the host listens only as long as it is needed, takes
@@ -1262,7 +1264,10 @@ streams.open("sample-" + vmUuid, hostUuid, port, 60, completion);
 - Check who may open it before the call: the platform does not know what the port offers.
 - Nothing is stored. After the time the token is gone, also when the plugin is; a restart of the console proxy ends
   every connection. An open one goes on until the page or the part on the host closes it, so close them in `stop`.
-- Each management node has its own console proxy: open the stream on the node whose address the page uses.
+- Each management node has its own console proxy. On an https page a browser refuses, without a question, a host name
+  whose certificate it has not accepted: open the stream on the node whose address the page uses. A terminal for a VM
+  belongs in the VM's console window (`console.action` in [Page slots](#page-slots)), which the platform opens at that
+  address.
 
 ### Host candidates
 
