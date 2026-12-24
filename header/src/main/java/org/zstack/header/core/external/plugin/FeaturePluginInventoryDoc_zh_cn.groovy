@@ -79,12 +79,6 @@ doc {
 		since "5.5.48"
 	}
 	field {
-		name "hostHealth"
-		desc "已连接物理机最近一次上报的插件健康状态：每项含 hostUuid、hostName、health、version、checkedAt"
-		type "List"
-		since "5.7.0"
-	}
-	field {
 		name "activation"
 		desc "生效方式：R（重启管理节点后生效）、H（热加载）"
 		type "String"

@@ -5,7 +5,6 @@ import org.junit.Test;
 import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.errorcode.ErrorCode;
-import org.zstack.header.host.HostStatus;
 import org.zstack.kvm.KVMAgentCommands.ApplyFeaturePluginCmd;
 
 import java.io.File;
@@ -371,27 +370,4 @@ public class TestKvmFeaturePluginMarks {
         assertEquals(Arrays.asList("waits Waiting", "refuses Refused contract", "refuses-and-is-off Failed import",
                 "was-off-at-the-install Waiting", "connects Waiting", "esx Unbound", "no-such-host Unbound"), rows);
     }
-
-    @Test
-    public void hostHealthMustDescribeThePackageActuallyLoadedByTheAgent() {
-        Map<String, String> report = new HashMap<>();
-        report.put("version", "1.0.0");
-        report.put("status", "Loaded");
-        report.put("health", "Unhealthy");
-        assertFalse(KvmFeaturePluginAgentDeployer.reportedHealth(report, "package-a"));
-        report.put("sha256", "package-a");
-        assertTrue(KvmFeaturePluginAgentDeployer.reportedHealth(report, "package-a"));
-        assertFalse(KvmFeaturePluginAgentDeployer.reportedHealth(report, "package-b"));
-        report.put("status", "Failed");
-        assertFalse(KvmFeaturePluginAgentDeployer.reportedHealth(report, "package-a"));
-    }
-
-    @Test
-    public void hostHealthKeepsConnectingSnapshotsOnlyForTheirCurrentOwner() {
-        assertTrue(KvmFeaturePluginAgentDeployer.mayKeepHealthSnapshot(HostStatus.Connecting, true));
-        assertTrue(KvmFeaturePluginAgentDeployer.mayKeepHealthSnapshot(HostStatus.Connected, true));
-        assertFalse(KvmFeaturePluginAgentDeployer.mayKeepHealthSnapshot(HostStatus.Connecting, false));
-        assertFalse(KvmFeaturePluginAgentDeployer.mayKeepHealthSnapshot(HostStatus.Disconnected, true));
-    }
-
 }

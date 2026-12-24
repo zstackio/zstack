@@ -192,7 +192,6 @@ public class FeaturePlugins {
             if (pending == null) {
                 FeaturePluginInventory worst = worstAcrossNodes(byNode, id);
                 if (worst != null) {
-                    mergeHostHealth(worst, byNode, id);
                     ret.add(worst);
                 }
                 continue;
@@ -209,25 +208,9 @@ public class FeaturePlugins {
                 }
             });
             pending.setAppliedNodes(applied.isEmpty() ? null : applied);
-            mergeHostHealth(pending, byNode, id);
             ret.add(pending);
         }
         return ret;
-    }
-
-    private static void mergeHostHealth(FeaturePluginInventory chosen,
-                                        Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
-        List<Map<String, String>> rows = new ArrayList<>();
-        for (Map<String, FeaturePluginInventory> node : byNode.values()) {
-            FeaturePluginInventory inv = node.get(id);
-            if (inv != null && Objects.equals(chosen.getVersion(), inv.getVersion())
-                    && Objects.equals(chosen.getSha256(), inv.getSha256()) && inv.getHostHealth() != null) {
-                rows.addAll(inv.getHostHealth());
-            }
-        }
-        if (!rows.isEmpty()) {
-            chosen.setHostHealth(orderedHealth(rows));
-        }
     }
 
     private static FeaturePluginInventory worstAcrossNodes(Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
@@ -345,56 +328,6 @@ public class FeaturePlugins {
             listed.set(listed.size() - 1, firstWaiting);
         }
         return listed;
-    }
-
-    /** Attaches only snapshots for the exact package and version reported by this management node. */
-    static void setHostHealth(List<FeaturePluginInventory> inventories, Map<String, List<Map<String, String>>> hosts) {
-        for (FeaturePluginInventory inv : inventories) {
-            List<Map<String, String>> matching = hosts.getOrDefault(inv.getId(), Collections.emptyList()).stream()
-                    .filter(h -> Objects.equals(inv.getVersion(), h.get("version"))
-                            && Objects.equals(inv.getSha256(), h.get("pluginSha")))
-                    .map(FeaturePlugins::publicHealthRow).collect(Collectors.toList());
-            if (!matching.isEmpty()) {
-                inv.setHostHealth(orderedHealth(matching));
-            }
-        }
-    }
-
-    private static Map<String, String> publicHealthRow(Map<String, String> row) {
-        Map<String, String> ret = new LinkedHashMap<>();
-        for (String key : Arrays.asList("hostUuid", "hostName", "health", "version", "checkedAt")) {
-            if (row.get(key) != null) {
-                ret.put(key, row.get(key));
-            }
-        }
-        return ret;
-    }
-
-    private static List<Map<String, String>> orderedHealth(List<Map<String, String>> rows) {
-        Map<String, Map<String, String>> byHost = new HashMap<>();
-        for (Map<String, String> row : rows) {
-            String uuid = row.get("hostUuid");
-            if (uuid == null) {
-                continue;
-            }
-            Map<String, String> old = byHost.get(uuid);
-            if (old == null || checkedAt(row) > checkedAt(old)) {
-                byHost.put(uuid, row);
-            }
-        }
-        return byHost.values().stream()
-                .sorted(Comparator.comparing((Map<String, String> h) -> !"Unhealthy".equals(h.get("health")))
-                        .thenComparing(h -> String.valueOf(h.get("hostName")))
-                        .thenComparing(h -> String.valueOf(h.get("hostUuid"))))
-                .limit(MAX_LISTED_HOSTS).collect(Collectors.toList());
-    }
-
-    private static long checkedAt(Map<String, String> row) {
-        try {
-            return Long.parseLong(row.get("checkedAt"));
-        } catch (RuntimeException ignored) {
-            return Long.MIN_VALUE;
-        }
     }
 
     static boolean isRestart(FeaturePluginInventory record) {

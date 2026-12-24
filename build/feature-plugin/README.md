@@ -92,7 +92,7 @@ packed, not run.
 | keep the VMs running when a port without a business network is down | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) | `sdk.exclude_business_nics` (reserved) |
 | hear the events of libvirt | [Libvirt events](#libvirt-events) | `sdk.register_libvirt_event` (reserved) |
 | know that the packet filter was written anew, or that VMs were fenced | [Data for the agent part](#data-for-the-agent-part) | `sdk.register_firewall_refresh_event`; `sdk.register_ha_cleanup_handler` (reserved) |
-| write a log, clean up before the uninstall, keep state, say whether the part is well | [State and health of the agent part](#state-and-health-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`; `sdk.data_dir`, `sdk.register_health_check` (both reserved) |
+| write a log, clean up before the uninstall, keep state | [State of the agent part](#state-of-the-agent-part-contract-15) | `sdk.get_logger`, `sdk.register_uninstall_handler`; `sdk.data_dir` (reserved) |
 | bring rpm packages that the part needs | [Hosts that refuse or fail a plugin's kvmagent part](#hosts-that-refuse-or-fail-a-plugins-kvmagent-part) | `kvmagent.packages` (reserved) |
 | read a running guest, change the packet filter | [Reading a running guest and taking the packet-filter lock](#reading-a-running-guest-and-taking-the-packet-filter-lock-contract-15) | `sdk.domain_xml`, `sdk.query_guest_agent`, `sdk.xtables_lock` (all reserved) |
 | measure hosts and VMs, for charts and alarms too | [Plugin pages call the management node](#plugin-pages-call-the-management-node), "KVM host gauge snapshots" and "Publishing gauges in ZWatch" | `sdk.register_metric_collector`, `HostMetricSubscription` (for VMs reserved) |
@@ -972,9 +972,9 @@ original libvirt arguments including the connection, domain and opaque value. Fa
 either optional event leaves the other registrations intact. Registering a callback for an unavailable
 event does not make the host emit it.
 
-### State and health of the agent part (contract 1.5)
+### State of the agent part (contract 1.5)
 
-*Reserved, see [Contents](#contents): `sdk.data_dir` and `sdk.register_health_check`.*
+*Reserved, see [Contents](#contents): `sdk.data_dir`.*
 
 Call `sdk.data_dir('disk-stats')` from the loaded module for a private directory on that host,
 `/var/lib/zstack/kvm/feature-plugin-data/disk-stats/`. Keep disposable state such as collection offsets here.
@@ -987,13 +987,8 @@ Before a hot uninstall the loader calls the registered functions without argumen
 loaded, before `stop()` and package removal. An error or timeout blocks that host's cleanup and leaves its files
 for retry. Make cleanup idempotent. A timed-out thread can finish later. Neither replacement nor shutdown calls
 the handler. A host offline during removal reconciles its directories and packages from the index on reconnect
-without executing the removed plugin. Do not rely on this callback to release an external resource.
-
-`sdk.register_health_check('disk-stats', self.healthy, timeout=2)` opts into a snapshot when the host sends
-its facts at connect. Register one fast read-only function per plugin. Only boolean true gives `Healthy`.
-A false or invalid result, exception, timeout or an earlier check still running gives `Unhealthy`. Plugins without
-a check have no health value. The result does not change load status, deployment counts or plugin facts. Both
-callbacks accept timeouts of 1 to 60 seconds.
+without executing the removed plugin. Do not rely on this callback to release an external resource. The timeout is
+1 to 60 seconds.
 
 Use `sdk.get_logger('disk-stats')` to write to `zstack-kvmagent-disk-stats.log` in the host agent's log
 directory. This returns the same private logger for this load. Its `setLevel` affects only that logger.
@@ -4008,10 +4003,6 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   list means that loader holds no plugins. `unknownNodes` names running nodes that failed to answer or did not
   supply loader information. Missing fields on an older platform also mean unknown. An installed record may outlive
   an unload, and a loader may still hold an unlisted plugin. The existing uninstall checks remain in force.
-- `hostHealth` shows the latest connection samples from participating plugins, at most 20 hosts per plugin,
-  unhealthy first. `checkedAt` is the management node's timestamp in milliseconds. These are in-memory samples,
-  not a live heartbeat. A host can have no sample after restart, upgrade or disconnection. The health result does
-  not count towards the deployment backlog.
 - The plugin list (`GET /feature-plugins`, the License page) gives each plugin `deployingHosts`, the number of
   such hosts, and `hostStates`: at most 20 of them, refused and failed first (and one waiting host kept when any
   waits), with host uuid and name, state, the version the host still runs and the reason. Like every plugin API,

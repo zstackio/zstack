@@ -100,14 +100,6 @@ public class FeaturePluginInventory  {
         return this.hostStates;
     }
 
-    public java.util.List hostHealth;
-    public void setHostHealth(java.util.List hostHealth) {
-        this.hostHealth = hostHealth;
-    }
-    public java.util.List getHostHealth() {
-        return this.hostHealth;
-    }
-
     public java.lang.String activation;
     public void setActivation(java.lang.String activation) {
         this.activation = activation;
