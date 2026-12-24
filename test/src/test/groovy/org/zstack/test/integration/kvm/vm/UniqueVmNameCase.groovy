@@ -2,10 +2,12 @@ package org.zstack.test.integration.kvm.vm
 
 import org.zstack.compute.vm.VmGlobalConfig
 import org.zstack.core.db.Q
+import org.zstack.core.db.SQL
 import org.zstack.header.vm.VmCreationStrategy
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.header.vm.VmInstanceVO_
 import org.zstack.sdk.CreateVmInstanceAction
+import org.zstack.sdk.HostInventory
 import org.zstack.sdk.ImageInventory
 import org.zstack.sdk.InstanceOfferingInventory
 import org.zstack.sdk.L3NetworkInventory
@@ -69,6 +71,9 @@ class UniqueVmNameCase extends SubCase {
     void testRenameToOneName() {
         List<String> vmUuids = Q.New(VmInstanceVO.class).select(VmInstanceVO_.uuid)
                 .eq(VmInstanceVO_.name, "not-unique").listValues()
+        // an update goes to the host of the vm, so each has to have run before
+        SQL.New(VmInstanceVO.class).in(VmInstanceVO_.uuid, vmUuids)
+                .set(VmInstanceVO_.lastHostUuid, (env.inventoryByName("kvm") as HostInventory).uuid).update()
 
         assertOneSucceeded(together { int request -> rename(vmUuids[request], "renamed") },
                 CloudOperationsErrorCode.ORG_ZSTACK_COMPUTE_VM_10280)

@@ -138,6 +138,7 @@ class LoadLongJobCase extends SubCase {
                 assert job.state == LongJobState.Failed
                 assert job.managementNodeUuid == node
             }
+            SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobUuid).delete()
         }
 
         env.cleanSimulatorAndMessageHandlers()
@@ -176,6 +177,7 @@ class LoadLongJobCase extends SubCase {
         }
         assert listening.logged.size() == 1
         assert listening.logged[0] instanceof NullPointerException
+        SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, job.uuid).delete()
     }
 
     void testUserSuspendedJobIsNotResumedOnLoad() {
