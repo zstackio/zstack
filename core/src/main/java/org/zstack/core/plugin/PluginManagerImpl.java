@@ -44,8 +44,6 @@ import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
 import org.zstack.utils.Bash;
-import org.zstack.utils.ShellResult;
-import org.zstack.utils.ShellUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
@@ -75,10 +73,6 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private static final CLogger logger = Utils.getLogger(PluginManagerImpl.class);
     private static final long PLUGIN_DRIVER_REGISTRATION_LOCK_TIMEOUT = TimeUnit.MINUTES.toSeconds(2);
     public static final String FEATURE_PLUGIN_OPERATION_SIGNATURE = "feature-plugin-operation";
-    // the transient systemd unit zstack-ctl plugin apply runs in, it outlives the management node it stops
-    static final String APPLY_UNIT = "zstack-feature-plugin-apply";
-    // what restarting one management node is expected to take
-    private static final int APPLY_SECONDS_PER_NODE = 180;
 
     @Autowired
     private DatabaseFacade dbf;
@@ -418,8 +412,6 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             handle((APIUninstallFeaturePluginMsg) msg);
         } else if (msg instanceof APICheckFeaturePluginUninstallMsg) {
             handle((APICheckFeaturePluginUninstallMsg) msg);
-        } else if (msg instanceof APIApplyFeaturePluginsMsg) {
-            handle((APIApplyFeaturePluginsMsg) msg);
         } else {
             handleLocalMessage(msg);
         }
@@ -888,7 +880,6 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
                     List<FeaturePluginInventory> inventories = coordinator.installedOnAllNodes(reply);
                     FeaturePlugins.setHosts(inventories, coordinator.deployingHosts());
                     reply.setInventories(inventories);
-                    reply.setLastApply(FeaturePlugins.lastApply());
                     reply.setContractVersion(ContractVersion.CURRENT);
                 } catch (Exception e) {
                     reply.setError(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", e.getMessage()));
@@ -924,9 +915,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             public void run(SyncTaskChain chain) {
                 Runnable after = null;
                 // all management nodes share the desired plugins, one plugin operation at a time in the cluster;
-                // it waits 5 seconds, a delivery to a router holds the lock for a short transaction; a restart does not
-                // wait, what holds the lock may be the start of another one
-                GLock lock = new GLock(FEATURE_PLUGIN_OPERATION_SIGNATURE, msg instanceof APIApplyFeaturePluginsMsg ? 0 : 5);
+                // it waits 5 seconds, a delivery to a router holds the lock for a short transaction
+                GLock lock = new GLock(FEATURE_PLUGIN_OPERATION_SIGNATURE, 5);
                 boolean locked = false;
                 try {
                     lock.lock();
@@ -1173,38 +1163,6 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     static List<FeaturePluginUninstallCheck> uninstallChecks(Object checks) {
         return JSONObjectUtil.toCollection(JSONObjectUtil.toJsonString(checks), ArrayList.class,
                 FeaturePluginUninstallCheck.class);
-    }
-
-    private void handle(APIApplyFeaturePluginsMsg msg) {
-        APIApplyFeaturePluginsEvent event = new APIApplyFeaturePluginsEvent(msg.getId());
-        submitFeaturePluginOperation(msg, event, "apply-feature-plugins", () -> {
-            // the restart goes on in a unit after the API returned, possibly started from another node
-            Map<String, String> silent = new LinkedHashMap<>();
-            if (coordinator.restartRunning(silent)) {
-                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10004,
-                        "another feature plugin operation is in progress, try again later"));
-            }
-            // one may run on a node that does not tell, and the nodes are restarted one after the other
-            if (!silent.isEmpty()) {
-                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10008,
-                        "cannot restart the management nodes to apply feature plugins: %s", silent));
-            }
-            // a node restarted on its own may run what the others wait for
-            if (coordinator.installedOnAllNodes().stream().noneMatch(p -> FeaturePluginInventory.STATUS_PENDING_RESTART.equals(p.getStatus()))) {
-                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10007,
-                        "no feature plugin waits for a restart of the management nodes"));
-            }
-            coordinator.restartStarted = true;
-            // zstack-ctl stops this node as well, it runs in a unit of its own; one restart at a time
-            ShellResult ret = ShellUtils.runAndReturn(String.format("systemd-run --unit=%s --collect zstack-ctl plugin apply",
-                    APPLY_UNIT), true);
-            if (ret.getRetCode() != 0) {
-                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10008,
-                        "cannot restart the management nodes to apply feature plugins: %s", ret.getStderr()));
-            }
-            event.setEstimatedSeconds((int) (APPLY_SECONDS_PER_NODE * Q.New(ManagementNodeVO.class).count()));
-            return null;
-        });
     }
 
     private void handle(APIRefreshPluginDriversMsg msg) {

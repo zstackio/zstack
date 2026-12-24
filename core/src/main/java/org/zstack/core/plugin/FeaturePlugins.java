@@ -3,17 +3,13 @@ package org.zstack.core.plugin;
 import org.apache.commons.io.FileUtils;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
-import org.zstack.header.core.external.plugin.FeaturePluginApplyResult;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.utils.Utils;
 import org.zstack.utils.YamlUtils;
-import org.zstack.utils.gson.JSONObjectUtil;
 import org.zstack.utils.logging.CLogger;
 
 import java.io.File;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.CodeSource;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,41 +37,6 @@ public class FeaturePlugins {
     // the same from the start of a load until the class loader is released: a plugin's beans need the id while they are
     // created; no tenant access follows from it
     private static final Map<ClassLoader, String> owners = new ConcurrentHashMap<>();
-    // what the plugins taking effect with a restart had laid into the war when this node started
-    private static Map<String, BootRecord> bootRecords;
-    // file laid into the war -> id of the plugin taking effect with a restart
-    private static Map<String, String> bootFiles;
-    // id of the plugin taking effect with a restart a class of the war came with
-    private static final ClassValue<Optional<String>> bootPlugins = new ClassValue<Optional<String>>() {
-        @Override
-        protected Optional<String> computeValue(Class<?> clz) {
-            return Optional.ofNullable(bootPluginOf(clz));
-        }
-    };
-
-    /**
-     * What zstack-ctl laid into the war for a plugin taking effect with a restart, &lt;id&gt;.boot in the record folder.
-     */
-    public static class BootRecord {
-        // null if the node stopped while the files were laid in
-        private String sha256;
-        // absolute paths of the files laid in
-        private List<String> files;
-        private List<String> entities;
-        private String name;
-        private String category;
-        private String version;
-        // set for a module package: the platform module whose files it replaced
-        private String module;
-
-        public String getSha256() {
-            return sha256;
-        }
-
-        public List<String> getEntities() {
-            return entities == null ? Collections.emptyList() : entities;
-        }
-    }
 
     public static File recordDir() {
         return Paths.get(CoreGlobalProperty.DATA_DIR, ROOT, "records").toFile();
@@ -89,12 +50,10 @@ public class FeaturePlugins {
     }
 
     public static synchronized List<FeaturePluginInventory> installed() {
-        // a rolling apply that undoes its changes reconciles a node it did not restart
         if (records == null || recordDir().lastModified() != recordsStamp) {
             records = load();
         }
         List<FeaturePluginInventory> ret = new ArrayList<>();
-        Map<String, BootRecord> boots = new TreeMap<>(bootRecords());
         for (FeaturePluginInventory r : records) {
             FeaturePluginInventory inv = new FeaturePluginInventory();
             inv.setId(r.getId());
@@ -103,47 +62,19 @@ public class FeaturePlugins {
             inv.setVersion(r.getVersion());
             inv.setSha256(r.getSha256());
             inv.setLicenseAddon(r.getLicenseAddon());
-            inv.setActivation(r.getActivation());
-            inv.setType(r.getType());
-            inv.setModule(r.getModule());
             inv.setRequires(r.getRequires());
             inv.setStatus(r.getStatus());
             inv.setError(r.getError());
-            BootRecord boot = boots.remove(r.getId());
-            if (inv.getStatus() == null && isRestart(r) && !booted(r.getId(), r.getSha256())) {
-                inv.setStatus(FeaturePluginInventory.STATUS_PENDING_RESTART);
-                inv.setPendingAction(boot == null ? FeaturePluginInventory.PENDING_INSTALL : FeaturePluginInventory.PENDING_UPGRADE);
-            }
             String[] state = states.get(r.getId());
             if (inv.getStatus() == null && state != null) {
                 inv.setStatus(state[0]);
                 inv.setError(state[1]);
-            }
-            // a change undone on a node it did not restart: the state of the package it booted with was cleared when
-            // the change came, the node still runs that package
-            if (inv.getStatus() == null && isRestart(r) && booted(r.getId(), r.getSha256())) {
-                inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
             }
             if (inv.getError() == null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())) {
                 inv.setError(notResponding(r.getId()));
             }
             ret.add(inv);
         }
-        // uninstalled since the node started, it runs until the next restart
-        boots.forEach((id, boot) -> {
-            FeaturePluginInventory inv = new FeaturePluginInventory();
-            inv.setId(id);
-            inv.setName(boot.name);
-            inv.setCategory(boot.category);
-            inv.setVersion(boot.version);
-            inv.setSha256(boot.sha256);
-            inv.setActivation(FeaturePluginInventory.ACTIVATION_RESTART);
-            inv.setType(boot.module == null ? FeaturePluginInventory.TYPE_PLUGIN : FeaturePluginInventory.TYPE_MODULE);
-            inv.setModule(boot.module);
-            inv.setStatus(FeaturePluginInventory.STATUS_PENDING_RESTART);
-            inv.setPendingAction(FeaturePluginInventory.PENDING_UNINSTALL);
-            ret.add(inv);
-        });
         return ret;
     }
 
@@ -162,12 +93,10 @@ public class FeaturePlugins {
     }
 
     /**
-     * The plugins as the running management nodes report them: a plugin some node still waits a restart for is
-     * PendingRestart as that node reports it, with appliedNodes naming the nodes that already run the change (a node
-     * restarted on its own took it alone); a plugin all nodes report in the same state and package as the first node
-     * does; any other plugin as the node reporting the worst state does (the first of them), its error naming that
-     * node and appliedNodes naming the nodes that run the package it reports; a node still loading it, with no
-     * status yet, is not taken for its state, and a plugin no node has a status for yet is not listed.
+     * The plugins as the running management nodes report them: a plugin all nodes report in the same state and package
+     * as the first node does; any other plugin as the node reporting the worst state does (the first of them), its
+     * error naming that node and appliedNodes naming the nodes that run the package it reports; a node still loading
+     * it, with no status yet, is not taken for its state, and a plugin no node has a status for yet is not listed.
      *
      * @param nodes host name of a node -&gt; the plugins it reports, this node first
      */
@@ -185,29 +114,10 @@ public class FeaturePlugins {
 
         List<FeaturePluginInventory> ret = new ArrayList<>();
         for (String id : ids) {
-            FeaturePluginInventory pending = byNode.values().stream().map(m -> m.get(id))
-                    .filter(inv -> inv != null && FeaturePluginInventory.STATUS_PENDING_RESTART.equals(inv.getStatus()))
-                    .findFirst().orElse(null);
-            if (pending == null) {
-                FeaturePluginInventory worst = worstAcrossNodes(byNode, id);
-                if (worst != null) {
-                    ret.add(worst);
-                }
-                continue;
+            FeaturePluginInventory worst = worstAcrossNodes(byNode, id);
+            if (worst != null) {
+                ret.add(worst);
             }
-
-            List<String> applied = new ArrayList<>();
-            byNode.forEach((node, byId) -> {
-                FeaturePluginInventory inv = byId.get(id);
-                boolean done = FeaturePluginInventory.PENDING_UNINSTALL.equals(pending.getPendingAction()) ? inv == null
-                        : inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
-                        && Objects.equals(inv.getSha256(), pending.getSha256());
-                if (done) {
-                    applied.add(node);
-                }
-            });
-            pending.setAppliedNodes(applied.isEmpty() ? null : applied);
-            ret.add(pending);
         }
         return ret;
     }
@@ -329,59 +239,9 @@ public class FeaturePlugins {
         return listed;
     }
 
-    static boolean isRestart(FeaturePluginInventory record) {
-        return FeaturePluginInventory.ACTIVATION_RESTART.equals(record.getActivation());
-    }
-
     /** Whether the loader loads this record's package into the running node, as each start of the node does. */
     static boolean isLoadable(FeaturePluginInventory record) {
-        return record.getStatus() == null && record.getSha256() != null && !isRestart(record) && hasMnPart(record.getId());
-    }
-
-    /**
-     * Whether this node started with the package of a plugin taking effect with a restart.
-     */
-    static boolean booted(String id, String sha256) {
-        BootRecord boot = bootRecords().get(id);
-        return boot != null && boot.sha256 != null && boot.sha256.equals(sha256);
-    }
-
-    /**
-     * What the plugins taking effect with a restart had laid into the war, read once: it is what this node started with.
-     */
-    public static synchronized Map<String, BootRecord> bootRecords() {
-        if (bootRecords == null) {
-            Map<String, BootRecord> ret = new HashMap<>();
-            File[] files = recordDir().listFiles((d, n) -> n.endsWith(".boot"));
-            for (File f : files == null ? new File[0] : files) {
-                try {
-                    BootRecord boot = JSONObjectUtil.toObject(FileUtils.readFileToString(f, StandardCharsets.UTF_8), BootRecord.class);
-                    if (boot.sha256 != null) {
-                        ret.put(f.getName().replaceAll("\\.boot$", ""), boot);
-                    }
-                } catch (Throwable t) {
-                    logger.warn(String.format("failed to read the boot record of feature plugin %s", f.getAbsolutePath()), t);
-                }
-            }
-            bootRecords = ret;
-        }
-        return bootRecords;
-    }
-
-    /**
-     * The last restart of the management nodes to apply plugins, as zstack-ctl recorded it on this node; null if none.
-     */
-    public static FeaturePluginApplyResult lastApply() {
-        File file = Paths.get(CoreGlobalProperty.DATA_DIR, ROOT, "apply-result.json").toFile();
-        if (!file.exists()) {
-            return null;
-        }
-        try {
-            return JSONObjectUtil.toObject(FileUtils.readFileToString(file, StandardCharsets.UTF_8), FeaturePluginApplyResult.class);
-        } catch (Throwable t) {
-            logger.warn(String.format("failed to read %s", file.getAbsolutePath()), t);
-            return null;
-        }
+        return record.getStatus() == null && record.getSha256() != null && hasMnPart(record.getId());
     }
 
     /**
@@ -481,64 +341,14 @@ public class FeaturePlugins {
     }
 
     /**
-     * @return the id of the feature plugin the class came with, null for a platform class: the plugin whose class loader
-     * defined it, or for a class of the war, the plugin taking effect with a restart that laid it in
+     * @return the id of the feature plugin whose class loader defined the class, null for a platform class
      */
     public static String pluginIdOf(Class<?> clz) {
         ClassLoader cl = clz.getClassLoader();
         if (cl == null) {
             return null;
         }
-        String id = classLoaders.getOrDefault(cl, owners.get(cl));
-        if (id != null || cl != FeaturePlugins.class.getClassLoader()) {
-            return id;
-        }
-        return bootPlugins.get(clz).orElse(null);
-    }
-
-    private static String bootPluginOf(Class<?> clz) {
-        Map<String, String> files = bootFiles();
-        if (files.isEmpty()) {
-            return null;
-        }
-        // a Spring proxy of a plugin bean is a subclass of the plugin's class
-        for (Class<?> c = clz; c != null && c != Object.class; c = c.getSuperclass()) {
-            try {
-                CodeSource source = c.getProtectionDomain().getCodeSource();
-                if (source == null || source.getLocation() == null) {
-                    continue;
-                }
-                // a jar in WEB-INF/lib, or a class file in WEB-INF/classes
-                File f = new File(source.getLocation().toURI());
-                if (f.isDirectory()) {
-                    f = new File(f, c.getName().replace('.', '/') + ".class");
-                }
-                String id = files.get(f.getCanonicalPath());
-                if (id != null) {
-                    return id;
-                }
-            } catch (Exception e) {
-                logger.debug(String.format("cannot tell where class %s comes from: %s", c.getName(), e.getMessage()));
-            }
-        }
-        return null;
-    }
-
-    private static synchronized Map<String, String> bootFiles() {
-        if (bootFiles == null) {
-            Map<String, String> ret = new HashMap<>();
-            bootRecords().forEach((id, boot) -> {
-                for (String path : boot.files == null ? Collections.<String>emptyList() : boot.files) {
-                    try {
-                        ret.put(new File(path).getCanonicalPath(), id);
-                    } catch (IOException e) {
-                        ret.put(path, id);
-                    }
-                }
-            });
-            bootFiles = ret;
-        }
-        return bootFiles;
+        return classLoaders.getOrDefault(cl, owners.get(cl));
     }
 
     private static List<FeaturePluginInventory> load() {
@@ -590,14 +400,9 @@ public class FeaturePlugins {
             Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(FileUtils.readFileToString(file, StandardCharsets.UTF_8));
             inv.setId(String.valueOf(desc.get("id")));
             inv.setName(String.valueOf(desc.get("name")));
-            // a module package has no category
             inv.setCategory(desc.get("category") == null ? null : String.valueOf(desc.get("category")));
             inv.setVersion(String.valueOf(desc.get("version")));
             inv.setSha256((String) desc.get("sha256"));
-            inv.setActivation(desc.get("activation") == null ? FeaturePluginInventory.ACTIVATION_HOT : String.valueOf(desc.get("activation")));
-            boolean module = FeaturePluginInventory.TYPE_MODULE.equals(desc.get("type"));
-            inv.setType(module ? FeaturePluginInventory.TYPE_MODULE : FeaturePluginInventory.TYPE_PLUGIN);
-            inv.setModule(module ? String.valueOf(desc.get("module")) : null);
             inv.setRequires(requiredPlugins(desc));
             if (desc.get("mn") != null) {
                 withMn.add(inv.getId());

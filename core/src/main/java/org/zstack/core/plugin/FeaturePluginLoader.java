@@ -42,7 +42,6 @@ import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.header.identity.rbac.RBAC;
-import org.zstack.header.identity.rbac.RBACDescription;
 import org.zstack.header.longjob.LongJobFor;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.message.APIMessage;
@@ -115,8 +114,8 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         String id;
         File dir;
         URLClassLoader classLoader;
-        // plugin.yaml requires a plugin contract version (requires.contract)
-        int contractMinor = -1;
+        // of the plugin contract version plugin.yaml requires (requires.contract)
+        int contractMinor;
         List<Class<?>> classes = new ArrayList<>();
         List<Class<?>> entities = new ArrayList<>();
         EntityManagerFactory emf;
@@ -244,7 +243,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
 
     synchronized List<RBAC.Role> contractRoles(String id) {
         Plugin plugin = loaded.get(id);
-        return plugin != null && plugin.contractMinor >= 0 ? plugin.rbac.getRoles() : Collections.emptyList();
+        return plugin != null ? plugin.rbac.getRoles() : Collections.emptyList();
     }
 
     public Set<String> loadedIds() {
@@ -389,15 +388,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
     private static Map<String, Object> describe(Plugin p) throws Exception {
         Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(
                 FileUtils.readFileToString(new File(p.dir, "plugin.yaml"), StandardCharsets.UTF_8));
-        Map<String, Object> requires = (Map<String, Object>) desc.get("requires");
-        ContractVersion.Requirement contract = ContractVersion.requiredBy(requires);
-        if (contract == ContractVersion.Requirement.MALFORMED) {
-            throw new CloudRuntimeException(String.format("feature plugin %s has a malformed requires.contract %s,"
-                    + " which must be >=MAJOR.MINOR", p.id, JSONObjectUtil.toJsonString(requires.get("contract"))));
-        }
-        if (contract == ContractVersion.Requirement.SPEC) {
-            p.contractMinor = ContractVersion.requiredMinor(requires);
-        }
+        p.contractMinor = ContractVersion.requiredMinor((Map<String, Object>) desc.get("requires"));
         return desc;
     }
 
@@ -504,17 +495,17 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
                     .map(cls -> cls.getAnnotation(LongJobFor.class).value().getName()).collect(Collectors.toList());
             if (!targets.isEmpty() || mn.containsKey("longJobs")) {
                 Object declared = mn.get("longJobs");
-                if (p.contractMinor < 5 || targets.isEmpty() || !(declared instanceof List)
+                if (targets.isEmpty() || !(declared instanceof List)
                         || ((List<?>) declared).size() != targets.size() || new HashSet<>(targets).size() != targets.size()
                         || !new HashSet<>(targets).equals(new HashSet<>((List<?>) declared))) {
-                    throw new CloudRuntimeException("mn.longJobs must match this plugin's @LongJobFor APIs (contract >=1.5)");
+                    throw new CloudRuntimeException("mn.longJobs must match this plugin's @LongJobFor APIs");
                 }
             }
             for (String name : entityNames) {
                 Class<?> entity = Class.forName(name, true, p.classLoader);
-                if (ResourceVO.class.isAssignableFrom(entity) && (p.contractMinor < 5
-                        || entity.getClassLoader() != p.classLoader || entity.getSuperclass() != ResourceVO.class)) {
-                    throw new CloudRuntimeException("a plugin resource must extend ResourceVO directly (contract >=1.5): " + name);
+                if (ResourceVO.class.isAssignableFrom(entity)
+                        && (entity.getClassLoader() != p.classLoader || entity.getSuperclass() != ResourceVO.class)) {
+                    throw new CloudRuntimeException("a plugin resource must extend ResourceVO directly: " + name);
                 }
                 // the row of the owner refers to the row in ResourceVO, so without one persist would fail each time
                 if (OwnedByAccount.class.isAssignableFrom(entity) && !ResourceVO.class.isAssignableFrom(entity)) {
@@ -634,35 +625,22 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         p.apisAdded = true;
         APIMessage.addPluginApiClasses(p.classes);
         // undoes itself when it fails
-        if (p.contractMinor >= 0) {
-            p.rbac = RBAC.addContractDescriptions(p.id, p.classes, p.classLoader);
-            List<String> open = RBAC.apisNotAdminOnly(p.classes, p.classLoader);
-            if (p.contractMinor >= 5) {
-                Set<Class<?>> resources = p.entities.stream().filter(ResourceVO.class::isAssignableFrom)
-                        .collect(Collectors.toSet());
-                if (!open.isEmpty() && !resources.isEmpty()) {
-                    // The platform lists, checks and counts the rows of an account by their owner.
-                    if (p.contractMinor < 8 || !resources.stream().allMatch(FeaturePluginPersistenceUnits::isAccountResource)) {
-                        throw new CloudRuntimeException(String.format("feature plugin %s opens APIs to projects and stores"
-                                        + " resources (%s): declare all its APIs in adminOnlyAPIs, or require contract >=1.8"
-                                        + " and let every one of these resources implement OwnedByAccount", p.id,
-                                resources.stream().map(Class::getSimpleName).sorted().collect(Collectors.joining(", "))));
-                    }
-                }
-                // A role covers only this package's exact API classes, never an undeclared operation.
-                open.removeIf(api -> p.id.equals(RBAC.contractTenantOwner(api)));
-                if (!open.isEmpty()) {
-                    throw new CloudRuntimeException("feature plugin " + p.id
-                            + " has APIs without an admin declaration or tenant role: " + String.join(", ", open));
-                }
-            } else if (!open.isEmpty()) {
-                throw new CloudRuntimeException(String.format("feature plugin %s requires a plugin contract, whose APIs"
-                        + " must be admin only, but its RBAC description does not declare %s in adminOnlyAPIs",
-                        p.id, String.join(", ", open)));
-            }
-        } else {
-            p.rbac = RBAC.addDescriptions(p.classes.stream().filter(c -> RBACDescription.class.isAssignableFrom(c)
-                    && !c.isInterface() && !Modifier.isAbstract(c.getModifiers())).collect(Collectors.toList()));
+        p.rbac = RBAC.addContractDescriptions(p.id, p.classes, p.classLoader);
+        List<String> open = RBAC.apisNotAdminOnly(p.classes, p.classLoader);
+        Set<Class<?>> resources = p.entities.stream().filter(ResourceVO.class::isAssignableFrom)
+                .collect(Collectors.toSet());
+        // The platform lists, checks and counts the rows of an account by their owner.
+        if (!open.isEmpty() && !resources.stream().allMatch(FeaturePluginPersistenceUnits::isAccountResource)) {
+            throw new CloudRuntimeException(String.format("feature plugin %s opens APIs to projects and stores"
+                            + " resources (%s): declare all its APIs in adminOnlyAPIs, or let every one of these"
+                            + " resources implement OwnedByAccount", p.id,
+                    resources.stream().map(Class::getSimpleName).sorted().collect(Collectors.joining(", "))));
+        }
+        // A role covers only this package's exact API classes, never an undeclared operation.
+        open.removeIf(api -> p.id.equals(RBAC.contractTenantOwner(api)));
+        if (!open.isEmpty()) {
+            throw new CloudRuntimeException("feature plugin " + p.id
+                    + " has APIs without an admin declaration or tenant role: " + String.join(", ", open));
         }
 
         for (FeaturePluginRuntimeExtensionPoint ext : new ArrayList<>(pluginRgty.getExtensionList(FeaturePluginRuntimeExtensionPoint.class))) {

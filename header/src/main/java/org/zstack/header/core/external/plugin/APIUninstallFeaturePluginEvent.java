@@ -6,7 +6,7 @@ import org.zstack.header.rest.RestResponse;
 @RestResponse(fieldsTo = {"backupPath"})
 public class APIUninstallFeaturePluginEvent extends APIEvent {
     // the backup of the plugin's tables and config values on the management node that uninstalled it, null when
-    // the plugin left no data or its data goes when the management nodes restart
+    // the plugin left no data
     private String backupPath;
 
     public APIUninstallFeaturePluginEvent() { }

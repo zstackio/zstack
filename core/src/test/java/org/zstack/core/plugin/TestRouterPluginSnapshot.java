@@ -515,7 +515,6 @@ public class TestRouterPluginSnapshot {
                     inv.setVersion("1.0.0");
                     inv.setSha256((String) row.get("sha256"));
                     inv.setStatus(FeaturePluginInventory.STATUS_LOADED);
-                    inv.setActivation(FeaturePluginInventory.ACTIVATION_HOT);
                     node.getInventories().add(inv);
                 });
                 return Collections.singletonMap("n1", node);
@@ -574,7 +573,6 @@ public class TestRouterPluginSnapshot {
         pkg.setVersion("1.0.0");
         pkg.setSha256(sha);
         pkg.setDesired(true);
-        pkg.setActivation(FeaturePluginInventory.ACTIVATION_HOT);
         pkg.setRouterContract(">=1.7");
         pkg.setRouterArchitectures(Collections.singletonList("x86_64"));
         pkg.setRouterGuestOsTypes(Collections.singletonList("openEuler 22.03"));

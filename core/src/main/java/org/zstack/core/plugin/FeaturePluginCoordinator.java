@@ -77,8 +77,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     private static final long PEER_APPLY_SECONDS = 300;
     // how long what this node missed waits for a plugin operation that runs on this or another node
     private static final long OPERATION_WAIT_SECONDS = 600;
-    // an apply record older than this without an end is from a restart that never finished
-    private static final int APPLY_RUNNING_MAX_SECONDS = 1800;
 
     // plugin id -> sha256 of the package this node has loaded
     private final Map<String, String> loadedSha = new ConcurrentHashMap<>();
@@ -87,8 +85,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     // Includes denied packages. A periodic check must never install a new record on behalf of ctl.
     private final Map<String, String> checkedAddonSha = new HashMap<>();
     private boolean licensedPluginPublicationPending;
-    // set before this process starts a restart of the management nodes, whose record comes some seconds later
-    volatile boolean restartStarted;
     private volatile boolean ready;
 
     // what zstack-ctl install reports a first install created, as remove-data --created takes it
@@ -258,14 +254,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 }
                 if (FeaturePlugins.isLoadable(r)) {
                     wanted.put(r.getId(), r);
-                } else if (FeaturePlugins.isRestart(r)) {
-                    // laid into the war, it started with this node; another package of it waits for a restart
-                    if (FeaturePlugins.booted(r.getId(), r.getSha256())) {
-                        markLoaded(r);
-                    } else {
-                        licensedSha.remove(r.getId());
-                        FeaturePlugins.clearState(r.getId());
-                    }
                 } else {
                     // drivers and agent parts only, nothing to load on the management node
                     markLoaded(r);
@@ -360,10 +348,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             if (record.getLicenseAddon() == null || sha == null || !sha.equals(checkedAddonSha.get(id))
                     || FeaturePluginInventory.STATUS_INCOMPATIBLE.equals(record.getStatus())
                     || FeaturePluginInventory.STATUS_PACKAGE_MISSING.equals(record.getStatus())) {
-                continue;
-            }
-            // Never approve a replacement of a restart package before the node actually boots it.
-            if (FeaturePlugins.isRestart(record) && !FeaturePlugins.booted(id, sha)) {
                 continue;
             }
             ErrorCode error = licenseError(new PluginDescriptor(id, record.getVersion(),
@@ -562,34 +546,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         return ret;
     }
 
-    /**
-     * Whether a restart of the management nodes runs, whichever node started it. At first only that node knows of it,
-     * and a restart that stops all nodes at once leaves its record there only.
-     *
-     * @param silent gets the host name of each running node that does not tell -&gt; why: a restart may run there
-     */
-    boolean restartRunning(Map<String, String> silent) {
-        Map<String, GetFeaturePluginsOnNodeReply> nodes = pluginsOnNodes(silent);
-        nodes.forEach((node, reply) -> {
-            if (reply.getRestartRunning() == null) {
-                silent.put(node, "restart state unavailable");
-            }
-        });
-        return nodes.values().stream().anyMatch(reply -> Boolean.TRUE.equals(reply.getRestartRunning()));
-    }
-
-    private boolean restartRunningHere() {
-        FeaturePluginApplyResult last = FeaturePlugins.lastApply();
-        return last != null && last.isRunning(System.currentTimeMillis(), APPLY_RUNNING_MAX_SECONDS)
-                || restartStarted && !restartUnitEnded();
-    }
-
-    // overridden by tests; 3 is "not active", 4 "no such unit", any other answer does not say that it ended
-    boolean restartUnitEnded() {
-        int code = ShellUtils.runAndReturn(String.format("systemctl is-active %s", PluginManagerImpl.APPLY_UNIT), false).getRetCode();
-        return code == 3 || code == 4;
-    }
-
     // its records as the plugin list shows them, and what its loader holds
     GetFeaturePluginsOnNodeReply onThisNode() {
         GetFeaturePluginsOnNodeReply reply = new GetFeaturePluginsOnNodeReply();
@@ -600,7 +556,6 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         reply.setNodeUuid(managementNodeUuid());
         reply.setLoadedSha256(new TreeMap<>(loadedSha));
         reply.setRouterProblems(routerProblems());
-        reply.setRestartRunning(restartRunningHere());
         return reply;
     }
 
@@ -966,9 +921,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     }
 
     /**
-     * Whether the installed plugin is hot loaded, not a module package, and has lifecycle.cleanup statements: the rows
-     * in platform tables they delete, which its load may have made, go only with its removal (remove-data), after a
-     * backup of them.
+     * Whether the installed plugin has lifecycle.cleanup statements: the rows in platform tables they delete, which its
+     * load may have made, go only with its removal (remove-data), after a backup of them.
      */
     @SuppressWarnings("unchecked")
     boolean cleansUpAtRemoval(String pluginId) {
@@ -980,9 +934,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             Map<String, Object> desc = JSONObjectUtil.toObject(descriptor, LinkedHashMap.class);
             Object lifecycle = desc.get("lifecycle");
             Object cleanup = lifecycle instanceof Map ? ((Map<String, Object>) lifecycle).get("cleanup") : null;
-            return !FeaturePluginInventory.TYPE_MODULE.equals(desc.get("type"))
-                    && !FeaturePluginInventory.ACTIVATION_RESTART.equals(desc.get("activation"))
-                    && cleanup instanceof List && !((List<?>) cleanup).isEmpty();
+            return cleanup instanceof List && !((List<?>) cleanup).isEmpty();
         } catch (RuntimeException e) {
             logger.warn(String.format("cannot read the descriptor recorded for feature plugin %s, the undo of its"
                     + " install removes only what the install created", pluginId), e);
@@ -993,9 +945,9 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     /**
      * Goes back to the package installed before (previous), or to no plugin. The undo of a first install then
      * removes what that install of package sha256 created (created, both as zstack-ctl install reported them) and,
-     * for a hot loaded plugin with lifecycle.cleanup statements, what they delete (the rows its load made in platform
-     * tables), with zstack-ctl remove-data after its backup, once every running node has unloaded the plugin; the undo
-     * of an upgrade removes nothing.
+     * for a plugin with lifecycle.cleanup statements, what they delete (the rows its load made in platform tables),
+     * with zstack-ctl remove-data after its backup, once every running node has unloaded the plugin; the undo of an
+     * upgrade removes nothing.
      *
      * @return what the caller's refusal adds: that the data was removed and where its backup is, why it is kept and
      * the undo's own removal that removes it, that it may be partly removed and the command that finishes it, or why

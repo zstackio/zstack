@@ -93,7 +93,7 @@ public class TestPluginErrorTexts {
 
     @Test
     public void thePlatformsMessageStaysForAnEarlierPlugin() throws Exception {
-        for (int contractMinor : new int[]{-1, 8}) {
+        for (int contractMinor : new int[]{0, 8}) {
             thePlatformsMessageStays(contractMinor, "其他 %s %s");
         }
     }

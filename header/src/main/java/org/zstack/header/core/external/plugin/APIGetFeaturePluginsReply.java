@@ -8,12 +8,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-@RestResponse(fieldsTo = {"inventories", "lastApply", "contractVersion", "loadedIdsByNode", "unknownNodes",
+@RestResponse(fieldsTo = {"inventories", "contractVersion", "loadedIdsByNode", "unknownNodes",
         "routerRemovalCount", "routerRemovals", "routerStatusUnavailable"})
 public class APIGetFeaturePluginsReply extends APIReply {
     private List<FeaturePluginInventory> inventories;
-    // the last restart of the management nodes to apply plugins, as this node recorded it
-    private FeaturePluginApplyResult lastApply;
     // the plugin contract version this platform provides
     private String contractVersion;
 
@@ -72,14 +70,6 @@ public class APIGetFeaturePluginsReply extends APIReply {
 
     public void setContractVersion(String contractVersion) {
         this.contractVersion = contractVersion;
-    }
-
-    public FeaturePluginApplyResult getLastApply() {
-        return lastApply;
-    }
-
-    public void setLastApply(FeaturePluginApplyResult lastApply) {
-        this.lastApply = lastApply;
     }
 
     public List<FeaturePluginInventory> getInventories() {

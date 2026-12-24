@@ -21,7 +21,6 @@ public class TestFeaturePluginInventory {
         assertFalse(record(FeaturePluginInventory.STATUS_LOADED).notLaidOut());
         // fetched from another management node when this one starts
         assertFalse(record(FeaturePluginInventory.STATUS_PACKAGE_MISSING).notLaidOut());
-        assertFalse(record(FeaturePluginInventory.STATUS_PENDING_RESTART).notLaidOut());
         assertFalse(record(FeaturePluginInventory.STATUS_UNLICENSED).notLaidOut());
     }
 }

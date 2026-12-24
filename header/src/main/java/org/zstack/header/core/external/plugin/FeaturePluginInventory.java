@@ -11,22 +11,6 @@ public class FeaturePluginInventory {
     public static final String STATUS_PACKAGE_MISSING = "PackageMissing";
     // a license checker refused the plugin when the management node started
     public static final String STATUS_UNLICENSED = "Unlicensed";
-    // a plugin taking effect with a restart was installed, upgraded or uninstalled after the node started
-    public static final String STATUS_PENDING_RESTART = "PendingRestart";
-
-    // laid into the war and started with the management node
-    public static final String ACTIVATION_RESTART = "R";
-    // hot loaded by the running management node
-    public static final String ACTIVATION_HOT = "H";
-
-    // what a restart of the management nodes does to a plugin pending one
-    public static final String PENDING_INSTALL = "install";
-    public static final String PENDING_UPGRADE = "upgrade";
-    public static final String PENDING_UNINSTALL = "uninstall";
-
-    // a feature plugin adds what the platform lacks; a module package replaces the files of a platform module
-    public static final String TYPE_PLUGIN = "plugin";
-    public static final String TYPE_MODULE = "module";
 
     private String id;
     private String name;
@@ -44,15 +28,9 @@ public class FeaturePluginInventory {
     // at most 20 of those hosts, those that refused or failed it first: [{hostUuid, hostName, state, version, reason}];
     // state is Waiting, Refused or Failed, version the one the host still runs (none if it runs nothing of the plugin)
     private List<Map<String, String>> hostStates;
-    private String activation;
-    private String pendingAction;
-    private String type;
-    // the platform module a module package replaces the files of
-    private String module;
-    // PendingRestart on some management nodes only: the nodes that already run the change, restarted on their own;
     // reported in another state or package by some management nodes: the nodes running the package reported, Loaded
     private List<String> appliedNodes;
-    // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
+    // the plugins this one requires: [{id, version}]; version is a constraint or null
     private List<Map<String, String>> requires;
     // the settings of the platform the plugin gives another default, null for none: [{category, name, value, inEffect}];
     // inEffect is "true" while the platform uses this value, else "false"
@@ -63,38 +41,6 @@ public class FeaturePluginInventory {
      */
     public boolean notLaidOut() {
         return STATUS_FAILED.equals(status) || STATUS_INCOMPATIBLE.equals(status);
-    }
-
-    public String getType() {
-        return type;
-    }
-
-    public void setType(String type) {
-        this.type = type;
-    }
-
-    public String getModule() {
-        return module;
-    }
-
-    public void setModule(String module) {
-        this.module = module;
-    }
-
-    public String getActivation() {
-        return activation;
-    }
-
-    public void setActivation(String activation) {
-        this.activation = activation;
-    }
-
-    public String getPendingAction() {
-        return pendingAction;
-    }
-
-    public void setPendingAction(String pendingAction) {
-        this.pendingAction = pendingAction;
     }
 
     public Integer getDeployingRouters() {

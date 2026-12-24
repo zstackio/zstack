@@ -274,7 +274,7 @@ public class TestFeaturePluginUnloadOrder {
     }
 
     static File pluginDir(String beans) throws Exception {
-        return pluginDir(beans, "");
+        return pluginDir(beans, "requires: {contract: '>=1.0'}\n");
     }
 
     private static File pluginDir(String beans, String yamlFields) throws Exception {
@@ -529,12 +529,12 @@ public class TestFeaturePluginUnloadOrder {
 
     // why a package with an API open to projects and these entities is refused, null when it is activated
     @SuppressWarnings("unchecked")
-    private String refusal(String contract, Class<?>... entities) throws Exception {
+    private String refusal(Class<?>... entities) throws Exception {
         FeaturePluginLoader loader = loader(Collections.emptyList());
         set(loader, "pluginRgty", new PluginRegistryImpl());
         Method prepare = FeaturePluginLoader.class.getDeclaredMethod("prepare", String.class, File.class);
         prepare.setAccessible(true);
-        File dir = pluginDir("", "requires: {contract: '" + contract + "'}\n");
+        File dir = pluginDir("");
         Object p = prepare.invoke(loader, "probe", dir);
         ClassLoader cl = getClass().getClassLoader();
         set(p, "classLoader", cl);
@@ -559,14 +559,11 @@ public class TestFeaturePluginUnloadOrder {
     @Test
     public void projectsReachAPackageWithResourcesOnlyWhenEachOfThemHasAnOwner() throws Exception {
         String refused = "feature plugin probe opens APIs to projects and stores resources (%s): declare all its APIs in"
-                + " adminOnlyAPIs, or require contract >=1.8 and let every one of these resources implement OwnedByAccount";
-        assertNull(refusal(">=1.8", OwnedThingVO.class));
-        assertNull(refusal(">=1.8", OwnedThingVO.class, PlainVO.class));
-        assertNull(refusal(">=1.5", PlainVO.class));
-        // the same answer on every platform for a package that does not ask for the new rule
-        assertEquals(String.format(refused, "OwnedThingVO"), refusal(">=1.7", OwnedThingVO.class));
-        assertEquals(String.format(refused, "OwnedThingVO, ThingVO"),
-                refusal(">=1.8", ThingVO.class, OwnedThingVO.class));
+                + " adminOnlyAPIs, or let every one of these resources implement OwnedByAccount";
+        assertNull(refusal(OwnedThingVO.class));
+        assertNull(refusal(OwnedThingVO.class, PlainVO.class));
+        assertNull(refusal(PlainVO.class));
+        assertEquals(String.format(refused, "OwnedThingVO, ThingVO"), refusal(ThingVO.class, OwnedThingVO.class));
     }
 
     @Test
@@ -575,7 +572,8 @@ public class TestFeaturePluginUnloadOrder {
         prepare.setAccessible(true);
         InvocationTargetException e = org.junit.Assert.assertThrows(InvocationTargetException.class,
                 () -> prepare.invoke(loader(Collections.emptyList()), "probe",
-                        pluginDir("", "mn: {entities: ['" + OwnedPlainVO.class.getName() + "']}\n")));
+                        pluginDir("", "requires: {contract: '>=1.0'}\nmn: {entities: ['" + OwnedPlainVO.class.getName()
+                                + "']}\n")));
         assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("a plugin entity that implements"
                 + " OwnedByAccount must extend ResourceVO, the platform keeps an owner for resources only: "
                 + OwnedPlainVO.class.getName()));

@@ -308,7 +308,7 @@ public class TestRouterPluginServices {
             out.write(Files.readAllBytes(new File(dir, "probe/ProbeBean.class").toPath()));
         }
         FileUtils.writeStringToFile(new File(dir, "plugin.yaml"),
-                "id: router-probe\nmn:\n  jars: [lib/router-probe.jar]\n", StandardCharsets.UTF_8);
+                "id: router-probe\nrequires: {contract: '>=1.7'}\nmn:\n  jars: [lib/router-probe.jar]\n", StandardCharsets.UTF_8);
         FileUtils.writeStringToFile(new File(dir, "classes/pluginSpringConfigXml/router-probe.xml"),
                 "<beans xmlns=\"http://www.springframework.org/schema/beans\""
                         + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\""

@@ -65,7 +65,7 @@ import static org.junit.Assert.assertTrue;
 public class TestFeaturePluginHookCalls {
     @Test
     public void newHookRequiresDeclaredContractFloor() {
-        for (int minor : new int[]{-1, 5, 6}) {
+        for (int minor : new int[]{5, 6}) {
             LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("test", getClass().getClassLoader(),
                     Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), null, minor);
             if (minor == 5) {

@@ -1,7 +1,6 @@
 package org.zstack.header.core.external.plugin
 
 import org.zstack.header.core.external.plugin.FeaturePluginInventory
-import org.zstack.header.core.external.plugin.FeaturePluginApplyResult
 import org.zstack.header.errorcode.ErrorCode
 
 doc {
@@ -15,14 +14,6 @@ doc {
 		type "List"
 		since "5.5.48"
 		clz FeaturePluginInventory.class
-	}
-	ref {
-		name "lastApply"
-		path "org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply.lastApply"
-		desc "本管理节点记录的最近一次重启管理节点使插件生效的结果，没有时为空"
-		type "FeaturePluginApplyResult"
-		since "5.5.48"
-		clz FeaturePluginApplyResult.class
 	}
 	field {
 		name "contractVersion"

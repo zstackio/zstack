@@ -84,30 +84,6 @@ public class FeaturePluginPackageInventory  {
         return this.licenseAddon;
     }
 
-    public java.lang.String activation;
-    public void setActivation(java.lang.String activation) {
-        this.activation = activation;
-    }
-    public java.lang.String getActivation() {
-        return this.activation;
-    }
-
-    public java.lang.String type;
-    public void setType(java.lang.String type) {
-        this.type = type;
-    }
-    public java.lang.String getType() {
-        return this.type;
-    }
-
-    public java.lang.String module;
-    public void setModule(java.lang.String module) {
-        this.module = module;
-    }
-    public java.lang.String getModule() {
-        return this.module;
-    }
-
     public java.lang.String error;
     public void setError(java.lang.String error) {
         this.error = error;

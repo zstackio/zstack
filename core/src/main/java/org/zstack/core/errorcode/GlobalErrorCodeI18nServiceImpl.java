@@ -44,9 +44,7 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
         return true;
     }
 
-    // messages read when the management node starts: the platform's and those of plugins installed the old way
     private final Map<String, Map<String, String>> platformMessages = new HashMap<>();
-    private final Map<String, Map<String, String>> startupPluginMessages = new HashMap<>();
     // plugin id -> locale -> messages of feature plugins loaded at runtime
     private final Map<String, Map<String, Map<String, String>>> runtimePluginMessages = new ConcurrentSkipListMap<>();
 
@@ -55,7 +53,7 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
         try {
             List<String> paths = PathUtil.scanFolderOnClassPath(I18N_FOLDER);
             for (String path : paths) {
-                readFile(new File(path), platformMessages, startupPluginMessages);
+                readFile(new File(path), platformMessages);
             }
         } catch (Exception e) {
             logger.warn(String.format("failed to scan i18n folder: %s", e.getMessage()));
@@ -63,20 +61,19 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
         merge();
     }
 
-    private void readFile(File file, Map<String, Map<String, String>> platform, Map<String, Map<String, String>> plugin) {
+    private void readFile(File file, Map<String, Map<String, String>> target) {
         String fileName = file.getName();
         if (!fileName.endsWith(FILE_SUFFIX) || !fileName.startsWith(FILE_PREFIX)) {
             return;
         }
 
         String name = fileName.substring(FILE_PREFIX.length(), fileName.length() - FILE_SUFFIX.length());
-        boolean fromPlugin = name.contains(".");
-        String locale = fromPlugin ? name.substring(0, name.indexOf('.')) : name;
+        String locale = name.contains(".") ? name.substring(0, name.indexOf('.')) : name;
         try {
             String content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
             @SuppressWarnings("unchecked")
             Map<String, String> messages = JSONObjectUtil.toObject(content, LinkedHashMap.class);
-            (fromPlugin ? plugin : platform).computeIfAbsent(locale, k -> new LinkedHashMap<>()).putAll(messages);
+            target.computeIfAbsent(locale, k -> new LinkedHashMap<>()).putAll(messages);
             logger.info(String.format("loaded %d i18n error messages for locale [%s] from %s",
                     messages.size(), locale, fileName));
         } catch (Exception e) {
@@ -85,23 +82,19 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     }
 
     private synchronized void merge() {
-        List<Map<String, Map<String, String>>> plugins = new ArrayList<>();
-        plugins.add(startupPluginMessages);
-        plugins.addAll(runtimePluginMessages.values());
-
         Set<String> locales = new HashSet<>(platformMessages.keySet());
-        plugins.forEach(m -> locales.addAll(m.keySet()));
+        runtimePluginMessages.values().forEach(m -> locales.addAll(m.keySet()));
         for (String locale : locales) {
             Map<String, String> platform = platformMessages.getOrDefault(locale, Collections.emptyMap());
             Map<String, String> merged = new LinkedHashMap<>(platform);
-            for (Map<String, Map<String, String>> plugin : plugins) {
+            for (Map<String, Map<String, String>> plugin : runtimePluginMessages.values()) {
                 plugin.getOrDefault(locale, Collections.emptyMap()).forEach((code, message) -> {
                     // featurePluginLoaded leaves only the messages in that may replace the platform's
-                    if (plugin != startupPluginMessages && merged.get(code) == platform.get(code)) {
+                    if (merged.get(code) == platform.get(code)) {
                         merged.put(code, message);
-                    } else if (merged.putIfAbsent(code, message) != null) {
+                    } else {
                         logger.warn(String.format("i18n error message of %s for locale [%s] from a feature plugin is ignored," +
-                                " the platform or another plugin defines it", code, locale));
+                                " another plugin defines it", code, locale));
                     }
                 });
             }
@@ -115,7 +108,7 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         Map<String, Map<String, String>> messages = new HashMap<>();
-        plugin.filesUnder(I18N_FOLDER.replace(File.separator, "/") + "/").forEach(f -> readFile(f, messages, messages));
+        plugin.filesUnder(I18N_FOLDER.replace(File.separator, "/") + "/").forEach(f -> readFile(f, messages));
         messages.forEach((locale, texts) -> checkPlatformMessages(plugin, locale, texts));
         runtimePluginMessages.put(plugin.getId(), messages);
         merge();

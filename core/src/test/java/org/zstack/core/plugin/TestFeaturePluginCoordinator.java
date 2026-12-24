@@ -24,7 +24,6 @@ import org.zstack.header.core.external.plugin.SyncFeaturePluginPackageMsg;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
-import org.zstack.header.managementnode.ManagementNodeChangeListener;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.header.message.MessageReply;
@@ -32,7 +31,6 @@ import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
 import org.zstack.header.plugin.sdk.PluginDescriptor;
 import org.zstack.header.plugin.sdk.PluginLicenseChecker;
-import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.io.File;
 import java.lang.reflect.Constructor;
@@ -40,8 +38,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -209,54 +205,6 @@ public class TestFeaturePluginCoordinator {
         set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
                 (proxy, method, args) -> args[0] == PluginLicenseChecker.class
                         ? Collections.singletonList(checker) : Collections.emptyList()));
-    }
-
-    @Test
-    public void licenseRefreshTracksBootedPackageAndKeepsPendingReplacementOut() throws Exception {
-        String id = "licensed-restart";
-        String publish = "reconcile --json --publish-ui --loaded-sha256=";
-        ScriptedCoordinator current = new ScriptedCoordinator();
-        List<String> publications = current.calls;
-        Set<String> permitted = new HashSet<>();
-        coordinator = current;
-        set("loader", loader);
-        set("declaredDefaults", new DeclaredDefaults());
-        setPermittedPlugins(permitted);
-        File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
-        String parts = "activation: R\nlicense:\n  addon: vtpm\n";
-        try {
-            record(id, "1.0.0", SHA_OLD);
-            FileUtils.writeStringToFile(path, parts, StandardCharsets.UTF_8, true);
-            FeaturePlugins.bootRecords().put(id, JSONObjectUtil.toObject("{\"sha256\":\"" + SHA_OLD + "\"}",
-                    FeaturePlugins.BootRecord.class));
-            coordinator.apply();
-            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
-            permitted.add(id);
-            coordinator.recheckHotLicensedPlugins();
-            assertEquals(FeaturePluginInventory.STATUS_LOADED, installed(id).getStatus());
-            assertEquals(publish + SHA_OLD, publications.get(publications.size() - 1));
-
-            permitted.clear();
-            coordinator.recheckHotLicensedPlugins();
-            assertEquals(FeaturePluginInventory.STATUS_UNLICENSED, installed(id).getStatus());
-            assertEquals(publish, publications.get(publications.size() - 1));
-            int count = publications.size();
-            coordinator.recheckHotLicensedPlugins();
-            assertEquals(count, publications.size());
-
-            record(id, "2.0.0", SHA_NEW);
-            FileUtils.writeStringToFile(path, parts, StandardCharsets.UTF_8, true);
-            permitted.add(id);
-            coordinator.recheckHotLicensedPlugins();
-            assertEquals(FeaturePluginInventory.STATUS_PENDING_RESTART, installed(id).getStatus());
-            assertEquals(publish, publications.get(publications.size() - 1));
-            assertFalse(loader.isLoaded(id));
-        } finally {
-            FeaturePlugins.bootRecords().remove(id);
-            FeaturePlugins.clearState(id);
-            FileUtils.deleteQuietly(path);
-            FeaturePlugins.refresh();
-        }
     }
 
     @Test
@@ -630,10 +578,6 @@ public class TestFeaturePluginCoordinator {
         List<String> peerLoaded = new ArrayList<>();
         // what the other node answers of its routers, null: a node of an earlier version
         Map<String, Map<String, Map<String, String>>> peerRouters;
-        // whether the other node knows of a running restart of the nodes, null: a node of an earlier version
-        Boolean peerRestart = false;
-        // whether the unit of the restart started here has ended
-        boolean unitEnded;
         // what this node's loader holds
         final StubLoader stubLoader = new StubLoader();
 
@@ -663,7 +607,6 @@ public class TestFeaturePluginCoordinator {
                             reply.setLoadedIds(peerLoaded);
                             reply.setNodeUuid("peer");
                             reply.setRouterProblems(peerRouters);
-                            reply.setRestartRunning(peerRestart);
                         }
                         return reply;
                     }));
@@ -692,11 +635,6 @@ public class TestFeaturePluginCoordinator {
 
         @Override
         void refreshDrivers() {
-        }
-
-        @Override
-        boolean restartUnitEnded() {
-            return unitEnded;
         }
 
         @Override
@@ -937,55 +875,6 @@ public class TestFeaturePluginCoordinator {
         nodes.put("peer", c.peerRouters);
         assertEquals(Arrays.asList("hosts net [u1, u2]", "routers net [u1, u2] " + nodes, "hosts ui-only [u1, u2]",
                 "routers broken [u1, u2] " + nodes), asked);
-    }
-
-    @Test
-    public void aRestartRunsFromItsStartUntilItsRecordHasAnEnd() throws Exception {
-        ScriptedCoordinator c = new ScriptedCoordinator();
-        Map<String, String> silent = new LinkedHashMap<>();
-        assertFalse(c.restartRunning(silent));
-
-        c.restartStarted = true;
-        assertTrue("started here, no record yet", c.restartRunning(silent));
-        c.unitEnded = true;
-        assertFalse("ended before it wrote a record", c.restartRunning(silent));
-
-        File record = new File(FeaturePlugins.recordDir().getParentFile(), "apply-result.json");
-        String now = OffsetDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxx"));
-        try {
-            FileUtils.writeStringToFile(record, "{\"startedAt\": \"" + now + "\", \"step\": \"peer\"}", StandardCharsets.UTF_8);
-            assertTrue(c.restartRunning(silent));
-            FileUtils.writeStringToFile(record, "{\"startedAt\": \"" + now + "\", \"finishedAt\": \"" + now
-                    + "\", \"step\": \"done\"}", StandardCharsets.UTF_8);
-            assertFalse(c.restartRunning(silent));
-        } finally {
-            FileUtils.deleteQuietly(record);
-        }
-        assertTrue(silent.isEmpty());
-    }
-
-    @Test
-    public void aRestartOnTheOtherNodeIsSeenHere() throws Exception {
-        ScriptedCoordinator c = new ScriptedCoordinator();
-        Map<String, String> silent = new LinkedHashMap<>();
-        c.peerRestart = true;
-        assertTrue(c.restartRunning(silent));
-        assertTrue(silent.isEmpty());
-    }
-
-    @Test
-    public void aNodeThatDoesNotTellOfARestartIsNamed() throws Exception {
-        ScriptedCoordinator c = new ScriptedCoordinator();
-        Map<String, String> silent = new LinkedHashMap<>();
-        c.peerRestart = null;
-        assertFalse(c.restartRunning(silent));
-        assertEquals(Collections.singletonMap("10.0.0.2", "restart state unavailable"), silent);
-
-        silent.clear();
-        c.peerPlugins = null;
-        assertFalse(c.restartRunning(silent));
-        assertEquals(Collections.singleton("10.0.0.2"), silent.keySet());
-        assertTrue(silent.get("10.0.0.2"), silent.get("10.0.0.2").startsWith("it did not answer: "));
     }
 
     @Test
@@ -1508,7 +1397,7 @@ public class TestFeaturePluginCoordinator {
                 c.undoInstall("net", null, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
     }
 
-    private static final String WITH_CLEANUP = "{\"id\": \"net\", \"activation\": \"H\", \"lifecycle\": {\"cleanup\":"
+    private static final String WITH_CLEANUP = "{\"id\": \"net\", \"lifecycle\": {\"cleanup\":"
             + " [\"DELETE FROM SystemTagVO WHERE resourceUuid = 'p'\"]}}";
     private static final String KEPT = "its data is kept (its tables, settings and the rows its cleanup would delete),"
             + " nothing was backed up or deleted: to remove it with a backup, put package " + SHA_NEW + " back into the"
@@ -1551,15 +1440,6 @@ public class TestFeaturePluginCoordinator {
         assertNull(c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
         assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null", CLEANUP_ONLY),
                 c.calls);
-
-        // a plugin taking effect with a restart and a module package: the undo of today
-        for (String descriptor : new String[]{WITH_CLEANUP.replace("\"H\"", "\"R\""),
-                WITH_CLEANUP.replace("\"activation\": \"H\"", "\"type\": \"module\"")}) {
-            c = new ScriptedCoordinator();
-            c.descriptor = descriptor;
-            assertNull(c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
-            assertEquals(Arrays.asList("uninstall net --json --rollback", "APPLY null"), c.calls);
-        }
     }
 
     @Test
@@ -1641,9 +1521,9 @@ public class TestFeaturePluginCoordinator {
 
     @Test
     public void theCreatedPathWithoutCleanupKeepsTodaysAnswer() throws Exception {
-        // a hot plugin without cleanup that created something: no "; zstack-ctl's rollback: …" suffix even with a
+        // a plugin without cleanup that created something: no "; zstack-ctl's rollback: …" suffix even with a
         // zstack-ctl whose rollback reports dataKept, and a node that did not unload gets the undo's own removal
-        String noCleanup = "{\"id\": \"net\", \"activation\": \"H\"}";
+        String noCleanup = "{\"id\": \"net\"}";
         // a node did not unload
         ScriptedCoordinator c = new ScriptedCoordinator();
         c.descriptor = noCleanup;
