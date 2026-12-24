@@ -444,10 +444,14 @@ abstract class Test extends ApiHelper implements Retry {
 
         setup()
 
+        // the garbage collector of every case asks for the feature plugins
+        spring {
+            include("plugin.xml")
+        }
+
         if (API_PORTAL) {
             spring {
                 include("ManagementNodeManager.xml")
-                include("plugin.xml")
                 include("ApiMediator.xml")
                 include("AccountManager.xml")
                 include("identity.xml")
