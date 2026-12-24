@@ -183,7 +183,13 @@ public class GuestOsHelper {
             for (GuestOsCategory.Config config : systems.categories) {
                 if (!allGuestOsCategory.containsKey(config.getOsRelease())
                         && owners.putIfAbsent(config.getOsRelease(), id) == null) {
-                    persistIfAbsent(config, systemUuid(id, config.getOsRelease()));
+                    String uuid = systemUuid(id, config.getOsRelease());
+                    persistIfAbsent(config, uuid);
+                    // another version of the plugin may have described it otherwise
+                    SQL.New(GuestOsCategoryVO.class).eq(GuestOsCategoryVO_.uuid, uuid)
+                            .set(GuestOsCategoryVO_.platform, config.getPlatform())
+                            .set(GuestOsCategoryVO_.name, config.getName())
+                            .set(GuestOsCategoryVO_.version, config.getVersion()).update();
                 }
             }
             for (GuestOsCharacter.Config config : systems.characters) {

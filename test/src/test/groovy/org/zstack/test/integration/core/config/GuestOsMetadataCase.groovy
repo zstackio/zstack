@@ -136,12 +136,17 @@ class GuestOsMetadataCase extends SubCase {
         assert table() == brought
         assert !known()
 
-        LoadedFeaturePlugin second = sample(["Sample 4": "Linux"])
+        LoadedFeaturePlugin second = sample(["Sample 3": "Other"])
         load(second)
+        assert table()["Sample 3"].drop(1) == ["Other", "Sample", "3"]
+        registry.featurePluginUnloading(second)
+
+        LoadedFeaturePlugin third = sample(["Sample 4": "Linux"])
+        load(third)
         assert (table() - platform).keySet() == ["Sample 4"].toSet()
 
         dbf.removeByPrimaryKey("sample", FeaturePluginVO.class)
-        registry.featurePluginUnloading(second)
+        registry.featurePluginUnloading(third)
         assert table() == platform
 
         [sample(["Sample 3": "Solaris"]), sample(["": "Linux"]), sample([("S" * 65): "Linux"]),
