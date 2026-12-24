@@ -1,5 +1,6 @@
 package org.zstack.network.service.virtualrouter;
 
+import com.google.common.collect.ImmutableMap;
 import org.junit.Test;
 import org.zstack.core.plugin.RouterPluginSnapshot;
 
@@ -15,6 +16,8 @@ import java.util.concurrent.CountDownLatch;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class RouterPluginDeploymentTest {
@@ -114,6 +117,37 @@ public class RouterPluginDeploymentTest {
         deliver(deployment, true);
         deliver(deployment, true);
         assertEquals(Arrays.asList(true, true, true), asked);
+    }
+
+    // The router knows nothing of a plugin that was not sent to it, or runs its version from before.
+    @Test
+    public void aPluginLeftOutIsShownUntilTheNextDelivery() throws Exception {
+        Map<String, String> running = ImmutableMap.of("state", "Running", "sha256", "s"),
+                refused = ImmutableMap.of("state", "Refused", "reason", "why");
+        Map<String, Map<String, String>> sent = ImmutableMap.of("runs", running, "kept", refused, "absent", refused);
+        RouterPluginSnapshot snapshots = mock(RouterPluginSnapshot.class);
+        RouterPluginSnapshot.Snapshot snapshot = snapshot(mock(RouterPluginSnapshot.Receipt.class));
+        when(snapshots.prepare(any())).thenReturn(snapshot);
+        when(snapshots.current(any())).thenReturn(true);
+        when(snapshots.canReuse(any(), any())).thenReturn(true);
+        when(snapshots.finish(any(), any())).thenReturn(true);
+        RouterPluginDeployment.Binding binding = new RouterPluginDeployment.Binding(new RouterPluginDeployment.Sender() {
+            @Override
+            public Map<String, Map<String, String>> reconcile(String router, RouterPluginChannel.RouterSet set, boolean l) {
+                return sent;
+            }
+
+            @Override
+            public Map<String, Map<String, String>> status(String router) {
+                return ImmutableMap.of("runs", running, "kept", running);
+            }
+        }, null);
+        RouterPluginDeployment deployment = new RouterPluginDeployment(snapshots, router -> binding, router -> {
+        });
+
+        deliver(deployment, false);
+        deliver(deployment, true);
+        verify(snapshots, times(2)).recordRuntime("router-1", sent);
     }
 
     private static RouterPluginDeployment refusing(RouterPluginSnapshot snapshots, List<Boolean> asked, boolean permanent) {

@@ -93,7 +93,7 @@ public class TestRouterPluginSnapshot {
             map.put(ids[i], targets[i]);
         }
         RouterPluginSnapshot.Receipt receipt = new RouterPluginSnapshot.Receipt("r", "o", 1, 1, map,
-                Collections.emptySet(), new JsonObject(), "{}");
+                Collections.emptySet(), Collections.emptySet(), "{}");
         return new RouterPluginSnapshot.Snapshot(receipt, cuts, () -> Collections.singletonList(PUBLISHER.getPublic()));
     }
 
@@ -205,7 +205,7 @@ public class TestRouterPluginSnapshot {
         Map<String, RouterPluginSnapshot.Target> map = new TreeMap<>();
         map.put("router-probe", target("{\"binary\":\"agent/vrouter/{arch}/plugin\"}", ">=1.7"));
         RouterPluginSnapshot.Snapshot s = new RouterPluginSnapshot.Snapshot(new RouterPluginSnapshot.Receipt("r", "o", 1, 1,
-                map, Collections.emptySet(), new JsonObject(), "{}"), cuts, Collections::emptyList);
+                map, Collections.emptySet(), Collections.emptySet(), "{}"), cuts, Collections::emptyList);
         try {
             s.cut("router-probe", "x86_64");
             fail("a cut was checked without keys");
@@ -430,6 +430,7 @@ public class TestRouterPluginSnapshot {
     private static class Tables {
         final Map<String, Map<String, Object>> packages = new TreeMap<>();
         final Set<String> disabled = new HashSet<>();
+        final Set<String> failed = new HashSet<>();
         final Map<String, String> kinds = new HashMap<>();
         final Map<String, Map<String, Object>> revisions = new HashMap<>();
 
@@ -514,7 +515,8 @@ public class TestRouterPluginSnapshot {
                     inv.setId(id);
                     inv.setVersion("1.0.0");
                     inv.setSha256((String) row.get("sha256"));
-                    inv.setStatus(tables.disabled.contains(id) ? FeaturePluginInventory.STATUS_DISABLED : FeaturePluginInventory.STATUS_LOADED);
+                    inv.setStatus(tables.disabled.contains(id) ? FeaturePluginInventory.STATUS_DISABLED
+                            : tables.failed.contains(id) ? FeaturePluginInventory.STATUS_FAILED : FeaturePluginInventory.STATUS_LOADED);
                     node.getInventories().add(inv);
                 });
                 return Collections.singletonMap("n1", node);
@@ -540,9 +542,9 @@ public class TestRouterPluginSnapshot {
                 "getManagementNodesInHashRing", () -> Collections.singletonList("n1"))), folder.getRoot().toPath(), Collections::emptyList);
     }
 
-    // The nodes keep the record of a disabled plugin.
+    // The nodes keep the record of a disabled plugin, and one may go on running a hook of it.
     @Test
-    public void aRouterLosesADisabledPluginOnceNoNodeRunsIt() throws Exception {
+    public void aRouterLosesADisabledPluginAlsoWhileANodeStillRunsIt() throws Exception {
         Tables tables = new Tables();
         tables.kinds.put("router", "vpcvrouter");
         Set<String> loaded = new HashSet<>(Arrays.asList("off", "on"));
@@ -554,21 +556,42 @@ public class TestRouterPluginSnapshot {
         snapshots.finish(sent.receipt, null);
 
         tables.disabled.add("off");
-        try {
-            snapshots.prepare("router");
-            fail("the router lost a plugin a node still runs");
-        } catch (IllegalStateException expected) {
-        }
-        loaded.remove("off");
         sent = snapshots.prepare("router");
         assertEquals(Collections.singleton("on"), sent.ids());
         assertEquals("{\"off\":true}", tables.revisions.get("router").get("removals"));
         assertTrue(snapshots.canReuse("router", sent.receipt));
         snapshots.finish(sent.receipt, null);
+        assertNull("nothing of it is left there", tables.revisions.get("router").get("removals"));
 
         tables.disabled.clear();
-        loaded.add("off");
         assertEquals(loaded, snapshots.prepare("router").ids());
+    }
+
+    // It stays as the router has it. The others and the removals do not wait for it.
+    @Test
+    public void aPluginThatDoesNotRunOnEveryNodeKeepsNoOtherBack() throws Exception {
+        Tables tables = new Tables();
+        tables.kinds.put("router", "vpcvrouter");
+        RouterPluginSnapshot snapshots = onOneNode(tables, tables.packages::keySet);
+        for (String id : Arrays.asList("off", "sick", "well")) {
+            tables.install(id, "{" + PROGRAM + "}", ">=1.7", SHA);
+        }
+        snapshots.finish(snapshots.prepare("router").receipt, null);
+
+        tables.disabled.add("off");
+        tables.failed.add("sick");
+        RouterPluginSnapshot.Snapshot sent = snapshots.prepare("router");
+        assertEquals("{\"off\":true}", tables.revisions.get("router").get("removals"));
+        assertEquals(Collections.singletonMap("sick", RouterPluginSnapshot.Delivery.Inactive.reason()),
+                sent.unsupported("openEuler 22.03", "x86_64", 9));
+        assertTrue(sent.receipt.active("well"));
+        assertFalse("a node without it cannot talk to its part", sent.receipt.active("sick"));
+        assertTrue("its hook still waits for the router's start", sent.receipt.contains("sick"));
+        assertTrue(snapshots.canReuse("router", sent.receipt));
+
+        tables.failed.clear();
+        assertFalse("it goes to the router once every node runs it", snapshots.canReuse("router", sent.receipt));
+        assertEquals(Collections.emptyMap(), snapshots.prepare("router").unsupported("openEuler 22.03", "x86_64", 9));
     }
 
     @Test
