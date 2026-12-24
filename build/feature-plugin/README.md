@@ -80,7 +80,7 @@ packed, not run.
 
 | You want to | Read | With |
 | --- | --- | --- |
-| send data to the agent part and back | [Data for the agent part](#data-for-the-agent-part) | `KVMHostAsyncHttpCallMsg`, `AgentCommandPayload`; `RESTFacade`, `sdk.report`, `sdk.mask_reply_fields` (all reserved) |
+| send data to the agent part and back | [Data for the agent part](#data-for-the-agent-part) | `KVMHostAsyncHttpCallMsg`, `AgentCommandPayload`, `sdk.mask_reply_fields`; `RESTFacade`, `sdk.report` (both reserved) |
 | run something before or after a command of the agent, change a field of the command | [Agent command hooks](#agent-command-hooks) | `sdk.register_before_command`, `sdk.register_after_command`; `fields` with `kvmagent.commandFields` (reserved) |
 | change the definition of a VM, a disk or a NIC | [VM definition and host facts](#vm-definition-and-host-facts) | `sdk.register_vm_xml_contributor`; with `operation`, for a running VM, reserved |
 | report facts of the host, read its bonds and NUMA nodes | [VM definition and host facts](#vm-definition-and-host-facts), [Reading Linux bond members](#reading-linux-bond-members) | `sdk.register_host_fact_provider`, `sdk.get_bond_members`, `sdk.get_numa_topology` |
@@ -89,7 +89,7 @@ packed, not run.
 | know that the packet filter was written anew, or that VMs were fenced | [Data for the agent part](#data-for-the-agent-part) | `sdk.register_firewall_refresh_event`; `sdk.register_ha_cleanup_handler` (reserved) |
 | write a log, clean up before the uninstall, keep state | [State of the agent part](#state-of-the-agent-part) | `sdk.get_logger`, `sdk.register_uninstall_handler`, `sdk.data_dir` |
 | bring rpm packages that the part needs | [Hosts that refuse or fail a plugin's kvmagent part](#hosts-that-refuse-or-fail-a-plugins-kvmagent-part) | `kvmagent.packages` (reserved) |
-| read a running guest, change the packet filter | [Reading a running guest and taking the packet-filter lock](#reading-a-running-guest-and-taking-the-packet-filter-lock) | `sdk.domain_xml`, `sdk.query_guest_agent`, `sdk.xtables_lock` (all reserved) |
+| read a running guest, change the packet filter | [Reading a running guest and taking the packet-filter lock](#reading-a-running-guest-and-taking-the-packet-filter-lock) | `sdk.domain_xml`; `sdk.query_guest_agent`, `sdk.xtables_lock` (both reserved) |
 | measure hosts and VMs, for charts and alarms too | [Plugin pages call the management node](#plugin-pages-call-the-management-node), "KVM host gauge snapshots" and "Publishing gauges in ZWatch" | `sdk.register_metric_collector`, `HostMetricSubscription` (for VMs reserved) |
 | know where the plugin does not run | [A plugin asks where it does not run](#a-plugin-asks-where-it-does-not-run), [Hosts that refuse or fail a plugin's kvmagent part](#hosts-that-refuse-or-fail-a-plugins-kvmagent-part) | `PluginDeploymentQuery` |
 
@@ -107,7 +107,7 @@ packed, not run.
 | You want to | Read | With |
 | --- | --- | --- |
 | build a page like the platform's own | [Cloud page components](#cloud-page-components), [Public page toolkit v1](#public-page-toolkit-v1), [Page addresses](#page-addresses) | `ui/routes.json`, `ui/menus.json`, `@zstack/design-biz-cloud/feature-plugin-v1` |
-| add a tab, a field, a column, a tool or a card to a page of the platform | [Page slots](#page-slots) | `detail.tab`, `detail.field`, `list.column`, `list.toolbar`, `dashboard.card`; `list.action` (reserved) |
+| add a tab, a field, a column, a tool or a card to a page of the platform | [Page slots](#page-slots) | `detail.tab`, `detail.field`, `list.column`, `list.toolbar`, `dashboard.card`, `list.action` |
 | add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in is reserved |
 | have a column exported | [Page slots](#page-slots), "Columns of a list" | `"export": true` |
 | show how many resources there are | [Selecting native controls](#selecting-native-controls), "Cards that count" | `dashboard.card` with `count` |
@@ -1176,7 +1176,7 @@ disabled and closed. Never log credentials or raw command bodies. `zstack-ctl co
 
 ### Reading a running guest and taking the packet-filter lock
 
-*Reserved, see [Contents](#contents).*
+*Reserved, see [Contents](#contents): `sdk.query_guest_agent` and `sdk.xtables_lock`.*
 
 - `sdk.domain_xml(vm_uuid, timeout=3)` returns the live XML read with libvirt flags 0. Do not log the XML.
 - `sdk.query_guest_agent(vm_uuid, 'guest-get-osinfo', timeout=3)` returns the QEMU guest agent's result.
@@ -1232,8 +1232,7 @@ in the host's queue, so a hook delays every operation on the host while it runs:
 
 ### Data for the agent part
 
-*Reserved, see [Contents](#contents): `RESTFacade`, `sdk.report`, `sdk.register_ha_cleanup_handler` and
-`sdk.mask_reply_fields`.*
+*Reserved, see [Contents](#contents): `RESTFacade`, `sdk.report` and `sdk.register_ha_cleanup_handler`.*
 
 The management node part calls a path of its own agent part, below `/plugin/<id>/`, with a `KVMHostAsyncHttpCallMsg` to
 the host and reads the answer from the reply. The example net-probe has both sides.
@@ -1825,7 +1824,7 @@ each architecture, with any of `acpi`, `x2apic`, `cpuModel` and `nicDriver`:
 
 ### System tags on existing operations
 
-*Reserved, see [Contents](#contents): `@AdminOnlyTag` and `@SensitiveTag`.*
+*Reserved, see [Contents](#contents): `@AdminOnlyTag`.*
 
 A plugin class annotated `@TagDefinition` declares system tags as the platform's do: static `SystemTag` or
 `PatternedSystemTag` fields with a format and a resource class (`new PatternedSystemTag("tpm::option::{value}",
@@ -2876,9 +2875,9 @@ load-failed text. The platform's slots:
 | `form.field` with `"required": true` (reserved) | every resource of `form.field` | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
 | `form.variant` (reserved) | `CreatePrimaryStorage` | standard primary storage creation, provider selector | `{zoneUuid, value, onChange}` | offers an external storage provider |
 | `list.toolbar` | every list, such as `VmInstance` and `Snapshot` | the list | `{ query, loading, parentUuid? }`, `parentUuid` on the page of another object | adds a control alongside the native tools |
-| `list.action` (reserved) | every list with a batch menu, such as `VmInstance` | the list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place: `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. A `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
+| `list.action` | every list with a batch menu, such as `VmInstance` | the list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place: `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. A `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
-| `dashboard.card` (reserved) | `Tenant` | monitor screen of an account or a project | `{}` | adds the card, on the white ground and with the text color it has on the home page |
+| `dashboard.card` | `Tenant` | monitor screen of an account or a project | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` | `Monitor` | the administrator's monitor screen (1.9) | `{}` | adds the card under the platform's screen, as on `Tenant` |
 | `dashboard.card` | `Inspection` | the inspection page 一键巡检 (1.9) | `{}` | adds the card under the content of the page; it has no part in the score and the report |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant`, `Monitor` (1.9) | the same pages | no page code | the platform counts and draws ("Cards that count") |
@@ -3214,7 +3213,7 @@ entry says:
 - `export`: the column stands in the export dialog of the list, for the lists of the line `1.8 export` of
   `ui-exports.txt`. It is off without the key. The installation is refused with the name of the list where a list
   cannot do it.
-- `columnLayout.size` (reserved): the width, 80 to 480.
+- `columnLayout.size`: the width, 80 to 480.
 
 The names are lower camel case. In an exported file `title` is the header of the column; the platform handles the
 filters and pages of the list and the user's selection.
