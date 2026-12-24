@@ -1944,7 +1944,6 @@ def plugin_api_message_classes(supers, platform_libs=()):
 # Forms of an earlier contract and what took their place.
 UI_REPLACED_SLOTS = {
     'list.exportColumn': 'list.column with "export": true',
-    'list.columnFilter': 'list.column with "filter": true',
     'form.requiredField': 'form.field with "required": true',
     'monitor.widget': 'dashboard.card on Tenant with the module count',
 }
@@ -1964,9 +1963,9 @@ UI_NAMED_KINDS = ('list.toolbar', 'list.action', 'list.column', 'list.filter', '
                   'globalConfig.field', 'action.hide')
 # The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
 UI_PLACE_KEYS = {'action.hide': 'actions', 'list.filter': 'searchKeys', 'list.defaultOrder': 'sortKeys'}
-# What a list can do for plugins beside showing them: its plugin columns in the export and as a filter, its rows on a card,
-# and to open in the order of a plugin's setting.
-UI_LIST_FEATURES = ('export', 'filter', 'count', 'list.defaultOrder')
+# What a list can do for plugins beside showing them: its plugin columns in the export, its rows on a card, and to open in
+# the order of a plugin's setting.
+UI_LIST_FEATURES = ('export', 'count', 'list.defaultOrder')
 UI_COUNT_OPERATORS = ('=', '!=', '>', '>=', '<', '<=', 'like', 'not like', 'in', 'not in', 'is null', 'not null')
 UI_KEY = r'[a-z][A-Za-z0-9]*'
 UI_LANGUAGES = ('zh-CN', 'en-US', 'de-DE', 'fr-FR', 'id-ID', 'ja-JP', 'ko-KR', 'ru-RU', 'th-TH', 'zh-TW')
@@ -1996,7 +1995,7 @@ def ui_server_column(entry):
 def ui_form_of_18(entry):
     """Whether an entry of ui/slots.json has a form that contract 1.8 brought."""
     kind, own = entry.get('slot'), ui_own_code(entry)
-    return (kind == 'list.column' and (not own or any(k in entry for k in ('column', 'export', 'filter')))
+    return (kind == 'list.column' and (not own or any(k in entry for k in ('column', 'export')))
             or kind == 'form.field' and ('required' in entry or entry.get('resource') in UI_CREATE_FORMS_18)
             or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') == 'Tenant')
             or kind == 'console.action' and own)
@@ -2035,11 +2034,11 @@ def ui_form_reasons(entry, version):
         return ['ui slot %s %s in this form requires contract >=1.8' % (kind, entry['resource'])]
     if kind == 'list.column':
         layout, named = entry.get('columnLayout', {'size': 80}), ui_server_column(entry)
-        right = (all(type(entry.get(k, False)) is bool for k in ('export', 'filter'))
+        right = (type(entry.get('export', False)) is bool
                  and isinstance(layout, dict) and set(layout) == {'size'} and type(layout['size']) is int
                  and 80 <= layout['size'] <= 480 and (own or 'column' not in entry)
                  and (isinstance(named, str) and bool(re.fullmatch(UI_KEY, named))
-                      or own and 'column' not in entry and not entry.get('export') and not entry.get('filter')))
+                      or own and 'column' not in entry and not entry.get('export')))
     elif kind == 'form.field':
         right = type(entry.get('required', False)) is bool
     elif kind == 'dashboard.card':
@@ -2079,8 +2078,8 @@ def ui_entry_places(entry):
     places = [(kind, resource)]
     if ui_platform_drawn(entry) and kind not in ('list.column', 'dashboard.card'):
         places = [(kind, resource, entry['module'])]
-    if kind == 'list.column':
-        places += [(feature, resource) for feature in ('export', 'filter') if entry.get(feature) is True]
+    if kind == 'list.column' and entry.get('export') is True:
+        places.append(('export', resource))
     if kind == 'dashboard.card' and 'count' in entry:
         places += [('count', name) for name in entry['count']['lists']]
     return places
@@ -2903,7 +2902,7 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                     return problems + form
                 # columns are compared below with those of the drawn cells, every card has the same module
                 binding = (kind, resource, title if kind == 'dashboard.card' else action)
-                optional = {'columnLayout', 'export', 'filter', 'requiredApis', 'iam2Identities'} if kind == 'list.column' else {'count'}
+                optional = {'columnLayout', 'export', 'requiredApis', 'iam2Identities'} if kind == 'list.column' else {'count'}
             elif kind == 'list.filter' and version >= (1, 8):
                 optional = {'requiredApis'}
             if (not fields <= set(entry) <= fields | optional

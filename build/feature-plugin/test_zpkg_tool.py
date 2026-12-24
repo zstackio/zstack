@@ -2340,7 +2340,6 @@ class TestUiCheck(CheckCase):
             return {'slot': kind, 'resource': resource, 'module': module, 'title': 'tpm.tab'}
 
         for entry, form in ((slot('list.exportColumn', 'VmInstance', 'metrics'), 'list.column with "export": true'),
-                            (slot('list.columnFilter', 'VmInstance', 'metrics'), 'list.column with "filter": true'),
                             (slot('form.requiredField', 'CreateVmInstance'), 'form.field with "required": true'),
                             (slot('monitor.widget', 'Tenant', 'vmState'), 'dashboard.card on Tenant with the module count')):
             for contract in ('>=1.6', '>=1.8'):
@@ -2610,7 +2609,7 @@ class TestUiCheck(CheckCase):
         first = release('a.tgz', 'Table:()=>n.Table,"useX":()=>a,Text:()=>({Inner:1})',
                         {'Host': dict(host, export=True), 'Zone': {'slots': ['list.toolbar']}})
         second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c',
-                         {'Host': dict(host, export=True, filter=True, actions=['delete', 'stop'])})
+                         {'Host': dict(host, export=True, actions=['delete', 'stop'])})
         self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}, 'list.toolbar': {'Host'}, 'detail.tab': {'Host'},
                           'action.hide': {'Host', 'Host/delete'}, 'export': {'Host'}, 'count': {'Host'}},
                          zpkg_tool.shell_exports([first, second]))
@@ -2623,7 +2622,7 @@ class TestUiCheck(CheckCase):
 
     def test_places_have_the_names_of_the_page_of_the_lowest_contract(self):
         exports = os.path.join(self.tmp, 'ui-exports.txt')
-        names = {'list.toolbar': {'Cluster', 'VmInstance'}, 'list.column': {'Cluster', 'VmInstance'}, 'export': {'Cluster'},
+        names = {'list.toolbar': {'Cluster', 'VmInstance'}, 'list.column': {'Cluster', 'VmInstance'}, 'export': {'VmInstance'},
                  'detail.tab': {'VpcFirewall'}, 'detail.field': {'VpcFirewall'}, 'globalConfig.field': {'VpcFirewall'},
                  'action.hide': {'Cluster', 'Cluster/delete'}, 'list.filter': {'VmInstance', 'VmInstance/cpuNum'}}
         zpkg_tool.write_ui_exports(exports, '1.7', {'@zstack/utils': {'a'}})
@@ -2656,9 +2655,9 @@ class TestUiCheck(CheckCase):
                              check(slot, resource, module='absent'), slot)
         self.assertEqual(['ui-slot: action.hide Cluster stop requires contract >=1.9'], check('action.hide', 'Cluster', module='stop'))
         # what a list can do beside
-        self.assertEqual([], check('list.column', 'Cluster', column='rate', export=True))
-        self.assertEqual(['ui-slot: list Cluster does not support "filter"'],
-                         check('list.column', 'Cluster', column='rate', export=True, filter=True))
+        self.assertEqual([], check('list.column', 'VmInstance', column='rate', export=True))
+        self.assertEqual(['ui-slot: list Cluster does not support "export"'],
+                         check('list.column', 'Cluster', column='rate', export=True))
 
     def test_an_order_is_one_of_a_list_that_opens_in_it(self):
         exports = os.path.join(self.tmp, 'ui-exports.txt')
@@ -3081,7 +3080,7 @@ class TestUiCheck(CheckCase):
         ui = {'slots': 'ui/slots.json', 'i18n': 'ui/locale/'}
         labels = '{"tpm.statistics":"Statistics"}'
         column = {'slot': 'list.column', 'resource': 'VmInstance', 'module': 'statistics', 'title': 'tpm.statistics'}
-        both = dict(column, export=True, filter=True)
+        both = dict(column, export=True)
 
         def check(entries, contract='>=1.8'):
             files = {'ui/slots.json': json.dumps(entries), 'ui/locale/en-US.json': labels, 'ui/locale/zh-CN.json': labels,
@@ -3099,7 +3098,7 @@ class TestUiCheck(CheckCase):
 
     def test_a_drawn_column_names_its_column_on_the_server_to_be_exported(self):
         cell = {'slot': 'list.column', 'resource': 'VmInstance', 'module': './Cell', 'title': 'tpm.tab'}
-        named = dict(cell, column='department', export=True, filter=True)
+        named = dict(cell, column='department', export=True)
         manifest = json.dumps({'shared': [{'name': zpkg_tool.UI_TOOLKIT, 'singleton': True}]})
 
         def check(entries, contract='>=1.8'):

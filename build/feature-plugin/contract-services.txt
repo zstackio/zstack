@@ -163,8 +163,6 @@ org.zstack.header.plugin.contract.MessageDoneHook
 # Http.runBeforeAsyncJsonPostExts reads from the registry before each agent command it posts, it looks the table up
 # by the command's path
 org.zstack.header.plugin.contract.AgentCommandPayload
-# Read-only option matching for admin ZQL queries, scoped to the loaded provider.
-org.zstack.header.plugin.contract.ListColumnFilter
 # Declared count limits for local, account-owned ResourceVO entities.
 org.zstack.header.plugin.contract.ResourceQuota
 # Preserve create-message validators and owner checks without exposing arbitrary TagManager operations.

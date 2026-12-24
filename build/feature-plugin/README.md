@@ -112,7 +112,7 @@ packed, not run.
 | build a page like the platform's own | [Cloud page components](#cloud-page-components), [Public page toolkit v1](#public-page-toolkit-v1-contract-16), [Page addresses](#page-addresses) | `ui/routes.json`, `ui/menus.json`, `@zstack/design-biz-cloud/feature-plugin-v1` |
 | add a tab, a field, a column, a tool or a card to a page of the platform | [Page slots](#page-slots) | `detail.tab`, `detail.field`, `list.column`, `list.toolbar`, `dashboard.card`; `list.action` (reserved) |
 | add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in, and `wizard.step`, are reserved |
-| have a column exported, or filter by it | [Page slots](#page-slots), "Columns of a list"; [Filtering a list by a plugin's column](#filtering-a-list-by-a-plugins-column-contract-16) | `"export": true`; `"filter": true` with `ListColumnFilter` (reserved) |
+| have a column exported | [Page slots](#page-slots), "Columns of a list" | `"export": true` |
 | show how many resources there are | [Selecting native controls](#selecting-native-controls-contract-15), "Cards that count" | `dashboard.card` with `count` |
 | add a button to the console of a VM | [Page slots](#page-slots) | `console.action` |
 | search a list by one more field, hide a button of the platform | [Selecting native controls](#selecting-native-controls-contract-15) | `list.filter`, `action.hide` |
@@ -562,7 +562,7 @@ node refuse it otherwise, naming the interface.
 | `ListenerBackendPolicy` | `RouterFillIns` ("Router plugins") |
 | `NetworkLinkHealthPolicy` | `VmHealthCheck`, whose context has the links ("Ill VMs") |
 | `applicability.hostOs` with `arch` | `applicability.hosts` ("Limit a plugin to tested KVM hosts") |
-| `list.exportColumn`, `list.columnFilter` | `list.column` with `"export": true`, `"filter": true` ("Columns of a list") |
+| `list.exportColumn` | `list.column` with `"export": true` ("Columns of a list") |
 | `form.requiredField` | `form.field` with `"required": true` ("Page slots") |
 | `monitor.widget` | `dashboard.card` on `Tenant` with the module `count` ("Cards that count") |
 | texts `<id>.term.*` in the locale files | `ui/terms.json` ("Contract mode") |
@@ -1824,37 +1824,6 @@ matching and unrelated fields alone. Reject invalid filters using the normal API
 error. Keep the same validation in the page to give immediate feedback to users.
 An older package using the query API without referencing this type keeps its contract.
 
-#### Filtering a list by a plugin's column (contract 1.6)
-
-*Reserved, see [Contents](#contents).*
-
-One bean of type `ListColumnFilter` answers which rows of a list match the option a user chose in the filter of the
-package's own column. The platform puts the answer into the list's query, before it sorts and pages.
-`match(resource, column, optionUuid)` gets the name of the list as the package declares it: `FlatNetwork` for the list
-of flat networks, although its rows are `L3Network` inventories, and `L2Network.FlatNetwork` for the list on another
-page. Refuse a list, a column or an option you do not know with an exception. Return the UUIDs of the list's rows, each
-once, and an empty list when nothing matches. An answer has 10 seconds and at most 10000 UUIDs: with more, the list
-shows an error that asks for a narrower filter.
-
-```java
-public class ByDepartment implements ListColumnFilter {
-    public List<String> match(String resource, String column, String optionUuid) {
-        if (!"VmInstance".equals(resource) || !"department".equals(column)) {
-            throw new IllegalArgumentException("no such column: " + resource + " " + column);
-        }
-        return vmsOf(optionUuid);
-    }
-}
-```
-
-The options come from a synchronous GET of the plugin at `/<plugin-id>/column-options` with the query parameters
-`resource` and `column`. It answers with the label of each option under a UUID of 32 lowercase hexadecimal digits, and
-the UUID of the one that the user chooses is the `optionUuid` above:
-
-```json
-{"options": {"0123456789abcdef0123456789abcdef": "Finance", "11111111111111111111111111111111": "Sales"}}
-```
-
 ### Requests that can go together (contract 1.8)
 
 *Reserved, see [Contents](#contents).*
@@ -2572,7 +2541,7 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | every other list that takes one, such as `Volume` and `Cluster.Host` (1.8) | the list | `{resourceUuid, resource, parentUuid?, pageUuids, refreshCount}` | the same. `parentUuid` is the object on whose page the list stands. |
-| `list.column` with the name of a column as `module` | every list that takes a `list.column` (1.8) | the list, and where the list can do it its export and its filters | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
+| `list.column` with the name of a column as `module` | every list that takes a `list.column` (1.8) | the list, and where the list can do it its export | no page code | the platform draws the texts of the plugin's server part ("Columns of a list") |
 | `detail.field` | `VmInstance`, `Cluster`, `BackupJob`; every name with a detail page but `GpuDeviceSpec`, `VGpuDeviceSpec`, `Organization` and `Tag` (1.8) | the resource's detail page, basic information | `{resourceUuid, resource}` | adds one field per slot, labelled `title` ("Detail pages") |
 | `form.field` | `ResizeRootVolume` | a VM's root volume resize dialog; the volume list's resize dialog on a root volume | `{resourceUuids, resources, onChange(systemTags)}` | renders the field under the size field; adds the tags it reports to the `systemTags` of every call |
 | `form.field` | `ResizeDataVolume` | the volume list's resize dialog on a data volume; the block volume expand dialog | the same | the same |
@@ -2604,9 +2573,8 @@ Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugin
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
 `resource`: `Cluster` is the list of clusters and the detail page of a cluster, `Cluster.Host` the list of hosts inside
 that page. The lines `1.8 <slot> <names>` of `ui-exports.txt` say which names a slot takes, with `<name>/<key>` for the
-buttons and search fields of the platform `action.hide` and `list.filter` choose from, the lines `1.8 export` and
-`1.8 filter` which lists put a plugin's column into their export or their filters, the line `1.8 count` which lists a
-card can count, the line `1.8 list.defaultOrder` which lists open in the order of a plugin's setting. A name keeps its
+buttons and search fields of the platform `action.hide` and `list.filter` choose from, the line `1.8 export` which
+lists put a plugin's column into their export, the line `1.8 count` which lists a card can count, the line `1.8 list.defaultOrder` which lists open in the order of a plugin's setting. A name keeps its
 meaning; a later contract may add names. The build refuses a name that the UI of the lowest declared contract does not
 have, `ui-slot: list.toolbar Cluster requires contract >=1.8`. The installation refuses one that the installed Cloud UI
 does not have, and a node whose Cloud UI was put back to a release without the name does not load the plugin.
@@ -2932,29 +2900,28 @@ The host starts a refresh of the table that owns this toolbar with its current f
 Other tables for the same resource keep their data. The request may still be in flight
 when the promise resolves. Hosts without a refresh handler omit the callback.
 
-**Columns of a list (contract 1.8).** One entry `list.column` is one column of the list, drawn, exported and searchable
-as the entry says:
+**Columns of a list (contract 1.8).** One entry `list.column` is one column of the list, drawn and exported as the
+entry says:
 
 ```json
 [
   {"slot": "list.column", "resource": "VmInstance", "module": "rate", "title": "metrics.rate", "export": true},
   {"slot": "list.column", "resource": "VmInstance", "module": "./Department", "title": "metrics.department",
-   "column": "department", "export": true, "filter": true, "columnLayout": {"size": 200}}
+   "column": "department", "export": true, "columnLayout": {"size": 200}}
 ]
 ```
 
 - `module` without `./` is a column of the plugin's server part: the platform draws its text, the package needs
   `ui.slots` and `ui.i18n` but no page code. `module` `./Name` is a cell of the package's own.
-- `column`, only beside a cell of one's own, names the column of the server part with the same content. `export` and
-  `filter` need it.
+- `column`, only beside a cell of one's own, names the column of the server part with the same content. `export`
+  needs it.
 - `export`: the column stands in the export dialog of the list, for the lists of the line `1.8 export` of
-  `ui-exports.txt`. `filter`: its values stand in the list's tool bar as a filter, for those of the line `1.8 filter`.
-  Both are off without the key. The installation is refused with the name of the list where a list cannot do it.
+  `ui-exports.txt`. It is off without the key. The installation is refused with the name of the list where a list
+  cannot do it.
 - `columnLayout.size` (reserved): the width, 80 to 480.
 
-The names are lower camel case. In the conditions of a list the filter by a column has the key
-`plugin.export.<id>.<column>`, for example `plugin.export.metrics.rate`. In an exported file `title` is the header of
-the column; the platform handles the filters and pages of the list and the user's selection.
+The names are lower camel case. In an exported file `title` is the header of the column; the platform handles the
+filters and pages of the list and the user's selection.
 
 Provide a synchronous GET at `/<plugin-id>/export-columns`. The query parameters are `resource` (the list of the entry,
 for example `Cluster.VmInstance`), `column`, and `resourceUuids` (up to 50 comma-separated UUIDs).
@@ -2962,8 +2929,7 @@ Return `values` as an object keyed by exactly these UUIDs. Each value is plain t
 when the resource has no related data. Validate the resource, field and identifiers in the plugin.
 The page and the export call it in the session of the user. The column is the administrator's unless its entry names the
 message of this GET in `requiredApis`; members of a project whose role allows the message then have the column too. The
-platform does not check the UUIDs of this call: answer them only for resources the caller may read. The filter by a
-column stays the administrator's.
+platform does not check the UUIDs of this call: answer them only for resources the caller may read.
 An unavailable provider, failed lookup, changed package or incomplete reply fails the export.
 The built-in list and exports without the plugin field make no requests to that provider.
 
@@ -2984,8 +2950,6 @@ private void export(APIExportSampleColumnsMsg msg) {
     bus.reply(msg, reply);
 }
 ```
-
-A `filter` also needs the options and the answer of "Filtering a list by a plugin's column".
 
 A `list.column` is appended after the list's own columns and is always shown. It is not in the user's column chooser,
 and in an export of the list only with `"export": true` (contract 1.8). A cell's module gets its own row and, where the
