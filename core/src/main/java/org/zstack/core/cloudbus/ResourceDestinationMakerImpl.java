@@ -78,9 +78,15 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
     }
 
     @Override
-    public synchronized NodeInfo getNodeInfo(String nodeUuid) {
-        NodeInfo info = nodes.get(nodeUuid);
+    public NodeInfo getNodeInfo(String nodeUuid) {
+        NodeInfo info;
+        synchronized (this) {
+            info = nodes.get(nodeUuid);
+        }
+
         if (info == null) {
+            // not under the lock: when the database VIP has just moved, an old connection gives no answer for many minutes,
+            // and every message and the stop of this node need the ring
             ManagementNodeVO vo = dbf.findByUuid(nodeUuid, ManagementNodeVO.class);
             if (vo == null) {
                 throw new ManagementNodeNotFoundException(nodeUuid);
@@ -89,8 +95,10 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
             info = new NodeInfo(vo);
             // a node that is still starting gets its replies but no work: the heartbeat check knows running nodes only
             if (vo.getState() == ManagementNodeState.RUNNING) {
-                nodeHash.add(nodeUuid);
-                nodes.put(nodeUuid, info);
+                synchronized (this) {
+                    nodeHash.add(nodeUuid);
+                    nodes.put(nodeUuid, info);
+                }
             }
         }
 
