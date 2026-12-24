@@ -128,7 +128,7 @@ packed, not run.
 
 | You want to | Read | With |
 | --- | --- | --- |
-| bind the package to a module of the license | [Require an add-on for a package](#require-an-add-on-for-a-package), [Report which resources use an add-on](#report-which-resources-use-an-add-on) | `license.addon`, `AddonResourceUsage` (both reserved) |
+| bind the package to a module of the license | [Require an add-on for a package](#require-an-add-on-for-a-package) | `license.addon` (reserved) |
 | ask what the license allows | [Licensed platform capabilities](#licensed-platform-capabilities) | `PlatformLicenseQuery` |
 | keep a package that is in use, clean up when it goes | [Uninstall, upgrade and the plugin's data](#uninstall-upgrade-and-the-plugins-data) | `lifecycle`, `PluginUsageChecker` |
 | know when an installation takes effect | [Plugins taking effect with a restart](#plugins-taking-effect-with-a-restart) | `activation` |
@@ -3609,29 +3609,6 @@ or upgrade operation for a different version.
 For restart packages, a refresh can update the authorization of the version that booted with the
 node. It cannot load a pending replacement or remove classes from the running server. Code that
 uses a separately licensed platform capability must still check it when invoked.
-
-### Report which resources use an add-on
-
-*Reserved, see [Contents](#contents).*
-
-A hot management-node plugin on contract 1.6 can provide one Spring bean implementing
-`org.zstack.header.plugin.contract.AddonResourceUsage`. Declare the exact `license.addon`
-in the signed package. The platform binds that identifier to the loaded package and rejects
-a second provider for the same module, including conflicts with native module reporters.
-An add-on requirement by itself does not register a reporter.
-
-Implement `Set<String> resourceUuids(String quotaType)` as a read-only query of the resources
-that use the feature across the site. For example, a VM feature returns the set of VM UUIDs
-with the feature enabled for `VM` and an empty set for the other quota types. Return host UUIDs
-for `Host`, `CPU_Core` and `CPU_Socket`. The platform selects their current inventory rows
-and sums the corresponding values. Do not return counts or add up samples from other nodes.
-Capacity reporting is outside this interface.
-
-An empty set is an explicit zero. If a query fails, throw an exception. A null result or an
-ID missing from the current platform inventory fails collection for that provider. The platform
-can then retry a pending snapshot without substituting zero for missing data. Keep the whole
-selection within one second and avoid calls that recompute license usage. Unloading the
-plugin withdraws its provider. API authorization and quota enforcement remain separate.
 
 ### Licensed platform capabilities
 

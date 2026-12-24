@@ -292,44 +292,6 @@ public class TestFeaturePluginUnloadOrder {
     }
 
     @Test
-    public void verifiedLicenseAddonIsAvailableDuringLoadAndUnloadAndAbsentForOldPackages() throws Exception {
-        for (String declaration : Arrays.asList("license:\n  addon: vtpm\n", "")) {
-            String expected = declaration.isEmpty() ? null : "vtpm";
-            List<String> observed = new CopyOnWriteArrayList<>();
-            FeaturePluginRuntimeExtensionPoint observer = new FeaturePluginRuntimeExtensionPoint() {
-                @Override
-                public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
-                    observed.add("loaded:" + plugin.getLicenseAddon());
-                }
-
-                @Override
-                public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
-                    observed.add("unloading:" + plugin.getLicenseAddon());
-                }
-
-                @Override
-                public void featurePluginDrained(LoadedFeaturePlugin plugin) {
-                    observed.add("drained:" + plugin.getLicenseAddon());
-                }
-            };
-            PluginRegistryImpl registry = new PluginRegistryImpl();
-            registry.getExtensionList(FeaturePluginRuntimeExtensionPoint.class).add(observer);
-            FeaturePluginLoader loader = loader(Collections.emptyList());
-            set(loader, "pluginRgty", registry);
-            File dir = pluginDir("<bean id=\"probe\" class=\"java.lang.StringBuilder\"/>", declaration);
-            try {
-                LoadedFeaturePlugin view = loader.load("probe", dir);
-                assertEquals(expected, view.getLicenseAddon());
-                loader.unload("probe");
-                String value = String.valueOf(expected);
-                assertEquals(Arrays.asList("loaded:" + value, "unloading:" + value, "drained:" + value), observed);
-            } finally {
-                FileUtils.deleteQuietly(dir);
-            }
-        }
-    }
-
-    @Test
     public void withdrawNewWorkButKeepHandlersUntilDrained() throws Exception {
         PluginRegistryImpl registry = new PluginRegistryImpl();
         List<CharSequence> entries = registry.getExtensionList(CharSequence.class);

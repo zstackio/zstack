@@ -213,7 +213,6 @@ ACC_PUBLIC, ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_SYNTHETIC, ACC_ANNOTATIO
 AROUND_CLOSURE = 'org/aspectj/runtime/internal/AroundClosure'
 # what would make a plugin R is a problem in contract mode
 CONTRACT_REASONS = {'startup-reference': 'contract-reference', 'startup-registration': 'contract-startup-registration'}
-ADDON_RESOURCE_USAGE = 'org.zstack.header.plugin.contract.AddonResourceUsage'
 # implementation classes, and the classes nested in them, by the simple name of the top-level class
 IMPLEMENTATION_SUFFIXES = ('Impl', 'Base', 'Factory', 'Flow', 'Manager', 'Host')
 CONSTANT_ANNOTATIONS = ('Lorg/zstack/core/config/GlobalConfigDefinition;', 'Lorg/zstack/core/GlobalPropertyDefinition;',
@@ -1458,16 +1457,6 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     spec = contract_spec(requires.get('contract'))
     contract_version = tuple(map(int, spec.groups())) if spec else (0, 0)
     contract_15 = bool(spec and int(spec.group(1)) == 1 and int(spec.group(2)) >= 5)
-    contract_16 = bool(spec and int(spec.group(1)) == 1 and int(spec.group(2)) >= 6)
-    has_addon_resource_usage = any(
-        _unsupported_kind(name, mn_supers, {ADDON_RESOURCE_USAGE: 'add-on resource usage provider'})
-        for name in mn_supers)
-    if has_addon_resource_usage:
-        addon = license_spec.get('addon') if isinstance(license_spec, dict) else None
-        if not isinstance(addon, str) or not addon.strip():
-            problems.append('AddonResourceUsage requires a non-empty license.addon')
-        if not contract_16:
-            problems.append('AddonResourceUsage requires contract >=1.6')
     mn = desc.get('mn') or {}
     problems += ['%s in mn.%s is not in the package' % (name, key) for key in ('jars', 'config')
                  for name in mn.get(key) or [] if not os.path.isfile(os.path.join(stage, name))]

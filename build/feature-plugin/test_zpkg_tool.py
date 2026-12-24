@@ -1411,29 +1411,6 @@ class TestContractList(CheckCase):
             self.assertNotIn(former, contract)
             self.assertIn(package + now.split()[0], contract)
 
-    def test_addon_resource_usage_requires_addon_and_contract_16(self):
-        usage = 'org.zstack.header.plugin.contract.AddonResourceUsage'
-        impl = 'org.zstack.plugin.tpm.UsageProvider'
-        self.platform_classes({usage: ((), (), INTERFACE)})
-        refs = [usage]
-        supers = {impl: (usage,)}
-        class_files = {impl: make_class(impl, (), (usage,))}
-
-        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.6'})
-        problems = self.run_check(refs=refs, desc=desc, supers=supers, class_files=class_files)
-        self.assertIn('AddonResourceUsage requires a non-empty license.addon', problems)
-
-        desc['license'] = {'addon': 'sample-addon'}
-        for floor in ('1.4', '1.5'):
-            low = dict(desc, requires={'contract': '>=' + floor})
-            problems = self.run_check(refs=refs, desc=low, supers=supers, class_files=class_files)
-            self.assertIn('AddonResourceUsage requires contract >=1.6', problems)
-
-        self.assertEqual(([], 'H', []),
-                         self.run_full(refs=refs, desc=desc, supers=supers, class_files=class_files))
-        self.assertEqual(([], 'H', []), self.run_full(desc=desc))
-        self.assertEqual(([], 'H', []), self.run_full())
-
     def test_contract_mode_checks_against_the_generated_list_and_the_services(self):
         self.platform_classes({'org.zstack.header.vm.VmInstanceVO': ((), (), 0x21, ('Ljavax/persistence/Entity;',))})
         self.plain('org.zstack.iam2.attribute.project.Retire')

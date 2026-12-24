@@ -485,9 +485,6 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
             Map<String, Object> mn = desc.get("mn") == null ? new HashMap<>() : (Map<String, Object>) desc.get("mn");
             List<String> jars = jars(desc);
             List<String> entityNames = mn.get("entities") == null ? new ArrayList<>() : (List<String>) mn.get("entities");
-            Map<String, Object> license = desc.get("license") == null
-                    ? Collections.emptyMap() : (Map<String, Object>) desc.get("license");
-            String licenseAddon = license.get("addon") == null ? null : (String) license.get("addon");
             List<URL> urls = new ArrayList<>();
             for (String jar : jars) {
                 urls.add(new File(dir, jar).toURI().toURL());
@@ -545,7 +542,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
 
             limited(p, "the construction of its beans", p.dir, SPRING_FOLDER, loadMillis, () -> p.context = springContext(p, files));
             p.view = new LoadedFeaturePlugin(id, p.classLoader, p.classes, files, p.entities, p.context,
-                    (String) desc.get("adopts"), licenseAddon, p.contractMinor);
+                    (String) desc.get("adopts"), p.contractMinor);
             p.view.acceptCalls(false);
             return p;
         } catch (Throwable t) {

@@ -26,7 +26,6 @@ public class LoadedFeaturePlugin {
     private final String id;
     private final int contractMinor;
     private final String adoptedModule;
-    private final String licenseAddon;
     private final ClassLoader classLoader;
     private final List<Class<?>> classes;
     private final Map<String, File> files;
@@ -194,15 +193,8 @@ public class LoadedFeaturePlugin {
 
     LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
                         List<Class<?>> entities, ApplicationContext context, String adoptedModule, int contractMinor) {
-        this(id, classLoader, classes, files, entities, context, adoptedModule, null, contractMinor);
-    }
-
-    LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
-                        List<Class<?>> entities, ApplicationContext context, String adoptedModule,
-                        String licenseAddon, int contractMinor) {
         this.contractMinor = contractMinor;
         this.adoptedModule = adoptedModule;
-        this.licenseAddon = licenseAddon;
         this.context = context;
         this.id = id;
         this.classLoader = classLoader;
@@ -221,11 +213,6 @@ public class LoadedFeaturePlugin {
     /** The module verified by the platform before loading, null for ordinary plugins. */
     public String getAdoptedModule() {
         return adoptedModule;
-    }
-
-    /** The add-on declared by the verified package, or null when it has no license declaration. */
-    public String getLicenseAddon() {
-        return licenseAddon;
     }
 
     /** A contract package must opt in before a registry publishes a new capability. Legacy SDK packages

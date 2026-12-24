@@ -275,8 +275,6 @@ org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo
 
 # Conditions exposed by APIQueryMessage.getConditions().
 org.zstack.header.query.QueryCondition
-# Site-wide resource UUIDs for add-on license usage.
-org.zstack.header.plugin.contract.AddonResourceUsage
 # @since 1.7
 # The cloud router runtime: a plugin's own commands to its program, and its fill-ins in zvr's configuration.
 org.zstack.header.plugin.contract.RouterPluginCommands
