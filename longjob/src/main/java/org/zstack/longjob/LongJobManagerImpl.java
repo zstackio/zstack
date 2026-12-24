@@ -1041,7 +1041,7 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
                 return;
             }
             if (Platform.getManagementServerId().equals(now.getManagementNodeUuid())) {
-                doLoadLongJob(now, getLoadOperation(now));
+                doLoadLongJob(now);
             } else {
                 claimLongJob(now);
             }
@@ -1055,7 +1055,7 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
         String node = Platform.getManagementServerId();
         if (tryClaimLongJob(vo, node)) {
             vo.setManagementNodeUuid(node);
-            doLoadLongJob(vo, getLoadOperation(vo));
+            doLoadLongJob(vo);
         }
     }
 
@@ -1069,6 +1069,10 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
                 .setParameter("node", node).setParameter("uuid", vo.getUuid())
                 .setParameter("state", vo.getState().name()).setParameter("name", vo.getJobName())
                 .executeUpdate() == 1;
+    }
+
+    private void doLoadLongJob(LongJobVO vo) {
+        doLoadLongJob(vo, null);
     }
 
     private void doLoadLongJob(LongJobVO vo, LongJobOperation operation) {
