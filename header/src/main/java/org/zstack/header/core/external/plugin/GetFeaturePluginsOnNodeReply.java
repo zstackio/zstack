@@ -16,16 +16,6 @@ public class GetFeaturePluginsOnNodeReply extends MessageReply {
     // not run as they should. A router without a problem has an empty entry, one the node has not heard from has none.
     // Absent on earlier nodes.
     private Map<String, Map<String, Map<String, String>>> routerProblems;
-    // Whether the node knows of a restart of the management nodes that is running. Absent on earlier nodes.
-    private Boolean restartRunning;
-
-    public Boolean getRestartRunning() {
-        return restartRunning;
-    }
-
-    public void setRestartRunning(Boolean restartRunning) {
-        this.restartRunning = restartRunning;
-    }
 
     public Map<String, Map<String, Map<String, String>>> getRouterProblems() {
         return routerProblems;

@@ -203,8 +203,7 @@ public class LoadedFeaturePlugin {
         return context;
     }
 
-    /** A contract package must opt in before a registry publishes a new capability. Legacy SDK packages
-     * are checked against their platform builds instead. */
+    /** A package must opt in before a registry publishes a new capability. */
     public void requireContractMinor(int minor, Class<?> capability) {
         requireContractMinor(contractMinor, minor, capability);
     }

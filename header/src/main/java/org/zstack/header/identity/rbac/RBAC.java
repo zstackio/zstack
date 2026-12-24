@@ -16,8 +16,8 @@ import java.util.*;
 public class RBAC {
     // read concurrently while feature plugins loaded at runtime add and drop theirs
     public static List<Permission> permissions = new java.util.concurrent.CopyOnWriteArrayList<>();
-    public static List<Role> roles = new java.util.concurrent.CopyOnWriteArrayList<>();
-    public static List<GlobalReadableResource> readableResources = new java.util.concurrent.CopyOnWriteArrayList<>();
+    public static List<Role> roles = new ArrayList<>();
+    public static List<GlobalReadableResource> readableResources = new ArrayList<>();
     public static Map<Class, List<APIPermissionCheckerWrapper>> permissionCheckers = new HashMap<>();
     private static Map<Class, List<RBACEntityFormatter>> entityFormatters = new HashMap<>();
 
@@ -543,8 +543,6 @@ public class RBAC {
         private final List<Permission> permissions = new ArrayList<>();
         private final List<RoleBuilder> builders = new ArrayList<>();
         private final List<Role> roles = new ArrayList<>();
-        private final List<GlobalReadableResource> readableResources = new ArrayList<>();
-        private final Map<Role, Set<String>> contributedActions = new HashMap<>();
 
         // A runtime role is owned by this installation, not by the platform's startup role generator.
         public List<Role> getRoles() {
@@ -686,57 +684,6 @@ public class RBAC {
         }
     }
 
-    public static synchronized PluginRbac addDescriptions(Collection<Class<?>> descriptionClasses) {
-        PluginRbac ret = new PluginRbac();
-        int p = permissions.size();
-        int r = roles.size();
-        int g = readableResources.size();
-        int b = roleBuilders.size();
-        int c = roleContributors.size();
-        try {
-            return addDescriptions(descriptionClasses, ret, b, c, p, r, g);
-        } catch (RuntimeException | Error e) {
-            // a description that fails leaves nothing of the plugin behind
-            ret.contributedActions.forEach((role, actions) -> role.allowedActions.removeAll(actions));
-            truncate(permissions, p);
-            truncate(readableResources, g);
-            truncate(roles, r);
-            truncate(roleBuilders, b);
-            truncate(roleContributors, c);
-            throw e;
-        }
-    }
-
-    private static void truncate(List<?> l, int size) {
-        if (l.size() > size) {
-            l.subList(size, l.size()).clear();
-        }
-    }
-
-    private static PluginRbac addDescriptions(Collection<Class<?>> descriptionClasses, PluginRbac ret, int b, int c, int p,
-                                              int r, int g) {
-        describe(descriptionClasses);
-        ret.permissions.addAll(permissions.subList(p, permissions.size()));
-        ret.readableResources.addAll(readableResources.subList(g, readableResources.size()));
-        // as staticInit does for the platform's
-        for (RoleBuilder rb : new ArrayList<>(roleBuilders.subList(b, roleBuilders.size()))) {
-            rb.permissionsByNames.forEach(pname -> rb.role.allowedActions.addAll(findPermissionByName(pname).getNormalAPIs()));
-            roles.add(rb.role);
-        }
-        ret.roles.addAll(roles.subList(r, roles.size()));
-        for (RoleContributor rc : new ArrayList<>(roleContributors.subList(c, roleContributors.size()))) {
-            Role role = findRoleByName(rc.roleName);
-            Set<String> actions = new HashSet<>(rc.actions);
-            rc.normalActionsByPermissionName.forEach(pname -> actions.addAll(findPermissionByName(pname).getNormalAPIs()));
-            actions.removeAll(role.allowedActions);
-            role.allowedActions.addAll(actions);
-            ret.contributedActions.computeIfAbsent(role, k -> new HashSet<>()).addAll(actions);
-        }
-        roleBuilders.subList(b, roleBuilders.size()).clear();
-        roleContributors.subList(c, roleContributors.size()).clear();
-        return ret;
-    }
-
     public static synchronized void remove(PluginRbac added) {
         if (!added.tenantPermissions.isEmpty()) {
             Map<String, PluginRbac> next = new HashMap<>(tenantApis);
@@ -744,9 +691,6 @@ public class RBAC {
             tenantApis = next;
         }
         permissions.removeAll(added.permissions);
-        roles.removeAll(added.roles);
-        readableResources.removeAll(added.readableResources);
-        added.contributedActions.forEach((role, actions) -> role.allowedActions.removeAll(actions));
     }
 
     @StaticInit

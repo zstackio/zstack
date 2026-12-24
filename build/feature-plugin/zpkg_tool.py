@@ -2,7 +2,7 @@
 """Build, check, pack and sign ZStack feature plugin packages (.zpkg).
 
   build --plugin-dir DIR [--ui-dir UI] --out DIR --platform-war WAR... [--key PRIVATE_KEY_PEM] [--mvn-args ARGS] [--ui ZSTACK_UI_TGZ...]
-  check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--hot-list FILE] [--ui ZSTACK_UI_TGZ...]
+  check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--ui ZSTACK_UI_TGZ...]
   gen-contract-list --platform-lib DIR [--out FILE]
   gen-metric-catalog --platform-lib DIR [--out FILE] [--baseline FILE]
   gen-ui-exports --contract X.Y --ui ZSTACK_UI_TGZ... [--out FILE]
@@ -13,8 +13,7 @@ DIR is either a plugin project made from template/ (plugin.yaml, pom.xml, target
 or an unpacked package (plugin.yaml, lib/, classes/, db/, drivers/, agent/, ui/). UI is the plugin's UI
 package in zstack-ui-next (dist/ built by `pnpm run build`, routes.json, menus.json, slots.json, locale/).
 WAR is the unpacked war of a platform build the plugin is for (VERSION, git-commit, WEB-INF/lib), repeated for
-each build plugin.yaml lists as platform.builds. build runs `mvn clean package` in DIR and `pnpm run build` in
-UI, then check, writes activation (R or H) to plugin.yaml, packs and signs (with --key).
+each build. build runs `mvn clean package` in DIR and `pnpm run build` in UI, then check, packs and signs (with --key).
 """
 import argparse
 import ast
@@ -58,8 +57,7 @@ UI_EXPORTS = os.path.join(HERE, 'ui-exports.txt')
 # fails when the shell's React 19 is shared to it. React 19 code may name the first one only, as a fallback.
 REACT18_MARKERS = (b'__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED', b'ReactCurrentOwner')
 
-# the page slots of the platform itself; a module package adds those its module declares (provides.uiSlots)
-# Block targets belong to the host. Module packages cannot add replacement surfaces.
+# Block targets belong to the host.
 REPLACE_BLOCKS = ('L2Create.nicPicker', 'PerformanceAnalysis.exportFilters', 'Directory.siblingOrder')
 UI_HIDEABLE_ACTIONS = {'L3Network': {'set.share.mode', 'cancel.share', 'share', 'revoke'}}
 # Minimum Cloud toolkit version for each new extension point, independent of the node contract.
@@ -104,8 +102,6 @@ UI_OWN_API_EXPORTS = frozenset(('FeaturePluginResourceFilter', 'useFeaturePlugin
 UI_OPERATION_EXPORTS = frozenset(('useFeaturePluginAction', 'useFeaturePluginImageUpload'))
 UI_DISPLAY_EXPORTS = frozenset(('Alert', 'DetailLink', 'FeaturePluginStack', 'FeaturePluginText', 'HelperDoc', 'InlineStatus',
                                 'Label', 'Link', 'Loader', 'Progress', 'Spin', 'Text'))
-# where a module package carries the jars it puts in place of the platform's
-MODULE_LIB = 'mn/WEB-INF/lib/'
 _CONSTRAINT = re.compile(r'^(>=|<=|==|>|<)?(\d+(\.\d+)*)$')
 # what the kvmagent part of a plugin may import besides the standard library; its own modules are imported
 # relatively (SDK spec 5.3)
@@ -133,30 +129,18 @@ COLLECTION_TYPES = frozenset('Ljava/util/%s;' % t for t in (
     'HashSet', 'LinkedHashSet', 'TreeSet', 'ArrayDeque'))
 # the upgrade gate holds and the UI channel lets through only writes under /<plugin id>/
 WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
-# what the platform registers only when it starts, a plugin using it is laid into the war before a start (R):
-# by super class or interface ...
-STARTUP_ONLY_SUPERS = {'org.zstack.header.query.APIQueryMessage': 'query API',
-                         RESOURCE_VO: 'resource',
-                         'org.zstack.zwatch.namespace.AbstractNamespace': 'zwatch namespace',
-                         'org.zstack.zwatch.datatype.Namespace': 'zwatch namespace'}
+# what the platform registers only when it starts, so no plugin can bring it: by super class or interface ...
+STARTUP_ONLY_SUPERS = {RESOURCE_VO: 'resource',
+                       'org.zstack.zwatch.namespace.AbstractNamespace': 'zwatch namespace',
+                       'org.zstack.zwatch.datatype.Namespace': 'zwatch namespace'}
 # ... and by annotation
-STARTUP_ONLY_ANNOTATIONS = {'Lorg/zstack/header/search/Inventory;': 'inventory',
-                              LONG_JOB_FOR: 'long job',
-                              'Lorg/zstack/header/tag/TagDefinition;': 'system tag'}
-# ... except, in contract mode, what a platform registry takes from a plugin when it loads (contract 1.1):
-# TagManagerImpl.featurePluginLoaded registers the system tags of its @TagDefinition classes, QueryFacadeImpl's adds
-# the query metadata of its @Inventory classes, which its query APIs are answered from
-LOAD_TIME_ANNOTATIONS = ('Lorg/zstack/header/tag/TagDefinition;', 'Lorg/zstack/header/search/Inventory;')
-LOAD_TIME_SUPERS = ('org.zstack.header.query.APIQueryMessage',)
-# the platform classes hot loading is verified with, a plugin referencing others starts with the platform (R)
-HOTLOAD_LIST = os.path.join(HERE, 'hotload-v2.txt')
+STARTUP_ONLY_ANNOTATIONS = {LONG_JOB_FOR: 'long job'}
 # every host gets the agent part, plugin.yaml and agent/ as zstack-ctl packs them, in one command
 AGENT_ARCHIVE_LIMIT = 10 * 1024 * 1024
 # Contract plugins start with admin-only RBAC. Contract 1.5 adds only exact tenant API classes and named
 # pre-defined role declarations; unrelated RBAC APIs and overloads remain outside the package contract.
 RBAC_PACKAGE = 'org.zstack.header.identity.rbac.'
-# requires.contract of a plugin in contract mode, matched as a whole and with ASCII digits only; zstack-ctl's
-# feature_plugin checks the same form
+# requires.contract, matched as a whole and with ASCII digits only; zstack-ctl's feature_plugin checks the same form
 CONTRACT_SPEC = re.compile(r'^>=([0-9]+)\.([0-9]+)$')
 _RBAC_TYPE = re.compile(r'org/zstack/header/identity/rbac/[\w$/]+')
 # types a plugin class may name; RBAC itself only as the outer class of PermissionBuilder (javac's InnerClasses)
@@ -197,7 +181,7 @@ RBAC_ALLOWED_MEMBERS = RBAC_ADMIN_MEMBERS | {
 }
 # the only type of the package a plugin class may extend or implement
 RBAC_ALLOWED_SUPER = RBAC_PACKAGE + 'RBACDescription'
-# A plugin in contract mode may reference the platform classes of contract_classes() and the services and extension
+# A plugin may reference the platform classes of contract_classes() and the services and extension
 # interfaces this file lists by hand; a reference to any other platform class is refused.
 CONTRACT_SERVICES = os.path.join(HERE, 'contract-services.txt')
 METRIC_CATALOG_GENERATOR = os.path.join(HERE, 'MetricCatalogGenerator.java')
@@ -210,8 +194,6 @@ ACC_PUBLIC, ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_SYNTHETIC, ACC_ANNOTATIO
     0x0001, 0x0002, 0x0008, 0x0200, 0x1000, 0x2000, 0x4000
 # what AspectJ weaving generates for an around advice; it calls into the woven implementation
 AROUND_CLOSURE = 'org/aspectj/runtime/internal/AroundClosure'
-# what would make a plugin R is a problem in contract mode
-CONTRACT_REASONS = {'startup-reference': 'contract-reference', 'startup-registration': 'contract-startup-registration'}
 # implementation classes, and the classes nested in them, by the simple name of the top-level class
 IMPLEMENTATION_SUFFIXES = ('Impl', 'Base', 'Factory', 'Flow', 'Manager', 'Host')
 CONSTANT_ANNOTATIONS = ('Lorg/zstack/core/config/GlobalConfigDefinition;', 'Lorg/zstack/core/GlobalPropertyDefinition;',
@@ -424,30 +406,10 @@ def missing_members(stage, platform_lib):
     return sorted(problems)
 
 
-PLATFORM_COMMITS = 'platform-commits'
-PLATFORM_REPOS = ('premium', 'zstack', 'zstack-ui-next', 'zstack-utility')
-
-
-def platform_commits_build(version_file, commits_file):
-    """<version>@<the first 12 hex of the sha1 of the commits of the four repos a platform build is made of>: the
-    last word of VERSION; platform-commits has one '<repo> <commit>' line per repo, hashed sorted by repo."""
-    commits = dict(l.split(None, 1) for l in commits_file.split('\n') if l.strip())
-    missing = [r for r in PLATFORM_REPOS if not re.match(r'^[0-9a-f]{40}$', commits.get(r, '').strip())]
-    if missing:
-        raise SystemExit('%s names no commit of %s' % (PLATFORM_COMMITS, ', '.join(missing)))
-    canonical = ''.join('%s %s\n' % (r, commits[r].strip()) for r in PLATFORM_REPOS)
-    return '%s@%s' % (version_file.split()[-1], hashlib.sha1(canonical.encode('utf-8')).hexdigest()[:12])
-
-
 def platform_build_id(war_dir):
-    """The build of the war: from platform-commits, or for a war from before it, <version>@<the first 12 hex of the
-    zstack commit git-commit names>."""
+    """The build of the war: <version>@<the first 12 hex of the zstack commit git-commit names>."""
     with open(os.path.join(war_dir, 'VERSION')) as f:
         version = f.read()
-    commits = os.path.join(war_dir, PLATFORM_COMMITS)
-    if os.path.exists(commits):
-        with open(commits) as f:
-            return platform_commits_build(version, f.read())
     with open(os.path.join(war_dir, 'git-commit')) as f:
         commit = f.readline().split()[1]
     return '%s@%s' % (version.split()[-1], commit[:12])
@@ -602,7 +564,7 @@ def platform_entity_names(platform_lib):
 
 
 def _unsupported_kind(name, hierarchy, supers, seen=()):
-    # through the plugin's own classes; extending a platform class off the hot list is a startup reference already
+    # through the plugin's own classes; extending a platform class outside the contract is a problem already
     for s in hierarchy.get(name, ()):
         if s in supers:
             return supers[s]
@@ -825,32 +787,27 @@ def _agent_import_allowed(module, allowed=AGENT_ALLOWED_MODULES):
     return any(module == m or module.startswith(m + '.') for m in allowed)
 
 
-def activation_reasons(references, classes, hot, generated=frozenset(), exact_only=frozenset(), contract=False,
-                       contract_15=False, resources=frozenset()):
-    """Why a plugin has to start with the platform (R); none means it can be hot loaded (H).
-    hot: (allow, deny) of the hot load list; generated: classes listed besides its allow patterns (contract mode),
-    the deny patterns take them off as well; exact_only: classes only an allow line without '*' admits; contract:
-    whether the plugin is in contract mode, whose LOAD_TIME_ANNOTATIONS and LOAD_TIME_SUPERS the platform registers
-    at load."""
-    allow, deny = hot
-    startup_only = dict((a, k) for a, k in STARTUP_ONLY_ANNOTATIONS.items()
-                        if not (contract and (a in LOAD_TIME_ANNOTATIONS or contract_15 and a == LONG_JOB_FOR)))
-    startup_supers = dict((s, k) for s, k in STARTUP_ONLY_SUPERS.items() if not (contract and s in LOAD_TIME_SUPERS))
+def contract_problems(references, classes, services, generated, exact_only, contract_15=False, resources=frozenset()):
+    """The platform classes a plugin uses outside the contract, and what it brings that the platform registers only when
+    it starts. services: (allow, deny) of CONTRACT_SERVICES; generated: classes listed besides its allow patterns, the
+    deny patterns take them off as well; exact_only: classes only an allow line without '*' admits."""
+    allow, deny = services
+    startup_only = dict((a, k) for a, k in STARTUP_ONLY_ANNOTATIONS.items() if not (contract_15 and a == LONG_JOB_FOR))
 
     def listed(c):
         if any(fnmatch.fnmatchcase(c, p) for p in deny):
             return False
         return c in generated or services_admit(c, allow, exact_only)
-    reasons = ['startup-reference: %s' % c for c in sorted(references) if not listed(c)]
+    problems = ['contract-reference: %s' % with_replacement(c) for c in sorted(references) if not listed(c)]
     hierarchy = dict((name, supers) for name, _, supers, _ in classes)
     for name, strings, _, _ in classes:
         kind = next((k for a, k in sorted(startup_only.items()) if a in strings), None) or \
-            _unsupported_kind(name, hierarchy, startup_supers)
-        if kind == 'resource' and contract and contract_15 and name in resources:
+            _unsupported_kind(name, hierarchy, STARTUP_ONLY_SUPERS)
+        if kind == 'resource' and contract_15 and name in resources:
             continue
         if kind:
-            reasons.append('startup-registration: %s (%s)' % (name, kind))
-    return reasons
+            problems.append('contract-startup-registration: %s (%s)' % (name, kind))
+    return problems
 
 
 def contract_category(name, flags, strings, is_message, annotations=(), static=(), in_message=False):
@@ -1050,7 +1007,6 @@ def platform_problems(stage, classes, platform_lib):
 
 
 def version_satisfies(version, spec):
-    """Every part of a module package version counts (<platform version>.<n>), as zstack-ctl compares it."""
     for constraint in str(spec).split():
         m = _CONSTRAINT.match(constraint)
         if not m:
@@ -1061,58 +1017,6 @@ def version_satisfies(version, spec):
         if not {'>=': a >= b, '<=': a <= b, '==': a == b, '>': a > b, '<': a < b}[m.group(1) or '==']:
             return False
     return True
-
-
-def read_module_package(path):
-    with tarfile.open(path, 'r:gz') as tar:
-        return yaml.safe_load(tar.extractfile(DESCRIPTOR).read())
-
-
-def module_lib(platform_lib, module_packages, tmp):
-    """The platform's WEB-INF/lib as it is with the module packages installed: links to the platform's jars, those
-    a module package carries in their place."""
-    lib = tempfile.mkdtemp(dir=tmp)
-    for jar in os.listdir(platform_lib):
-        os.symlink(os.path.join(platform_lib, jar), os.path.join(lib, jar))
-    for path in module_packages:
-        with tarfile.open(path, 'r:gz') as tar:
-            for m in tar.getmembers():
-                rest = m.name[len(MODULE_LIB):]
-                if m.isfile() and m.name.startswith(MODULE_LIB) and rest.endswith('.jar') and '/' not in rest:
-                    target = os.path.join(lib, rest)
-                    if os.path.lexists(target):
-                        os.remove(target)
-                    with open(target, 'wb') as f:
-                        f.write(tar.extractfile(m).read())
-    return lib
-
-
-def required_plugins(desc):
-    """id -> version constraint or None of each plugin or module package the plugin requires."""
-    required = {}
-    for dep in (desc.get('requires') or {}).get('plugins') or []:
-        dep_id, spec = (dep.get('id'), dep.get('version')) if isinstance(dep, dict) else (dep, None)
-        required[dep_id] = spec
-    return required
-
-
-def module_package_problems(desc, modules, builds):
-    """A module package a plugin is checked with must be one it requires, at a version it accepts, bound to every
-    platform build it is checked against."""
-    required = required_plugins(desc)
-    problems = []
-    for m in modules:
-        if m['id'] not in required or (required[m['id']] and not version_satisfies(m['version'], required[m['id']])):
-            problems.append('module-package-not-required: %s' % m['id'])
-        if [b for b in builds if b not in ((m.get('platform') or {}).get('builds') or [])]:
-            problems.append('module-package-build-mismatch: %s' % m['id'])
-    return problems
-
-
-def contract_mode(desc):
-    """A plugin.yaml with requires.contract (present and not empty) is checked by the contract; one without it by the
-    earlier design."""
-    return bool((desc.get('requires') or {}).get('contract'))
 
 
 def host_targets(desc):
@@ -1324,16 +1228,11 @@ def vrouter_elf_machine(stream):
     return int.from_bytes(header[18:20], 'little')
 
 
-def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
-    """platforms: platform build -> the root of its war, the plugin is checked against each and must declare
-    exactly these as platform.builds (in contract mode none); with more than one, a problem of one build is prefixed
-    with it.
-    hot_list: the hot load list of the earlier design; in contract mode CONTRACT_SERVICES and each build's
-    contract_classes() take its place.
+def check(stage, platforms, jdeps_outputs=None):
+    """platforms: platform build -> the root of its war, the plugin is checked against each; with more than one, a
+    problem of one build is prefixed with it.
     jdeps_outputs: platform build -> a file of `jdeps -verbose:class` output to use instead of running jdeps.
-    module_packages: paths of the module packages the plugin requires, installed on each build; their jars stand in
-    for the platform's and their page slots add to the platform's.
-    Returns (problems, activation, reasons); a plugin is R if it is on any of the builds."""
+    Returns the problems."""
     with open(os.path.join(stage, DESCRIPTOR)) as f:
         desc = yaml.safe_load(f)
     problems = []
@@ -1348,21 +1247,14 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         host_targets(desc)
     except ValueError as e:
         problems.append(str(e))
-    declared = sorted(set((desc.get('platform') or {}).get('builds') or []))
     requires = desc.get('requires') or {}
     # an empty, zero or false value is neither a contract spec nor absent
-    if 'contract' in requires and not contract_spec(requires['contract']):
+    if 'contract' not in requires:
+        problems.append('plugin.yaml is missing requires.contract')
+    elif not contract_spec(requires['contract']):
         problems.append('contract-spec: %r' % (requires['contract'],))
-    if contract_mode(desc):
-        # a contract plugin is bound to the contract version, not to platform builds or module packages
-        if declared:
-            problems.append('contract-platform-builds: platform.builds')
-        problems += ['contract-module-requirement: %s' % i for i in required_plugins(desc)
-                     if str(i).endswith('-module')]
-    elif declared != sorted(platforms):
-        problems.append('platform-builds-mismatch: declared %s checked %s' % (','.join(declared), ','.join(sorted(platforms))))
-    modules = [read_module_package(p) for p in module_packages]
-    problems += module_package_problems(desc, modules, platforms)
+    if desc.get('activation', 'H') != 'H':
+        problems.append('activation must be H')
 
     mn_supers, jobs = {}, {}
     classes = sorted(plugin_classes(stage, mn_supers, jobs))
@@ -1400,56 +1292,29 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                     re.escape(prefix) + '[A-Z][a-zA-Z0-9]*Msg', simple) or not _unsupported_kind(
                     job, mn_supers, {'org.zstack.header.longjob.LongJob': 'long job'}):
                 problems.append('invalid plugin long job: %s for %s' % (job, api))
-    if contract_mode(desc):
-        floor = tuple(map(int, spec.groups())) if spec else (0, 0)
-        hot = load_allowlist(CONTRACT_SERVICES, floor)
-    else:
-        hot = load_allowlist(hot_list)
-    reasons = set()
+    services = load_allowlist(CONTRACT_SERVICES, contract_version)
+    outside = set()
     api_platform_libs = []
-    tmp = tempfile.mkdtemp()
-    try:
-        for build, war in sorted(platforms.items()):
-            platform_lib = os.path.join(war, 'WEB-INF', 'lib')
-            if module_packages:
-                platform_lib = module_lib(platform_lib, module_packages, tmp)
-            api_platform_libs.append(platform_lib)
-            if jdeps_outputs:
-                with open(jdeps_outputs[build]) as f:
-                    output = f.read()
-            else:
-                output = run_jdeps(stage, platform_lib)
-            references = jdeps_references(output, set(os.listdir(platform_lib))) | \
-                annotation_references(stage, platform_lib)
-            generated, exact_only = frozenset(), frozenset()
-            if contract_mode(desc):
-                # ruling 2: an extension interface is in the contract only by a line of its own
-                generated, exact_only = set(contract_classes(platform_lib)), extension_interfaces(platform_lib,
-                                                                                                    references)
-            reasons.update(activation_reasons(references, classes, hot, generated, exact_only, contract_mode(desc),
-                                              contract_15, resources))
-            if contract_15 and jobs:
-                apis = plugin_api_message_classes(mn_supers, [platform_lib])
-                problems += ['long job target is not a plugin API: %s' % api
-                             for api in sorted(set(jobs.values()) - apis)]
-            mark = '[%s] ' % build if len(platforms) > 1 else ''
-            problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
-            if any(fields.get('category') == desc['id'] for _, fields in config_entries(os.path.join(war, 'WEB-INF'))):
-                problems.append(mark + 'platform-config-category: %s' % desc['id'])
-    finally:
-        shutil.rmtree(tmp)
-    reasons = sorted(reasons)
-    if contract_mode(desc):
-        # no contract plugin takes effect with a restart: what would make it R is refused
-        problems += ['%s: %s' % (CONTRACT_REASONS[k], with_replacement(rest))
-                     for k, rest in (r.split(': ', 1) for r in reasons)]
-        reasons = []
-    activation = 'R' if reasons else 'H'
-    # drivers are loaded by the running management node only
-    if activation == 'R' and glob.glob(os.path.join(stage, 'drivers', '*')):
-        problems.append('restart-with-drivers: drivers/')
-    if activation == 'R':
-        problems += restart_migration_problems(stage)
+    for build, war in sorted(platforms.items()):
+        platform_lib = os.path.join(war, 'WEB-INF', 'lib')
+        api_platform_libs.append(platform_lib)
+        if jdeps_outputs:
+            with open(jdeps_outputs[build]) as f:
+                output = f.read()
+        else:
+            output = run_jdeps(stage, platform_lib)
+        references = jdeps_references(output, set(os.listdir(platform_lib))) | annotation_references(stage, platform_lib)
+        # an extension interface is in the contract only by a line of its own
+        outside.update(contract_problems(references, classes, services, set(contract_classes(platform_lib)),
+                                         extension_interfaces(platform_lib, references), contract_15, resources))
+        if contract_15 and jobs:
+            apis = plugin_api_message_classes(mn_supers, [platform_lib])
+            problems += ['long job target is not a plugin API: %s' % api for api in sorted(set(jobs.values()) - apis)]
+        mark = '[%s] ' % build if len(platforms) > 1 else ''
+        problems += [mark + p for p in platform_problems(stage, classes, platform_lib)]
+        if any(fields.get('category') == desc['id'] for _, fields in config_entries(os.path.join(war, 'WEB-INF'))):
+            problems.append(mark + 'platform-config-category: %s' % desc['id'])
+    problems += sorted(outside)
 
     prefix = 'ORG_ZSTACK_PLUGIN_%s_' % desc['id'].upper().replace('-', '_')
     entities = set((desc.get('mn') or {}).get('entities') or [])
@@ -1463,8 +1328,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 problems.append('error-code-prefix: %s' % s)
         if ENTITY in strings and name not in entities:
             problems.append('undeclared-entity: %s' % name)
-    if contract_mode(desc):
-        problems += non_admin_permissions(stage, desc) + inventory_problems(stage)
+    problems += non_admin_permissions(stage, desc) + inventory_problems(stage)
 
     for path, fields in config_entries(stage):
         category = fields.get('category')
@@ -1472,7 +1336,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
             problems.append('config-category: %s: %s' % (os.path.basename(path), category))
         # read as the node's XML reader reads an xsd:boolean: 'true' or '1', whitespace aside, nothing else
         if fields.get('secret', '') in ('true', '1'):
-            problems += config_secret_problems(os.path.basename(path), category, fields, activation)
+            problems += config_secret_problems(os.path.basename(path), category, fields)
 
     # an uninstall check's message is one text or the text in each page locale, as zstack-ctl takes it; a check
     # without a message or not a map, and its statement, are zstack-ctl's to refuse at install
@@ -1511,9 +1375,9 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         if os.path.getsize(os.path.join(stage, DESCRIPTOR)) > ROUTER_METADATA_LIMIT or manifest > ROUTER_METADATA_LIMIT:
             problems.append('a router takes plugin.yaml and the manifest of at most 1 MiB each: the package has %d '
                             'files' % len(files))
-        if (not spec or int(spec.group(1)) != 1 or int(spec.group(2)) < ROUTER_CONTRACT_MINOR or activation != 'H'
-                or desc.get('activation', 'H') != 'H' or not valid_vrouter(router) or bool(programs) != binary):
-            problems.append('vrouter requires a hot contract >=1.%d plugin with agent/vrouter/{arch}/plugin for a '
+        if (not spec or int(spec.group(1)) != 1 or int(spec.group(2)) < ROUTER_CONTRACT_MINOR
+                or not valid_vrouter(router) or bool(programs) != binary):
+            problems.append('vrouter requires contract >=1.%d with agent/vrouter/{arch}/plugin for a '
                             'declared binary, or fill-ins only' % ROUTER_CONTRACT_MINOR)
         for name in programs:
             path = os.path.join(stage, name)
@@ -1532,10 +1396,10 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                                 'its manifest' % (arch, size / 1024.0 / 1024, (ROUTER_CUT_LIMIT - ROUTER_CUT_HEADROOM) >> 20))
     if 'consoleproxy' in desc or os.path.isdir(os.path.join(stage, 'agent', 'consoleproxy')):
         spec = contract_spec((desc.get('requires') or {}).get('contract'))
-        if (not spec or spec.group(1) != '1' or int(spec.group(2)) < 5 or activation != 'H'
-                or desc.get('activation', 'H') != 'H' or desc.get('consoleproxy') != {'plugins': 'agent/consoleproxy/'}
+        if (not spec or spec.group(1) != '1' or int(spec.group(2)) < 5
+                or desc.get('consoleproxy') != {'plugins': 'agent/consoleproxy/'}
                 or not any(p.startswith('agent/consoleproxy/') and p.endswith('.py') for p in package_files(stage))):
-            problems.append('consoleproxy requires a hot contract >=1.5 plugin with Python under agent/consoleproxy/')
+            problems.append('consoleproxy requires contract >=1.5 with Python under agent/consoleproxy/')
     for f, module in agent_imports(stage):
         allowed = ('zstacklib.utils.plugin', 'zstacklib.utils.jsonobject') if f.startswith('agent/consoleproxy/') else AGENT_ALLOWED_MODULES
         if not _agent_import_allowed(module, allowed):
@@ -1545,21 +1409,15 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     size = agent_archive_size(stage)
     if size > AGENT_ARCHIVE_LIMIT:
         problems.append('agent-too-large: %.1f MB > 10 MB' % (size / 1024.0 / 1024))
-    slots = set()
-    for m in modules:
-        slots.update((s['slot'], s['resource']) for s in (m.get('provides') or {}).get('uiSlots') or [])
-    return problems + ui_problems(stage, desc, slots, api_platform_libs, mn_supers), activation, reasons
+    return problems + ui_problems(stage, desc, api_platform_libs, mn_supers)
 
 
 # the same rules the management node applies to a config declared secret (GlobalConfigFacadeImpl's config loader): a
-# secret config is a hot-loaded plugin's only, of type java.lang.String, and gives no default or value (the package
-# would hold them in clear). identity is <category>.<name>.
-def config_secret_problems(filename, category, fields, activation):
+# secret config is of type java.lang.String and gives no default or value (the package would hold them in clear).
+# identity is <category>.<name>.
+def config_secret_problems(filename, category, fields):
     identity = '%s.%s' % (category or '', fields.get('name', ''))
     problems = []
-    if activation != 'H':
-        problems.append("config-secret: %s: the config %s is declared secret; only a hot-loaded plugin's config may be"
-                        % (filename, identity))
     if fields.get('type') != 'java.lang.String':
         problems.append('config-secret: %s: the config %s is declared secret and must be of type java.lang.String'
                         % (filename, identity))
@@ -1633,45 +1491,6 @@ def sql_statements(sql):
     return [(' '.join(t.split()), ' '.join(p.upper().replace('`', '').split())) for t, p in statements if t.strip()]
 
 
-def _top_level_clauses(text):
-    clauses, depth, start = [], 0, 0
-    for i, c in enumerate(text):
-        depth += {'(': 1, ')': -1}.get(c, 0)
-        if c == ',' and depth == 0:
-            clauses.append(text[start:i].strip())
-            start = i + 1
-    return clauses + [text[start:].strip()]
-
-
-def changes_existing_schema(statement):
-    """Whether a statement (upper case, literals emptied) drops, renames or changes a table or column, or adds a column
-    a row written without it cannot fill: what the version still running until the restart cannot work with."""
-    if re.match(r'(DROP\s+(TABLE|VIEW|DATABASE|SCHEMA)|RENAME\s+TABLE)\b', statement):
-        return True
-    alter = re.match(r'ALTER\s+(?:ONLINE\s+|IGNORE\s+)?TABLE\s+\S+\s+(.*)$', statement)
-    for clause in _top_level_clauses(alter.group(1)) if alter else []:
-        if re.match(r'(DROP\s+(?!(INDEX|KEY|FOREIGN|PRIMARY|CONSTRAINT|CHECK)\b)|RENAME\s+(?!(INDEX|KEY)\b)|CHANGE\b|MODIFY\b)',
-                    clause):
-            return True
-        if re.match(r'ADD\s+(?!(INDEX|KEY|UNIQUE|PRIMARY|FOREIGN|CONSTRAINT|FULLTEXT|SPATIAL|CHECK|PARTITION)\b)', clause) \
-                and re.search(r'\bNOT\s+NULL\b', clause) and not re.search(r'\b(DEFAULT|AUTO_INCREMENT)\b', clause):
-            return True
-    return False
-
-
-def restart_migration_problems(stage):
-    """A plugin taking effect with a restart migrates the database at install, while the management nodes keep running
-    the installed version until they restart: its migrations may only add tables, nullable or defaulted columns and
-    indexes."""
-    problems = []
-    for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
-        with open(path) as f:
-            statements = sql_statements(f.read())
-        problems += ['restart-migration: %s: %s' % (os.path.basename(path), text) for text, plain in statements
-                     if changes_existing_schema(plain)]
-    return problems
-
-
 # a plugin's own table: one its schema files CREATE in the zstack database, case kept (zstack-ctl schema_tables)
 _CREATE_TABLE = re.compile(r'^CREATE\s+(?:OR\s+REPLACE\s+)?(TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
                            r'(?:([A-Za-z0-9_]+)\s*\.\s*)?([A-Za-z0-9_]+)', re.I)
@@ -1679,8 +1498,8 @@ _CREATE_TABLE = re.compile(r'^CREATE\s+(?:OR\s+REPLACE\s+)?(TEMPORARY\s+)?TABLE\
 
 def schema_tables(stage):
     """The tables the plugin's schema files (db/*.sql) create in the zstack database, in creation order, case kept:
-    the plugin's own tables, as zstack-ctl's schema_tables establishes them, read with the same sql_statements the
-    restart migration check uses. A temporary table and a table qualified by another database are not the plugin's."""
+    the plugin's own tables, as zstack-ctl's schema_tables establishes them. A temporary table and a table qualified by
+    another database are not the plugin's."""
     names = []
     for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
         with open(path) as f:
@@ -1695,8 +1514,7 @@ def schema_tables(stage):
 
 
 def non_idempotent_statements(sql):
-    """Statements that fail when run again: a migration that stopped half way does, and a module's migration when the
-    next platform release brings the same statements in its upgrade script. Tables are created with IF NOT
+    """Statements that fail when run again, as a migration that stopped half way does. Tables are created with IF NOT
     EXISTS, columns and indexes added with CALL ADD_COLUMN / CALL CREATE_INDEX (conf/db/upgrade/beforeMigrate.sql)."""
     bad = []
     for text, plain in sql_statements(sql):
@@ -1768,23 +1586,6 @@ def foreign_changes(stage):
                 problems.append('foreign-table: %s: %s%s' % (name, way, text))
                 break
     return problems
-
-
-def stamp_activation(stage, activation):
-    """Sets the top level activation key of plugin.yaml, keeping the rest of the file as it is."""
-    path = os.path.join(stage, DESCRIPTOR)
-    with open(path) as f:
-        lines = f.read().splitlines(True)
-    line = 'activation: %s\n' % activation
-    found = [i for i, l in enumerate(lines) if re.match(r'^activation\s*:', l)]
-    if found:
-        lines[found[0]] = line
-    else:
-        if lines and not lines[-1].endswith('\n'):
-            lines[-1] += '\n'
-        lines.append(line)
-    with open(path, 'w') as f:
-        f.write(''.join(lines))
 
 
 def agent_archive_size(stage):
@@ -2561,12 +2362,12 @@ def ui_contract_places():
     return {contract: named for contract, named in places.items() if named}
 
 
-def ui_place_problems(places, module_slots, version):
+def ui_place_problems(places, version):
     """Which of these places, see ui_entry_places() and ui_order_places(), the page of the lowest contract does not have.
     A contract without names of its own is held to those of the newest one before it."""
     contracts = ui_contract_places()
     named = contracts.get(max((c for c in contracts if c <= version), default=None))
-    available, problems = ui_places(named) | set(module_slots), []
+    available, problems = ui_places(named), []
     for place in ui_places_lacking(places, named, available):
         later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
         problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1]
@@ -2650,9 +2451,8 @@ def _ui_shared_problems(version, manifest):
     return []
 
 
-def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
-    """Format problems of the ui part, the same rules zstack-ctl applies before installing. slots: the page slots
-    of the module packages it is checked with, which the plugin may use beside those of the platform."""
+def ui_problems(stage, desc, platform_libs=(), mn_supers=None):
+    """Format problems of the ui part, the same rules zstack-ctl applies before installing."""
     ui = desc.get('ui') or {}
     if not ui:
         # zstack-ctl deploys ui/ files by their path, undeclared they would skip every check below
@@ -2837,7 +2637,7 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
             for m in messages):
         return problems + ['invalid native UI label']
     asked = [p for s in slot_entries if ui_platform_drawn(s) or 'count' not in s for p in ui_entry_places(s)]
-    problems += ui_place_problems(asked + ui_order_places(own), slots, version)
+    problems += ui_place_problems(asked + ui_order_places(own), version)
     replacements = set()
     scoped_modules = set()
     # a column of the server part is one column on the page, drawn by the platform or by the package
@@ -3042,8 +2842,6 @@ def main():
                    help='the unpacked war of a platform build the plugin is for, once for each build')
     b.add_argument('--key', help='private key to sign the package with; unsigned without it')
     b.add_argument('--mvn-args', default='', help='more arguments of mvn, e.g. "-o -Dmaven.repo.local=DIR"')
-    b.add_argument('--module-package', action='append', default=[],
-                   help='a module package the plugin requires, installed on the platform builds; once for each')
     b.add_argument('--ui', nargs='+', default=[], help=ui_help)
     c = sub.add_parser('check')
     c.add_argument('--plugin-dir', required=True)
@@ -3051,9 +2849,6 @@ def main():
     c.add_argument('--platform-war', action='append', required=True,
                    help='the unpacked war of a platform build the plugin is for, once for each build')
     c.add_argument('--jdeps-output', help='use this jdeps -verbose:class output instead of running jdeps, one war only')
-    c.add_argument('--hot-list', default=HOTLOAD_LIST, help='platform classes hot loading is verified with')
-    c.add_argument('--module-package', action='append', default=[],
-                   help='a module package the plugin requires, installed on the platform builds; once for each')
     c.add_argument('--ui', nargs='+', default=[], help=ui_help)
     p = sub.add_parser('pack')
     p.add_argument('--plugin-dir', required=True)
@@ -3129,24 +2924,18 @@ def main():
     tmp = tempfile.mkdtemp()
     try:
         stage = staging(args.plugin_dir, tmp, args.ui_dir)
-        if args.command == 'build' and stage == args.plugin_dir:
-            # Never stamp activation into the source tree.
-            stage = shutil.copytree(stage, os.path.join(tmp, 'stage'))
         if args.command in ('build', 'check'):
             platforms = dict((platform_build_id(w), w) for w in args.platform_war)
             jdeps = getattr(args, 'jdeps_output', None)
             if jdeps and len(platforms) > 1:
                 parser.error('--jdeps-output goes with one --platform-war')
-            problems, activation, reasons = check(stage, platforms, getattr(args, 'hot_list', None) or HOTLOAD_LIST,
-                                                  dict((b, jdeps) for b in platforms) if jdeps else None,
-                                                  args.module_package)
+            problems = check(stage, platforms, dict((b, jdeps) for b in platforms) if jdeps else None)
             texts = package_texts(stage)
             try:
                 for release in args.ui if texts else ():
                     problems += ['%s (%s)' % (r, release) for r in ui_text_reasons(texts, release_texts(release))]
             except (OSError, ValueError, tarfile.TarError) as e:
                 parser.error(str(e))
-            print('activation: %s' % activation)
             if texts and not args.ui:
                 print('ui/terms.json: text keys not checked, --ui names the zstack_ui.tgz they are for')
             for path in sorted(glob.glob(os.path.join(stage, 'db', '*.sql'))):
@@ -3154,13 +2943,10 @@ def main():
                     for text in non_idempotent_statements(f.read()):
                         print('db/%s: may fail when it runs again after a stop half way (a script that was delivered must '
                               'stay as it is): %s' % (os.path.basename(path), text))
-            for reason in reasons:
-                print('  %s' % reason)
             for problem in problems:
                 print(problem)
             if problems or args.command == 'check':
                 sys.exit(1 if problems else 0)
-            stamp_activation(stage, activation)
         package = pack(stage, args.out)
         if args.command == 'build' and args.key:
             sign(package, args.key)

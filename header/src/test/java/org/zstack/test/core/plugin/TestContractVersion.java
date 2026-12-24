@@ -20,6 +20,7 @@ import java.net.URLClassLoader;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 
 import static org.junit.Assert.assertEquals;
@@ -44,19 +45,6 @@ public class TestContractVersion {
     }
 
     @Test
-    public void requiresContractIsAbsentASpecOrMalformed() {
-        assertEquals(ContractVersion.Requirement.SPEC, ContractVersion.requiredBy(Collections.singletonMap("contract", ">=1.0")));
-        // the values zpkg_tool and zstack-ctl refuse; a package from older tools may still carry one
-        for (Object spec : Arrays.asList("x", "1.0", ">=1", ">=1.0\n", ">=\u0661.\u0660", 1.0, 1, true, null, "", 0,
-                false, Collections.emptyList(), Collections.emptyMap())) {
-            assertEquals(String.valueOf(spec), ContractVersion.Requirement.MALFORMED,
-                    ContractVersion.requiredBy(Collections.singletonMap("contract", spec)));
-        }
-        assertEquals(ContractVersion.Requirement.NONE, ContractVersion.requiredBy(Collections.singletonMap("sdk", ">=1.0 <2")));
-        assertEquals(ContractVersion.Requirement.NONE, ContractVersion.requiredBy(null));
-    }
-
-    @Test
     public void aPluginOptsIntoOnlyItsDeclaredMinor() {
         assertEquals(4, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.4")));
         assertEquals(5, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=01.05")));
@@ -64,14 +52,23 @@ public class TestContractVersion {
         assertEquals(7, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.7")));
         assertEquals(8, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.8")));
         assertEquals(9, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.9")));
-        for (String spec : Arrays.asList(">=1.10", ">=2.0", ">=0.5", ">=1.999999", ">=1.9999999999999999999", "1.5")) {
-            try {
-                ContractVersion.requiredMinor(Collections.singletonMap("contract", spec));
-                org.junit.Assert.fail("accepted " + spec);
-            } catch (IllegalArgumentException expected) {
-                // No unsupported version can opt into tenant permissions.
-            }
+        for (Object spec : Arrays.asList(">=1.10", ">=2.0", ">=0.5", ">=1.999999", ">=1.9999999999999999999", "1.5",
+                "x", ">=1", ">=1.0\n", ">=\u0661.\u0660", 1.0, 1, true, null, "", 0, false, Collections.emptyList(),
+                Collections.emptyMap())) {
+            assertRefused(Collections.singletonMap("contract", spec));
         }
+        assertRefused(Collections.emptyMap());
+        assertRefused(null);
+    }
+
+    // No unsupported version can opt into tenant permissions.
+    private static void assertRefused(Map<String, Object> requires) {
+        try {
+            ContractVersion.requiredMinor(requires);
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        org.junit.Assert.fail("accepted " + requires);
     }
 
     public static class APIAdminRunMsg extends APIMessage {
@@ -107,7 +104,7 @@ public class TestContractVersion {
     public void aContractPluginsApisMustBeAdminOnly() {
         List<Class<?>> classes = Arrays.asList(APIAdminRunMsg.class, APIOpenRunMsg.class, APIBaseRunMsg.class,
                 AdminOnlyRun.class);
-        RBAC.PluginRbac rbac = RBAC.addDescriptions(Collections.singletonList(AdminOnlyRun.class));
+        RBAC.PluginRbac rbac = RBAC.addContractDescriptions("trial", classes, getClass().getClassLoader());
         try {
             assertEquals(Collections.singletonList(APIOpenRunMsg.class.getName()),
                     RBAC.apisNotAdminOnly(classes, getClass().getClassLoader()));
@@ -309,7 +306,8 @@ public class TestContractVersion {
     public void thePluginListIsAdminOnly() {
         // as every other feature plugin API: the request checker refuses it to any session but the admin account's
         assertFalse(APIGetFeaturePluginsMsg.class.isAnnotationPresent(SuppressCredentialCheck.class));
-        RBAC.PluginRbac rbac = RBAC.addDescriptions(Collections.singletonList(FeaturePluginPermissions.class));
+        RBAC.PluginRbac rbac = RBAC.addContractDescriptions("trial",
+                Arrays.asList(FeaturePluginPermissions.class, APIGetFeaturePluginsMsg.class), getClass().getClassLoader());
         try {
             assertTrue(RBAC.isAdminOnlyAPI(APIGetFeaturePluginsMsg.class.getName()));
         } finally {

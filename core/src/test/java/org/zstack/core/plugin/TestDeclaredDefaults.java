@@ -279,9 +279,8 @@ public class TestDeclaredDefaults {
     public void onlyPackagesThisStartLoadsAreRead() throws Exception {
         String values = group(entry(RETENTION, "12"));
         install("no-part", 'a', ">=1.8", "", values);
-        install("restart", 'a', ">=1.8", "activation: R\nmn:\n  jars: []\n", values);
         install("skipped", 'a', ">=1.8", "mn:\n  jars: []\nskip:\n  status: Incompatible\n  reason: other build\n", values);
-        assertEquals(FeaturePluginInventory.STATUS_INCOMPATIBLE, FeaturePlugins.records().get(2).getStatus());
+        assertEquals(FeaturePluginInventory.STATUS_INCOMPATIBLE, FeaturePlugins.records().get(1).getStatus());
         defaults.readInstalled();
         assertEquals("6", retention.value());
     }

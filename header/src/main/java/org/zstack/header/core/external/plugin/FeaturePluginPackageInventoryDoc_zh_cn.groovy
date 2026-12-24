@@ -73,32 +73,14 @@ doc {
 		since "5.5.48"
 	}
 	field {
-		name "activation"
-		desc "生效方式：R（重启管理节点后生效）、H（热加载）"
-		type "String"
-		since "5.5.48"
-	}
-	field {
-		name "type"
-		desc "类型：plugin（功能插件）、module（模块包，替换平台某个模块的文件）"
-		type "String"
-		since "5.5.48"
-	}
-	field {
-		name "module"
-		desc "模块包替换的平台模块，功能插件为空"
-		type "String"
-		since "5.5.48"
-	}
-	field {
 		name "incompatible"
-		desc "插件包不能装在当前平台构建上的原因（例如平台升级前上传的包），为空表示可以安装"
+		desc "插件包不能装在当前平台上的原因（例如要求更高的插件契约版本），为空表示可以安装"
 		type "String"
 		since "5.5.48"
 	}
 	field {
 		name "requires"
-		desc "插件依赖的插件或模块包：每项含 id、version（版本要求，如 >=5.5.48.157.1，可为空）；模块包的 id 以 -module 结尾"
+		desc "插件依赖的插件：每项含 id、version（版本要求，如 >=1.2.0，可为空）"
 		type "List"
 		since "5.5.48"
 	}

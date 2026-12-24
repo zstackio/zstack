@@ -1275,13 +1275,12 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
 
     /**
      * Why a config declared secret may not be loaded, null when it may. The same rules the packer's config-secret
-     * check applies, with the same texts: a secret config is a hot-loaded plugin's only (a platform XML or a
-     * restart-taking plugin's XML, both loaded at start, is refused), of type java.lang.String, and gives no default
-     * or value (the package would hold them in clear).
+     * check applies, with the same texts: a secret config is a plugin's only (a platform XML is refused), of type
+     * java.lang.String, and gives no default or value (the package would hold them in clear).
      */
     static String secretConfigLoadError(String identity, String type, String defaultValue, String value, boolean hotLoaded) {
         if (!hotLoaded) {
-            return String.format("the config %s is declared secret; only a hot-loaded plugin's config may be", identity);
+            return String.format("the config %s is declared secret; only a plugin's config may be", identity);
         }
         if (!String.class.getName().equals(type)) {
             return String.format("the config %s is declared secret and must be of type java.lang.String", identity);

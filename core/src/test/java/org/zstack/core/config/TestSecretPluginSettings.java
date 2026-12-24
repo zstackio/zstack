@@ -1416,8 +1416,8 @@ public class TestSecretPluginSettings {
 
     @Test
     public void secretInAPlatformXmlFailsTheStart() {
-        // a platform XML or a restart-taking plugin's XML (both loaded at start, hotLoaded=false) is refused
-        assertEquals("the config probe.key is declared secret; only a hot-loaded plugin's config may be",
+        // a platform XML (loaded at start, hotLoaded=false) is refused
+        assertEquals("the config probe.key is declared secret; only a plugin's config may be",
                 GlobalConfigFacadeImpl.secretConfigLoadError("probe.key", "java.lang.String", "", "", false));
     }
 

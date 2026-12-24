@@ -348,7 +348,6 @@ public final class RouterPluginSnapshot {
             wanted.forEach((id, target) -> {
                 FeaturePluginInventory inv = records.get(id);
                 require(inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
-                        && FeaturePluginInventory.ACTIVATION_HOT.equals(inv.getActivation())
                         && target.version.equals(inv.getVersion()) && target.sha.equals(inv.getSha256())
                         && Objects.equals(target.addon, inv.getLicenseAddon())
                         && (!target.management || (node.getLoadedIds().contains(id)
@@ -378,7 +377,6 @@ public final class RouterPluginSnapshot {
         return catalog.stream().filter(pkg -> id.equals(pkg.getId())
                 && t.sha.equals(pkg.getSha256()) && t.version.equals(pkg.getVersion())
                 && Objects.equals(t.addon, pkg.getLicenseAddon()) && Boolean.TRUE.equals(pkg.getDesired())
-                && FeaturePluginInventory.ACTIVATION_HOT.equals(pkg.getActivation())
                 && pkg.getError() == null && pkg.getIncompatible() == null).findFirst().orElse(null);
     }
 

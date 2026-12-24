@@ -10,7 +10,6 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.zstack.core.cloudbus.ResourceDestinationMaker;
 import org.zstack.core.db.DatabaseFacade;
-import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginPackageInventory;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.plugin.sdk.LicenseCheckPoint;
@@ -390,7 +389,6 @@ public class TestRouterPluginSnapshot {
         pkg.setVersion("1.0.0");
         pkg.setSha256(sha);
         pkg.setDesired(true);
-        pkg.setActivation(FeaturePluginInventory.ACTIVATION_HOT);
         pkg.setRouterContract(">=1.7");
         pkg.setRouterArchitectures(Collections.singletonList("x86_64"));
         pkg.setRouterGuestOsTypes(Collections.singletonList("openEuler 22.03"));

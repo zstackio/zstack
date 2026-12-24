@@ -100,38 +100,6 @@ public class FeaturePluginInventory  {
         return this.hostStates;
     }
 
-    public java.lang.String activation;
-    public void setActivation(java.lang.String activation) {
-        this.activation = activation;
-    }
-    public java.lang.String getActivation() {
-        return this.activation;
-    }
-
-    public java.lang.String pendingAction;
-    public void setPendingAction(java.lang.String pendingAction) {
-        this.pendingAction = pendingAction;
-    }
-    public java.lang.String getPendingAction() {
-        return this.pendingAction;
-    }
-
-    public java.lang.String type;
-    public void setType(java.lang.String type) {
-        this.type = type;
-    }
-    public java.lang.String getType() {
-        return this.type;
-    }
-
-    public java.lang.String module;
-    public void setModule(java.lang.String module) {
-        this.module = module;
-    }
-    public java.lang.String getModule() {
-        return this.module;
-    }
-
     public java.util.List appliedNodes;
     public void setAppliedNodes(java.util.List appliedNodes) {
         this.appliedNodes = appliedNodes;

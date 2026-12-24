@@ -841,8 +841,6 @@ public class KVMAgentCommands {
         @GrayVersion("5.7.0.1001")
         private Map<String, Map<String, String>> featurePlugins;
         @GrayVersion("5.7.0.1001")
-        private String featurePluginSdkVersion;
-        @GrayVersion("5.7.0.1001")
         private Boolean rbdDiskIdentity;
 
         public Boolean getRbdDiskIdentity() {
@@ -1160,14 +1158,6 @@ public class KVMAgentCommands {
 
         public void setFeaturePlugins(Map<String, Map<String, String>> featurePlugins) {
             this.featurePlugins = featurePlugins;
-        }
-
-        public String getFeaturePluginSdkVersion() {
-            return featurePluginSdkVersion;
-        }
-
-        public void setFeaturePluginSdkVersion(String featurePluginSdkVersion) {
-            this.featurePluginSdkVersion = featurePluginSdkVersion;
         }
     }
 

@@ -133,17 +133,6 @@ public class TestFeaturePlugins {
         assertEquals(Collections.singletonList("10.0.0.1"), inv.getAppliedNodes());
     }
 
-    @Test
-    public void aPendingRestartIsReportedAsBefore() {
-        FeaturePluginInventory pending = plugin("1.0.1", SHA_B, FeaturePluginInventory.STATUS_PENDING_RESTART, null);
-        pending.setPendingAction(FeaturePluginInventory.PENDING_UPGRADE);
-        FeaturePluginInventory inv = across("10.0.0.1", pending,
-                "10.0.0.2", plugin("1.0.1", SHA_B, FeaturePluginInventory.STATUS_LOADED, null));
-        assertEquals(FeaturePluginInventory.STATUS_PENDING_RESTART, inv.getStatus());
-        assertNull(inv.getError());
-        assertEquals(Arrays.asList("10.0.0.2"), inv.getAppliedNodes());
-    }
-
     private static Map<String, String> host(String uuid, String name, String state, String version, String reason) {
         Map<String, String> ret = new HashMap<>();
         ret.put("hostUuid", uuid);

@@ -17,13 +17,10 @@ public class FeaturePluginPackageInventory {
     private String sha256;
     private Boolean desired;
     private String licenseAddon;
-    private String activation;
-    private String type;
-    private String module;
     private String error;
-    // why the package cannot be installed on this platform build, e.g. one uploaded before a platform upgrade
+    // why the package cannot be installed on this platform, e.g. one that requires a later plugin contract
     private String incompatible;
-    // what the plugin requires: [{id, version}], a module package's id ends with -module; version is a constraint or null
+    // the plugins this one requires: [{id, version}]; version is a constraint or null
     private List<Map<String, String>> requires;
     private List<String> routerArchitectures;
     private List<String> routerGuestOsTypes;
@@ -61,14 +58,6 @@ public class FeaturePluginPackageInventory {
 
     public void setPlatformActions(List<String> platformActions) {
         this.platformActions = platformActions;
-    }
-
-    public String getActivation() {
-        return activation;
-    }
-
-    public void setActivation(String activation) {
-        this.activation = activation;
     }
 
     public String getPath() {
@@ -169,23 +158,6 @@ public class FeaturePluginPackageInventory {
 
     public void setLicenseAddon(String licenseAddon) {
         this.licenseAddon = licenseAddon;
-    }
-
-
-    public String getType() {
-        return type;
-    }
-
-    public void setType(String type) {
-        this.type = type;
-    }
-
-    public String getModule() {
-        return module;
-    }
-
-    public void setModule(String module) {
-        this.module = module;
     }
 
     public String getIncompatible() {

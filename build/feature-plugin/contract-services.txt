@@ -1,6 +1,6 @@
-# The services of the plugin contract, kept by hand. A plugin in contract mode (requires.contract) may reference
+# The services of the plugin contract, kept by hand. A plugin may reference
 # these and the classes `zpkg_tool.py gen-contract-list` generates from the platform's jars by category; a
-# reference to any other platform class is refused. Same format as hotload-v2.txt: one fnmatch pattern of a class
+# reference to any other platform class is refused. One fnmatch pattern of a class
 # name per line ('*' also matches dots); a line starting with '!' takes a class off, the generated ones included.
 # A pattern with '*' does not admit an interface named *ExtensionPoint: only a line naming it does.
 # A "# @since MAJOR.MINOR" line sets the minimum contract for subsequent additions until the next such line.
@@ -354,7 +354,6 @@ org.zstack.core.errorcode.ElaborationCheckResult
 org.zstack.core.errorcode.ElaborationContent
 org.zstack.header.allocator.RequiredDiskCapacity
 org.zstack.header.allocator.datatypes.CpuMemoryCapacityData
-org.zstack.header.core.external.plugin.FeaturePluginApplyResult
 org.zstack.header.core.external.plugin.FeaturePluginUninstallCheck
 org.zstack.header.core.external.service.ExternalServiceCapabilities
 org.zstack.header.core.progress.ChainInfo

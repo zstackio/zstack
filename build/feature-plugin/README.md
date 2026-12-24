@@ -9,21 +9,12 @@ License page. It has up to five parts, each optional:
 - a part in the console proxy of the management nodes (Python);
 - a UI part: pages, parts of pages and texts of the Cloud UI (React, Module Federation).
 
-It takes effect in one of two ways, which `zpkg_tool.py` decides when it builds the package and writes to
-`plugin.yaml` as `activation`:
-
-- `H`, hot loaded: within seconds, without restarting the management nodes. A new plugin is written like this: it
-  requires the plugin contract ("Contract mode"). One that requires the SDK instead is hot loaded only when it uses
-  nothing but the platform classes in `hotload-v2.txt`.
-- `R`, with a restart: the management node part is laid into the war while the management nodes are stopped and
-  starts with the platform like a built-in module, so it may use any platform class, including what the platform
-  registers only when it starts (query APIs, zwatch namespaces, scheduler job types, hooks it reads at start).
-  Its kvmagent and UI parts take effect at the same restart. It cannot carry `drivers/`.
+It takes effect within seconds, without restarting the management nodes, and is written against the plugin contract of
+the platform ([The plugin contract](#the-plugin-contract)).
 
 | Path | What |
 | --- | --- |
 | `zpkg_tool.py` | builds, checks, packs and signs a plugin; `gen-contract-list` lists a platform's contract classes (`zpkg_tool.py --help`) |
-| `hotload-v2.txt` | the platform classes hot loading is verified with |
 | `contract-services.txt` | the platform services and extension interfaces of the plugin contract, kept by hand |
 | `ui-exports.txt` | the names the UI of each contract exports from its shared `@zstack` modules and, from 1.8, the names of its lists and pages, generated |
 | `template/` | a management node part to start from: Maven project woven with AspectJ, `plugin.yaml` for contract 1.8 |
@@ -42,7 +33,7 @@ packed, not run.
 | --- | --- |
 | begin a project and declare its beans | [Start a plugin](#start-a-plugin) |
 | build, check, pack and sign a package | [Build](#build), [Test](#test) |
-| know what the contract is, what it opens and what each version added | [Contract mode](#contract-mode) |
+| know what the contract is, what it opens and what each version added | [The plugin contract](#the-plugin-contract) |
 | move a package to contract 1.8 | [What contract 1.8 changes for earlier packages](#what-contract-18-changes-for-earlier-packages) |
 | name the hosts a package is for | [Limit a plugin to tested KVM hosts](#limit-a-plugin-to-tested-kvm-hosts) |
 
@@ -54,14 +45,14 @@ packed, not run.
 | know of logins and other saved audit records, or that a management node joins or leaves | [Peer changes and saved audits](#peer-changes-and-saved-audits-contract-14) | `AuditRecordHook`, `ManagementNodeChangeHook` |
 | know that a resource was created, changed or deleted | [Committed resource changes](#committed-resource-changes-contract-14) | `ResourceChangeHook` (reserved) |
 | hear the events of the platform | [Platform events](#platform-events) | `EventFacade` |
-| decide one of the platform's own checks | [Contract mode](#contract-mode) | `CheckDecider` |
+| decide one of the platform's own checks | [The plugin contract](#the-plugin-contract) | `CheckDecider` |
 | refuse an operation on a VM, a volume or a snapshot | [Operation checks](#operation-checks-contract-18) | `OperationCheck` |
 | keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference-contract-18) | `HostCandidateFilter`, `HostCandidatePreference` |
 | have ill VMs moved to another host | [Ill VMs](#ill-vms-contract-18) | `VmHealthCheck`; `VmHealthReview` (reserved) |
 | check a host when it connects | [Host connect check](#host-connect-check) | `HostConnectHook` |
 | know what the platform does when one of these calls hangs | [A call that does not end](#a-call-that-does-not-end) | |
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
-| give texts and built-in events of the platform other words | [Contract mode](#contract-mode), "Texts of the platform" | `ui/terms.json` |
+| give texts and built-in events of the platform other words | [The plugin contract](#the-plugin-contract), "Texts of the platform" | `ui/terms.json` |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
 
 **Data, settings and jobs of the plugin (management node)**
@@ -131,8 +122,7 @@ packed, not run.
 | bind the package to a module of the license | [Require an add-on for a package](#require-an-add-on-for-a-package) | `license.addon` (reserved) |
 | ask what the license allows | [Licensed platform capabilities](#licensed-platform-capabilities) | `PlatformLicenseQuery` |
 | keep a package that is in use, clean up when it goes | [Uninstall, upgrade and the plugin's data](#uninstall-upgrade-and-the-plugins-data) | `lifecycle`, `PluginUsageChecker` |
-| know when an installation takes effect | [Plugins taking effect with a restart](#plugins-taking-effect-with-a-restart) | `activation` |
-| deliver a change to a module of the platform | [Module packages](#module-packages), [Plugins building on a module package](#plugins-building-on-a-module-package) | `type: module` |
+| know what a load, an installation and a start of a node do with the plugin | [Loading and lifecycle](#loading-and-lifecycle) | `lifecycle` |
 
 The packer also knows `replace.block` and `drivers/`. Each serves one kind of package that is made together
 with the platform. Ask the developers of the platform before you use one.
@@ -347,25 +337,20 @@ use `--plugin-dir premium/feature-plugins/cluster-batch-l2` and
 and signing options as above. Without a POM, `build` runs the UI build and skips Maven. If the package already
 contains a staged `ui/` directory, use `check` and `pack` without `--ui-dir` to avoid mixing UI builds.
 
-For the example with both parts, the tool runs `mvn clean package` and `pnpm run build`, checks the result against the SDK rules, decides `R` or `H` and
-prints why, then packs and signs it. A plugin is `R` when it references a platform class off `hotload-v2.txt`
-(`startup-reference`) or has a class the platform registers only at start (`startup-registration`). A class its
-annotations name counts as a reference too: an annotation type, and a class or an enum given as an annotation's
-value, in nested annotations and arrays as well (`jdeps` reports only the types of the visible annotations); type
-annotations (on a use of a type) are not read. Without `--key` the package is unsigned.
+For the example with both parts, the tool runs `mvn clean package` and `pnpm run build`, checks the result against the
+plugin contract, then packs and signs it. A class its annotations name counts as a reference too: an annotation type,
+and a class or an enum given as an annotation's value, in nested annotations and arrays as well (`jdeps` reports only
+the types of the visible annotations); type annotations (on a use of a type) are not read. Without `--key` the package
+is unsigned.
 
-A package is bound to the platform builds it was checked against. `plugin.yaml` lists them as
-`platform.builds`, each `<version>@<the first 12 hex of the zstack commit>` as the war's `VERSION` and
-`git-commit` give it (e.g. `5.5.48@f51ec9fa3171`), and `--platform-war` names the war of each. The check reads
-the methods and fields the plugin uses from each build's classes, so a package that would fail to link on a
-build is refused there (`missing-member`, `missing-class`); zstack-ctl installs it only on a listed build.
+The check reads the methods and fields the plugin uses from the classes of each build named with `--platform-war`, so a
+package that would fail to link on a build is refused there (`missing-member`, `missing-class`).
 
-### Contract mode
+### The plugin contract
 
-A plugin may instead require the plugin contract of the platform: `requires.contract: ">=1.0"` in `plugin.yaml`,
-no `requires.sdk`, no `platform.builds`. It installs on any platform whose contract has the same major and at
-least that minor (`GET /feature-plugins` shows it as `contractVersion`). `zpkg_tool.py` refuses `platform.builds`
-(`contract-platform-builds`) and a required id ending with `-module` (`contract-module-requirement`).
+A plugin requires the plugin contract of the platform: `requires.contract: ">=1.0"` in `plugin.yaml`. It installs on
+any platform whose contract has the same major and at least that minor (`GET /feature-plugins` shows it as
+`contractVersion`).
 Through contract 1.4 all APIs must be in `adminOnlyAPIs`. Project roles require `requires.contract: ">=1.5"`
 and the declarations in “Project access in contract 1.5”.
 
@@ -404,8 +389,8 @@ output are logged nowhere (`GuestToolsExecuteCommandMsg.secretCommand`, "Secrets
 kept out of the logs (`sdk.mask_reply_fields`, "Data for the agent part"); a read with a body, the management node
 refusing as a read an API that is not a synchronous one ("Plugin pages call the management node"); the outcome
 of the submit told to a `form.field` slot ("Page slots"); and plugin texts shown in the caller's language (a stored
-reason kept as an `ErrorCode`, "Query APIs of a plugin"; an in-use check's message in each page locale, "Plugins
-taking effect with a restart").
+reason kept as an `ErrorCode`, "Query APIs of a plugin"; an in-use check's message in each page locale, "Loading and
+lifecycle").
 
 A page remote (`ui/remote/`) runs on the React of the Cloud UI that serves it, on every contract. Build it in the
 zstack-ui-next tree of the release it is for (React 19 on 5.7.0). `zpkg_tool.py check` and zstack-ctl refuse a remote
@@ -484,11 +469,10 @@ beside pages.
 The examples are `premium/feature-plugins/enterprise-terminology` (texts alone) and
 `premium/feature-plugins/kvm-agent-memory` (the texts of one event).
 
-Contract plugins take effect at runtime. The checker refuses references outside the contract
-(`contract-reference`) and classes the platform can only register at startup (`contract-startup-registration`).
-The platform registers `@TagDefinition`, `@Inventory` and query APIs at load, from contract 1.5 also the resources and
-long jobs a package declares, as described below. Generate the contract class list for each checked WAR with
-`zpkg_tool.py gen-contract-list --platform-lib <war>/WEB-INF/lib [--out FILE]`.
+The checker refuses references outside the contract (`contract-reference`) and classes the platform can only register
+at startup (`contract-startup-registration`). The platform registers `@TagDefinition`, `@Inventory` and query APIs at
+load, from contract 1.5 also the resources and long jobs a package declares, as described below. Generate the contract
+class list for each checked WAR with `zpkg_tool.py gen-contract-list --platform-lib <war>/WEB-INF/lib [--out FILE]`.
 
 | category | classes |
 | --- | --- |
@@ -503,7 +487,7 @@ generates (`$AjcClosure<n>`) and interfaces named `*ExtensionPoint`. A nested cl
 outermost class is in the contract too, by a category or by an allow line of `contract-services.txt`: a plugin
 using a nested class references its outer class as well, and that reference is checked. So the enums nested in an
 `*ExtensionPoint` interface are listed only once a line admits the interface. The platform services and the
-extension interfaces whose hot loaded implementations the platform calls are listed by hand in
+extension interfaces whose implementations in a plugin the platform calls are listed by hand in
 `contract-services.txt`. A pattern there with `*` never admits an interface named `*ExtensionPoint`, only a line
 naming it does. The `!` lines apply when a package is checked, not to the list `gen-contract-list` prints: a
 class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`), and a `!` pattern ending with `*` (as
@@ -567,7 +551,7 @@ node refuse it otherwise, naming the interface.
 | `list.exportColumn` | `list.column` with `"export": true` ("Columns of a list") |
 | `form.requiredField` | `form.field` with `"required": true` ("Page slots") |
 | `monitor.widget` | `dashboard.card` on `Tenant` with the module `count` ("Cards that count") |
-| texts `<id>.term.*` in the locale files | `ui/terms.json` ("Contract mode") |
+| texts `<id>.term.*` in the locale files | `ui/terms.json` ("The plugin contract") |
 | `sso.landingProject` in `ui/defaults.json` | `iam2.uniqueContext` ("Entry into the only project or zone") |
 | `lifecycle.inUse` | `lifecycle.inUseQueries` ("Uninstall, upgrade and the plugin's data") |
 | `sdk.register_nic_xml_contributor` of the agent part, which the packer does not check: its load fails | `sdk.register_vm_xml_contributor` for the operations `attach_nic` and `update_nic` ("VM definition and host facts") |
@@ -1028,6 +1012,10 @@ A hook that hangs for one VM or host is still called for the others. Only while 
 it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM
 fails at once with the cause `an earlier call has not finished`.
 
+`VmNicCleanTrafficIpExtensionPoint`, which adds addresses to those the clean traffic of a NIC lets through, has 5
+seconds. Without an answer, or when it throws, the NIC keeps the addresses it has and the VM starts. The log names the
+class, and a missing answer raises the alarm.
+
 ### Host connect check
 
 A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (contract 1.0, bounded from 1.2;
@@ -1197,8 +1185,7 @@ Answer answer = restf.syncJsonPost("http://127.0.0.1:7758/plugin/sample/sessions
         Collections.singletonMap("vmUuid", vmUuid), Answer.class);
 ```
 
-- Only a hot loaded package can have this part, and it must be signed, also where unsigned packages are allowed. The
-  part has at most 10 MiB.
+- A package with this part must be signed, also where unsigned packages are allowed. The part has at most 10 MiB.
 - The code runs as root in the process that carries all consoles of the node: keep it small. It imports the standard
   library, its own modules and the two modules above. It has no logger of its own.
 - `start` registers at least one path, each below `/plugin/<id>/`. A handler gets the body as text in `req['body']`, the
@@ -1437,9 +1424,8 @@ itself: a field on any other config (a platform config too), a field whose confi
 not a static global config fails the load, naming the plugin. When the plugin is unloaded the
 binding goes, with its event callbacks: the APIs then refuse its identity as any unknown one. The values set per
 resource stay in `ResourceConfigVO` while the plugin is installed and are used when it loads again; an uninstall
-removes them (below). Only the admin sets the per-resource value of a config a plugin loaded at runtime declares
-(every contract plugin; a plugin taking effect with a restart has its configs bound as the platform's, under the
-platform's rule), and only through the resource config APIs: they refuse an update, a batch update or a delete of such
+removes them (below). Only the admin sets the per-resource value of a config a plugin declares, and only through the
+resource config APIs: they refuse an update, a batch update or a delete of such
 a setting unless the session is the admin account's (`ORG_ZSTACK_RESOURCECONFIG_10010`, "the resource
 config[category:..., name:...] belongs to a feature plugin, only the admin can set or delete its value"), and a batch
 holding one such setting is refused as a whole. Such a setting has no system tag form: the tag
@@ -1971,7 +1957,7 @@ contract 1.2, the others from contract 1.3):
    the platform keeps an integrity record (with `SecurityResourceEncryption`, a keyed hash of those columns written
    when the resource is saved and when an update changes them, and checked by its integrity verification; the
    integrity record exists only where the platform's crypto module is present). A
-   contract plugin's entity is no resource: it declares `@EncryptColumn` as the contract says and is saved and
+   plugin's entity is no resource: it declares `@EncryptColumn` as the contract says and is saved and
    updated with its encrypted column, but without those steps, which are keyed on a resource: the platform keeps
    no integrity record
    of its column and verifies none; the conversions above cover the column all the same. Not converted: the values
@@ -2072,9 +2058,8 @@ contract 1.2, the others from contract 1.3):
    (`ORG_ZSTACK_CORE_UPGRADE_10000` or `10001`). Reconnecting the host upgrades its agent. The version compared is
    the management node's schema version at the host's last connect, not the agent's build.
 4. In a setting it declares secret (contract 1.3): a global or per-resource setting whose `globalConfig` XML marks
-   it `<secret>true</secret>`, of type `java.lang.String`, in a hot loaded plugin only (a platform setting, or a
-   restart-taking plugin's setting, marked so fails the start, and the packer refuses it), with no default or value
-   in the package (which would hold them in clear). The administrator sets the value; the declaring plugin reads it
+   it `<secret>true</secret>`, of type `java.lang.String` (a platform setting marked so fails the start), with no
+   default or value in the package (which would hold them in clear). The administrator sets the value; the declaring plugin reads it
    in clear through the settings interface. So can any plugin's code in the same management node: through the
    contract's `ResourceConfigFacade` (`getResourceConfig(identity)` gives any per-resource setting, whose getter reads
    the clear value), through the platform's own `GlobalConfigFacade`, which is not in the contract but answers any
@@ -2136,12 +2121,11 @@ contract 1.2, the others from contract 1.3):
    management nodes at the same moment ends with every node serving the value the store holds. Resetting all global
    settings clears a secret setting (its stored value is removed and its row returns to empty). A value a secret
    setting's validator refuses is reported by the config's name, not by the value, so neither the API error nor the
-   WARN that logs it holds the secret. The value pattern a hot loaded plugin's XML declares for a setting, secret or
+   WARN that logs it holds the secret. The value pattern a plugin's XML declares for a setting, secret or
    ordinary (`<validatorRegularExpression>`), checks every value written to it, global or per resource, as a platform
    setting's pattern does; a default, or a global value stored by an earlier version, that does not match fails the
    plugin's load, naming the setting, while a per-resource value stored earlier is checked at its next write (a
-   pattern in the platform's own `globalConfig` XML, or in a plugin taking effect with a restart, stays unapplied, as
-   before).
+   pattern in the platform's own `globalConfig` XML stays unapplied, as before).
    The three settings-update APIs print a secret setting's value `*****` in their request-log bodies, in the
    bus and WARN dumps of their messages and the stored request that follows, and in the configs' own update log
    lines; the legacy `POST /zstack/api` prints a body it logs on a failure (and answers it) through the same
@@ -2153,13 +2137,9 @@ contract 1.2, the others from contract 1.3):
    `APIGetResourceBindableConfig` add a `secret` field (`true` for a setting declared secret, absent otherwise): a
    plugin's own page uses it (or the mark in the read value) to show the setting as set ("已设置") or not set
    ("未设置") and to offer a password input that starts empty and never shows the stored value, refusing an empty
-   submit; it writes a per-resource secret setting through the page channel with `sensitive: true` (see way 2). The
-   platform ships that page part for a per-resource secret setting as `FeaturePluginSecretSetting`
-   (`@zstack/design-biz-cloud`, `feature-plugin/secret-setting.tsx`); not covered there, as for every password
-   field: the value as the administrator types it in the browser (its memory and the network tab). It shows "set"
-   when a value is in effect for the resource, its own or one it inherits (the global value), it offers no way to
-   clear a value (clearing is the per-resource delete, through the API), and its `category` must equal the plugin's
-   id. A plugin's
+   submit; it writes a per-resource secret setting through the page channel with `sensitive: true` (see way 2).
+   Not covered there, as for every password field: the value as the administrator types it in the browser (its memory and the
+   network tab). A plugin's
    global secret setting is set on the global settings page (contract 1.8, "Settings on the global settings page"),
    which masks the value in the page server's records too; the page channel has no write path for it. Not
    covered: a plugin's own error or page that echoes the value its administrator just typed; zstack-cli's command
@@ -2255,7 +2235,7 @@ the old copy. The initiating node still uses the standard undo on peer failure.
 A manual reconcile or a node starting later follows the desired state and may
 remove an incompatible copy. For slots with a minimum toolkit version, reconcile
 rechecks that minimum even when only the shell changed. It reads the installed
-hot plugin's slots or the matching package. If neither is readable, an unchanged
+plugin's slots or the matching package. If neither is readable, an unchanged
 digest keeps its previous behavior. Restore the package before relying on this check.
 Check offline nodes before bringing them back, and
 roll back dependent plugins before downgrading the shell. Older control tools
@@ -2394,9 +2374,8 @@ This checks module names. Check individual exports at build time and run the pag
 in a browser. The manifest cannot validate every bundled dependency or the plugin's business logic.
 
 Existing remotes targeting 1.5 or earlier keep their shared configuration, as in
-`packages/products/cloud/feature-plugins/department-usage`. They can still use
-`@zstack/design-biz-cloud` on shells with the required exports. A package using the new v1 entry
-must declare the new minimum contract. Upgrade all serving shells first.
+`packages/products/cloud/feature-plugins/department-usage`. A package using the new v1 entry must declare the new
+minimum contract. Upgrade all serving shells first.
 
 A style file of the package applies to the whole page, the platform's own parts included: start each of its selectors
 with a class of the plugin's own. The shell builds the styles before the package is installed, so it cannot scan
@@ -2506,7 +2485,7 @@ first. Existing custom tables keep their own markup until migrated.
 A UI part puts its remote modules into platform pages by `ui/slots.json`: entries `{slot, resource, module,
 title}`, `title` a message id of its locale files. A page renders the module in a place of its own, inside an error
 boundary: a module that fails to load or throws breaks only its own tab, cell, item or field, which shows the
-load-failed text. The platform's slots (a module package adds those its module declares, below):
+load-failed text. The platform's slots:
 
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
@@ -3161,7 +3140,7 @@ asks the management node, so a value that must stay hidden belongs into a secret
 #### The order in which a list opens
 
 A setting of the package's own with the name `list.defaultOrder.<list>` says in which order this list opens. Its value
-is `<column>.asc` or `<column>.desc`. The example is `premium/feature-plugins/vm-list-order` (contract 1.4).
+is `<column>.asc` or `<column>.desc`. The example is `premium/feature-plugins/vm-list-order`.
 
 ```xml
 <config>
@@ -3193,10 +3172,7 @@ is `<column>.asc` or `<column>.desc`. The example is `premium/feature-plugins/vm
 
 Let the administrator change it by a `globalConfig.field` entry with the name of the list as `resource` and
 `<id>.list.defaultOrder.<list>` as `module`; the values are a choice with `validValues`, otherwise a text. A list that
-the line `1.8 globalConfig.field` does not have, such as `Image.Recycled`, takes the name of its page, `Image`. For
-`VmInstance` there is an earlier form as well: with the keys `<id>.list.defaultOrder.VmInstance.<suffix>` in both
-primary languages, `<suffix>` being `title`, `description` and each of the eight values of the four columns above, the
-page shows the row without an entry. Use one of the two.
+the line `1.8 globalConfig.field` does not have, such as `Image.Recycled`, takes the name of its page, `Image`.
 
 In the list of VMs, rows that are equal in one of these four columns then follow by their UUID, so that no VM is on two
 pages. The order by name uses UTF-8 bytes: digits come before English letters and these before Han characters, digits
@@ -3206,21 +3182,22 @@ other list the order is the one a click on the head of the column gives.
 ### Plugin pages call the management node
 
 A plugin page calls the management node's REST API with `useFeaturePluginQuery` (GET) and `useFeaturePluginAction`
-(POST, PUT, DELETE, shown in the operation history) of `@zstack/design-biz-cloud`, on the session of the user. Each
-call names a plugin id, which must be that of a loaded plugin, and the path is checked against that id: a page reads
-any GET path. Only `/global-configurations`, `/zql`, `/batch-queries` and `/vm/sched-history`, with everything below them,
-stay with administrators: the management node answers them for every account and the platform's own pages narrow them down
-for a tenant, so the page server refuses them to one ("feature plugin <id> can read <path> only for an administrator").
-By default a page writes only the APIs under `/<id>/` and, from contract 1.1, the per-resource settings of category
-`<id>`, in exactly two forms: `PUT /resource-configurations/<id>/<name>/<resourceUuid>/actions` (body
-`{updateResourceConfig: {value}}`) and `DELETE /resource-configurations/<id>/<name>/<resourceUuid>` (back to the
-default). Except for the declared platform actions and resource settings below, other writes are refused by the BFF ("feature plugin <id> can only change
-APIs under /<id>/"), and so are these two on a 1.0 platform. A path is plain segments of letters, digits and `._~-`.
-The check keeps a page to its own paths by the id it passes; it is not a sandbox: the management node checks the
-session's permissions as for any call, and refuses these two writes unless the session is the admin's (see
-"Per-resource settings"). Packaging against a target WAR and installing a feature plugin reject an id matching a
-platform category in classes/globalConfig XML, even if the plugin declares no settings. This does not audit
-already installed plugins at reconciliation or categories present only in the database.
+(POST, PUT, DELETE, shown in the operation history) of `@zstack/design-biz-cloud/feature-plugin-v1`, on the session of
+the user. Each call names a plugin id, which must be that of a loaded plugin, and the path is checked against that id:
+a page reads any GET path. Only `/global-configurations`, `/zql`, `/batch-queries` and `/vm/sched-history`, with
+everything below them, stay with administrators: the management node answers them for every account and the platform's
+own pages narrow them down for a tenant, so the page server refuses them to one ("feature plugin <id> can read <path>
+only for an administrator"). By default a page writes only the APIs under `/<id>/` and, from contract 1.1, the
+per-resource settings of category `<id>`, in exactly two forms: `PUT
+/resource-configurations/<id>/<name>/<resourceUuid>/actions` (body `{updateResourceConfig: {value}}`) and `DELETE
+/resource-configurations/<id>/<name>/<resourceUuid>` (back to the default). Except for the declared platform actions
+and resource settings below, other writes are refused by the BFF ("feature plugin <id> can only change APIs under
+/<id>/"), and so are these two on a 1.0 platform. A path is plain segments of letters, digits and `._~-`. The check
+keeps a page to its own paths by the id it passes; it is not a sandbox: the management node checks the session's
+permissions as for any call, and refuses these two writes unless the session is the admin's (see "Per-resource
+settings"). Packaging against a target WAR and installing a feature plugin reject an id matching a platform category
+in classes/globalConfig XML, even if the plugin declares no settings. This does not audit already installed plugins at
+reconciliation or categories present only in the database.
 
 **Monitoring reads (contract 1.5).** A page uses the same session and platform permission checks for
 `GET /zwatch/metrics` and `GET /zwatch/events`. Bound both the time range and the number of samples.
@@ -3495,12 +3472,12 @@ a `FeaturePluginApiError` (below). A body with GET, or params with PUT or POST, 
 refused. Unlike
 `useFeaturePluginQuery`, the function may be called after the component that took it has left the page.
 
-A read (`useFeaturePluginRead`, `useFeaturePluginQuery`) or a call (`useFeaturePluginAction`) that fails rejects
-with `FeaturePluginApiError` (`@zstack/design-biz-cloud`): `message`, the text for showing, in the caller's
-language; `code`, the management node's global error code (else the error's code); `args`, the text's arguments;
-`causes`, for a list refusal, each with its `code`, `message` and `args`, one level deep. A refusal of the channel
-itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and no causes; a network failure, or a
-call's operation that failed without a management node's error, carries no `code`. A page decides by `code`,
+A read (`useFeaturePluginRead`, `useFeaturePluginQuery`) or a call (`useFeaturePluginAction`) that fails rejects with
+`FeaturePluginApiError` (`@zstack/design-biz-cloud/feature-plugin-v1`): `message`, the text for showing, in the
+caller's language; `code`, the management node's global error code (else the error's code); `args`, the text's
+arguments; `causes`, for a list refusal, each with its `code`, `message` and `args`, one level deep. A refusal of the
+channel itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and no causes; a network failure,
+or a call's operation that failed without a management node's error, carries no `code`. A page decides by `code`,
 `causes[].code` and `args`, and treats a failure without a code as an unknown one, never by the text, which changes
 with the console's language.
 
@@ -3557,16 +3534,14 @@ license:
 Omit the field for a package without this requirement. A blank name fails validation. The check
 also applies to existing packages that declare an add-on. It grants no API permissions or quota.
 
-The management node checks the add-on before starting a hot plugin. Its regular license refresh
+The management node checks the add-on before starting a plugin. Its regular license refresh
 rechecks the same package digest. On loss of authorization the plugin becomes `Unlicensed`,
 stops accepting new work and loses approval for its UI and agent parts. In-flight work may still
 be finishing. The installation record and data stay in place. When the license returns, the node
 can load that version again and verifies its roles before publishing it. Use the normal install
 or upgrade operation for a different version.
 
-For restart packages, a refresh can update the authorization of the version that booted with the
-node. It cannot load a pending replacement or remove classes from the running server. Code that
-uses a separately licensed platform capability must still check it when invoked.
+Code that uses a separately licensed platform capability must still check it when invoked.
 
 ### Licensed platform capabilities
 
@@ -3590,44 +3565,9 @@ if (!license.isAuthorized("<module-id>")) {
 }
 ```
 
-### Plugins building on a module package
-
-A plugin may hook into what a module package adds to its module (an extension point, a page slot) before the
-platform ships it. It requires the module package like a plugin, with the lowest version that has the hook:
-
-```
-requires:
-  plugins:
-    - {id: compute-module, version: ">=5.5.48.157.1"}
-```
-
-Ids ending with `-module` are module packages'; their versions compare by every part (`5.5.48.157.1` is lower than
-`5.5.48.157.4`), a plugin's by the first three. Build and check the plugin with each such package: `--module-package
-<zpkg>` (once for each). Its jars stand in for the platform's in the check, and the page slots it declares
-(`provides.uiSlots`) add to the platform's own ("Page slots"). A package given must be one the plugin requires at a
-version it accepts (`module-package-not-required`) and bound to the checked builds
-(`module-package-build-mismatch`). zstack-ctl installs the plugin only while the module package is installed at that
-version, restores the module package only after the plugin is uninstalled, and does not lay the plugin into the war
-when the module package is not laid.
-
-A change to what a released module does is delivered this way: a hook version of the module (an
-extension point or a page slot, nothing else changes) and the change itself as a plugin requiring it, installed,
-upgraded and uninstalled on its own. A plugin's `lifecycle.inUseQueries` and `lifecycle.cleanup` work as a module
-package's (see Module packages); the cleanup runs when the plugin is uninstalled, not when it is upgraded or
-skipped. The hook versions so far (`5.5.48.157.1`):
-
-| module package | hooks | changes with no plugin |
-| --- | --- | --- |
-| compute-module | `VmNicCleanTrafficIpExtensionPoint` (plugin/kvm); page slot `detail.tab` of `VmInstance` | kvmagent puts every IPv4 of a NIC into clean traffic, not only the first |
-| iam2-module | page slot `detail.tab` of `IAM2Project` | none |
-| zwatch-module | `EventFamily.Event` owner account; `NamespaceEventExtensionPoint` adds plugin events to existing namespaces | none |
-
-`VmNicCleanTrafficIpExtensionPoint` has 5 seconds. Without an answer, or when it throws, the NIC keeps the addresses it
-has and the VM starts. The log names the class, and a missing answer raises the alarm (see "A call that does not end").
-
 ## Uninstall, upgrade and the plugin's data
 
-- Uninstalling a hot loaded (`H`) plugin deletes its data: the tables its schema files (`db/*.sql`) create, its
+- Uninstalling a plugin deletes its data: the tables its schema files (`db/*.sql`) create, its
   schema history table `plugin_<id>_schema_version`, the values in `GlobalConfigVO` of the global configs its
   `classes/globalConfig/*.xml` declare in the category of its id and their per-resource values (`ResourceConfigVO`
   rows of the same configs), the values of the settings it declares secret (`PluginSecretConfigVO` rows of the
@@ -3642,10 +3582,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   messages, and the plugin's load takes that value over. While any plugin is installed, a starting node keeps every
   timeout row of a message it does not know that holds a changed value, also one left by an obsolete API or by a
   plugin no longer installed; such rows are cleaned at a start with no plugin installed.
-- In this version an `R` plugin (taking effect with a restart) keeps its tables and config values when it is
-  uninstalled: only its `lifecycle.cleanup` runs, when its files leave the war; zstack-ctl and the management node
-  log say so. A module package's data is the platform's: its uninstall runs its cleanup only.
-- The uninstall of a hot loaded plugin checks "in use" (`lifecycle.inUseQueries`) twice: before it asks for
+- The uninstall of a plugin checks "in use" (`lifecycle.inUseQueries`) twice: before it asks for
   confirmation, and again after the confirmation and immediately before it backs up the plugin's data. A row the
   plugin made in between refuses the uninstall with the same message, before any backup: nothing is backed up or
   removed, and the plugin stays installed and running. What stays open: a row made between this second check and
@@ -3667,7 +3604,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   soon as it is ready (it applies the desired state again then). Until then it can run the plugin against tables
   already gone and its load may create the plugin's config and timeout rows again; an uninstall again (below)
   removes those.
-- A hot loaded plugin's `lifecycle.cleanup` statements run in one place only: the data removal (`remove-data`,
+- A plugin's `lifecycle.cleanup` statements run in one place only: the data removal (`remove-data`,
   which the uninstall runs once every node has unloaded the plugin), after a backup that holds the rows they
   delete. No other step runs them — not an install, a node's start, `reconcile`, another node's sync, or `uninstall
   --rollback`. Before the statements run, the backup holds, for each statement on a platform table, its rows
@@ -3693,7 +3630,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   rule whose statements are of another form is refused at its
   removal: upgrade the plugin to a package in the form and uninstall it then, or, while it is installed, to keep
   its data, stop every management node, run `zstack-ctl plugin uninstall <id> --rollback`, then start them.
-- When the package of an installed hot loaded plugin is missing from the plugin repository, its tables and config
+- When the package of an installed plugin is missing from the plugin repository, its tables and config
   values cannot be identified and are kept. If the plugin declares `lifecycle.cleanup` statements (in the installed
   package or the one a node laid out), the uninstall is refused, nothing removed (`plugin <id> is not uninstalled: its
   package <version> sha256 <sha256> is not in the plugin repository, and the package is needed to know what the
@@ -3703,7 +3640,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   and zsha2 start-node on a zsha2 pair)`); with the package back the uninstall backs up and removes as usual.
   Without cleanup statements the uninstall goes on, deleting nothing, and checks "in use" again after the
   confirmation. `zstack-ctl plugin uninstall <id> --rollback` (the management node's undo of an install that failed
-  to load, and the recovery by hand) keeps all of a hot loaded plugin's data, its rows in platform tables included:
+  to load, and the recovery by hand) keeps all of a plugin's data, its rows in platform tables included:
   it runs no cleanup statement, makes no backup and writes no removal record, and says so. The management node's
   undo of a first install then removes what the install created with `remove-data --created`, which backs up first
   and runs the cleanup statements after the backup. Data a rollback by hand keeps is removed, with a backup, as
@@ -3724,7 +3661,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   uninstall answers the same error, naming that node. An uninstall again whose first part ran elsewhere (by hand
   on another node) brings the answering node's own records to the desired state first, so that it unloads the
   plugin too.
-- Typed by hand (without `--json`), `zstack-ctl plugin remove-data <id>` and, for a hot loaded plugin, `zstack-ctl
+- Typed by hand (without `--json`), `zstack-ctl plugin remove-data <id>` and `zstack-ctl
   plugin uninstall <id> --rollback` cannot ask the nodes and are refused, with nothing changed (nothing backed up,
   deleted or taken out of the plugin list), while a management node may still run the plugin: this node while it
   runs with the plugin laid out in `<dataDir>/feature-plugins/mn/<id>` (the folder goes once the node has applied
@@ -3745,17 +3682,16 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   nothing known to be left gets that answer), and before any backup or deletion. With `--json` (the management
   node, or a script) neither command makes this check: the caller has, as the management node does above before
   it calls them.
-- The uninstall records which package's data is still to be removed: the plugin's id, version and package checksum
-  in the table `FeaturePluginRemovalVO`, written as the plugin leaves the desired state with its data to go (not by
-  `--rollback`, nor for an `R` plugin or a module package). An uninstall again, or `zstack-ctl plugin remove-data
-  <id>` by hand, removes the data of exactly that package, also when the repository holds several versions with
-  the same schema files, and also for a plugin without schema files (its config values, timeouts and cleanup
-  statements go; an uninstall again through the API also unloads it from nodes that still run its code). The
-  record goes with the removal, as its last step, and when the plugin is installed again. If the recorded package
-  is no longer in the repository, the rerun is refused naming the plugin, the version and the checksum, and
-  nothing is removed: add that package to the repository again (`zstack-ctl plugin add`), then uninstall again.
-  zstack-ctl says whether the package of a rerun came from the record or was matched by content.
-  `remove-data` by hand with `--sha256` naming another package than the recorded one is refused and removes
+- The uninstall records which package's data is still to be removed: the plugin's id, version and package checksum in
+  the table `FeaturePluginRemovalVO`, written as the plugin leaves the desired state with its data to go (not by
+  `--rollback`). An uninstall again, or `zstack-ctl plugin remove-data <id>` by hand, removes the data of exactly that
+  package, also when the repository holds several versions with the same schema files, and also for a plugin without
+  schema files (its config values, timeouts and cleanup statements go; an uninstall again through the API also unloads
+  it from nodes that still run its code). The record goes with the removal, as its last step, and when the plugin is
+  installed again. If the recorded package is no longer in the repository, the rerun is refused naming the plugin, the
+  version and the checksum, and nothing is removed: add that package to the repository again (`zstack-ctl plugin
+  add`), then uninstall again. zstack-ctl says whether the package of a rerun came from the record or was matched by
+  content. `remove-data` by hand with `--sha256` naming another package than the recorded one is refused and removes
   nothing: finish with an uninstall again, or with the recorded checksum.
 - Data that no record names is found by content: what a by-hand `uninstall --rollback` kept, and what an undone
   first install kept because its removal did not finish (below). Installing the plugin deletes the record of its
@@ -3845,21 +3781,20 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   an upgrade is planned, not built); and a restore of an uninstall backup cannot bring back rows whose resource is gone:
   the resource stays deleted, and the dump, which mysqldump writes with foreign key checks off, puts such rows back
   pointing at nothing, where no cascade removes them.
-- The tables of every installed plugin and module package are read from their packages in the plugin repository.
+- The tables of every installed plugin are read from their packages in the plugin repository.
   While one of those packages is missing or cannot be read, an install or upgrade whose schema files create a
   table that exists already, and the uninstall or data removal of a plugin with tables or API timeouts, are
   refused naming that package: bring the package back (`zstack-ctl plugin add`) first. So is an uninstall whose
   own schema files, or the platform's schema or config files in the war, cannot be read.
-- Storing a package in the upload repository (`~zstack/plugin-repo`) under a file name it already holds replaces
-  that file when its content differs and is not a package an installed plugin, this node's records or the boot
-  records of its plugins taking effect with a restart refer to; otherwise the store is refused (`package <name>
-  already exists in <folder>`; at an install, `another package named <name> already exists in <folder>`). This
-  holds for `zstack-ctl plugin add` (which the API's upload and a node's sync from a peer run, under the uploaded
-  file's name) and for an install (which keeps the installed package as `<id>-<version>.zpkg`). A replaced file may
-  be the package a removal still needs (the one a removal record names, or the one whose data a rollback kept):
-  that removal is then refused until those bytes are in the repository again.
+- Storing a package in the upload repository (`~zstack/plugin-repo`) under a file name it already holds replaces that
+  file when its content differs and is not a package an installed plugin or this node's records refer to; otherwise
+  the store is refused (`package <name> already exists in <folder>`; at an install, `another package named <name>
+  already exists in <folder>`). This holds for `zstack-ctl plugin add` (which the API's upload and a node's sync from
+  a peer run, under the uploaded file's name) and for an install (which keeps the installed package as
+  `<id>-<version>.zpkg`). A replaced file may be the package a removal still needs (the one a removal record names, or
+  the one whose data a rollback kept): that removal is then refused until those bytes are in the repository again.
 - When a node cannot load a newly installed plugin, the management node undoes the install: `zstack-ctl plugin
-  uninstall <id> --rollback` (the plugin leaves the desired state; a hot loaded plugin's data is kept, no cleanup
+  uninstall <id> --rollback` (the plugin leaves the desired state; its data is kept, no cleanup
   statement runs), every running node unloads it, and then `remove-data <id> --sha256 <the package installed>
   --created ...` removes, after a backup, what that very install created: the tables and schema history its
   migrations created and the config values and timeouts that did not exist before, each checked again to be that
@@ -3884,16 +3819,14 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   left). When the undo itself does not finish after its rollback, the error says what is kept and gives the same
   removal; when its rollback fails, it names none (the plugin may still be installed, and remove-data refuses an
   installed plugin).
-- `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps a hot loaded plugin's data and
-  runs none of its cleanup statements (above); for a plugin taking effect with a restart and a module package it
-  keeps the tables and config values and runs only the cleanup. zstack-ctl cannot unload a hot loaded plugin from
-  a running management node, so by hand its rollback is refused, with nothing changed, while a management node
-  may still run the plugin (above): uninstall the plugin through the platform instead (which removes its data
-  after a backup), or, to keep the data, stop those management nodes, run the rollback again, then start them
-  (`zsha2 stop-node` and `zsha2 start-node` on a zsha2 pair); the platform's uninstall is offered only when its
-  checks pass (above). The data it keeps is removed in one of the two ways its output names (above): the
-  platform's API uninstall when it finds the data, or `zstack-ctl plugin remove-data <id> --sha256 <sha256>` with
-  every management node stopped.
+- `zstack-ctl plugin uninstall <id> --rollback` by hand (to recover a node) keeps a plugin's data and runs none of its
+  cleanup statements (above). zstack-ctl cannot unload a plugin from a running management node, so by hand its
+  rollback is refused, with nothing changed, while a management node may still run the plugin (above): uninstall the
+  plugin through the platform instead (which removes its data after a backup), or, to keep the data, stop those
+  management nodes, run the rollback again, then start them (`zsha2 stop-node` and `zsha2 start-node` on a zsha2
+  pair); the platform's uninstall is offered only when its checks pass (above). The data it keeps is removed in one of
+  the two ways its output names (above): the platform's API uninstall when it finds the data, or `zstack-ctl plugin
+  remove-data <id> --sha256 <sha256>` with every management node stopped.
 
 ## Hosts that refuse or fail a plugin's kvmagent part
 
@@ -3929,8 +3862,8 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   the host gives no answer at all; a host gets one push at a time. After an install or upgrade, a host that has not
   answered by then is listed as `Waiting` until its answer or its next connection; after an uninstall only a host that
   could not remove the plugin, or gave no answer to both tries, until it is reconnected.
-- A host refuses the plugin (`Refused`) when its plugin contract or SDK version does not satisfy the plugin
-  (`requires.contract` / `requires.sdk`), and fails it (`Failed`) when the plugin cannot start there. In both
+- A host refuses the plugin (`Refused`) when its plugin contract does not satisfy the plugin
+  (`requires.contract`), and fails it (`Failed`) when the plugin cannot start there. In both
   cases the host keeps the version it ran before: loaded, on disk and in its package record, so a kvmagent restart
   loads it again; after a refused or failed first install it runs nothing of the plugin. A later version the host
   accepts upgrades it as usual. Such a host is not reconnected: a connected host runs the platform's kvmagent, so
@@ -3961,7 +3894,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   removal. For runtime details it calls `zstack-cli GetFeaturePlugins` with the existing local CLI session and
   a 30-second timeout. Without an authorized session or a compatible reply it shows unknown. The loaded flags
   are for the management node loader only. They do not establish that an agent or UI has started or stopped.
-  Check host deployment and any pending restart before drawing that conclusion. `plugin list` is unchanged.
+  Check host deployment before drawing that conclusion. `plugin list` is unchanged.
 - The admin plugin list reports `loadedIdsByNode` from the loader of each answering management node. An empty
   list means that loader holds no plugins. `unknownNodes` names running nodes that failed to answer or did not
   supply loader information. Missing fields on an older platform also mean unknown. An installed record may outlive
@@ -3978,7 +3911,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   log". Writing a mark never fails a host's connection or the push to other hosts. The page shows
   "部分物理机未运行" (some hosts do not run it) with each host and its reason, or
   "部分物理机部署中" while hosts only wait for their connection.
-- A refusal's reason names the plugin contract (or SDK version) of the host's kvmagent ("the plugin contract 1.0 of
+- A refusal's reason names the plugin contract of the host's kvmagent ("the plugin contract 1.0 of
   the platform ..."). A host whose kvmagent is older than the platform's (it was not reconnected after a platform
   upgrade) refuses for that reason, and reconnecting it, which deploys the platform's kvmagent, cures the refusal.
 - The state clears when a later push is loaded, when the host connects and loads the plugin, when the plugin is
@@ -3989,7 +3922,7 @@ has and the VM starts. The log names the class, and a missing answer raises the 
   kvm playbook lay the platform's version down again: the host then runs nothing of the plugin and is listed as
   refused or failed with the reason its kvmagent gave at start.
 - A plugin's agent part registers and removes HTTP paths only under `/plugin/<id>/` (async, sync, raw and raw
-  stream alike). The rule holds for every plugin, whatever its contract version or SDK range, and it is checked when
+  stream alike). The rule holds for every plugin, whatever its contract version, and it is checked when
   the agent part loads (at the agent's start and when a plugin is installed or upgraded on a connected host). A load
   that registers or replaces any other path, a path of the platform's agent above all, fails with `the agent part
   registers <path>, which is not under /plugin/<id>/`. A load that removes one fails with `the agent part removes
@@ -4044,42 +3977,39 @@ HA backup whose program is stopped on purpose, and a router that ran the plugin 
 have answered, and a silent node takes ten seconds. A plugin without a part for that kind gets a failure, and so does a
 question whose states cannot be read.
 
-## Plugins taking effect with a restart
+## Loading and lifecycle
 
-- Installing, upgrading or uninstalling an `R` plugin marks it `PendingRestart`; the management nodes take it
-  when they restart: "立即重启生效" on the License page or `zstack-ctl plugin apply` on a node restarts them and
-  records the result in `<dataDir>/feature-plugins/apply-result.json` (`mode`, `step`, nodes, changes undone,
-  uninstalls kept), on both nodes of a pair. On a zsha2 pair whose two nodes run, the nodes restart one at a time
-  (`mode: rolling`): the node without the VIP first while the VIP node serves; then the VIP node's nginx sends UI
-  requests to the other node while the VIP node restarts, and back when its UI is ready. Otherwise all nodes stop
-  and start again (`mode: full`). The License page shows the progress at the top and asks to reload when done.
-  The REST API on the VIP (port 8080) is not moved: it does not answer while the VIP node restarts.
-- A plugin's `lifecycle` takes the same `inUseQueries` and `cleanup` as a module package's `uninstall.yaml`
-  (below): the checks keep it installed while its data is in use, the cleanup deletes the data it made for itself
-  when it is uninstalled (not upgraded): an `R` plugin's when its files leave the war at the restart, an `H`
-  plugin's when it is removed. A plugin's check gives its `message` as one text or as the text in each page locale,
-  `message: {zh-CN: "…：{rows}", en-US: "…: {rows}"}` (other locales are let through). `zpkg_tool.py` and
-  zstack-ctl refuse every other message given (an empty text, a list, a number, a bool, a map without both locales
-  or with an
-  empty or non-text value) with `lifecycle.inUseQueries message must be a text or give both zh-CN and en-US:
-  <message>`; a check without a message or a statement that is not one `SELECT` is zstack-ctl's to refuse, at
-  install, and a `lifecycle` or `inUseQueries` of another shape is a problem of `zpkg_tool.py` (`lifecycle must be a
-  map: …`, `lifecycle.inUseQueries must be a list: …`). The uninstall check answers such a check's `message` in
-  zh-CN and `messages` with both; the License page shows its locale's text. For a module package's `uninstall.yaml`
-  (below) `module_tool` checks only that a message is given; zstack-ctl applies the same message rule at install to
-  module packages too.
+- `lifecycle` in `plugin.yaml` keeps a plugin installed while its data is in use and deletes the data it made for itself:
+  ```
+  lifecycle:
+    inUseQueries:      # data that keeps the plugin installed; {rows} lists up to ten rows found
+      - sql: "SELECT p.name FROM IAM2ProjectVO p, IAM2ProjectAttributeVO a WHERE ..."
+        message: {zh-CN: "以下项目使用了…，请先…：{rows}", en-US: "These projects use … : {rows}"}
+    cleanup:           # data deleted when the plugin is uninstalled, not when it is upgraded
+      - "DELETE FROM EventSubscriptionVO WHERE uuid IN ('…')"
+  ```
+  Each entry is one statement (`SELECT` or `DELETE`) without `; " ` $ \`: the mysql command line gets it inside a
+  double-quoted shell argument. The checks run when the uninstall is asked for (the License page's confirmation,
+  `GET /feature-plugins/{id}/uninstall-check`, `zstack-ctl plugin uninstall <id> --check`) and again before it starts.
+- A check gives its `message` as one text or as the text in each page locale (other locales are let through).
+  `zpkg_tool.py` and zstack-ctl refuse every other message given (an empty text, a list, a number, a bool, a map
+  without both locales or with an empty or non-text value) with `lifecycle.inUseQueries message must be a text or give
+  both zh-CN and en-US: <message>`; a check without a message or a statement that is not one `SELECT` is zstack-ctl's
+  to refuse, at install, and a `lifecycle` or `inUseQueries` of another shape is a problem of `zpkg_tool.py`
+  (`lifecycle must be a map: …`, `lifecycle.inUseQueries must be a list: …`). The uninstall check answers such a
+  check's `message` in zh-CN and `messages` with both; the License page shows its locale's text.
 - A `lifecycle.cleanup` statement is `DELETE FROM <table>` or `DELETE FROM <table> WHERE <condition>`, one per
   entry, without `WHERE` only on a table the plugin's schema files create, and without `SELECT`,
   `USING`, `JOIN`, `ORDER BY`, `LIMIT` (outside `'…'` literals), `#`, `;`, `"`, `` ` ``, `$` or `\`: the rows it
   deletes are fixed by its table and its condition, so the removal's backup can hold them before it runs. Not
   covered: a non-deterministic condition (`NOW()` and the like, `RAND()`, `UUID()`, a user variable), whose rows the
   dump and the delete may differ on.
-  `zpkg_tool.py`, in every mode, and zstack-ctl's `add`, `check` and `install` refuse another form, with `--` and
+  `zpkg_tool.py` and zstack-ctl's `add`, `check` and `install` refuse another form, with `--` and
   `/* */` comments taken out first, as zstack-ctl's `cleanup_reason` does, with the same text: ``lifecycle.cleanup
   takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on a table of the plugin, and
   without SELECT, USING, JOIN, ORDER BY, LIMIT, # ; " ` $ \: <statement>``; a `cleanup` that is not a list is a
   problem of `zpkg_tool.py` (`lifecycle.cleanup must be a list: …`).
-- A management node gives a hot loaded plugin 120 seconds for each step of its load (the construction of its beans, each
+- A management node gives a plugin 120 seconds for each step of its load (the construction of its beans, each
   `Component.start()`, each `managementNodeReady()`), at an install as at a start, and 30 seconds for each
   `Component.stop()` and for closing its beans. The steps run on a thread of the platform. What the platform reads from
   the plugin while it loads (paths, message classes, event namespaces, positions) has no limit: return constants.
@@ -4095,87 +4025,10 @@ question whose states cannot be read.
   package.
 - When an install was killed and the same package is refused because its files are not on this node, `zstack-ctl plugin
   reconcile` lays them out.
-- Any start of a management node lays in the plugins waiting for a restart on that node alone: a node restarted
-  by zstack-hamon, a host reboot or `zstack-ctl restart_node` runs them while the other nodes do not. The License
-  page then lists such a plugin as waiting for a restart with the nodes that already run it; "立即重启生效" (or
-  `zstack-ctl plugin apply`) brings all nodes to the same plugins.
-- An `R` plugin's database migrations (`mn.migrations`) run at install, while the nodes keep running the
-  installed version until the restart: they may only add tables, indexes and columns that are nullable or have a
-  default. `zpkg_tool.py` refuses a statement that drops, renames or changes a table or column
-  (`restart-migration`).
-- If the first node `plugin apply` starts cannot start with the changes (a bean or a `@StaticInit` fails), apply
-  stops it, puts those plugins back to what the nodes ran (the package each booted with, or no plugin; tables and
-  data stay) and starts all nodes without them; `apply-result.json` and the License page name the changes undone.
-  A node started otherwise that cannot start with a plugin is recovered from the command line:
-  `zstack-ctl plugin uninstall <id> --rollback` on one node (the database is shared; for a hot loaded plugin it
-  is refused while a management node may still run the plugin, see the uninstall section), then `zstack-ctl
-  start_node` (`zsha2 start-node` on a zsha2 pair) on each node.
-
-## Module packages
-
-A module package (`type: module` in `plugin.yaml`) delivers a change to a released platform module, e.g. a
-customer requirement, to a cloud running a given platform build, before the next release. It replaces every
-file the module owns with the files of a newer build of the same branch: the module's jars and configuration in
-the war, its files in the war's kvmagent package, its UI apps and BFF files, and its own database migrations.
-It always takes effect with a restart (`R`).
-
-- `build/modules/modules.yaml` defines the modules and the sources each owns (Maven modules, conf files,
-  kvmagent files, UI apps, BFF files); a module's migrations live in `conf/db/modules/<module>/` and may only
-  create tables (`CREATE TABLE IF NOT EXISTS`) or add columns and indexes with `CALL ADD_COLUMN` /
-  `CALL CREATE_INDEX`. A source no module owns is the core and changes only with a platform release, as do the
-  `releaseOnly` paths. The build writes the table generated from it into the war:
-  `module_tool.py ownership` (`WEB-INF/classes/modules/ownership.json`).
-- A module lists the page slots its pages offer plugins as `uiSlots` (e.g. `{slot: detail.tab, resource:
-  VmInstance}`); its packages carry them as `provides.uiSlots`, and plugins may use them while such a package is
-  installed (see "Plugins building on a module package").
-- Pack: build the war and the UI package from the branch with the change, then
-  ```
-  python3 build/feature-plugin/module_tool.py pack --modules build/modules/modules.yaml \
-      --workspace <dir holding zstack/, zstack-utility/, zstack-ui-next/> \
-      --platform <unpacked war of the customer's build> --war <unpacked war of the new build> \
-      --ui <zstack_ui.tgz of the new build> --module <name> [--module <name> ...] --seq <n> \
-      --key <private key> --out <dir>
-  ```
-  It refuses a change to the core or to a module not packed, and adds to `requires.modules` the packed modules
-  whose new classes another module uses, also a field or getter a Groovy class reads by name (packing one of them
-  alone is refused). A requirement no scan finds (a Groovy `def`, a property of a super class) is declared with
-  `--require <module>:<module>`; both modules are packed in the same run. The package id is
-  `<module>-module`, its version `<platform version>.<seq>`; it installs only on the build of `--platform`.
-- Install, uninstall and "立即重启生效" on the License page, as for `R` plugins. At the restart each node backs up
-  the files it replaces (`<dataDir>/feature-plugins/modules/<module>/backup/`) and lays in the package's files;
-  hosts take the new kvmagent files when they reconnect. Uninstalling restores the backup. A package another
-  installed package requires is uninstalled after it.
-- Data the module writes must stay readable by the platform's own version of the module, or the nodes cannot start
-  after the package is uninstalled (plugin apply then undoes the uninstall): put new data in new tables or attributes
-  rather than new values of fields the platform already reads. Where that cannot be done, declare a check for it in
-  `uninstall.yaml` (below); reviews look for one.
-- `conf/db/modules/<module>/uninstall.yaml` goes into the package's `lifecycle`:
-  ```
-  inUseQueries:      # data that keeps the package installed; {rows} lists up to ten rows found
-    - sql: "SELECT p.name FROM IAM2ProjectVO p, IAM2ProjectAttributeVO a WHERE ..."
-      message: "以下项目使用了…，请先…：{rows}"
-  cleanup:           # data of the module deleted when the package is uninstalled
-    - "DELETE FROM EventSubscriptionVO WHERE uuid IN ('…')"
-  ```
-  Each entry is one statement (`SELECT` or `DELETE`) without `; " ` $ \`, the mysql command line gets it inside a
-  double-quoted shell argument; packing and installing refuse others. The checks run when the uninstall is asked
-  for (the License page's confirmation, `GET /feature-plugins/{id}/uninstall-check`,
-  `zstack-ctl plugin uninstall <id> --check`) and again before a restart takes it: data found then keeps the package
-  installed this time (`keptPlugins`), the other changes go ahead. The cleanup runs when a node restores the
-  platform's files of a package uninstalled, not upgraded; a statement that fails is only reported.
-- Register each package delivered to a customer:
-  `module_tool.py register --registry <delivered.yaml> --package <zpkg> --customer <name>`.
-- A release must keep what was delivered: `module_tool.py release-check --registry <delivered.yaml>
-  --workspace <dir> --refs zstack=HEAD,premium=HEAD,zstack-utility=HEAD,zstack-ui-next=HEAD
-  --out <unpacked war>/WEB-INF/classes/modules/included.json` fails when a change of a registered package
-  (its Change-Id, or the patch id of a commit without one) is not in the release, or when a statement of a module
-  migration is not in `conf/db/upgrade/`; a package's migration is merged into the upgrade script of the release.
-  `included.json` lists the packages the release replaces: after upgrading to it, zstack-ctl drops them and their
-  backups (`plugin upgrade-check` names them).
 
 ## Test
 
-- zpkg_tool and module_tool: `python3 -m unittest test_zpkg_tool test_module_tool` in this directory.
+- zpkg_tool: `python3 -m unittest test_zpkg_tool` in this directory.
 - kvmagent part of the example:
   `PYTHONPATH=src/main/zpkg/agent/kvmagent python3 -m unittest discover -s src/test/python` in `examples/net-probe`.
 - In addition to the WAR's `WEB-INF/classes/featurePluginKeys/`, the control tool reads local publisher public

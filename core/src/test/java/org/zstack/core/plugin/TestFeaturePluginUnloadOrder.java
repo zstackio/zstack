@@ -274,7 +274,7 @@ public class TestFeaturePluginUnloadOrder {
     }
 
     static File pluginDir(String beans) throws Exception {
-        return pluginDir(beans, "");
+        return pluginDir(beans, "requires: {contract: '>=1.0'}\n");
     }
 
     private static File pluginDir(String beans, String yamlFields) throws Exception {
@@ -575,7 +575,8 @@ public class TestFeaturePluginUnloadOrder {
         prepare.setAccessible(true);
         InvocationTargetException e = org.junit.Assert.assertThrows(InvocationTargetException.class,
                 () -> prepare.invoke(loader(Collections.emptyList()), "probe",
-                        pluginDir("", "mn: {entities: ['" + OwnedPlainVO.class.getName() + "']}\n")));
+                        pluginDir("", "requires: {contract: '>=1.0'}\nmn: {entities: ['" + OwnedPlainVO.class.getName()
+                                + "']}\n")));
         assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("a plugin entity that implements"
                 + " OwnedByAccount must extend ResourceVO, the platform keeps an owner for resources only: "
                 + OwnedPlainVO.class.getName()));
