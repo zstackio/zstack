@@ -3428,7 +3428,8 @@ virtual IP, a VM has an image. `<relation>.<field>` finds the rows by a field of
 The line `1.9 list.filter` of `ui-exports.txt` has them as `<name>/<relation>.<field>`. The field is one of the search in
 the list of that object and takes the same values there, and it is there only for users who may open that list: an
 account does not search its VMs by `host.name`. The title says whose field it is, 虚拟 IP 地址 and not 地址. A key goes
-over one relation, `vip.l3Network.name` is refused.
+over one relation, `vip.l3Network.name` is refused. The list keeps earlier searches and sends all of them in one request,
+so offer one or two related fields for a list: five or six at once can take the database more than a minute.
 
 From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
 `ui/slots.json`, for example `vm-primary-storage-filter` 1.2.0 with `list.filter` entries next to its
