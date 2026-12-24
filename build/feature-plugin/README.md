@@ -2154,8 +2154,11 @@ and support reading existing job data on upgrade.
 2. Declare one concrete Spring bean in the plugin context implementing `LongJob`, annotated with
    `@LongJobFor(APIPlugin_job_probe_ExportMsg.class)`. The same bean handles concurrent jobs.
    Keep per-job state by job UUID. Report progress from the operation's API context with
-   `ProgressReportService.reportProgress("33")`. Return promptly and finish the supplied completion
-   exactly once. The 30-second limit bounds the method call, including its queue time.
+   `ProgressReportService.reportProgress("33")`. A job of several steps divides its range with
+   `splitTaskStage(getTaskStage(), weights)` and names the range of the step that runs with `markTaskStage`, so
+   an operation of the platform that the step asks for reports its progress within that range. For steps side by
+   side `markParallelTaskStage` gives one stage, on which each step calls `markSubStage`. Return promptly and
+   finish the supplied completion exactly once. The 30-second limit bounds the method call, including its queue time.
    Asynchronous work can outlive the call. Timing out does not interrupt a thread.
 3. Override `cancel` if supported. Implement idempotent `resume` to continue interrupted work from
    persisted state. Loading after a switch or node loss uses the normal ownership hash to start waiting

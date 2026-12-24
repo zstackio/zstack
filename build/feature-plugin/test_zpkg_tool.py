@@ -582,6 +582,20 @@ class TestContractPermissions(unittest.TestCase):
         self.assertEqual([NORMAL_LINE], zpkg_tool.non_admin_permissions(
             self.stage('new RBAC.PermissionBuilder().normalAPIs("org.zstack.plugin.tpm.**");', CONTRACT)))
 
+    def test_a_long_job_marks_its_stages_and_starts_no_reporter(self):
+        progress = 'org.zstack.core.progress.ProgressReportService'
+        sources = {'org/zstack/header/core/progress/TaskProgressRange.java':
+                   'package org.zstack.header.core.progress; public class TaskProgressRange { }',
+                   'org/zstack/core/progress/ProgressReportService.java':
+                   'package org.zstack.core.progress; import org.zstack.header.core.progress.TaskProgressRange; '
+                   'public class ProgressReportService { '
+                   'public static TaskProgressRange getTaskStage() { return null; } '
+                   'public static TaskProgressRange markTaskStage(TaskProgressRange r) { return r; } '
+                   'public void reportProgressUntil(String end, int seconds) { } }'}
+        body = '%s s = null; s.markTaskStage(s.getTaskStage()); s.reportProgressUntil("90", 5);' % progress
+        self.assertEqual(['contract-progress: org.zstack.plugin.tpm.Rbac uses %s.reportProgressUntil' % progress],
+                         zpkg_tool.non_admin_permissions(self.stage(body, CONTRACT, sources)))
+
     def test_a_permission_of_a_plugin_names_no_target_resources(self):
         stage = self.stage('new RBAC.PermissionBuilder().targetResources(String.class);', CONTRACT)
         self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.targetResources')],

@@ -165,7 +165,7 @@ org.zstack.header.plugin.contract.MessageDoneHook
 org.zstack.header.plugin.contract.AgentCommandPayload
 # Declared count limits for local, account-owned ResourceVO entities.
 org.zstack.header.plugin.contract.ResourceQuota
-# LongJobFor targets the plugin's own API. ProgressReportService only exposes static reportProgress.
+# LongJobFor targets the plugin's own API. ProgressReportService only exposes reportProgress and the stages of a job.
 org.zstack.header.longjob.LongJob
 org.zstack.header.longjob.LongJobFor
 org.zstack.core.progress.ProgressReportService
