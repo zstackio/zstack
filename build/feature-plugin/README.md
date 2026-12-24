@@ -524,7 +524,9 @@ The other checks of the operation stay as they are:
   refuse the next run after the uninstall. Each migration is checked as before.
 - `portForwarding.multipleVips` is asked when a rule is created for a NIC and when it is attached to one, and once for
   the list of NICs a rule can be attached to, with `vmNicUuid` and `vmUuid` null: `ALLOW` leaves the VMs with rules of
-  another VIP in that list. Rules that exist work on after the uninstall.
+  another VIP in that list. It never has a NIC with a rule for the same private port and protocol: a package that wants
+  two such rules creates or attaches the second itself, which works when neither has an `allowedCidr`. Rules that exist
+  work on after the uninstall.
 - A VM with data volumes on local storage or with an ISO still does not migrate, nor does any while the setting
   `liveMigrationWithStorage.allow` is off. The platform has never moved another guest than Linux in this way, so try it
   on real hosts with the systems you allow.
