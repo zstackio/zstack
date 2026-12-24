@@ -1196,6 +1196,9 @@ once, the start of a VM fails at once with the cause `an earlier call has not fi
 seconds. Without an answer, or when it throws, the NIC keeps the addresses it has and the VM starts. The log names the
 class, and a missing answer raises the alarm.
 
+A `GlobalApiMessageInterceptor` has 30 seconds. Without an answer the API goes on with its message as it was before
+the call; what the interceptor changes later is lost. Its `ApiMessageInterceptionException` refuses the API.
+
 ### Host connect check
 
 A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (the
