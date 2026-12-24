@@ -128,6 +128,7 @@ packed, not run.
 | bind the package to a module of the license | [Require an add-on for a package](#require-an-add-on-for-a-package) | `license.addon` (reserved) |
 | ask what the license allows | [Licensed platform capabilities](#licensed-platform-capabilities) | `PlatformLicenseQuery` |
 | keep a package that is in use, clean up when it goes | [Uninstall, upgrade and the plugin's data](#uninstall-upgrade-and-the-plugins-data) | `lifecycle`, `PluginUsageChecker` |
+| know what stays of the plugin while an administrator has it disabled | [Disable and enable](#disable-and-enable) | `managementNodeReady()` |
 | know what a load, an installation and a start of a node do with the plugin | [Loading and lifecycle](#loading-and-lifecycle) | `lifecycle` |
 
 The packer also knows `replace.block` and `drivers/`. Each serves one kind of package that is made together
@@ -699,6 +700,7 @@ node refuse it otherwise, naming the interface.
 | `sso.landingProject` in `ui/defaults.json` | `iam2.uniqueContext` ("Entry into the only project or zone") |
 | `lifecycle.inUse` | `lifecycle.inUseQueries` ("Uninstall, upgrade and the plugin's data") |
 | `sdk.register_nic_xml_contributor` of the agent part, which the packer does not check: its load fails | `sdk.register_vm_xml_contributor` for the operations `attach_nic` and `update_nic` ("VM definition and host facts") |
+| `useFeaturePluginQuery`, `useFeaturePluginAction` and `useFeaturePluginRead` from `@zstack/design-biz-cloud`, as packages before contract 1.7 have it, which the packer does not check: its pages show 页面加载失败 | the same from `@zstack/design-biz-cloud/feature-plugin-v1` ("Public page toolkit v1") |
 
 The packer and `zstack-ctl` name the form to declare instead. An installed package with one of the page forms stays
 installed and keeps its server part, the page leaves that part out until the new package is there. A
@@ -1156,8 +1158,8 @@ event does not make the host emit it.
 Call `sdk.data_dir('disk-stats')` from the loaded module for a private directory on that host,
 `/var/lib/zstack/kvm/feature-plugin-data/disk-stats/`. Keep disposable state such as collection offsets here.
 The code directory is replaced on deployment. The private directory survives restarts and upgrades, including a
-failed upgrade. Make saved data readable by the previous version for rollback. Host removal of the plugin deletes
-the directory independently of the management node's database retention choice. Do not store user data here.
+failed upgrade. Make saved data readable by the previous version for rollback. An uninstall deletes the directory on
+the hosts, and so does a disable, which leaves the plugin's data in the database. Do not store user data here.
 
 A plugin can register `sdk.register_uninstall_handler('disk-stats', self.uninstall, timeout=10)` in `start()`.
 Before a hot uninstall the loader calls the registered functions without arguments while the plugin is still
@@ -2394,6 +2396,8 @@ A plugin that keeps a secret a user gives it (a password, a key) keeps it in fou
    tag masking): the fields of the class and those of the objects and lists of objects it holds, by their declared
    types; everything else of the text, the plugins' data included, in its order and as sent (compact JSON, as the
    platform sends it). A command whose class has no such field is printed exactly as before, without being read.
+   The bus log, which holds the message with the command, masks these fields only in classes that are `Serializable`:
+   give this to the command and to the classes of the objects and lists in it.
    Before this platform, the line was masked only by the logger's mask words: the values of the `@NoLogging` fields
    of the message the thread handles, replaced where they appear verbatim in the line. They kept a one-line value
    carried by that message out of it (a VM start's console password), but not a value whose JSON text differs from
@@ -4214,6 +4218,32 @@ if (!license.isAuthorized("<module-id>")) {
   pair); the platform's uninstall is offered only when its checks pass (above). The data it keeps is removed in one of
   the two ways its output names (above): the platform's API uninstall when it finds the data, or `zstack-ctl plugin
   remove-data <id> --sha256 <sha256>` with every management node stopped.
+
+## Disable and enable
+
+An administrator can disable installed plugins and enable them again, one, several or all of them: on the tab 插件和模块,
+through the API (`ChangeFeaturePluginState`, `PUT /zstack/v1/feature-plugins/actions` with
+`{"changeFeaturePluginState": {"pluginIds": ["flow-meter"], "stateEvent": "disable"}}`), or on a management node with
+`zstack-ctl plugin disable <id>,<id>` or `zstack-ctl plugin disable --all`, and `enable` in the same way. The command
+needs the database alone: it works without the pages and the API, and while the management nodes are stopped. Every
+running management node follows it within 30 seconds.
+
+- A disabled plugin stays installed and runs nowhere. The management nodes unload it without a restart, and the hosts,
+  the cloud routers and the pages drop it as at an uninstall. Its tables, settings, secrets, API timeouts and roles
+  stay, and so does what the users made with it: `lifecycle` neither refuses the disable nor cleans up. After a restart
+  of a node and after an upgrade of the platform it is still disabled, and one that the new platform cannot run does
+  not hold the upgrade up.
+- On the hosts the uninstall handlers run and `sdk.data_dir` goes
+  ([State of the agent part](#state-of-the-agent-part)). So the management node part gives the hosts what they need
+  each time it starts, not only when it changes.
+- A plugin that an enabled one requires (`requires.plugins`) is disabled together with that one or not at all, and no
+  plugin is installed or enabled while one it requires is disabled. The driver of a storage in use cannot be disabled.
+- A plugin whose hook still runs stays loaded on that management node. The answer names the node, and the node unloads
+  the plugin once the hook is done. A node that does not answer is named too and follows as soon as it can.
+- An enable needs an answer of every running management node, or it changes nothing. A plugin that one of them cannot
+  run is disabled again, with the ones that require it; the answer says why, and the others stay enabled.
+- The installation of another version enables a disabled plugin. An uninstall takes a disabled plugin as any other and
+  makes the checks of `lifecycle.inUseQueries`; its `PluginUsageChecker` is not loaded and not asked.
 
 ## Hosts that refuse or fail a plugin's kvmagent part
 
