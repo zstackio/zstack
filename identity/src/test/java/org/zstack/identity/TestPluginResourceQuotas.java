@@ -279,14 +279,14 @@ public class TestPluginResourceQuotas {
     @Test
     public void anAmountNeedsAPackageOfContract18() throws Exception {
         Constructor<LoadedFeaturePlugin> plugin = LoadedFeaturePlugin.class.getDeclaredConstructor(String.class,
-                ClassLoader.class, List.class, Map.class, List.class, ApplicationContext.class, String.class, int.class);
+                ClassLoader.class, List.class, Map.class, List.class, ApplicationContext.class, int.class);
         plugin.setAccessible(true);
         try (GenericApplicationContext context = new GenericApplicationContext()) {
             context.getBeanFactory().registerSingleton("item_test.size",
                     new ResourceQuota(100, account -> 0, Collections.singletonMap(CreateItem.class, msg -> 5)));
             context.refresh();
             manager().featurePluginLoaded(plugin.newInstance("item-test", getClass().getClassLoader(),
-                    Collections.singletonList(CreateItem.class), Collections.emptyMap(), Collections.emptyList(), context, null, 7));
+                    Collections.singletonList(CreateItem.class), Collections.emptyMap(), Collections.emptyList(), context, 7));
             fail("a package of contract 1.7");
         } catch (IllegalArgumentException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("requires contract >=1.8"));

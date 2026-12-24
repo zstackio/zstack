@@ -163,14 +163,8 @@ org.zstack.header.plugin.contract.MessageDoneHook
 # Http.runBeforeAsyncJsonPostExts reads from the registry before each agent command it posts, it looks the table up
 # by the command's path
 org.zstack.header.plugin.contract.AgentCommandPayload
-# Read-only option matching for admin ZQL queries, scoped to the loaded provider.
-org.zstack.header.plugin.contract.ListColumnFilter
 # Declared count limits for local, account-owned ResourceVO entities.
 org.zstack.header.plugin.contract.ResourceQuota
-# Preserve create-message validators and owner checks without exposing arbitrary TagManager operations.
-org.zstack.header.plugin.contract.ResourceTagWriter
-# The scheduler keeps the action name in its own job data and resolves the current bean at run time.
-org.zstack.header.plugin.contract.ScheduledAction
 # LongJobFor targets the plugin's own API. ProgressReportService only exposes static reportProgress.
 org.zstack.header.longjob.LongJob
 org.zstack.header.longjob.LongJobFor
@@ -189,12 +183,6 @@ org.zstack.header.plugin.contract.ResourceChangeHook$Change
 # Declared checks are registered and removed with the plugin by DeclaredCheck (plugin.xml).
 org.zstack.header.plugin.contract.CheckDecider
 org.zstack.header.plugin.contract.CheckDecider$Decision
-# VmOperationStepAdapter.featurePluginLoaded (FeaturePluginRuntimeExtensionPoint, VmInstanceManager.xml) reads the
-# beans of the plugin's own context that implement VmOperationStep, their operations() and timeoutSeconds() into its
-# table, featurePluginUnloading drops them; as the platform's VmOperationAdditionalFlowExtensionPoint, which
-# VmInstanceBase.setAdditionalFlow reads from the registry each time it builds a start or a create
-# (VmInstanceBase.java:3394-3402), it adds a flow per step listing the operation
-org.zstack.header.plugin.contract.VmOperationStep
 
 # platform events, contract 1.2: the parameter types of EventFacade's on, onLocal and off besides EventCallback
 # (listed above). EventFacadeImpl.on/onLocal put a callback into its global/local table (EventFacadeImpl.java:174-207),
@@ -248,15 +236,6 @@ org.zstack.header.rest.APINoSee
 # itself declares
 org.zstack.core.config.GlobalConfigUpdateExtensionPoint
 
-# the explicitly declared feature-plugin GarbageCollector classes (mn.gc, contract 1.5)
-org.zstack.core.gc.CycleBasedGarbageCollector
-org.zstack.core.gc.EventBasedGarbageCollector
-org.zstack.core.gc.GC
-org.zstack.core.gc.GCCompletion
-org.zstack.core.gc.GarbageCollector
-org.zstack.core.gc.TimeBasedGarbageCollector
-org.zstack.core.gc.Trigger
-
 # internal classes, even where a pattern above matches
 !*Impl
 !*Base
@@ -296,8 +275,6 @@ org.zstack.storage.ceph.primary.KVMCephVolumeTO$MonInfo
 
 # Conditions exposed by APIQueryMessage.getConditions().
 org.zstack.header.query.QueryCondition
-# Site-wide resource UUIDs for add-on license usage.
-org.zstack.header.plugin.contract.AddonResourceUsage
 # @since 1.7
 # The cloud router runtime: a plugin's own commands to its program, and its fill-ins in zvr's configuration.
 org.zstack.header.plugin.contract.RouterPluginCommands

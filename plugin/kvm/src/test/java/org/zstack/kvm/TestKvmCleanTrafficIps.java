@@ -1,5 +1,6 @@
 package org.zstack.kvm;
 
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.thread.ThreadFacade;
@@ -23,6 +24,12 @@ public class TestKvmCleanTrafficIps {
         Field f = type.getDeclaredField(field);
         f.setAccessible(true);
         f.set(target, value);
+    }
+
+    @BeforeClass
+    public static void scanThePlatform() {
+        // the first entity scans every class of the platform, which alone can take a minute on a busy machine
+        new KVMHostVO();
     }
 
     @Test(timeout = 60000)

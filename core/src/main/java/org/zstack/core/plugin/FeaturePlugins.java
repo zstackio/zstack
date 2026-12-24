@@ -32,7 +32,6 @@ public class FeaturePlugins {
     private static long recordsStamp;
     // ids of the recorded plugins with a management node part; drivers and agent parts have nothing to load here
     private static volatile Set<String> mnParts = Collections.emptySet();
-    private static Set<String> adopted = Collections.emptySet();
     // plugin id -> {status, error} of loading it; a record's own status (left by zstack-ctl) comes first
     private static final Map<String, String[]> states = new ConcurrentHashMap<>();
     // plugin id -> {key -> text} of its hooks a call of which hangs while what it was asked about goes on, the first first
@@ -192,7 +191,6 @@ public class FeaturePlugins {
             if (pending == null) {
                 FeaturePluginInventory worst = worstAcrossNodes(byNode, id);
                 if (worst != null) {
-                    mergeHostHealth(worst, byNode, id);
                     ret.add(worst);
                 }
                 continue;
@@ -209,25 +207,9 @@ public class FeaturePlugins {
                 }
             });
             pending.setAppliedNodes(applied.isEmpty() ? null : applied);
-            mergeHostHealth(pending, byNode, id);
             ret.add(pending);
         }
         return ret;
-    }
-
-    private static void mergeHostHealth(FeaturePluginInventory chosen,
-                                        Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
-        List<Map<String, String>> rows = new ArrayList<>();
-        for (Map<String, FeaturePluginInventory> node : byNode.values()) {
-            FeaturePluginInventory inv = node.get(id);
-            if (inv != null && Objects.equals(chosen.getVersion(), inv.getVersion())
-                    && Objects.equals(chosen.getSha256(), inv.getSha256()) && inv.getHostHealth() != null) {
-                rows.addAll(inv.getHostHealth());
-            }
-        }
-        if (!rows.isEmpty()) {
-            chosen.setHostHealth(orderedHealth(rows));
-        }
     }
 
     private static FeaturePluginInventory worstAcrossNodes(Map<String, Map<String, FeaturePluginInventory>> byNode, String id) {
@@ -347,56 +329,6 @@ public class FeaturePlugins {
         return listed;
     }
 
-    /** Attaches only snapshots for the exact package and version reported by this management node. */
-    static void setHostHealth(List<FeaturePluginInventory> inventories, Map<String, List<Map<String, String>>> hosts) {
-        for (FeaturePluginInventory inv : inventories) {
-            List<Map<String, String>> matching = hosts.getOrDefault(inv.getId(), Collections.emptyList()).stream()
-                    .filter(h -> Objects.equals(inv.getVersion(), h.get("version"))
-                            && Objects.equals(inv.getSha256(), h.get("pluginSha")))
-                    .map(FeaturePlugins::publicHealthRow).collect(Collectors.toList());
-            if (!matching.isEmpty()) {
-                inv.setHostHealth(orderedHealth(matching));
-            }
-        }
-    }
-
-    private static Map<String, String> publicHealthRow(Map<String, String> row) {
-        Map<String, String> ret = new LinkedHashMap<>();
-        for (String key : Arrays.asList("hostUuid", "hostName", "health", "version", "checkedAt")) {
-            if (row.get(key) != null) {
-                ret.put(key, row.get(key));
-            }
-        }
-        return ret;
-    }
-
-    private static List<Map<String, String>> orderedHealth(List<Map<String, String>> rows) {
-        Map<String, Map<String, String>> byHost = new HashMap<>();
-        for (Map<String, String> row : rows) {
-            String uuid = row.get("hostUuid");
-            if (uuid == null) {
-                continue;
-            }
-            Map<String, String> old = byHost.get(uuid);
-            if (old == null || checkedAt(row) > checkedAt(old)) {
-                byHost.put(uuid, row);
-            }
-        }
-        return byHost.values().stream()
-                .sorted(Comparator.comparing((Map<String, String> h) -> !"Unhealthy".equals(h.get("health")))
-                        .thenComparing(h -> String.valueOf(h.get("hostName")))
-                        .thenComparing(h -> String.valueOf(h.get("hostUuid"))))
-                .limit(MAX_LISTED_HOSTS).collect(Collectors.toList());
-    }
-
-    private static long checkedAt(Map<String, String> row) {
-        try {
-            return Long.parseLong(row.get("checkedAt"));
-        } catch (RuntimeException ignored) {
-            return Long.MIN_VALUE;
-        }
-    }
-
     static boolean isRestart(FeaturePluginInventory record) {
         return FeaturePluginInventory.ACTIVATION_RESTART.equals(record.getActivation());
     }
@@ -471,11 +403,10 @@ public class FeaturePlugins {
 
     /**
      * The plugins this node did not load, for the alarm at its start. Never put exception details in alarm labels. A
-     * missing package counts for a module that came with the platform only: any other is fetched after the start.
+     * missing package does not count: it is fetched after the start.
      */
     public static synchronized List<String> failedToLoad() {
-        return installed().stream().filter(p -> p.notLaidOut() || adopted.contains(p.getId())
-                        && FeaturePluginInventory.STATUS_PACKAGE_MISSING.equals(p.getStatus()))
+        return installed().stream().filter(FeaturePluginInventory::notLaidOut)
                 .map(FeaturePluginInventory::getId).collect(Collectors.toList());
     }
 
@@ -614,16 +545,14 @@ public class FeaturePlugins {
         recordsStamp = recordDir().lastModified();
         List<FeaturePluginInventory> ret = new ArrayList<>();
         Set<String> withMn = new HashSet<>();
-        Set<String> adoptions = new HashSet<>();
         File[] files = recordDir().listFiles((d, n) -> n.endsWith(".yaml"));
         if (files != null) {
             for (File f : files) {
-                ret.add(loadRecord(f, withMn, adoptions));
+                ret.add(loadRecord(f, withMn));
             }
         }
         ret.sort(Comparator.comparing(FeaturePluginInventory::getId));
         mnParts = withMn;
-        adopted = adoptions;
         return ret;
     }
 
@@ -654,15 +583,12 @@ public class FeaturePlugins {
     }
 
     @SuppressWarnings("unchecked")
-    private static FeaturePluginInventory loadRecord(File file, Set<String> withMn, Set<String> adoptions) {
+    private static FeaturePluginInventory loadRecord(File file, Set<String> withMn) {
         FeaturePluginInventory inv = new FeaturePluginInventory();
         inv.setId(file.getName().replaceAll("\\.yaml$", ""));
         try {
             Map<String, Object> desc = (Map<String, Object>) YamlUtils.load(FileUtils.readFileToString(file, StandardCharsets.UTF_8));
             inv.setId(String.valueOf(desc.get("id")));
-            if (desc.containsKey("adopts")) {
-                adoptions.add(inv.getId());
-            }
             inv.setName(String.valueOf(desc.get("name")));
             // a module package has no category
             inv.setCategory(desc.get("category") == null ? null : String.valueOf(desc.get("category")));

@@ -41,6 +41,18 @@ public class TestModelDownloadErrorElaboration {
         assertFalse(StringSimilarity.isRegexMatched(template.getRegex(), "缓存文件丢失，需重新下载"));
     }
 
+    @Test(timeout = 15000)
+    public void longTextOfARefusedMessageIsSearchedQuickly() {
+        StringBuilder text = new StringBuilder("No service deals with message: ");
+        while (text.length() < StringSimilarity.maxElaborationRegex - 32) {
+            text.append("0123456789abcdef0123456789abcdef");
+        }
+
+        ErrorCodeElaboration template = StringSimilarity.findSimilar(text.toString());
+        assertNotNull(template);
+        assertEquals("No service deals with message: .*", template.getRegex());
+    }
+
     @Test
     public void untranslatedErrorsKeepTheirExistingJobResult() {
         ErrorCode error = new ErrorCode();

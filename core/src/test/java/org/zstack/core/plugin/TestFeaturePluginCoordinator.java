@@ -179,17 +179,15 @@ public class TestFeaturePluginCoordinator {
     }
 
     @Test
-    public void aFailedAdoptedModuleIsVisibleUntilItLoadsAgain() throws Exception {
-        String id = "module-probe";
+    public void aFailedPluginIsVisibleUntilItLoadsAgain() throws Exception {
+        String id = "failed-probe";
         record(id, "1.0.0", SHA_OLD);
         File path = new File(FeaturePlugins.recordDir(), id + ".yaml");
         try {
-            FileUtils.writeStringToFile(path, "adopts: probe\n", StandardCharsets.UTF_8, true);
             FeaturePlugins.refresh();
             coordinator.loadInstalledPlugins();
             assertTrue(FeaturePlugins.failedToLoad().isEmpty());
             record(id, "1.0.1", SHA_NEW);
-            FileUtils.writeStringToFile(path, "adopts: probe\n", StandardCharsets.UTF_8, true);
             FeaturePlugins.refresh();
             loader.refused = FeaturePlugins.pluginDir(id, SHA_NEW);
             coordinator.loadInstalledPlugins();
