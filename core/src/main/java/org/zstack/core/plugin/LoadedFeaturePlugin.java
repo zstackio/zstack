@@ -25,7 +25,6 @@ import java.util.stream.Collectors;
 public class LoadedFeaturePlugin {
     private final String id;
     private final int contractMinor;
-    private final String adoptedModule;
     private final ClassLoader classLoader;
     private final List<Class<?>> classes;
     private final Map<String, File> files;
@@ -183,18 +182,12 @@ public class LoadedFeaturePlugin {
 
     public LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
                                List<Class<?>> entities, ApplicationContext context) {
-        this(id, classLoader, classes, files, entities, context, null);
+        this(id, classLoader, classes, files, entities, context, -1);
     }
 
     LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
-                        List<Class<?>> entities, ApplicationContext context, String adoptedModule) {
-        this(id, classLoader, classes, files, entities, context, adoptedModule, -1);
-    }
-
-    LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
-                        List<Class<?>> entities, ApplicationContext context, String adoptedModule, int contractMinor) {
+                        List<Class<?>> entities, ApplicationContext context, int contractMinor) {
         this.contractMinor = contractMinor;
-        this.adoptedModule = adoptedModule;
         this.context = context;
         this.id = id;
         this.classLoader = classLoader;
@@ -208,11 +201,6 @@ public class LoadedFeaturePlugin {
      */
     public ApplicationContext getApplicationContext() {
         return context;
-    }
-
-    /** The module verified by the platform before loading, null for ordinary plugins. */
-    public String getAdoptedModule() {
-        return adoptedModule;
     }
 
     /** A contract package must opt in before a registry publishes a new capability. Legacy SDK packages

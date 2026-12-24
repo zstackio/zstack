@@ -416,10 +416,10 @@ public class TestHostCandidateFilterAdapter {
 
     private static LoadedFeaturePlugin requiringContract(int minor, ApplicationContext ctx) throws Exception {
         Constructor<LoadedFeaturePlugin> c = LoadedFeaturePlugin.class.getDeclaredConstructor(String.class,
-                ClassLoader.class, List.class, Map.class, List.class, ApplicationContext.class, String.class, int.class);
+                ClassLoader.class, List.class, Map.class, List.class, ApplicationContext.class, int.class);
         c.setAccessible(true);
         return c.newInstance("p", TestHostCandidateFilterAdapter.class.getClassLoader(), Collections.emptyList(),
-                Collections.emptyMap(), Collections.emptyList(), ctx, null, minor);
+                Collections.emptyMap(), Collections.emptyList(), ctx, minor);
     }
 
     @Test

@@ -8,7 +8,6 @@ import org.zstack.header.identity.PolicyStatement;
 import org.zstack.header.identity.PolicyStatementEffect;
 import org.zstack.header.identity.SuppressCredentialCheck;
 import org.zstack.header.message.APIMessage;
-import org.zstack.header.vo.ResourceVO;
 import org.zstack.utils.BeanUtils;
 import org.zstack.utils.DebugUtils;
 
@@ -43,15 +42,6 @@ public class RBAC {
     public static Permission contractTenantPermission(Class<?> api) {
         PluginRbac owner = tenantApis.get(api.getName());
         return owner == null ? null : owner.tenantPermissions.get(api);
-    }
-
-    public static boolean isAdoptedAPI(Class<?> api) {
-        if (api == null) {
-            return false;
-        }
-        PluginRbac owner = tenantApis.get(api.getName());
-        return owner != null && owner.tenantPermissions.containsKey(api)
-                && owner.roles.stream().anyMatch(r -> r.adopted != null && r.adopted.apis.contains(api.getName()));
     }
 
     public static boolean contractRoleAllows(String name, Class<?> type, String pluginId, String roleUuid) {
@@ -197,40 +187,7 @@ public class RBAC {
         }
     }
 
-    /** Supplied by the platform catalog only after verification of a module transfer. */
-    public static final class AdoptedRole {
-        final String name;
-        final String uuid;
-        final String permission;
-        final Set<String> apis;
-        final Set<String> legacyActions;
-        final Set<String> targets;
-
-        public AdoptedRole(String name, String uuid, String permission, Collection<String> apis, Collection<String> legacyActions) {
-            this(name, uuid, permission, apis, legacyActions, Collections.emptyList());
-        }
-
-        public AdoptedRole(String name, String uuid, String permission, Collection<String> apis,
-                           Collection<String> legacyActions, Collection<String> targets) {
-            this.targets = Collections.unmodifiableSet(new HashSet<>(targets));
-            this.name = Objects.requireNonNull(name);
-            this.uuid = Objects.requireNonNull(uuid);
-            this.permission = Objects.requireNonNull(permission);
-            this.apis = Collections.unmodifiableSet(new HashSet<>(apis));
-            this.legacyActions = Collections.unmodifiableSet(new HashSet<>(legacyActions));
-            if (this.apis.isEmpty() || this.legacyActions.isEmpty()) {
-                throw new IllegalArgumentException("missing module role actions");
-            }
-        }
-    }
-
     public static class Role {
-        private transient AdoptedRole adopted;
-
-        public Set<String> legacyActions() {
-            return adopted == null ? Collections.emptySet() : adopted.legacyActions;
-        }
-
         private String uuid;
         private String name;
         private Set<String> allowedActions = new HashSet<>();
@@ -594,8 +551,7 @@ public class RBAC {
             return Collections.unmodifiableList(roles);
         }
 
-        private void collectContractRoles(String id, Collection<Class<?>> classes, ClassLoader loader,
-                                          AdoptedRole adopted) {
+        private void collectContractRoles(String id, Collection<Class<?>> classes, ClassLoader loader) {
             this.id = id;
             Map<String, Class<?>> own = new HashMap<>();
             for (Class<?> clz : classes) {
@@ -610,13 +566,7 @@ public class RBAC {
 
             Map<String, Permission> normal = new HashMap<>();
             for (Permission permission : permissions) {
-                boolean original = adopted != null && adopted.permission.equals(permission.name);
-                // Missing targets skip checks on related platform resources (e.g. the VM on an attach).
-                Set<String> targets = original ? adopted.targets : Collections.emptySet();
-                if (permission.targetResources.size() != targets.size()
-                        || permission.targetResources.stream().anyMatch(t -> t.getClassLoader() != loader
-                        || !classes.contains(t) || t.getSuperclass() != ResourceVO.class || !targets.contains(t.getName()))
-                        || new HashSet<>(permission.targetResources).size() != targets.size()) {
+                if (!permission.targetResources.isEmpty()) {
                     throw new CloudRuntimeException("invalid tenant permission targets: " + permission.name);
                 }
                 if (permission._normalAPIs.isEmpty()) {
@@ -632,7 +582,7 @@ public class RBAC {
                     permission.exactAdminAPIs = true;
                     continue;
                 }
-                if (!(original ? adopted.apis.equals(permission.normalAPIs) : scopedName(id, permission.name))
+                if (!scopedName(id, permission.name)
                         || !permission._adminOnlyAPIs.isEmpty()
                         || !permission._normalAPIs.equals(permission.normalAPIs)
                         || normal.put(permission.name, permission) != null) {
@@ -641,7 +591,7 @@ public class RBAC {
                 for (String api : permission.normalAPIs) {
                     Class<?> clz = own.get(api);
                     Action action = clz == null ? null : clz.getAnnotation(Action.class);
-                    if (clz == null || (action == null ? !original : action.adminOnly() || !id.equals(action.category()))
+                    if (clz == null || action == null || action.adminOnly() || !id.equals(action.category())
                             || isAdminOnlyAPI(api)
                             || permissions.stream().anyMatch(p -> p._adminOnlyAPIs.stream().anyMatch(s -> matcher.match(s, api)))) {
                         throw new CloudRuntimeException("expected an exact tenant API owned by " + id + ": " + api);
@@ -661,15 +611,7 @@ public class RBAC {
             Set<String> used = new HashSet<>();
             for (RoleBuilder builder : builders) {
                 Role role = builder.role;
-                if (adopted != null && (adopted.name.equals(role.name) || adopted.uuid.equals(role.uuid)
-                        || builder.permissionsByNames.contains(adopted.permission))) {
-                    if (!adopted.name.equals(role.name) || !adopted.uuid.equals(role.uuid) || role.isAdminOnly()
-                            || builder.permissionsByNames.size() != 1 || !builder.permissionsByNames.contains(adopted.permission)) {
-                        throw new CloudRuntimeException("module role differs from the platform catalog");
-                    }
-                    role.adopted = adopted;
-                }
-                if ((role.adopted == null && !scopedName(id, role.name)) || role.uuid == null || !role.uuid.matches("[0-9a-f]{32}")
+                if (!scopedName(id, role.name) || role.uuid == null || !role.uuid.matches("[0-9a-f]{32}")
                         || !names.add(role.name) || !uuids.add(role.uuid)
                         || RBAC.roles.stream().anyMatch(r -> role.uuid.equals(r.uuid) || role.name.equals(r.name))
                         || !role.predefine || role.effect != PolicyStatementEffect.Allow || !role.allowedActions.isEmpty()
@@ -686,9 +628,6 @@ public class RBAC {
                 }
                 roles.add(role);
             }
-            if (adopted != null && !Collections.disjoint(adopted.apis, own.keySet()) && !used.contains(adopted.permission)) {
-                throw new CloudRuntimeException("missing platform module role");
-            }
             if (!used.equals(normal.keySet())) {
                 throw new CloudRuntimeException("tenant permissions require a role of " + id);
             }
@@ -699,12 +638,7 @@ public class RBAC {
         }
     }
 
-    public static PluginRbac addContractDescriptions(String id, Collection<Class<?>> classes, ClassLoader loader) {
-        return addContractDescriptions(id, classes, loader, null);
-    }
-
-    public static synchronized PluginRbac addContractDescriptions(String id, Collection<Class<?>> classes, ClassLoader loader,
-                                                                   AdoptedRole adopted) {
+    public static synchronized PluginRbac addContractDescriptions(String id, Collection<Class<?>> classes, ClassLoader loader) {
         List<Class<?>> descriptions = new ArrayList<>();
         for (Class<?> clz : classes) {
             if (RBACDescription.class.isAssignableFrom(clz) && !java.lang.reflect.Modifier.isAbstract(clz.getModifiers())) {
@@ -722,7 +656,7 @@ public class RBAC {
         contract.set(added);
         try {
             describe(descriptions);
-            added.collectContractRoles(Objects.requireNonNull(id), classes, loader, adopted);
+            added.collectContractRoles(Objects.requireNonNull(id), classes, loader);
             added.builders.clear();
             added.permissions.removeIf(p -> !p.normalAPIs.isEmpty());
             if (!added.tenantPermissions.isEmpty()) {

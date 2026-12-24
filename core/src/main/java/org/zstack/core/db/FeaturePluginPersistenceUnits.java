@@ -14,7 +14,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.AccountResourceRefVO;
 import org.zstack.header.identity.OwnedByAccount;
-import org.zstack.header.identity.SharedResourceVO;
 import org.zstack.header.tag.SystemTagVO;
 import org.zstack.header.tag.TagPatternVO;
 import org.zstack.header.tag.UserTagVO;
@@ -59,11 +58,8 @@ public class FeaturePluginPersistenceUnits {
         final DataSource dataSource;
         final EntityManager shared;
         final Set<Class<?>> entities;
-        final Set<String> sharedResources;
 
-        Unit(String pluginId, EntityManagerFactory emf, DataSource dataSource, Collection<Class<?>> entities,
-             Collection<String> shared) {
-            this.sharedResources = new HashSet<>(shared);
+        Unit(String pluginId, EntityManagerFactory emf, DataSource dataSource, Collection<Class<?>> entities) {
             this.pluginId = pluginId;
             this.emf = emf;
             this.dataSource = dataSource;
@@ -83,11 +79,6 @@ public class FeaturePluginPersistenceUnits {
      */
     public static EntityManagerFactory build(String pluginId, ClassLoader cl, List<Class<?>> entities, DataSource ds,
                                              Map<String, Object> platformJpaProperties) {
-        return build(pluginId, cl, entities, ds, platformJpaProperties, Collections.emptySet());
-    }
-
-    public static EntityManagerFactory build(String pluginId, ClassLoader cl, List<Class<?>> entities, DataSource ds,
-                                             Map<String, Object> platformJpaProperties, Collection<String> shared) {
         LocalContainerEntityManagerFactoryBean f = new LocalContainerEntityManagerFactoryBean();
         f.setPersistenceUnitName("featurePlugin." + pluginId);
         f.setDataSource(ds);
@@ -110,9 +101,6 @@ public class FeaturePluginPersistenceUnits {
             // The reference table itself is owned and maintained by the platform.
             if (entities.stream().anyMatch(OwnedByAccount.class::isAssignableFrom)) {
                 unit.addManagedClassName(AccountResourceRefVO.class.getName());
-                if (entities.stream().anyMatch(e -> shared.contains(e.getName()))) {
-                    unit.addManagedClassName(SharedResourceVO.class.getName());
-                }
             }
             unit.setExcludeUnlistedClasses(true);
         });
@@ -143,12 +131,7 @@ public class FeaturePluginPersistenceUnits {
     }
 
     public static synchronized void register(String pluginId, EntityManagerFactory emf, DataSource ds, Collection<Class<?>> entities) {
-        register(pluginId, emf, ds, entities, Collections.emptySet());
-    }
-
-    public static synchronized void register(String pluginId, EntityManagerFactory emf, DataSource ds,
-                                             Collection<Class<?>> entities, Collection<String> shared) {
-        units.put(pluginId, new Unit(pluginId, emf, ds, entities, shared));
+        units.put(pluginId, new Unit(pluginId, emf, ds, entities));
         rebuild();
     }
 
@@ -200,21 +183,12 @@ public class FeaturePluginPersistenceUnits {
 
     private static final String OWNER_FILTER = ".uuid IN (SELECT ref.resourceUuid FROM AccountResourceRefVO ref"
             + " WHERE ref.ownerAccountUuid IN (%s) AND ref.concreteResourceType = '%s')";
-    // A transferred resource keeps its native sharing policy only if the signed platform catalog names its class.
-    private static final String SHARED_FILTER = ".uuid IN (SELECT ref.resourceUuid FROM AccountResourceRefVO ref"
-            + " WHERE (ref.ownerAccountUuid IN (%1$s) OR ref.resourceUuid IN (SELECT s.resourceUuid FROM SharedResourceVO s"
-            + " WHERE s.ownerAccountUuid = ref.ownerAccountUuid AND s.resourceType = ref.resourceType"
-            + " AND (s.receiverAccountUuid IN (%3$s) OR s.toPublic = true))) AND ref.concreteResourceType = '%2$s')";
     private static final String ACCOUNTS = "\\E(?<accounts>'[^']++'(?:,'[^']++')*+)\\Q";
     private static final String CONCRETE_TYPE = "\\E([^']++)\\Q";
     private static final Pattern OWNER_QUERY = Pattern.compile(String.format(Pattern.quote(OWNER_FILTER), ACCOUNTS, CONCRETE_TYPE));
-    private static final Pattern SHARED_QUERY = Pattern.compile(String.format(Pattern.quote(SHARED_FILTER),
-            ACCOUNTS, CONCRETE_TYPE, "\\E\\k<accounts>\\Q"));
 
     public static String ownerRestriction(String inventory, String accountScope, Class<?> entity) {
-        Unit unit = byClass.get(entity);
-        String filter = unit != null && unit.sharedResources.contains(entity.getName()) ? SHARED_FILTER : OWNER_FILTER;
-        return "(" + inventory + String.format(filter, accountScope, entity.getName(), accountScope) + ")";
+        return "(" + inventory + String.format(OWNER_FILTER, accountScope, entity.getName()) + ")";
     }
 
     // Permit only the generated owner subquery. Never ignore a second reference such as a cross join.
@@ -222,23 +196,17 @@ public class FeaturePluginPersistenceUnits {
         if (unit == null || !jpql.trim().regionMatches(true, 0, "select ", 0, 7)) {
             return false;
         }
-        boolean shared = jpql.contains(SharedResourceVO.class.getSimpleName());
-        Matcher filter = (shared ? SHARED_QUERY : OWNER_QUERY).matcher(jpql);
+        Matcher filter = OWNER_QUERY.matcher(jpql);
         StringBuffer rest = new StringBuffer();
         while (filter.find()) {
             filter.appendReplacement(rest, "");
             String type = filter.group(2);
-            if (shared && !unit.sharedResources.contains(type)) {
-                return false;
-            }
             if (unit.entities.stream().noneMatch(e -> e.getSimpleName().equals(root) && e.getName().equals(type)
                     && OwnedByAccount.class.isAssignableFrom(e))) {
                 return false;
             }
         }
-        String remaining = filter.appendTail(rest).toString();
-        return !remaining.contains(AccountResourceRefVO.class.getSimpleName())
-                && !remaining.contains(SharedResourceVO.class.getSimpleName());
+        return !filter.appendTail(rest).toString().contains(AccountResourceRefVO.class.getSimpleName());
     }
 
     private static final Pattern FIRST_FROM = Pattern.compile("(?i)\\bfrom\\s+([\\w.$]+)\\s+(\\w+)");
@@ -345,8 +313,7 @@ public class FeaturePluginPersistenceUnits {
             boolean ownerRead = root != null && names.contains(AccountResourceRefVO.class.getSimpleName())
                     && ownerRead(jpql, m.get(root), root);
             for (String name : names) {
-                if (ownerRead && (name.equals(AccountResourceRefVO.class.getSimpleName())
-                        || name.equals(SharedResourceVO.class.getSimpleName()))) {
+                if (ownerRead && name.equals(AccountResourceRefVO.class.getSimpleName())) {
                     continue;
                 }
                 if (pluginTagRead && (name.equals(SystemTagVO.class.getSimpleName())

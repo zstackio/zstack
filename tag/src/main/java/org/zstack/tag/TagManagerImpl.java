@@ -179,9 +179,9 @@ public class TagManagerImpl extends AbstractService implements TagManager,
         }
         for (Class<?> message : plugin.classesAnnotatedWith(TagResourceType.class)) {
             Class<?> resource = message.getAnnotation(TagResourceType.class).value();
-            // Transferred APIs retain their platform validators. Ordinary plugins register only their own VOs.
-            if (message.getClassLoader() == plugin.getClassLoader() && (plugin.getAdoptedModule() != null
-                    || (resource.getClassLoader() == plugin.getClassLoader() && plugin.getEntities().contains(resource)))) {
+            // a plugin registers only its own VOs
+            if (message.getClassLoader() == plugin.getClassLoader() && resource.getClassLoader() == plugin.getClassLoader()
+                    && plugin.getEntities().contains(resource)) {
                 registerCreateMessage(message);
             }
         }

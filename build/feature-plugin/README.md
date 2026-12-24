@@ -133,7 +133,7 @@ packed, not run.
 | know when an installation takes effect | [Plugins taking effect with a restart](#plugins-taking-effect-with-a-restart) | `activation` |
 | deliver a change to a module of the platform | [Module packages](#module-packages), [Plugins building on a module package](#plugins-building-on-a-module-package) | `type: module` |
 
-The packer also knows `replace.block`, `drivers/` and `adopts`. Each serves one kind of package that is made together
+The packer also knows `replace.block` and `drivers/`. Each serves one kind of package that is made together
 with the platform. Ask the developers of the platform before you use one.
 
 ## Limit a plugin to tested KVM hosts

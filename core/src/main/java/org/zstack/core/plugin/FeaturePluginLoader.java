@@ -131,7 +131,6 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         boolean unitRegistered;
         boolean apisAdded;
         RBAC.PluginRbac rbac;
-        AdoptableModules adoption;
         final List<FeaturePluginRuntimeExtensionPoint> runtimeExtensions = new ArrayList<>();
         boolean extensionsAdded;
         final List<Service> services = new ArrayList<>();
@@ -399,7 +398,6 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         if (contract == ContractVersion.Requirement.SPEC) {
             p.contractMinor = ContractVersion.requiredMinor(requires);
         }
-        p.adoption = AdoptableModules.verify(p.id, p.dir, desc, p.contractMinor, jars(desc));
         return desc;
     }
 
@@ -536,13 +534,12 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
                     properties.put("hibernate.hbm2ddl.auto", "none");
                 }
                 properties.remove("javax.persistence.schema-generation.database.action");
-                p.emf = FeaturePluginPersistenceUnits.build(id, p.classLoader, p.entities, dataSource(),
-                        properties, p.adoption.sharedResources);
+                p.emf = FeaturePluginPersistenceUnits.build(id, p.classLoader, p.entities, dataSource(), properties);
             }
 
             limited(p, "the construction of its beans", p.dir, SPRING_FOLDER, loadMillis, () -> p.context = springContext(p, files));
             p.view = new LoadedFeaturePlugin(id, p.classLoader, p.classes, files, p.entities, p.context,
-                    (String) desc.get("adopts"), p.contractMinor);
+                    p.contractMinor);
             p.view.acceptCalls(false);
             return p;
         } catch (Throwable t) {
@@ -630,7 +627,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         if (p.emf != null) {
             checkEntityNames(p);
             p.unitRegistered = true;
-            FeaturePluginPersistenceUnits.register(p.id, p.emf, dataSource(), p.entities, p.adoption.sharedResources);
+            FeaturePluginPersistenceUnits.register(p.id, p.emf, dataSource(), p.entities);
             ((DatabaseFacadeImpl) dbf).addPluginEntities(p.entities);
         }
 
@@ -638,28 +635,18 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         APIMessage.addPluginApiClasses(p.classes);
         // undoes itself when it fails
         if (p.contractMinor >= 0) {
-            p.rbac = RBAC.addContractDescriptions(p.id, p.classes, p.classLoader, p.adoption.role);
+            p.rbac = RBAC.addContractDescriptions(p.id, p.classes, p.classLoader);
             List<String> open = RBAC.apisNotAdminOnly(p.classes, p.classLoader);
             if (p.contractMinor >= 5) {
                 Set<Class<?>> resources = p.entities.stream().filter(ResourceVO.class::isAssignableFrom)
                         .collect(Collectors.toSet());
-                if (!open.isEmpty() && !resources.isEmpty() && p.view.getAdoptedModule() == null) {
+                if (!open.isEmpty() && !resources.isEmpty()) {
                     // The platform lists, checks and counts the rows of an account by their owner.
                     if (p.contractMinor < 8 || !resources.stream().allMatch(FeaturePluginPersistenceUnits::isAccountResource)) {
                         throw new CloudRuntimeException(String.format("feature plugin %s opens APIs to projects and stores"
                                         + " resources (%s): declare all its APIs in adminOnlyAPIs, or require contract >=1.8"
                                         + " and let every one of these resources implement OwnedByAccount", p.id,
                                 resources.stream().map(Class::getSimpleName).sorted().collect(Collectors.joining(", "))));
-                    }
-                } else if (!open.isEmpty() && !resources.isEmpty()) {
-                    // Only a signed transfer can preserve tenant operations on resources. Every operation must
-                    // belong to its original role and target exactly the registered, account-owned resource types.
-                    Set<String> covered = p.classes.stream().filter(RBAC::isAdoptedAPI)
-                            .filter(api -> resources.equals(new HashSet<>(RBAC.contractTenantPermission(api).getTargetResources())))
-                            .map(Class::getName).collect(Collectors.toSet());
-                    if (p.adoption.role == null || !covered.containsAll(open)
-                            || !resources.stream().allMatch(FeaturePluginPersistenceUnits::isAccountResource)) {
-                        throw new CloudRuntimeException("plugin resource APIs currently require an admin-only declaration");
                     }
                 }
                 // A role covers only this package's exact API classes, never an undeclared operation.

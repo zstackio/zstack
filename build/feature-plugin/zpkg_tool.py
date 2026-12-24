@@ -1153,7 +1153,7 @@ def _rbac_super(name, hierarchy, seen=()):
     return None
 
 
-def non_admin_permissions(stage, desc=None, adoption=None):
+def non_admin_permissions(stage, desc=None):
     """What a plugin uses of the RBAC package beyond an admin-only declaration. Types are read from every name and
     descriptor of the constant pool: class constants, casts and instanceof, member and generic signatures, and the
     annotations on the class, its fields and methods (as STARTUP_ONLY_ANNOTATIONS are)."""
@@ -1161,9 +1161,6 @@ def non_admin_permissions(stage, desc=None, adoption=None):
     contract = contract_spec(((desc or {}).get('requires') or {}).get('contract'))
     contract_version = tuple(map(int, contract.groups())) if contract else (0, 0)
     allowed_members = RBAC_ALLOWED_MEMBERS | (RBAC_ROLE_MEMBERS_V15 if contract_version[0] == 1 and contract_version[1] >= 5 else set())
-    if (adoption or {}).get('role', {}).get('targetResources'):
-        allowed_members = allowed_members | {
-            (RBAC_PERMISSION_BUILDER, 'targetResources', '([Ljava/lang/Class;)L%s;' % RBAC_PERMISSION_BUILDER_DESC)}
     allowed_types = RBAC_ALLOWED_TYPES + ((RBAC_ROLE_BUILDER, RBAC_ROLE) if contract_version[0] == 1 and contract_version[1] >= 5 else ())
     for jar in plugin_jars(stage):
         try:
@@ -1261,77 +1258,6 @@ def config_entries(stage):
             yield path, fields
 
 
-ADOPTION_BASELINE = 'db/V1__adopted_baseline.sql'
-
-
-def adoption_migrations(desc, tables, files, read):
-    """Keep the platform tables and history together. Only additive changes on catalogued tables are supported."""
-    lifecycle = desc.get('lifecycle') or {}
-    if not tables or lifecycle.get('cleanup'):
-        return ['adoption requires the tables of the module and no lifecycle.cleanup']
-    if ADOPTION_BASELINE not in files or len(set(files)) != len(files):
-        return ['adoption requires a unique %s' % ADOPTION_BASELINE]
-    for path in files:
-        try:
-            text = read(path).decode('utf-8')
-        except UnicodeDecodeError:
-            return ['invalid adoption migration encoding: %s' % path]
-        if path == ADOPTION_BASELINE:
-            comments = re.sub(r'--[ \t][^\r\n]*|#[^\r\n]*|/\*(?![!]|[Mm]!).*?\*/', ' ', text, flags=re.S)
-            if not text.strip() or comments.strip():
-                return ['%s must contain only comments' % path]
-            continue
-        if not re.fullmatch(r'db/V(?:[2-9]|[1-9]\d+)(?:[._]\d+)*__[^/]+\.sql', path):
-            return ['adoption migrations after the baseline must start at V2: %s' % path]
-        # No executable comments, table creation, data changes, or other DDL hidden in a second clause.
-        for sql in text.split(';'):
-            if not sql.strip():
-                continue
-            name = r'(?:[A-Za-z][A-Za-z0-9_]*|`[A-Za-z][A-Za-z0-9_]*`)'
-            add = re.fullmatch(r'\s*ALTER\s+TABLE\s+(%s)\s+ADD\s+(?:COLUMN\s+)?(%s)\s+'
-                               r'(INT|BIGINT|TEXT|DATETIME|VARCHAR\(\d+\))(?:\s+NULL)?\s*' % (name, name), sql, re.I)
-            index = re.fullmatch(r'\s*CREATE\s+INDEX\s+%s\s+ON\s+(%s)\s*\(\s*%s(?:\s*,\s*%s)*\s*\)\s*'
-                                 % (name, name, name, name), sql, re.I)
-            if not (add or index) or (add or index).group(1).strip('`') not in tables:
-                return ['only nullable columns and indexes on adopted tables are supported: %s' % path]
-    return []
-
-
-def adopted_module(desc, platforms, signing_key=None):
-    if 'adopts' not in desc:
-        return {}
-    spec = contract_spec((desc.get('requires') or {}).get('contract'))
-    jars = (desc.get('mn') or {}).get('jars')
-    if (not spec or int(spec.group(1)) != 1 or int(spec.group(2)) < 5 or 'module' in desc or
-            desc.get('activation', 'H') != 'H' or not isinstance(jars, list) or not jars or
-            not isinstance(desc['adopts'], str) or not desc['adopts']):
-        raise ValueError('adopts requires a hot management node plugin with contract >=1.5')
-    selected = None
-    for war in platforms.values():
-        folder = os.path.join(war, 'WEB-INF', 'classes')
-        try:
-            with open(os.path.join(folder, 'adoptableModules.yaml')) as fd:
-                module = yaml.safe_load(fd)[desc['adopts']]
-            if (module['id'] != desc['id'] or not re.fullmatch(r'[a-zA-Z0-9_-]+[.]pem', module['publisherKey'])
-                    or (selected is not None and module != selected)):
-                raise KeyError()
-        except (OSError, KeyError, TypeError, yaml.YAMLError):
-            raise ValueError('plugin is not authorized to adopt module %s' % desc['adopts'])
-        if signing_key is not None:
-            public = os.path.join(folder, 'featurePluginKeys', module['publisherKey'])
-            try:
-                if not signing_key or subprocess.check_output(
-                        ['openssl', 'pkey', '-in', signing_key, '-pubout', '-outform', 'DER']) != subprocess.check_output(
-                        ['openssl', 'pkey', '-pubin', '-in', public, '-outform', 'DER']):
-                    raise ValueError('module adoption requires the platform signature')
-            except (OSError, subprocess.CalledProcessError):
-                raise ValueError('module adoption requires the platform signature')
-        selected = module
-    if not selected:
-        raise ValueError('module adoption requires a platform catalog')
-    return selected
-
-
 VROUTER_GUEST_OS_TYPES = ('VyOS 1.2.0', 'openEuler 22.03')
 
 
@@ -1422,19 +1348,6 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         host_targets(desc)
     except ValueError as e:
         problems.append(str(e))
-    try:
-        adoption = adopted_module(desc, platforms)
-        if adoption:
-            migrations = [os.path.relpath(f, stage) for f in
-                          glob.glob(os.path.join(stage, 'db', '**', '*.sql'), recursive=True)]
-
-            def read_migration(path):
-                with open(os.path.join(stage, path), 'rb') as fd:
-                    return fd.read()
-            problems += adoption_migrations(desc, adoption.get('tables'), migrations, read_migration)
-    except ValueError as e:
-        problems.append(str(e))
-        adoption = {}
     declared = sorted(set((desc.get('platform') or {}).get('builds') or []))
     requires = desc.get('requires') or {}
     # an empty, zero or false value is neither a contract spec nor absent
@@ -1471,7 +1384,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         problems += ['a plugin entity that implements OwnedByAccount must extend ResourceVO, the platform keeps an owner'
                      ' for resources only: %s' % name for name in sorted(owned - stored)]
         opens = any('normalAPIs' in strings and RBAC_PERMISSION_BUILDER_DESC in strings for _, strings, _, _ in classes)
-        if resources and opens and not adoption and (contract_version < (1, 8) or resources - owned):
+        if resources and opens and (contract_version < (1, 8) or resources - owned):
             problems.append('the package opens APIs to projects and stores resources (%s): declare all its APIs in'
                             ' adminOnlyAPIs, or require contract >=1.8 and let every one of these resources implement'
                             ' OwnedByAccount' % ', '.join(sorted(name.rsplit('.', 1)[-1] for name in resources)))
@@ -1513,7 +1426,6 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 # ruling 2: an extension interface is in the contract only by a line of its own
                 generated, exact_only = set(contract_classes(platform_lib)), extension_interfaces(platform_lib,
                                                                                                     references)
-                generated.update(adoption.get('compatibilityClasses', []))
             reasons.update(activation_reasons(references, classes, hot, generated, exact_only, contract_mode(desc),
                                               contract_15, resources))
             if contract_15 and jobs:
@@ -1545,16 +1457,14 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
         for paths, method in requests:
             if method in WRITE_METHODS:
                 problems += ['write-path-prefix: %s %s %s' % (name, method, p) for p in paths
-                             if p != '/' + desc['id'] and not p.startswith('/%s/' % desc['id'])
-                             and p not in adoption.get('writePaths', [])]
+                             if p != '/' + desc['id'] and not p.startswith('/%s/' % desc['id'])]
         for s in strings:
-            if (ERROR_CODE.match(s) and not s.startswith(prefix)
-                    and not (adoption.get('errorPrefix') and s.startswith(adoption['errorPrefix']))):
+            if ERROR_CODE.match(s) and not s.startswith(prefix):
                 problems.append('error-code-prefix: %s' % s)
         if ENTITY in strings and name not in entities:
             problems.append('undeclared-entity: %s' % name)
     if contract_mode(desc):
-        problems += non_admin_permissions(stage, desc, adoption) + inventory_problems(stage)
+        problems += non_admin_permissions(stage, desc) + inventory_problems(stage)
 
     for path, fields in config_entries(stage):
         category = fields.get('category')
@@ -1589,8 +1499,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     # a table of the plugin is one its schema files create, as zstack-ctl establishes a plugin's own tables
     own_tables = schema_tables(stage)
     problems += [r for r in (cleanup_reason(sql, own_tables) for sql in cleanup) if r]
-    # an adoption changes the tables of its module, adoption_migrations() checks how
-    problems += [] if 'adopts' in desc else foreign_changes(stage)
+    problems += foreign_changes(stage)
 
     if 'vrouter' in desc or os.path.isdir(os.path.join(stage, 'agent', 'vrouter')):
         programs = [n for n in package_files(stage) if n.startswith('agent/vrouter/')]
@@ -3244,13 +3153,6 @@ def main():
                 print(problem)
             if problems or args.command == 'check':
                 sys.exit(1 if problems else 0)
-            with open(os.path.join(stage, DESCRIPTOR)) as fd:
-                descriptor = yaml.safe_load(fd)
-            if 'adopts' in descriptor:
-                try:
-                    adopted_module(descriptor, platforms, args.key or '')
-                except ValueError as e:
-                    parser.error(str(e))
             stamp_activation(stage, activation)
         package = pack(stage, args.out)
         if args.command == 'build' and args.key:

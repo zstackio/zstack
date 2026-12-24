@@ -529,7 +529,7 @@ public class TestFeaturePluginUnloadOrder {
 
     // why a package with an API open to projects and these entities is refused, null when it is activated
     @SuppressWarnings("unchecked")
-    private String refusal(String contract, String adoptedModule, Class<?>... entities) throws Exception {
+    private String refusal(String contract, Class<?>... entities) throws Exception {
         FeaturePluginLoader loader = loader(Collections.emptyList());
         set(loader, "pluginRgty", new PluginRegistryImpl());
         Method prepare = FeaturePluginLoader.class.getDeclaredMethod("prepare", String.class, File.class);
@@ -539,7 +539,7 @@ public class TestFeaturePluginUnloadOrder {
         ClassLoader cl = getClass().getClassLoader();
         set(p, "classLoader", cl);
         set(p, "view", new LoadedFeaturePlugin("probe", cl, Collections.emptyList(), Collections.emptyMap(),
-                Collections.emptyList(), null, adoptedModule));
+                Collections.emptyList(), null));
         ((List<Class<?>>) get(p, "classes")).addAll(Arrays.asList(APIOpenThingMsg.class, OpenToProjects.class));
         ((List<Class<?>>) get(p, "entities")).addAll(Arrays.asList(entities));
         FeaturePluginPersistenceUnits.register("probe", (EntityManagerFactory) Proxy.newProxyInstance(cl,
@@ -560,16 +560,13 @@ public class TestFeaturePluginUnloadOrder {
     public void projectsReachAPackageWithResourcesOnlyWhenEachOfThemHasAnOwner() throws Exception {
         String refused = "feature plugin probe opens APIs to projects and stores resources (%s): declare all its APIs in"
                 + " adminOnlyAPIs, or require contract >=1.8 and let every one of these resources implement OwnedByAccount";
-        assertNull(refusal(">=1.8", null, OwnedThingVO.class));
-        assertNull(refusal(">=1.8", null, OwnedThingVO.class, PlainVO.class));
-        assertNull(refusal(">=1.5", null, PlainVO.class));
+        assertNull(refusal(">=1.8", OwnedThingVO.class));
+        assertNull(refusal(">=1.8", OwnedThingVO.class, PlainVO.class));
+        assertNull(refusal(">=1.5", PlainVO.class));
         // the same answer on every platform for a package that does not ask for the new rule
-        assertEquals(String.format(refused, "OwnedThingVO"), refusal(">=1.7", null, OwnedThingVO.class));
+        assertEquals(String.format(refused, "OwnedThingVO"), refusal(">=1.7", OwnedThingVO.class));
         assertEquals(String.format(refused, "OwnedThingVO, ThingVO"),
-                refusal(">=1.8", null, ThingVO.class, OwnedThingVO.class));
-        // the module's own role says who may use what a package takes over
-        assertEquals("plugin resource APIs currently require an admin-only declaration",
-                refusal(">=1.8", "probe-module", OwnedThingVO.class));
+                refusal(">=1.8", ThingVO.class, OwnedThingVO.class));
     }
 
     @Test

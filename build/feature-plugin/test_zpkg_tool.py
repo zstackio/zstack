@@ -450,35 +450,6 @@ SET FOREIGN_KEY_CHECKS = 1;
         classes = {'org.zstack.tpm.TpmErrors': ('ORG_ZSTACK_PLUGIN_TPM_10000', 'ORG_ZSTACK_CORE_PLUGIN_10002')}
         self.assertEqual(['error-code-prefix: ORG_ZSTACK_CORE_PLUGIN_10002'], self.run_check(classes=classes))
 
-    def test_adoption_names_belong_only_to_the_catalogued_package(self):
-        folder = os.path.join(self.war, 'WEB-INF', 'classes')
-        os.makedirs(folder)
-        with open(os.path.join(folder, 'adoptableModules.yaml'), 'w') as fd:
-            yaml.safe_dump({'sshKeyPair': {'id': 'ssh-key-pair', 'publisherKey': 'zstack.pem',
-                                           'tables': {'KeyVO': {'uuid': 'varchar(32)'}},
-                                           'errorPrefix': 'ORG_ZSTACK_SSHKEYPAIR_'}}, fd)
-        desc = {'id': 'ssh-key-pair', 'adopts': 'sshKeyPair', 'mn': {'jars': ['lib/tpm-1.0.0.jar']},
-                'requires': {'contract': '>=1.5'}, 'platform': {}}
-        classes = {'org.zstack.tpm.Errors': ('ORG_ZSTACK_SSHKEYPAIR_10003',)}
-        baseline = {'V1__adopted_baseline.sql': '-- original platform table'}
-        self.assertEqual([], self.run_check(desc=desc, classes=classes, migrations=baseline))
-        self.assertTrue(self.run_check(desc=desc, classes=classes))
-        for sql in ['CREATE TABLE KeyVO (id int)', 'ALTER TABLE KeyVO DROP uuid',
-                    'ALTER TABLE OtherVO ADD name VARCHAR(20)', '/*! DROP TABLE KeyVO */']:
-            self.assertTrue(self.run_check(desc=desc, classes=classes,
-                                           migrations={**baseline, 'V2__schema.sql': sql}))
-        self.assertEqual([], self.run_check(desc=desc, classes=classes, migrations={
-            **baseline, 'V2__schema.sql': 'ALTER TABLE KeyVO ADD name VARCHAR(20); CREATE INDEX byName ON KeyVO(name);'}))
-        self.assertIn('error-code-prefix: ORG_ZSTACK_CORE_PLUGIN_10002', self.run_check(
-            desc=desc, classes={'org.zstack.tpm.Errors': ('ORG_ZSTACK_CORE_PLUGIN_10002',)}))
-        for invalid in [dict(desc, id='other'), dict(desc, adopts='unknown'), dict(desc, activation='R'),
-                        dict(desc, requires={'contract': '>=1.4'})]:
-            problems = self.run_check(desc=invalid, classes=classes)
-            self.assertIn('error-code-prefix: ORG_ZSTACK_SSHKEYPAIR_10003', problems)
-            self.assertTrue(any('adopt' in p for p in problems))
-        with self.assertRaises(ValueError):
-            zpkg_tool.adopted_module(desc, {BUILD: self.war}, '')
-
     def test_the_tables_that_kept_a_package_installed_are_named_as_gone(self):
         self.assertEqual(['lifecycle.inUse is no longer supported, declare lifecycle.inUseQueries'],
                          self.run_check(desc={'lifecycle': {'inUse': ['TpmVO']}}))
@@ -935,12 +906,11 @@ class TestContractPermissions(unittest.TestCase):
             self.stage('new RBAC.PermissionBuilder().normalAPIs("org.zstack.plugin.tpm.**");',
                        {'contract': '>=1.5'}), {'requires': {'contract': '>=1.5'}}))
 
-    def test_target_resources_requires_a_catalogued_role(self):
-        desc = {'requires': {'contract': '>=1.5'}, 'adopts': 'claimed'}
+    def test_a_permission_of_a_plugin_names_no_target_resources(self):
+        desc = {'requires': {'contract': '>=1.5'}}
         stage = self.stage('new RBAC.PermissionBuilder().targetResources(String.class);', desc['requires'])
         self.assertEqual([line('Rbac', RBAC_CLASS + '$PermissionBuilder.targetResources')],
                          zpkg_tool.non_admin_permissions(stage, desc))
-        self.assertEqual([], zpkg_tool.non_admin_permissions(stage, desc, {'role': {'targetResources': ['KeyVO']}}))
 
     def test_contract_15_allows_only_role_builder_contract_methods(self):
         body = ('new RBACInfo().roleBuilder().name("trial.reader").uuid("12345678901234567890123456789012")'
@@ -1874,7 +1844,7 @@ class TestAgentCheck(CheckCase):
         services = zpkg_tool.load_allowlist(zpkg_tool.CONTRACT_SERVICES, (1, 8))
         for name in ('PlatformLicenseQuery', 'HostConnectHook', 'PluginUsageChecker'):
             self.assertTrue(zpkg_tool.allowed('org.zstack.header.plugin.sdk.' + name, *services), name)
-        for name in ('PluginLicenseChecker', 'LicenseCheckPoint', 'SshKeyPairProvider'):
+        for name in ('PluginLicenseChecker', 'LicenseCheckPoint'):
             self.assertFalse(zpkg_tool.allowed('org.zstack.header.plugin.sdk.' + name, *services), name)
 
     def test_consoleproxy_contract_checks_scope_and_imports(self):

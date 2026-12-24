@@ -66,7 +66,7 @@ public class TestFeaturePluginHookCalls {
     public void newHookRequiresDeclaredContractFloor() {
         for (int minor : new int[]{-1, 5, 6}) {
             LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("test", getClass().getClassLoader(),
-                    Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), null, null, minor);
+                    Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), null, minor);
             if (minor == 5) {
                 org.junit.Assert.assertThrows(IllegalArgumentException.class,
                         () -> plugin.requireContractMinor(6, Runnable.class));
@@ -284,7 +284,7 @@ public class TestFeaturePluginHookCalls {
     public void aCheckOfBeforeTheErrorCodeFormIsRefusedAtTheLoad() {
         LoadedFeaturePlugin now = provider("p", OperationCheck.VM_START, (OperationCheck) facts -> null);
         LoadedFeaturePlugin before = new LoadedFeaturePlugin("p", getClass().getClassLoader(), Collections.emptyList(),
-                Collections.emptyMap(), Collections.emptyList(), now.getApplicationContext(), null, 7);
+                Collections.emptyMap(), Collections.emptyList(), now.getApplicationContext(), 7);
         OperationChecks checks = new OperationChecks();
         IllegalArgumentException refused = org.junit.Assert.assertThrows(IllegalArgumentException.class,
                 () -> checks.featurePluginLoaded(before));
