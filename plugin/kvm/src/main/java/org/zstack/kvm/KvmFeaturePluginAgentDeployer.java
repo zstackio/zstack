@@ -86,7 +86,7 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
         KVMHostConnectExtensionPoint, ManagementNodeReadyExtensionPoint {
     private static final CLogger logger = Utils.getLogger(KvmFeaturePluginAgentDeployer.class);
     // where the kvm playbook keeps the index of the feature plugins it deployed
-    private static final String HOST_INDEX = "/var/lib/zstack/kvm/package/feature-plugins/index";
+    private static final String HOST_INDEX = "/var/lib/zstack/kvm/feature-plugin-packages/index";
     // for the answer of a connecting host, whose connection waits for it
     private static final long APPLY_TIMEOUT = TimeUnit.SECONDS.toMillis(8);
     // for the answer of a connected host: an agent part may take 60 s to clean up and 10 s to stop
