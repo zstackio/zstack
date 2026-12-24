@@ -1272,7 +1272,15 @@ CHECKS_1_9 = ('drs.cpuModel', 'drs.storageType', 'host.portDown', 'localStorage.
 OPERATIONS_1_9 = ('job.start', 'snapshot.delete', 'vm.expunge', 'volume.expunge')
 
 
-def contract_19_problems(stage, contract):
+def error_codes(root):
+    codes = set()
+    for path in glob.glob(os.path.join(root, 'classes', 'i18n', 'globalErrorCodeMapping', '*.json')):
+        with open(path, encoding='utf-8') as f:
+            codes.update(json.load(f))
+    return codes
+
+
+def contract_19_problems(stage, contract, wars):
     """What the files of the management node part use of contract 1.9 when the package requires an earlier one."""
     if contract >= (1, 9):
         return []
@@ -1282,6 +1290,10 @@ def contract_19_problems(stage, contract):
     used = ['check ' + name for name in CHECKS_1_9 if name in beans]
     used += ['operation check ' + name for name in OPERATIONS_1_9 if name in beans]
     used += sorted('guestOs/' + os.path.basename(p) for p in glob.glob(os.path.join(stage, 'classes', 'guestOs', '*.xml')))
+    codes = error_codes(stage)
+    if codes:
+        platform = set().union(*(error_codes(os.path.join(war, 'WEB-INF')) for war in wars))
+        used += ['the text of ' + code for code in sorted(codes & platform)]
     return ['%s requires contract >=1.9' % name for name in used]
 
 
@@ -1612,7 +1624,7 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
             problems.append('undeclared-entity: %s' % name)
     if contract_mode(desc):
         problems += non_admin_permissions(stage, desc, adoption) + inventory_problems(stage)
-        problems += contract_19_problems(stage, contract_version)
+        problems += contract_19_problems(stage, contract_version, platforms.values())
 
     for path, fields in config_entries(stage):
         category = fields.get('category')

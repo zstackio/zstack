@@ -16,6 +16,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nService, Component, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(GlobalErrorCodeI18nServiceImpl.class);
@@ -25,6 +28,7 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     private static final String FILE_SUFFIX = ".json";
     private static final String CHINESE_ELABORATION_PREFIX = "错误信息: ";
     private static final String ENGLISH_ELABORATION_PREFIX = "Error message: ";
+    private static final Pattern PLACEHOLDER = Pattern.compile("%(\\d+\\$)?[-#+0,(]*\\d*(?:\\.\\d+)?([a-zA-Z%])");
 
     // locale -> (globalErrorCode -> template)
     private final Map<String, Map<String, String>> localeMessages = new ConcurrentHashMap<>();
@@ -44,7 +48,7 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     private final Map<String, Map<String, String>> platformMessages = new HashMap<>();
     private final Map<String, Map<String, String>> startupPluginMessages = new HashMap<>();
     // plugin id -> locale -> messages of feature plugins loaded at runtime
-    private final Map<String, Map<String, Map<String, String>>> runtimePluginMessages = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, Map<String, String>>> runtimePluginMessages = new ConcurrentSkipListMap<>();
 
     private void loadAllJsonFiles() {
         // global-error-<locale>.json comes from the platform, global-error-<locale>.<plugin id>.json from feature plugins
@@ -88,10 +92,14 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
         Set<String> locales = new HashSet<>(platformMessages.keySet());
         plugins.forEach(m -> locales.addAll(m.keySet()));
         for (String locale : locales) {
-            Map<String, String> merged = new LinkedHashMap<>(platformMessages.getOrDefault(locale, Collections.emptyMap()));
+            Map<String, String> platform = platformMessages.getOrDefault(locale, Collections.emptyMap());
+            Map<String, String> merged = new LinkedHashMap<>(platform);
             for (Map<String, Map<String, String>> plugin : plugins) {
                 plugin.getOrDefault(locale, Collections.emptyMap()).forEach((code, message) -> {
-                    if (merged.putIfAbsent(code, message) != null) {
+                    // featurePluginLoaded leaves only the messages in that may replace the platform's
+                    if (plugin != startupPluginMessages && merged.get(code) == platform.get(code)) {
+                        merged.put(code, message);
+                    } else if (merged.putIfAbsent(code, message) != null) {
                         logger.warn(String.format("i18n error message of %s for locale [%s] from a feature plugin is ignored," +
                                 " the platform or another plugin defines it", code, locale));
                     }
@@ -108,8 +116,47 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         Map<String, Map<String, String>> messages = new HashMap<>();
         plugin.filesUnder(I18N_FOLDER.replace(File.separator, "/") + "/").forEach(f -> readFile(f, messages, messages));
+        messages.forEach((locale, texts) -> checkPlatformMessages(plugin, locale, texts));
         runtimePluginMessages.put(plugin.getId(), messages);
         merge();
+    }
+
+    /**
+     * Since contract 1.9 a plugin may give an error of the platform another message, which has to show the same
+     * arguments. Those of earlier plugins are ignored.
+     */
+    private void checkPlatformMessages(LoadedFeaturePlugin plugin, String locale, Map<String, String> texts) {
+        Map<String, String> platform = platformMessages.getOrDefault(locale, Collections.emptyMap());
+        Set<String> codes = new TreeSet<>(texts.keySet());
+        codes.retainAll(platform.keySet());
+        if (plugin.getContractMinor() < 9 && texts.keySet().removeAll(codes)) {
+            logger.warn(String.format("i18n error messages of %s for locale [%s] from feature plugin %s are ignored," +
+                    " the platform defines them", codes, locale, plugin.getId()));
+            return;
+        }
+        codes.forEach(code -> {
+            String text = texts.get(code);
+            Set<Integer> arguments = arguments(platform.get(code));
+            if (text == null || !arguments.equals(arguments(text)) || !isTemplateCompletelyFormatted(text,
+                    Collections.nCopies(arguments.stream().reduce(0, Math::max), "").toArray(new String[0]))) {
+                throw new IllegalArgumentException(String.format("feature plugin %s: its message of %s for locale [%s] needs" +
+                        " the arguments of the platform's, each as %%s or as %%2$s with its number: %s",
+                        plugin.getId(), code, locale, platform.get(code)));
+            }
+        });
+    }
+
+    // the numbers of the arguments a message shows
+    private static Set<Integer> arguments(String message) {
+        Set<Integer> numbers = new TreeSet<>();
+        int next = 1;
+        Matcher m = PLACEHOLDER.matcher(message);
+        while (m.find()) {
+            if (!"%".equals(m.group(2)) && !"n".equals(m.group(2))) {
+                numbers.add(m.group(1) == null ? next++ : Integer.valueOf(m.group(1).replace("$", "")));
+            }
+        }
+        return numbers;
     }
 
     @Override

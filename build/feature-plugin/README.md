@@ -63,6 +63,7 @@ packed, not run.
 | know what the platform does when one of these calls hangs | [A call that does not end](#a-call-that-does-not-end) | |
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
 | give texts and built-in events of the platform other words | [Contract mode](#contract-mode), "Texts of the platform" | `ui/terms.json` |
+| give an error of the platform other words | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) | `global-error-<locale>.<plugin id>.json` (reserved for the platform's codes) |
 | offer more guest systems for images and VMs | [More guest systems](#more-guest-systems-contract-19) | `classes/guestOs/` (reserved) |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
 
@@ -590,6 +591,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | port forwarding rules of several VIPs for one VM; live migration of other guests than Linux on local storage; a start on a host with a port that is down | the same |
 | a check before a scheduled job runs, before a snapshot is deleted and before a deleted VM or data volume goes for good | [Operation checks](#operation-checks-contract-18) |
 | guest systems in the lists for images and VMs | [More guest systems](#more-guest-systems-contract-19) |
+| other words for an error of the platform | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -1640,6 +1642,27 @@ platform without it: such a setting keeps the platform's default. While the plug
 `UpdateGlobalConfig` call with the platform's default is refused (`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored
 already and the plugin's would stay. A caller that sends unchanged values back gets this error as well: send only what
 changes.
+
+### Other words for an error of the platform (contract 1.9)
+
+*Reserved, see [Contents](#contents).*
+
+A package has the messages of its own errors in `classes/i18n/globalErrorCodeMapping/global-error-<locale>.<plugin id>.json`
+(see "Query APIs of a plugin"). A code of the platform in this file gives that error other words while the package is
+loaded, `global-error-zh_CN.sample.json` for example:
+
+```json
+{"ORG_ZSTACK_STORAGE_SNAPSHOT_10022": "快照 %s 现在是 %s 状态，请等它恢复为 Ready 后再还原"}
+```
+
+- An answer carries the code in `globalErrorCode`. The platform's messages stand in
+  `WEB-INF/classes/i18n/globalErrorCodeMapping/global-error-<locale>.json`; a language without a text keeps the platform's.
+- The text shows all arguments that the platform's one in this language has: each as `%s` in the same order, or as
+  `%2$s` with its number. Otherwise the package does not load.
+- The words change in the answers of the APIs, for the pages too, and in the message of a task that fails from then on.
+  The code, the logs and what is stored already stay. A few errors have an explanation (`messages` in the answer), which
+  the pages show in place of the text: it stays the platform's.
+- Of two packages with a text for the same error, the first in the order of the ids counts.
 
 ### More guest systems (contract 1.9)
 

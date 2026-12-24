@@ -228,6 +228,11 @@ public class LoadedFeaturePlugin {
         return licenseAddon;
     }
 
+    /** The minor of the contract 1.x the package requires, negative for a legacy SDK package. */
+    public int getContractMinor() {
+        return contractMinor;
+    }
+
     /** A contract package must opt in before a registry publishes a new capability. Legacy SDK packages
      * are checked against their platform builds instead. */
     public void requireContractMinor(int minor, Class<?> capability) {

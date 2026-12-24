@@ -1450,6 +1450,19 @@ class TestContractList(CheckCase):
         self.assertEqual(['guestOs/guestOsCategory.xml requires contract >=1.9'], refused('>=1.8'))
         self.assertEqual([], refused('>=1.9'))
 
+    def test_a_text_for_an_error_of_the_platform_requires_contract_19(self):
+        folder = 'classes/i18n/globalErrorCodeMapping'
+        os.makedirs(os.path.join(self.war, 'WEB-INF', folder))
+        with open(os.path.join(self.war, 'WEB-INF', folder, 'global-error-zh_CN.json'), 'w') as f:
+            json.dump({'ORG_ZSTACK_STORAGE_PRIMARY_10001': '%s'}, f)
+
+        def refused(contract, **texts):
+            return self.run_check(desc=dict(CONTRACT_DESC, requires={'contract': contract}),
+                                  files={folder + '/global-error-zh_CN.tpm.json': json.dumps(texts)})
+        self.assertEqual(['the text of ORG_ZSTACK_STORAGE_PRIMARY_10001 requires contract >=1.9'],
+                         refused('>=1.8', ORG_ZSTACK_STORAGE_PRIMARY_10001='%s', ORG_ZSTACK_PLUGIN_TPM_10001='x'))
+        self.assertEqual([], refused('>=1.9', ORG_ZSTACK_STORAGE_PRIMARY_10001='%s'))
+
     def test_types_the_contract_no_longer_has_are_refused_with_what_took_their_place(self):
         package = 'org.zstack.header.plugin.contract.'
         desc = dict(CONTRACT_DESC, requires={'contract': '>=1.8'})
