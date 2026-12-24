@@ -5,8 +5,10 @@ import org.zstack.header.identity.AccountConstant
 import org.zstack.header.network.l2.L2NetworkVO
 import org.zstack.header.tag.SystemTagVO
 import org.zstack.header.tag.SystemTagVO_
+import org.zstack.header.tag.SystemTagValidator
 import org.zstack.header.tag.TagDefinition
 import org.zstack.identity.AccountManagerImpl
+import org.zstack.network.service.lb.LoadBalancerSystemTags
 import org.zstack.sdk.*
 import org.zstack.tag.SystemTag
 import org.zstack.test.integration.network.NetworkTest
@@ -160,6 +162,22 @@ class VxlanQuotaCase extends SubCase{
             toPublic = true
         }
 
+        // a tag of another type is refused before the network exists
+        long networks = Q.New(L2NetworkVO.class).count()
+        expect(AssertionError.class) {
+            createL2VxlanNetwork {
+                delegate.poolUuid = poolinv.getUuid()
+                delegate.name = "TestVxlan-foreign-tag"
+                delegate.zoneUuid = zone.getUuid()
+                delegate.systemTags = [LoadBalancerSystemTags.SEPARATE_VR.tagFormat]
+            }
+        }
+        assert Q.New(L2NetworkVO.class).count() == networks
+
+        // the check of the tag itself comes once the network exists
+        List<String> checked = []
+        PluginTags.L2.installValidator({ String uuid, Class type, String tag -> checked.add(uuid) } as SystemTagValidator)
+
         /* default vxlan.num is 8 */
         for (int i = 1; i < 9; i++) {
             L2NetworkInventory vxlan = createL2VxlanNetwork {
@@ -171,6 +189,7 @@ class VxlanQuotaCase extends SubCase{
             } as L2NetworkInventory
             assert Q.New(SystemTagVO.class).eq(SystemTagVO_.resourceUuid, vxlan.uuid).eq(SystemTagVO_.tag, PluginTags.L2.tagFormat)
                     .eq(SystemTagVO_.resourceType, L2NetworkVO.class.simpleName).count() == 1
+            assert checked.size() == i && checked.last() == vxlan.uuid
         }
 
         /* create 9th vxlan network will fail */

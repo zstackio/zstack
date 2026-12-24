@@ -13,6 +13,7 @@ import org.zstack.header.vm.VmInstanceVO_
 import org.zstack.header.volume.VolumeVO
 import org.zstack.header.volume.VolumeVO_
 import org.zstack.compute.vm.VmGlobalConfig
+import org.zstack.compute.vm.VmSystemTags
 import org.zstack.core.cloudbus.CloudBus
 import org.zstack.header.storage.backup.UploadImageToRemoteTargetMsg
 import org.zstack.header.storage.backup.UploadImageToRemoteTargetReply
@@ -204,6 +205,21 @@ class VhostOnlineAttachSharedMemCheckCase extends SubCase {
         creator.inherent = false
         creator.recreate = true
         creator.create()
+
+        // a tag of another type is refused before the storage exists
+        long storages = Q.New(PrimaryStorageVO.class).count()
+        expect(AssertionError.class) {
+            addExternalPrimaryStorage {
+                name = "foreign-tag"
+                zoneUuid = (env.inventoryByName("zone") as ZoneInventory).uuid
+                url = xinfiniUrl
+                identity = "xinfini"
+                config = xinfiniConfig
+                defaultOutputProtocol = "Vhost"
+                systemTags = [VmSystemTags.VIRTIO.tagFormat]
+            }
+        }
+        assert Q.New(PrimaryStorageVO.class).count() == storages
 
         vhostPs = addExternalPrimaryStorage {
             name = "xinfini-vhost"

@@ -51,6 +51,7 @@ import org.zstack.header.message.APICreateMessage;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
 import org.zstack.header.message.MessageReply;
+import org.zstack.header.storage.addon.primary.APIAddExternalPrimaryStorageMsg;
 import org.zstack.header.storage.primary.*;
 import org.zstack.header.tag.SystemTagCreateMessageValidator;
 import org.zstack.header.tag.SystemTagValidator;
@@ -886,6 +887,17 @@ public class PrimaryStorageManagerImpl extends AbstractService implements Primar
         installResourceConfigValidator();
         installGlobalConfigValidator();
         installPrimaryStorageCidrValidator();
+        // the storage exists before its tags are stored
+        tagMgr.installCreateMessageValidator(PrimaryStorageVO.class.getSimpleName(), msg -> {
+            if (msg instanceof APIAddExternalPrimaryStorageMsg) {
+                List<String> foreign = new ArrayList<>(msg.getSystemTags());
+                foreign.removeAll(tagMgr.filterSystemTags(msg.getSystemTags(), PrimaryStorageVO.class.getSimpleName()));
+                if (!foreign.isEmpty()) {
+                    throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_TAG_10004,
+                            "no system tag matches[%s] for resourceType[%s]", String.join(", ", foreign), PrimaryStorageVO.class.getSimpleName()));
+                }
+            }
+        });
         return true;
     }
 
