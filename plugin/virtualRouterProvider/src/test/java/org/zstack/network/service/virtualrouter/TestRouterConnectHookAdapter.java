@@ -70,6 +70,8 @@ public class TestRouterConnectHookAdapter {
     private final List<Long> bounds = new ArrayList<>();
     // the time limits of the commands the hooks sent
     private final List<Long> commands = new ArrayList<>();
+    // the plugins an alarm went out for
+    private final List<String> alarms = new ArrayList<>();
 
     @Before
     public void setUp() throws Exception {
@@ -79,12 +81,17 @@ public class TestRouterConnectHookAdapter {
                 return new ErrorCode("ORG_ZSTACK_PLUGIN_SDK_10002", "operation error",
                         String.format(fmt, args));
             }
+
+            @Override
+            protected void fire(String pluginId) {
+                alarms.add(pluginId);
+            }
         };
         set("pluginRgty", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{PluginRegistry.class},
                 (proxy, method, args) -> method.getName().equals("getExtensionList") ? hooks : null));
         set("thdf", Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{ThreadFacade.class},
                 (proxy, method, args) -> {
-                    if (method.getName().equals("syncSubmit")) {
+                    if (method.getName().equals("syncSubmit") || method.getName().equals("submit")) {
                         return ((Callable<?>) args[0]).call();
                     }
                     if (method.getName().equals("submitTimeoutTask")) {
@@ -469,7 +476,9 @@ public class TestRouterConnectHookAdapter {
         hooks.add(hookOf("not-on-routers", elsewhere, null));
         deliverTo("stuck", "other");
         ping("router-2");
+        assertEquals(Collections.emptyList(), alarms);
         bound.run();
+        assertEquals("no answer in time", Collections.singletonList("stuck"), alarms);
         delivery = "another operation is running";
         run(adapter.vyosPostReconnectFlow(), new ArrayList<>());
         delivery = null;

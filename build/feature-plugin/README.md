@@ -1229,10 +1229,10 @@ has entered a native call. Use the SDK only on VMs the management node authorize
 
 ### A call that does not end
 
-A host connect, a host allocation and an operation do not wait for a plugin longer than its bound (30, 5 and 30
-seconds, for a scheduled job 5) and then go on without its answer: silence refuses nothing, only a refusal, a failure
-or an exception does. What must hold in any case does not belong in these hooks alone. A field a plugin adds to the
-start of a VM stays required: without the answer the VM does not start.
+A host connect, a router connect, a host allocation and an operation do not wait for a plugin longer than its bound
+(30, 10, 5 and 30 seconds, for a scheduled job 5) and then go on without its answer: silence refuses nothing, only a
+refusal, a failure or an exception does. What must hold in any case does not belong in these hooks alone. A field a
+plugin adds to the start of a VM stays required: without the answer the VM does not start.
 
 The management node's log names each operation that went on this way: `HostConnectHook <bean> of feature plugin <id> for
 host[uuid:<uuid>] gave no answer, the operation goes on without it: did not finish in 30 s`. While a call hangs, the
@@ -1241,9 +1241,9 @@ HostConnectHook did not finish in 30 s`. The event `FeaturePluginNotResponding` 
 `ManagementNodeIP` and `PluginIds`) is sent when a call passes its bound, at most once in ten minutes for a plugin on a
 node; the platform brings an alarm for it, "Feature Plugin Not Responding".
 
-A hook that hangs for one VM or host is still called for the others. Only while four of its calls hang, all the places
-it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM
-fails at once with the cause `an earlier call has not finished`.
+A hook that hangs for one VM, host or router is still called for the others. Only while four of its calls hang, all the
+places it has, is it not called: a host connect, a router connect, a host allocation and an operation then go on at
+once, the start of a VM fails at once with the cause `an earlier call has not finished`.
 
 ### Host connect check
 
