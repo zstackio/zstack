@@ -3078,7 +3078,7 @@ Put `{"vm-description-search.label":"Description"}` in `ui/locale/en-US.json` an
 `{"vm-description-search.label":"简介"}` in `ui/locale/zh-CN.json`. These three files form the entire
 UI part. For native controls, `module` identifies an existing capability. The packer rejects remote
 code, extra UI files, duplicate bindings and missing translations. Use the package ID as the title
-prefix. The installer refuses a second package claiming the same slot, resource and module.
+prefix. The installer refuses a second package claiming the same slot, resource and module, unless both hide something.
 
 | Slot on `VmInstance` | What the package selects | What Cloud checks |
 | --- | --- | --- |
@@ -3192,13 +3192,16 @@ and other pages that show the same value keep it. Use permissions for what a use
   `<name>/<key>`. A thing can have one key on the page and another one in the list: the architecture of a cluster is the
   field `cpuArchitecture` and the column `architecture`.
 - A field goes from the page, from every card that has this key, not from a detail that opens in a dialog or a drawer.
+  Leave a page at least one field: without any it shows a message instead of its cards, and the fields of packages have no
+  place there.
 - A column goes from the list, the choice of its columns, its export and its search. A list inside another page has a name
-  of its own: `Cluster.Host` is not `Host`.
+  of its own: `Cluster.Host` is not `Host`. With the column `name`, which no user can switch off, the link to the page of
+  the object goes too.
 - `GlobalConfig` is the page 全局设置 with its setting templates. `Cluster`, `PrimaryStorage`, `VmInstance` and `Volume` are
   the settings of one such resource. Settings that share a row go together, and a section goes with the last of its
   settings. The value of a hidden setting stays as it is and keeps its effect.
 - Several packages may hide the same thing, buttons included. It is back at the next load of a page when the last of these
-  packages is gone.
+  packages is gone. A user who saved a choice of columns in the meantime has to switch the column on again.
 - Not to be hidden: the memory optimization of a cluster and of a host; the settings of 高可用策略; the fields of the
   detail pages that take a `detail.tab` and are not in the line `1.9 field.hide`, such as `IAM2Project` and `Ticket`; the
   columns of the lists that are not in the line `1.9 column.hide`, such as `VpcNetwork.Auditing`; the columns by which a page
@@ -3518,9 +3521,10 @@ await run({
 ```
 
 The call has no body and is for one resource. For several, call it for each of them, as for writing. The platform deletes
-the value in the session of the user, and only for a user who may change the setting. The answer is empty, also when the
-resource had no value of its own: read the setting again to show what applies now. A global setting has no such call: the
-platform can only reset all of them at once, and on 全局设置 the user enters the default.
+the value in the session of the user, who needs the right to `APIDeleteResourceConfigMsg`. A role gives it apart from the
+right to change the setting. The answer is empty, also when the resource had no value of its own: read the setting again to
+show what applies now. A global setting has no such call: the platform can only reset all of them at once, and on 全局设置
+the user enters the default.
 
 **Calling operations of the platform (contract 1.8).** A page can run operations the platform has: any API with a REST
 route that is answered by an event. Name their classes in `platformActions` of the entry in `ui/slots.json` or
