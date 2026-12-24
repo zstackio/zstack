@@ -539,6 +539,16 @@ platforms of that time do not write it: a plugin then has no retire time to show
 constant, so a plugin's package carries the name itself and the packer's reference check does not see this
 dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted at rest.
 
+### What contract 1.9 adds
+
+Nothing changes for earlier packages. A package that uses one of these requires `>=1.9`; the packer and the installation
+say so otherwise, and a platform with contract 1.8 refuses the package.
+
+| Added | See |
+|---|---|
+| the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
+| a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
+
 ### What contract 1.8 changes for earlier packages
 
 A package that uses one of these is built again and declares `requires.contract: ">=1.8"`. The packer and the management
