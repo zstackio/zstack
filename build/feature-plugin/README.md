@@ -544,13 +544,13 @@ Left out are the Java client SDK (`org.zstack.sdk`), implementation classes (a t
 generates (`$AjcClosure<n>`) and interfaces named `*ExtensionPoint`. A nested class is listed only when its
 outermost class is in the contract too, by a category or by an allow line of `contract-services.txt`: a plugin
 using a nested class references its outer class as well, and that reference is checked. So the enums nested in an
-`*ExtensionPoint` interface are listed only once a line admits the interface. The platform services and the
+`*ExtensionPoint` interface are listed only once a line admits the interface. Only a nested class with a line of its
+own (`VmInstanceSpec$ImageSpec`) is open without its outer class. The platform services and the
 extension interfaces whose hot loaded implementations the platform calls are listed by hand in
 `contract-services.txt`. A pattern there with `*` never admits an interface named `*ExtensionPoint`, only a line
 naming it does. The `!` lines apply when a package is checked, not to the list `gen-contract-list` prints: a
-class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`), and a `!` pattern ending with `*` (as
-`VmInstanceSpec*`) takes the nested classes off too. Third-party libraries the platform bundles but the services
-file does not name are refused: a plugin carries its own copy. `org.springframework.*` is admitted whole, so a
+class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`). Third-party libraries the platform bundles but
+the services file does not name are refused: a plugin carries its own copy. `org.springframework.*` is admitted whole, so a
 bean looked up through `ApplicationContext.getBean`, like a class reached by reflection, is a way around the list
 the check cannot see.
 
@@ -560,6 +560,20 @@ message and inventory carries (`HostNUMANode` in `GetHostNumaTopologyReply`), se
 limit of messages at a time, `ThreadFacade.singleFlightSubmit`, which is reserved). What stays closed is closed on
 purpose: interceptors and hooks that would outlive the plugin, registries of types, `VmInstanceSpec`, and the quota
 classes, for which `ResourceQuota` stands.
+
+From contract 1.9 a plugin can use `VmInstanceSpec.ImageSpec`, the image in the messages that bring a template or an ISO
+to a primary storage:
+
+```java
+VmInstanceSpec.ImageSpec template = new VmInstanceSpec.ImageSpec();
+template.setInventory(ImageInventory.valueOf(image));
+template.setSelectedBackupStorage(ImageBackupStorageRefInventory.valueOf(copy)); // the copy to take it from
+DownloadVolumeTemplateToPrimaryStorageMsg msg = new DownloadVolumeTemplateToPrimaryStorageMsg();
+msg.setPrimaryStorageUuid(storageUuid);
+msg.setHostUuid(hostUuid);
+msg.setTemplateSpec(template);
+bus.makeTargetServiceIdByResourceUuid(msg, PrimaryStorageConstant.SERVICE_ID, storageUuid);
+```
 
 Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
 (`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
@@ -592,6 +606,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | a check before a scheduled job runs, before a snapshot is deleted and before a deleted VM or data volume goes for good | [Operation checks](#operation-checks-contract-18) |
 | guest systems in the lists for images and VMs | [More guest systems](#more-guest-systems-contract-19) |
 | other words for an error of the platform | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) |
+| the image in the messages that bring a template or an ISO to a primary storage | `VmInstanceSpec.ImageSpec` in [Contract mode](#contract-mode) |
 
 ### What contract 1.8 changes for earlier packages
 

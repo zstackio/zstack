@@ -618,20 +618,32 @@ def _unsupported_kind(name, hierarchy, supers, seen=()):
     return None
 
 
+def class_files(stage):
+    """The content of each class file in the plugin's jars."""
+    for jar in plugin_jars(stage):
+        if zipfile.is_zipfile(jar):
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        yield z.read(n)
+
+
+def uses_class(data, name):
+    """Whether a class file uses a class. Of a nested class javac writes the outer one into the file too, that alone is
+    no use."""
+    names, type_of = _class_names(data), re.compile('L%s[;<]' % re.escape(name.replace('.', '/')))
+    return name in names and not any(n.startswith(name + '$') for n in names) or \
+        any(owner == name for _, owner, _, _ in member_references(data)) or \
+        any(type_of.search(s) for s in class_info(data)[1])
+
+
 def annotation_references(stage, platform_lib):
     """The platform classes the annotations of the plugin's classes name (annotated_classes), to be checked as the
     references jdeps reports are."""
     own, named = set(), set()
-    for jar in plugin_jars(stage):
-        try:
-            with zipfile.ZipFile(jar) as z:
-                for n in z.namelist():
-                    if n.endswith('.class'):
-                        data = z.read(n)
-                        own.add(class_info(data)[0])
-                        named.update(annotated_classes(data))
-        except zipfile.BadZipfile:
-            continue
+    for data in class_files(stage):
+        own.add(class_info(data)[0])
+        named.update(annotated_classes(data))
     index = platform_class_index(platform_lib)
     return set(c for c in named if c not in own and c in index)
 
@@ -1583,6 +1595,9 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                 generated, exact_only = set(contract_classes(platform_lib)), extension_interfaces(platform_lib,
                                                                                                     references)
                 generated.update(adoption.get('compatibilityClasses', []))
+                # a nested class with a line of its own is open without its outer class
+                references -= {c for c in {n.split('$')[0] for n in references if '$' in n and n in hot[0]}
+                               if not any(uses_class(data, c) for data in class_files(stage))}
             reasons.update(activation_reasons(references, classes, hot, generated, exact_only, contract_mode(desc),
                                               contract_15, resources))
             if contract_15 and jobs:

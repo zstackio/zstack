@@ -1726,6 +1726,10 @@ class TestContractReferences(unittest.TestCase):
                 'package org.zstack.header.vm; public class VmCanonicalEvents {'
                 ' public static final String VM_FULL_STATE_CHANGED_PATH = "/vm/state/change";'
                 ' public static class VmStateChangedData { } }',
+            'org/zstack/header/vm/VmInstanceSpec.java':
+                'package org.zstack.header.vm; public class VmInstanceSpec {'
+                ' public static class ImageSpec { } public static class IsoSpec { } public static class VolumeSpec { }'
+                ' public ImageSpec getImageSpec() { return null; } }',
             'org/zstack/core/cloudbus/AbstractEventFacadeCallback.java':
                 'package org.zstack.core.cloudbus; public abstract class AbstractEventFacadeCallback { }',
             'org/zstack/core/cloudbus/EventFacade.java':
@@ -1745,17 +1749,17 @@ class TestContractReferences(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def check(self, body):
+    def check(self, body, contract='>=1.0'):
         return self.check_sources({'org/zstack/plugin/tpm/Caller.java':
                                    'package org.zstack.plugin.tpm; public class Caller { Object run() { return %s; } }'
-                                   % body})
+                                   % body}, contract)
 
-    def check_sources(self, sources):
+    def check_sources(self, sources, contract='>=1.0'):
         stage = tempfile.mkdtemp(dir=self.tmp)
         lib = os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar')
         compile_jar(self.tmp, sources, os.path.join(stage, 'lib', 'tpm-1.0.0.jar'), lib)
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
-            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.0'}, 'mn': {'entities': []}}, f)
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': contract}, 'mn': {'entities': []}}, f)
         return zpkg_tool.check(stage, {BUILD: self.war}, HOT_LIST)
 
     def check_annotated(self, source):
@@ -1795,6 +1799,22 @@ class TestContractReferences(unittest.TestCase):
 
     def test_nested_class_of_a_listed_holder_passes(self):
         self.assertEqual(([], 'H', []), self.check('new org.zstack.kvm.KVMAgentCommands.PingCmd()'))
+
+    def test_a_nested_class_with_a_line_of_its_own_is_open_without_its_outer_class(self):
+        spec = 'org.zstack.header.vm.VmInstanceSpec'
+        image = 'new %s.ImageSpec()' % spec
+        self.assertEqual(([], 'H', []), self.check(image, '>=1.9'))
+        self.assertEqual(['contract-reference: ' + spec, 'contract-reference: %s$ImageSpec' % spec],
+                         self.check(image, '>=1.8')[0])
+        # the outer class made, called, and kept by another class of the plugin
+        for use in ('new %s()', '((%s) null).getImageSpec()'):
+            self.assertEqual(['contract-reference: ' + spec],
+                             self.check('new Object[]{%s, %s}' % (image, use % spec), '>=1.9')[0], use)
+        self.assertEqual(['contract-reference: ' + spec], self.check_sources({
+            'org/zstack/plugin/tpm/Caller.java': 'package org.zstack.plugin.tpm; class Caller { Object o = %s; }' % image,
+            'org/zstack/plugin/tpm/Keeper.java': 'package org.zstack.plugin.tpm; class Keeper { %s spec; }' % spec}, '>=1.9')[0])
+        for nested in ('IsoSpec', 'VolumeSpec'):
+            self.assertIn('contract-reference: %s$%s' % (spec, nested), self.check('new %s.%s()' % (spec, nested), '>=1.9')[0])
 
     def test_a_plugin_hears_a_platform_event_with_its_data_and_unsubscribes(self):
         # the data class nested in a *CanonicalEvents class, and EventFacade.off with its parameter type

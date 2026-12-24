@@ -260,7 +260,9 @@ org.zstack.core.gc.Trigger
 # internal classes, even where a pattern above matches
 !*Impl
 !*Base
-!org.zstack.header.vm.VmInstanceSpec*
+!org.zstack.header.vm.VmInstanceSpec
+!org.zstack.header.vm.VmInstanceSpec$[!I]*
+!org.zstack.header.vm.VmInstanceSpec$IsoSpec
 !org.zstack.kvm.KVMAgentCommands$StartVmCmd
 # bus interceptors see or change all bus traffic and stay installed when a plugin is unloaded: admitted in stage 2
 # when removal at unload exists
@@ -421,3 +423,6 @@ org.zstack.header.volume.block.AccessPathInfo
 org.zstack.header.volumeCache.HostCacheStoreDeviceRef
 org.zstack.utils.network.NicIpAddressInfo
 org.zstack.zql.ZQLQueryReturn
+# @since 1.9
+# the image in the messages that bring a template or an ISO to a primary storage
+org.zstack.header.vm.VmInstanceSpec$ImageSpec
