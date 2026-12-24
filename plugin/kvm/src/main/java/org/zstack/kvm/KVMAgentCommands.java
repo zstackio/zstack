@@ -768,7 +768,7 @@ public class KVMAgentCommands {
         private String osVersion;
         @GrayVersion(value = "5.0.0")
         private String osRelease;
-        @GrayVersion("5.7.0")
+        @GrayVersion("5.7.0.1001")
         private String zstackRelease;
         @GrayVersion(value = "5.0.0")
         private String qemuImgVersion;
@@ -836,13 +836,13 @@ public class KVMAgentCommands {
         @GrayVersion("5.5.6")
         private String cpuFeatureMd5;
         // reported by feature plugins on the host, by plugin id
-        @GrayVersion("5.5.48")
+        @GrayVersion("5.7.0.1001")
         private Map<String, Object> pluginFacts;
-        @GrayVersion("5.5.48")
+        @GrayVersion("5.7.0.1001")
         private Map<String, Map<String, String>> featurePlugins;
-        @GrayVersion("5.5.48")
+        @GrayVersion("5.7.0.1001")
         private String featurePluginSdkVersion;
-        @GrayVersion("5.7.0")
+        @GrayVersion("5.7.0.1001")
         private Boolean rbdDiskIdentity;
 
         public Boolean getRbdDiskIdentity() {
