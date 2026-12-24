@@ -1196,6 +1196,9 @@ once, the start of a VM fails at once with the cause `an earlier call has not fi
 seconds. Without an answer, or when it throws, the NIC keeps the addresses it has and the VM starts. The log names the
 class, and a missing answer raises the alarm.
 
+A `GlobalApiMessageInterceptor` has 30 seconds. Without an answer the API goes on with its message as it was before
+the call; what the interceptor changes later is lost. Its `ApiMessageInterceptionException` refuses the API.
+
 ### Host connect check
 
 A bean of the plugin that implements `org.zstack.header.plugin.sdk.HostConnectHook` (the
@@ -4135,6 +4138,12 @@ if (!license.isAuthorized("<module-id>")) {
 - A script that was stopped half way runs again from its start, and the database keeps what it did before. Use statements
   that can run twice (`CREATE TABLE IF NOT EXISTS`, `CALL ADD_COLUMN`, `CALL CREATE_INDEX`); the packer names the
   others. A script that was delivered never changes: every platform keeps its checksum.
+- The version before runs with the new tables too: on each node until it has switched, and again after an undone
+  upgrade, as nothing takes a schema file back. In every schema file after the first add only tables, indexes and
+  columns that may be null or have a default. The packer refuses (`earlier-version`) a table or column dropped or
+  renamed, a new column `NOT NULL` without a default and a new unique key; it cannot see whether a `MODIFY` narrows a
+  column. A change the version before cannot work with takes two releases: the first adds the new column or table and
+  writes the old and the new one, the second uses the new one alone. The old one stays, an uninstall removes it.
 - A version has only letters, digits, dots and hyphens; the packer and the install refuse any other.
 - A plugin's table may carry a foreign key only onto the primary key of a platform resource table whose entity the
   contract lists, with `ON DELETE CASCADE`, the platform's own way to remove dependent rows (as `security-group-hits`
@@ -4164,7 +4173,10 @@ if (!license.isAuthorized("<module-id>")) {
   package's own, and, for a plugin with `lifecycle.cleanup` statements, the rows they delete (what its load made in
   platform tables). An install over what an earlier install left (the schema history exists) reports nothing
   created: its undo removes nothing but those rows of a plugin with cleanup statements (`--created ''`); the undo of
-  an upgrade (back to the version installed before) removes nothing. The install's error says the install is undone
+  an upgrade (back to the version installed before) removes nothing. An undo that removes nothing names in the
+  install's error each node that did not follow, with the version it has and why; that node follows with the next
+  install or uninstall of a plugin or when it starts again. As long as nodes have different versions the plugin list
+  names them in the plugin's error. The install's error says the install is undone
   and, when that removal deleted something, what was removed, naming the backup file and the management node it is
   on; when nothing was left to remove, it adds nothing. Before that removal it makes the same check of every running
   node as an uninstall (above). If that removal cannot run (a node could not unload the plugin, still lists it,

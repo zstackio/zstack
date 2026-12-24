@@ -95,8 +95,9 @@ public class FeaturePlugins {
     /**
      * The plugins as the running management nodes report them: a plugin all nodes report in the same state and package
      * as the first node does; any other plugin as the node reporting the worst state does (the first of them), its
-     * error naming that node and appliedNodes naming the nodes that run the package it reports; a node still loading
-     * it, with no status yet, is not taken for its state, and a plugin no node has a status for yet is not listed.
+     * error naming that node and the nodes with another version, and appliedNodes the nodes that run the package it
+     * reports; a node still loading it, with no status yet, is not taken for its state, and a plugin no node has a status
+     * for yet is not listed.
      *
      * @param nodes host name of a node -&gt; the plugins it reports, this node first
      */
@@ -162,8 +163,13 @@ public class FeaturePlugins {
         List<String> applied = new ArrayList<>();
         for (Map.Entry<String, Map<String, FeaturePluginInventory>> e : byNode.entrySet()) {
             FeaturePluginInventory inv = e.getValue().get(id);
-            if (inv != null && FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())
-                    && Objects.equals(inv.getSha256(), worst.getSha256())) {
+            if (inv == null || inv.getStatus() == null) {
+                continue;
+            }
+            if (!Objects.equals(inv.getSha256(), worst.getSha256())) {
+                String other = String.format("%s has version %s", e.getKey(), inv.getVersion());
+                worst.setError(worst.getError() == null ? other : worst.getError() + "; " + other);
+            } else if (FeaturePluginInventory.STATUS_LOADED.equals(inv.getStatus())) {
                 applied.add(e.getKey());
             }
         }

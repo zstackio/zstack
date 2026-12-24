@@ -8,10 +8,14 @@ import org.springframework.context.ApplicationContext;
 import org.zstack.core.CoreGlobalProperty;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.cloudbus.CloudBusGson;
 import org.zstack.core.componentloader.ComponentLoader;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.DatabaseFacade;
 import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.plugin.FeaturePluginHookCalls;
+import org.zstack.core.plugin.FeaturePlugins;
+import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.apimediator.ApiMessageInterceptor;
 import org.zstack.header.apimediator.GlobalApiMessageInterceptor;
@@ -30,6 +34,7 @@ import javax.xml.bind.Unmarshaller;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Created with IntelliJ IDEA.
@@ -71,6 +76,12 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
     private DatabaseFacade dbf;
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private ThreadFacade thdf;
+
+    FeaturePluginHookCalls pluginCalls = new FeaturePluginHookCalls("GlobalApiMessageInterceptor",
+            FeaturePluginHookCalls.CONCURRENT_CALLS);
+    long pluginBoundMillis = TimeUnit.SECONDS.toMillis(30);
 
     private boolean unitTestOn;
     //    add switch to skip api check for minimal
@@ -307,10 +318,34 @@ public class ApiMessageProcessorImpl implements ApiMessageProcessor {
         }
 
         for (ApiMessageInterceptor ic : desc.getInterceptors()) {
-            msg = ic.intercept(msg);
+            String pluginId = FeaturePlugins.pluginIdOf(ic.getClass());
+            msg = pluginId == null ? ic.intercept(msg) : interceptInPlugin(pluginId, ic, msg);
         }
 
         return msg;
+    }
+
+    // all APIs share a few threads: one of a plugin's checks that hangs must not hold them
+    private APIMessage interceptInPlugin(String pluginId, ApiMessageInterceptor ic, APIMessage msg) {
+        // the check may still change its message when it is no longer waited for: the API goes on with a copy
+        String asked = CloudBusGson.toJson(msg);
+        Object[] answer = pluginCalls.callOrPass(thdf, pluginId,
+                String.format("%s-%x", ic.getClass().getName(), System.identityHashCode(ic)),
+                String.format("for %s[id:%s]", msg.getClass().getSimpleName(), msg.getId()),
+                () -> FeaturePlugins.pluginIdOf(ic.getClass()) != null, pluginBoundMillis, () -> {
+                    try {
+                        return new Object[]{ic.intercept(msg)};
+                    } catch (RuntimeException refusal) {
+                        return new Object[]{refusal};
+                    }
+                });
+        if (answer == null) {
+            return (APIMessage) CloudBusGson.fromJson(asked);
+        }
+        if (answer[0] instanceof RuntimeException) {
+            throw (RuntimeException) answer[0];
+        }
+        return (APIMessage) answer[0];
     }
 
     @Override

@@ -113,7 +113,13 @@ public class TestFeaturePlugins {
                 "10.0.0.2", plugin("1.0.1", SHA_B, FeaturePluginInventory.STATUS_LOADED, null));
         assertEquals("1.0.0", inv.getVersion());
         assertEquals(FeaturePluginInventory.STATUS_LOADED, inv.getStatus());
+        assertEquals("10.0.0.2 has version 1.0.1", inv.getError());
         assertEquals(Collections.singletonList("10.0.0.1"), inv.getAppliedNodes());
+
+        inv = across("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null),
+                "10.0.0.2", plugin("1.0.1", SHA_B, FeaturePluginInventory.STATUS_FAILED, "refused"));
+        assertEquals("1.0.1", inv.getVersion());
+        assertEquals("10.0.0.2: refused; 10.0.0.1 has version 1.0.0", inv.getError());
     }
 
     @Test

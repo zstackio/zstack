@@ -1421,6 +1421,7 @@ def check(stage, platforms, jdeps_outputs=None):
     own_tables = schema_tables(stage)
     problems += [r for r in (cleanup_reason(sql, own_tables) for sql in cleanup) if r]
     problems += foreign_changes(stage)
+    problems += earlier_version_problems(stage)
 
     if 'vrouter' in desc or os.path.isdir(os.path.join(stage, 'agent', 'vrouter')):
         programs = [n for n in package_files(stage) if n.startswith('agent/vrouter/')]
@@ -1654,6 +1655,33 @@ def foreign_changes(stage):
                    for table in ','.join(names).replace(' ', '').split(',') if table):
                 problems.append('foreign-table: %s: %s%s' % (name, way, text))
                 break
+    return problems
+
+
+# what a version that does not know of it cannot run with: a table or column dropped or renamed, a column its rows leave
+# empty, a key they may break. A MODIFY may narrow a column, which cannot be seen in it
+BREAKING = re.compile(START + r'(?:DROP (?:TABLE|VIEW)|RENAME TABLE|CREATE UNIQUE INDEX|CALL (?:ZSTACK ?\. ?)?DROP_COLUMN)\b')
+BREAKING_CLAUSE = re.compile(
+    r' ?(?:CHANGE|RENAME (?!INDEX|KEY)|DROP (?!INDEX|KEY|FOREIGN|PRIMARY|CONSTRAINT|CHECK|PARTITION)|'
+    r'ADD (?:CONSTRAINT (?:\S+ )?)?(?:UNIQUE|PRIMARY)|ADD (?!.*\b(?:DEFAULT|AUTO_INCREMENT)\b).*\bNOT NULL)\b')
+
+
+def earlier_version_problems(stage):
+    """The statements of the schema files after the first that the version before cannot run with. It does on every node
+    that has not switched yet, and on all of them after an undone upgrade: nothing takes a schema file back."""
+    paths = sorted(glob.glob(os.path.join(stage, 'db', '*.sql')),
+                   key=lambda p: [int(n) for n in re.findall(r'\d+', os.path.basename(p).split('__')[0])])
+    problems = []
+    for path in paths[1:]:
+        with open(path) as f:
+            for text, plain in sql_statements(f.read()):
+                alter = re.search(START + r'ALTER (?:ONLINE |IGNORE )*TABLE \S+ (.*)$', plain)
+                # without what stands in brackets each comma ends a clause
+                clauses = re.sub(r'\([^()]*\)', '', alter.group(1)).split(',') if alter else []
+                if BREAKING.search(plain) or any(BREAKING_CLAUSE.match(c) for c in clauses):
+                    problems.append('earlier-version: %s: the version before runs with these tables too, during an '
+                                    'upgrade and after its undo: keep what it uses, add only tables, indexes and '
+                                    'columns that may be null or have a default: %s' % (os.path.basename(path), text))
     return problems
 
 
