@@ -1571,7 +1571,9 @@ The names marked 1.9 are reserved (see [Contents](#contents)) and require `requi
   one failed job in the result of its group and in the platform's alarm about it. To let the job run later, send
   `RunSchedulerTriggerMsg` (`triggerUuid`, `jobUuids`, a new `fireInstanceId`) to `SchedulerConstant.SERVICE_ID` by the
   uuid of the job; the check is asked about that run too.
-- `snapshot.delete` is asked about each snapshot of a group and of a batch. Those it does not refuse are deleted.
+- `snapshot.delete` is asked about each snapshot of a group; those it does not refuse are deleted. Of a batch it is asked
+  once for each chain: about the oldest snapshot, with all that go with it in `snapshotUuids`, and a refusal keeps them all.
+  So look at `snapshotUuids`.
 - `vm.expunge` and `volume.expunge` are asked when a user expunges the resource and at each clean-up of the platform
   after `expungePeriod`. With the deletion policy `Direct` a deletion is final at once: `vm.destroy` and `volume.delete`
   are asked about it. VMs and volumes that the platform makes for fault tolerance, V2V or a backup are expunged as well,
@@ -2286,7 +2288,7 @@ try {
 }
 ```
 
-`getStdout()` has what the command printed, its errors too. For a login other than root `sudoCommand` drops the errors
+`getStdout()` has what the command printed, its errors too; its lines end with `\r\n`. For a login other than root `sudoCommand` drops the errors
 unless the command redirects them itself, as here. Without a connection, or without an answer in time, the reason is in
 `getExitErrorMessage()`, which is null otherwise. A script for `shell(…)` passes a first shell: write `\$` for each `$`.
 
