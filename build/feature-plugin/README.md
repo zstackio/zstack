@@ -262,6 +262,22 @@ no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
 
+These words of haproxy can be used. Another one is refused, and the reason names it:
+
+- `haproxyFrontend`: `acl`, `http-request`, `http-response`, `tcp-request` (`content` or `connection` with `accept`,
+  `reject` or `track-sc0`, and `inspect-delay`), `capture request header <name> len <n>`, `use_backend` with a backend
+  of the plugin, `timeout`, `option` and `compression`.
+- `haproxyBackend`: `backend`, `mode`, `server`, `default-server`, `balance`, `cookie`, `http-check`, `retries`,
+  `http-reuse`, `stick-table`, `stick on`, and those of `haproxyFrontend` but for `tcp-request connection`, `capture`
+  and `use_backend`.
+- `haproxyDefaults`: `timeout`, `option`, `balance`, `retries`, `http-reuse` and `compression`. `haproxyGlobal`: the
+  `ssl-default-...` lines and some `tune.` values.
+
+The actions of `http-request` and `http-response` are `set-header`, `add-header`, `del-header`, `set-var(...)`, `allow`,
+`deny` and `return`, for a request also `set-path`, `set-pathq`, `set-uri`, `set-query`, `redirect`, `tarpit` and
+`track-sc0`, for a response also `set-status`. `track-sc0`, `stick-table` and `stick on` came with 1.9. The haproxy 2.1
+of an older router knows neither `return` nor `set-pathq`. Quotes, backslashes and paths of files are refused.
+
 A server option is for every server of the listener (`*`), for an address, or, since 1.9, for an address and port. The last
 one is for a server that a listener reaches on more than one port, one for each of its forwarding rules. Of the keys that
 fit a server only the most exact one counts.
@@ -276,7 +292,7 @@ in a backend of the plugin: `stick-table type ip|ipv6|string [len <n>] size <n> 
 `stick on <sample>` in that backend keeps a client on its server. Among the listener's lines `http-request track-sc0
 <sample> table <backend>`, or `tcp-request content|connection track-sc0 ...`, counts a client. The counters are `conn_cur`
 and, each with its period, `conn_rate`, `http_req_rate`, `http_err_rate`, `bytes_in_rate` and `bytes_out_rate`; a condition
-reads one with `sc0_` before its name.
+reads one with `sc0_` before its name and its table in brackets.
 
 ```java
 String app = "zsp-" + id8 + "-app", rates = "zsp-" + id8 + "-rates";    // id8: first 8 hex of sha256(id)
@@ -287,10 +303,11 @@ set.haproxyBackend(listenerUuid, "backend " + app, "mode http", "stick-table typ
         "backend " + rates, "stick-table type ip size 20k expire 60s store http_req_rate(10s)");
 ```
 
-The tables of a plugin at one listener hold at most 100k entries together, about 35 MB of the router's memory when they are
-full; an entry stays at most 24 hours and a string has at most 128 characters. The tables live in the haproxy process. They
-are empty again after a change of the listener and on the router that takes over in an HA pair, and an old router whose
-haproxy 1.6 runs as several processes gives a client the limit once in each. Where two plugins count the clients of one
+The tables of a plugin at one listener hold at most 100k entries together, about 35 MB of the router's memory when they
+are full. Lines for every listener (`*` as its uuid) make these tables at each one, and nothing limits the sum. An entry
+stays at most 24 hours and a string has at most 128 characters. The tables live in the haproxy process. They are empty
+again after a change of the listener and on the router that takes over in an HA pair, and an old router whose haproxy
+1.6 runs as several processes gives a client the limit once in each. Where two plugins count the clients of one
 listener, only the first in the order of the ids does, and the limit of the other never applies.
 
 A DNS record is a line of dnsmasq: `address`, `host-record`, `cname`, `txt-record`, `srv-host`, `ptr-record`, `domain`,
@@ -898,7 +915,14 @@ kvmagent:
 The handler and the hooks after this one get the command with the new values; whatever else `before` sets in `cmd` is
 dropped. A hook that fails changes nothing, the command fails as above. The agent's log names the plugin and the fields
 it changed, never the values. The management node is not told: its log shows the command as it was sent, and a host
-without the plugin runs it so.
+runs it so while the plugin is not loaded there, also for a moment at an upgrade.
+
+The port of a VXLAN network needs more than the field. A host gets `createbridges` when it is connected and
+`createbridge` when a VM starts there or moves there, so hook both. It keeps a VXLAN interface that it has, with its
+port: the hook has to remove one with another port, the platform then makes it anew and fills in the other hosts. An
+uninstall handler (`sdk.register_uninstall_handler`) removes the plugin's interfaces again; `stop()` is not the place,
+it also runs at every upgrade of the plugin. Hosts with different ports do not reach each other, so reconnect all hosts
+after the installation and after the uninstallation.
 
 The packer refuses a field that is not in the table. The table is `COMMAND_FIELDS` in `zpkg_tool.py`: a field added
 there needs no newer platform. One plugin changes a field of a command: the installation refuses a second one, and so
