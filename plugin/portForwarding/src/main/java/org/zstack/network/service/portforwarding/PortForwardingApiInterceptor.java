@@ -10,6 +10,7 @@ import org.zstack.core.db.SQL;
 import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.plugin.DeclaredCheck;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.apimediator.ApiMessageInterceptor;
 import org.zstack.header.apimediator.StopRoutingException;
@@ -34,6 +35,8 @@ import java.util.concurrent.Callable;
 
 import static org.zstack.core.Platform.argerr;
 import static org.zstack.core.Platform.operr;
+import static org.zstack.utils.CollectionDSL.e;
+import static org.zstack.utils.CollectionDSL.map;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 /**
@@ -45,6 +48,8 @@ public class PortForwardingApiInterceptor implements ApiMessageInterceptor {
     private CloudBus bus;
     @Autowired
     private ErrorFacade errf;
+    @Autowired
+    private DeclaredCheck declaredCheck;
 
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
@@ -288,7 +293,8 @@ public class PortForwardingApiInterceptor implements ApiMessageInterceptor {
         boolean isAnotherVipExist = Q.New(PortForwardingRuleVO.class).notEq(PortForwardingRuleVO_.vipUuid, vipUuid)
                 .in(PortForwardingRuleVO_.vmNicUuid, nicUuids).isExists();
 
-        if (!isAnotherVipExist) {
+        if (!isAnotherVipExist || declaredCheck.waives("portForwarding.multipleVips",
+                () -> map(e("vipUuid", vipUuid), e("vmNicUuid", vmNicUuid), e("vmUuid", vmUuid)))) {
             return;
         }
 

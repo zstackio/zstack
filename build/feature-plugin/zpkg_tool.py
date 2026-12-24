@@ -589,20 +589,32 @@ def _unsupported_kind(name, hierarchy, supers, seen=()):
     return None
 
 
+def class_files(stage):
+    """The content of each class file in the plugin's jars."""
+    for jar in plugin_jars(stage):
+        if zipfile.is_zipfile(jar):
+            with zipfile.ZipFile(jar) as z:
+                for n in z.namelist():
+                    if n.endswith('.class'):
+                        yield z.read(n)
+
+
+def uses_class(data, name):
+    """Whether a class file uses a class. Of a nested class javac writes the outer one into the file too, that alone is
+    no use."""
+    names, type_of = _class_names(data), re.compile('L%s[;<]' % re.escape(name.replace('.', '/')))
+    return name in names and not any(n.startswith(name + '$') for n in names) or \
+        any(owner == name for _, owner, _, _ in member_references(data)) or \
+        any(type_of.search(s) for s in class_info(data)[1])
+
+
 def annotation_references(stage, platform_lib):
     """The platform classes the annotations of the plugin's classes name (annotated_classes), to be checked as the
     references jdeps reports are."""
     own, named = set(), set()
-    for jar in plugin_jars(stage):
-        try:
-            with zipfile.ZipFile(jar) as z:
-                for n in z.namelist():
-                    if n.endswith('.class'):
-                        data = z.read(n)
-                        own.add(class_info(data)[0])
-                        named.update(annotated_classes(data))
-        except zipfile.BadZipfile:
-            continue
+    for data in class_files(stage):
+        own.add(class_info(data)[0])
+        named.update(annotated_classes(data))
     index = platform_class_index(platform_lib)
     return set(c for c in named if c not in own and c in index)
 
@@ -1176,6 +1188,51 @@ def config_entries(stage):
             yield path, fields
 
 
+# What contract 1.9 added for CheckDecider and OperationCheck: a package answers it with a bean of that name.
+CHECKS_1_9 = ('drs.cpuModel', 'drs.storageType', 'host.portDown', 'localStorage.liveMigrate.guestPlatform',
+              'portForwarding.multipleVips')
+OPERATIONS_1_9 = ('job.start', 'snapshot.delete', 'vm.expunge', 'volume.expunge')
+
+
+def error_texts(root):
+    """The words for errors by language and code."""
+    texts = {}
+    for path in glob.glob(os.path.join(root, 'classes', 'i18n', 'globalErrorCodeMapping', 'global-error-*.json')):
+        with open(path, encoding='utf-8') as f:
+            texts.setdefault(os.path.basename(path)[len('global-error-'):].split('.')[0], {}).update(json.load(f))
+    return texts
+
+
+def error_arguments(text):
+    """The numbers of the arguments that the words for an error show, as the management node counts them."""
+    found = [number for number, kind in re.findall(r'%(?:(\d+)\$)?[-#+0,(]*\d*(?:\.\d+)?([a-zA-Z%])', text) if kind not in '%n']
+    return {int(number) for number in found if number} | set(range(1, found.count('') + 1))
+
+
+def contract_19_problems(stage, contract, wars):
+    """What contract 1.9 brought for the files of the management node part: a package that requires an earlier one has none
+    of it, and its words for an error of the platform show the arguments of the platform's."""
+    beans = {bean.get('id') or bean.get('name') for path in glob.glob(
+        os.path.join(stage, 'classes', 'pluginSpringConfigXml', '**', '*.xml'), recursive=True)
+        for bean in ET.parse(path).iter() if bean.tag.split('}')[-1] == 'bean'}
+    used = ['check ' + name for name in CHECKS_1_9 if name in beans]
+    used += ['operation check ' + name for name in OPERATIONS_1_9 if name in beans]
+    used += sorted('guestOs/' + os.path.basename(p) for p in glob.glob(os.path.join(stage, 'classes', 'guestOs', '*.xml')))
+    texts, unfit = error_texts(stage), []
+    platforms = [error_texts(os.path.join(war, 'WEB-INF')) for war in wars] if texts else []
+    for language in sorted(texts):
+        for code, text in sorted(texts[language].items()):
+            native = [platform[language][code] for platform in platforms if code in platform.get(language, {})]
+            if native and code not in used:
+                used.append('the text of ' + code)
+            # where the words of two platforms differ, either will do
+            if native and not (isinstance(text, str) and re.fullmatch(r'([^%]|%%|%(\d+\$)?s)*', text)
+                               and error_arguments(text) in map(error_arguments, native)):
+                unfit.append("the text of %s in %s has to show the arguments of the platform's, each as %%s or as %%2$s with "
+                             'its number: %s' % (code, language, native[0]))
+    return unfit if contract >= (1, 9) else ['%s requires contract >=1.9' % name for name in used]
+
+
 VROUTER_GUEST_OS_TYPES = ('VyOS 1.2.0', 'openEuler 22.03')
 
 
@@ -1325,6 +1382,9 @@ def check(stage, platforms, jdeps_outputs=None):
         else:
             output = run_jdeps(stage, platform_lib)
         references = jdeps_references(output, set(os.listdir(platform_lib))) | annotation_references(stage, platform_lib)
+        # a nested class with a line of its own is open without its outer class
+        references -= {c for c in {n.split('$')[0] for n in references if '$' in n and n in services[0]}
+                       if not any(uses_class(data, c) for data in class_files(stage))}
         # an extension interface is in the contract only by a line of its own
         outside.update(contract_problems(references, classes, services, set(contract_classes(platform_lib)),
                                          extension_interfaces(platform_lib, references), contract_15, resources))
@@ -1350,6 +1410,7 @@ def check(stage, platforms, jdeps_outputs=None):
         if ENTITY in strings and name not in entities:
             problems.append('undeclared-entity: %s' % name)
     problems += non_admin_permissions(stage, desc) + inventory_problems(stage)
+    problems += contract_19_problems(stage, contract_version, platforms.values())
 
     for path, fields in config_entries(stage):
         category = fields.get('category')

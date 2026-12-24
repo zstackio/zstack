@@ -16,6 +16,7 @@ import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.*;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.errorcode.ErrorFacade;
+import org.zstack.core.plugin.DeclaredCheck;
 import org.zstack.core.trash.CreateRecycleExtensionPoint;
 import org.zstack.header.Component;
 import org.zstack.header.allocator.HostAllocatorError;
@@ -105,6 +106,8 @@ public class LocalStorageFactory implements PrimaryStorageFactory, Component,
     private CloudBus bus;
     @Autowired
     private ErrorFacade errf;
+    @Autowired
+    private DeclaredCheck declaredCheck;
 
     private Map<String, LocalStorageBackupStorageMediator> backupStorageMediatorMap = new HashMap<String, LocalStorageBackupStorageMediator>();
 
@@ -1022,7 +1025,9 @@ public class LocalStorageFactory implements PrimaryStorageFactory, Component,
                     " Need detach all data volumes first.", vm.getUuid());
         }
 
-        if (!ImagePlatform.Linux.toString().equals(vm.getPlatform())) {
+        if (!ImagePlatform.Linux.toString().equals(vm.getPlatform())
+                && !declaredCheck.waives("localStorage.liveMigrate.guestPlatform",
+                () -> map(e("vmUuid", vm.getUuid()), e("platform", vm.getPlatform())))) {
             return operr(ORG_ZSTACK_STORAGE_PRIMARY_LOCAL_10051, "unable to live migrate vm[uuid:%s] with local storage." +
                     " Only linux guest is supported. Current platform is [%s]", vm.getUuid(), vm.getPlatform());
         }

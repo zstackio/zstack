@@ -54,6 +54,7 @@ import org.zstack.header.network.service.NetworkServiceL3NetworkRefInventory;
 import org.zstack.header.network.service.NetworkServiceType;
 import org.zstack.header.network.sdncontroller.SdnControllerVO;
 import org.zstack.header.network.sdncontroller.SdnControllerVO_;
+import org.zstack.header.plugin.contract.OperationCheck;
 import org.zstack.header.storage.primary.*;
 import org.zstack.header.tag.SystemTagInventory;
 import org.zstack.header.tag.SystemTagVO;
@@ -1490,6 +1491,12 @@ public class VmInstanceBase extends AbstractVmInstance {
     private void expunge(Message msg, final Completion completion) {
         refreshVO();
         final VmInstanceInventory inv = getSelfInventory();
+        ErrorCode refusal = extEmitter.checkOperation(OperationCheck.VM_EXPUNGE, inv, null);
+        if (refusal != null) {
+            completion.fail(refusal);
+            return;
+        }
+
         CollectionUtils.safeForEach(pluginRgty.getExtensionList(VmBeforeExpungeExtensionPoint.class),
                 arg -> arg.vmBeforeExpunge(inv));
 

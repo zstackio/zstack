@@ -180,9 +180,10 @@ public class LoadedFeaturePlugin {
         return true;
     }
 
+    /** A plugin that may use everything, whatever contract brought it. */
     public LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
                                List<Class<?>> entities, ApplicationContext context) {
-        this(id, classLoader, classes, files, entities, context, -1);
+        this(id, classLoader, classes, files, entities, context, Integer.MAX_VALUE);
     }
 
     LoadedFeaturePlugin(String id, ClassLoader classLoader, List<Class<?>> classes, Map<String, File> files,
@@ -203,14 +204,23 @@ public class LoadedFeaturePlugin {
         return context;
     }
 
+    /** The minor of the contract 1.x the package requires. */
+    public int getContractMinor() {
+        return contractMinor;
+    }
+
     /** A package must opt in before a registry publishes a new capability. */
     public void requireContractMinor(int minor, Class<?> capability) {
+        requireContractMinor(minor, capability.getName());
+    }
+
+    public void requireContractMinor(int minor, String capability) {
         requireContractMinor(contractMinor, minor, capability);
     }
 
-    static void requireContractMinor(int contractMinor, int minor, Class<?> capability) {
-        if (contractMinor >= 0 && contractMinor < minor) {
-            throw new IllegalArgumentException(capability.getName() + " requires contract >=1." + minor);
+    static void requireContractMinor(int contractMinor, int minor, String capability) {
+        if (contractMinor < minor) {
+            throw new IllegalArgumentException(capability + " requires contract >=1." + minor);
         }
     }
 

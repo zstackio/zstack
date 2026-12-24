@@ -1405,11 +1405,25 @@ public class GlobalConfigFacadeImpl extends AbstractService implements GlobalCon
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         addPluginConfigs(plugin.getId(), plugin.filesUnder(CONFIG_FOLDER + "/"),
                 plugin.classesAnnotatedWith(GlobalConfigDefinition.class), Collections.emptyList());
+        GuestOsHelper.getInstance().addPluginSystems(plugin);
+    }
+
+    @Override
+    public void featurePluginActivated(LoadedFeaturePlugin plugin) {
+        // several management nodes may load the plugin at the same time
+        GLock lock = new GLock(GlobalConfigConstant.LOCK, GlobalConfigConstant.LOCK_TIMEOUT_SECONDS, dbf);
+        lock.lock();
+        try {
+            GuestOsHelper.getInstance().syncPluginSystems();
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override
     public void featurePluginUnloading(LoadedFeaturePlugin plugin) {
         removePluginConfigs(plugin.getId());
+        GuestOsHelper.getInstance().removePluginSystems(plugin.getId());
     }
 
     @Override

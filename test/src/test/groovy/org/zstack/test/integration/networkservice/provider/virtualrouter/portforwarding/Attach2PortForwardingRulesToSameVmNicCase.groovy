@@ -1,7 +1,11 @@
 package org.zstack.test.integration.networkservice.provider.virtualrouter.portforwarding
 
+import org.springframework.context.support.StaticApplicationContext
 import org.zstack.core.db.Q
+import org.zstack.core.plugin.DeclaredCheck
+import org.zstack.core.plugin.LoadedFeaturePlugin
 import org.zstack.header.network.service.NetworkServiceType
+import org.zstack.header.plugin.contract.CheckDecider
 import org.zstack.network.service.eip.EipConstant
 import org.zstack.network.service.lb.LoadBalancerConstants
 import org.zstack.network.service.portforwarding.PortForwardingConstant
@@ -15,11 +19,15 @@ import org.zstack.sdk.L3NetworkInventory
 import org.zstack.sdk.PortForwardingRuleInventory
 import org.zstack.sdk.VipInventory
 import org.zstack.sdk.VmInstanceInventory
+import org.zstack.sdk.VmNicInventory
 import org.zstack.test.integration.networkservice.provider.NetworkServiceProviderTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.VipUseForList
 import org.zstack.utils.data.SizeUnit
+
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_NETWORK_SERVICE_PORTFORWARDING_10020
+
 /**
  * Created by tao.yang on Oct. 18, 2022.
  * This case will simulate attach 2 port forwarding rules with the same protocol type to same vm nic,
@@ -148,6 +156,7 @@ class Attach2PortForwardingRulesToSameVmNicCase extends SubCase {
         env.create {
             testAttachRuleWithPrivatePortRangeAndAllowedCidrToVm()
             testAttachRuleWithSoloPrivatePortAndAllowedCidrToVm()
+            testPackageAllowsRulesOfSeveralVips()
         }
     }
 
@@ -364,6 +373,78 @@ class Attach2PortForwardingRulesToSameVmNicCase extends SubCase {
                 .select(PortForwardingRuleVO_.vmNicUuid)
                 .findValue() == null
 
+    }
+
+    void testPackageAllowsRulesOfSeveralVips() {
+        VmInstanceInventory vm = env.inventoryByName("vm1")
+        L3NetworkInventory pub = env.inventoryByName("pubL3")
+        String nic = vm.vmNics[0].uuid
+        VipInventory vip = createVip {
+            name = "vip-2"
+            l3NetworkUuid = pub.uuid
+        } as VipInventory
+        PortForwardingRuleInventory rule = createPortForwardingRule {
+            name = "of-another-vip"
+            vipPortStart = 44
+            privatePortStart = 12
+            protocolType = PortForwardingProtocolType.TCP.toString()
+            vipUuid = vip.uuid
+        } as PortForwardingRuleInventory
+        Closure attach = {
+            attachPortForwardingRule {
+                ruleUuid = rule.uuid
+                vmNicUuid = nic
+            }
+        }
+        Closure create = { int port ->
+            createPortForwardingRule {
+                name = "of-another-vip-" + port
+                vipPortStart = port
+                protocolType = PortForwardingProtocolType.TCP.toString()
+                vipUuid = vip.uuid
+                vmNicUuid = nic
+            }
+        }
+        Closure refused = { Closure call ->
+            expectApiFailure(call) {
+                assert delegate.globalErrorCode == ORG_ZSTACK_NETWORK_SERVICE_PORTFORWARDING_10020
+                assert delegate.details.contains(vm.uuid) && delegate.details.contains(vip.uuid)
+            }
+        }
+        // the list of the dialog that attaches the rule
+        Closure offered = {
+            List<VmNicInventory> nics = getPortForwardingAttachableVmNics { ruleUuid = rule.uuid }
+            return nics.any { it.uuid == nic }
+        }
+        refused(attach)
+        refused { create(45) }
+        assert !offered()
+
+        List<Map<String, String>> asked = []
+        Closure answer = { CheckDecider.Decision.DENY }
+        StaticApplicationContext context = new StaticApplicationContext()
+        context.beanFactory.registerSingleton("portForwarding.multipleVips", { Map<String, String> facts ->
+            asked.add(facts)
+            return answer()
+        } as CheckDecider)
+        LoadedFeaturePlugin plugin = new LoadedFeaturePlugin("sample", getClass().classLoader, [], [:], [], context)
+        bean(DeclaredCheck.class).featurePluginLoaded(plugin)
+        assert !offered()
+        answer = { throw new RuntimeException("on purpose") }
+        assert !offered()
+        answer = { CheckDecider.Decision.ALLOW }
+        assert offered()
+        assert asked == [[vipUuid: vip.uuid, vmNicUuid: null, vmUuid: null]] * 3
+
+        asked.clear()
+        attach()
+        create(45)
+        assert asked == [[vipUuid: vip.uuid, vmNicUuid: nic, vmUuid: vm.uuid]] * 2
+        bean(DeclaredCheck.class).featurePluginUnloading(plugin)
+
+        assert Q.New(PortForwardingRuleVO.class).eq(PortForwardingRuleVO_.vmNicUuid, nic)
+                .eq(PortForwardingRuleVO_.vipUuid, vip.uuid).count() == 2L
+        refused { create(46) }
     }
 
     @Override

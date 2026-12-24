@@ -26,6 +26,11 @@
 		</zstack:plugin>
 	</bean>
 
+	<bean class="org.zstack.core.plugin.DeclaredCheck$Point">
+		<constructor-arg value="portForwarding.multipleVips"/>
+		<constructor-arg value="9"/>
+	</bean>
+
 	<bean id="PortForwardingApiInterceptor" class="org.zstack.network.service.portforwarding.PortForwardingApiInterceptor">
         <zstack:plugin>
 			<zstack:extension interface="org.zstack.header.apimediator.ApiMessageInterceptor" />

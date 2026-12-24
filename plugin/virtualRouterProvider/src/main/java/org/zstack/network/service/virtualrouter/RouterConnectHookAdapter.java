@@ -517,7 +517,7 @@ public class RouterConnectHookAdapter implements VirtualRouterPostCreateFlowExte
                 RouterConnectHook hook = call.hook;
                 String forWhat = String.format("for router[uuid:%s] after %s", uuid,
                         call.part == null ? scenario : "a change of " + call.part);
-                calls.call(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
+                calls.callOrPass(thdf, pluginIdOf(hook), keyOf(hook), forWhat,
                         () -> pluginRgty.getExtensionList(RouterConnectHook.class).stream()
                                 .anyMatch(current -> current == hook),
                         TimeUnit.SECONDS.toMillis(bound),

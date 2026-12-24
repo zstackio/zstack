@@ -45,16 +45,19 @@ packed, not run.
 | know of logins and other saved audit records, or that a management node joins or leaves | [Peer changes and saved audits](#peer-changes-and-saved-audits-contract-14) | `AuditRecordHook`, `ManagementNodeChangeHook` |
 | know that a resource was created, changed or deleted | [Committed resource changes](#committed-resource-changes-contract-14) | `ResourceChangeHook` (reserved) |
 | hear the events of the platform | [Platform events](#platform-events) | `EventFacade` |
-| decide one of the platform's own checks | [The plugin contract](#the-plugin-contract) | `CheckDecider` |
-| refuse an operation on a VM, a volume or a snapshot | [Operation checks](#operation-checks-contract-18) | `OperationCheck` |
+| decide one of the platform's own checks | [The plugin contract](#the-plugin-contract) | `CheckDecider` (the ids of 1.9 reserved) |
+| refuse an operation on a VM, a volume or a snapshot, or a run of a scheduled job | [Operation checks](#operation-checks-contract-18) | `OperationCheck` (the names of 1.9 reserved) |
 | keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference-contract-18) | `HostCandidateFilter`, `HostCandidatePreference` |
 | have ill VMs moved to another host | [Ill VMs](#ill-vms-contract-18) | `VmHealthCheck`; `VmHealthReview` (reserved) |
 | check a host when it connects | [Host connect check](#host-connect-check) | `HostConnectHook` |
 | know what the platform does when one of these calls hangs | [A call that does not end](#a-call-that-does-not-end) | |
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
 | give texts and built-in events of the platform other words | [The plugin contract](#the-plugin-contract), "Texts of the platform" | `ui/terms.json` |
+| give an error of the platform other words | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) | `global-error-<locale>.<plugin id>.json` (reserved for the platform's codes) |
+| offer more guest systems for images and VMs | [More guest systems](#more-guest-systems-contract-19) | `classes/guestOs/` (reserved) |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
 | give a listener of a load balancer another certificate | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) | `APIChangeLoadBalancerListenerMsg` |
+| run a command on an image server | [Commands on a server over SSH](#commands-on-a-server-over-ssh-contract-19) | `Ssh` (reserved) |
 
 **Data, settings and jobs of the plugin (management node)**
 
@@ -253,6 +256,22 @@ no dnsmasq: DNS records given to it wait there until it does.
 Give a file a name that contains a digest of its content: haproxy reads it only when it starts, and new content under
 the same name does not restart it. A change of a set rewrites only the listeners whose lines or files it changes.
 
+These words of haproxy can be used. Another one is refused, and the reason names it:
+
+- `haproxyFrontend`: `acl`, `http-request`, `http-response`, `tcp-request` (`content` or `connection` with `accept`,
+  `reject` or `track-sc0`, and `inspect-delay`), `capture request header <name> len <n>`, `use_backend` with a backend
+  of the plugin, `timeout`, `option` and `compression`.
+- `haproxyBackend`: `backend`, `mode`, `server`, `default-server`, `balance`, `cookie`, `http-check`, `retries`,
+  `http-reuse`, `stick-table`, `stick on`, and those of `haproxyFrontend` but for `tcp-request connection`, `capture`
+  and `use_backend`.
+- `haproxyDefaults`: `timeout`, `option`, `balance`, `retries`, `http-reuse` and `compression`. `haproxyGlobal`: the
+  `ssl-default-...` lines and some `tune.` values.
+
+The actions of `http-request` and `http-response` are `set-header`, `add-header`, `del-header`, `set-var(...)`, `allow`,
+`deny` and `return`, for a request also `set-path`, `set-pathq`, `set-uri`, `set-query`, `redirect`, `tarpit` and
+`track-sc0`, for a response also `set-status`. `track-sc0`, `stick-table` and `stick on` came with 1.9. The haproxy 2.1
+of an older router knows neither `return` nor `set-pathq`. Quotes, backslashes and paths of files are refused.
+
 A server option is for every server of the listener (`*`), for an address, or, since 1.9, for an address and port. The last
 one is for a server that a listener reaches on more than one port, one for each of its forwarding rules. Of the keys that
 fit a server only the most exact one counts.
@@ -267,7 +286,7 @@ in a backend of the plugin: `stick-table type ip|ipv6|string [len <n>] size <n> 
 `stick on <sample>` in that backend keeps a client on its server. Among the listener's lines `http-request track-sc0
 <sample> table <backend>`, or `tcp-request content|connection track-sc0 ...`, counts a client. The counters are `conn_cur`
 and, each with its period, `conn_rate`, `http_req_rate`, `http_err_rate`, `bytes_in_rate` and `bytes_out_rate`; a condition
-reads one with `sc0_` before its name.
+reads one with `sc0_` before its name and its table in brackets.
 
 ```java
 String app = "zsp-" + id8 + "-app", rates = "zsp-" + id8 + "-rates";    // id8: first 8 hex of sha256(id)
@@ -278,10 +297,11 @@ set.haproxyBackend(listenerUuid, "backend " + app, "mode http", "stick-table typ
         "backend " + rates, "stick-table type ip size 20k expire 60s store http_req_rate(10s)");
 ```
 
-The tables of a plugin at one listener hold at most 100k entries together, about 35 MB of the router's memory when they are
-full; an entry stays at most 24 hours and a string has at most 128 characters. The tables live in the haproxy process. They
-are empty again after a change of the listener and on the router that takes over in an HA pair, and an old router whose
-haproxy 1.6 runs as several processes gives a client the limit once in each. Where two plugins count the clients of one
+The tables of a plugin at one listener hold at most 100k entries together, about 35 MB of the router's memory when they
+are full. Lines for every listener (`*` as its uuid) make these tables at each one, and nothing limits the sum. An entry
+stays at most 24 hours and a string has at most 128 characters. The tables live in the haproxy process. They are empty
+again after a change of the listener and on the router that takes over in an HA pair, and an old router whose haproxy
+1.6 runs as several processes gives a client the limit once in each. Where two plugins count the clients of one
 listener, only the first in the order of the ids does, and the limit of the other never applies.
 
 A DNS record is a line of dnsmasq: `address`, `host-record`, `cname`, `txt-record`, `srv-host`, `ptr-record`, `domain`,
@@ -500,6 +520,44 @@ Missing groups and inaccessible groups owned by other tenants still block the tr
 transfers without a verified administrator session use the original checks. Unloading restores the
 checks for future requests and does not reverse completed transfers.
 
+**Refusals a package may lift (contract 1.9).** *Reserved, see [Contents](#contents).* The platform asks for these ids
+only when its own check has refused already. `ALLOW` lifts this one refusal. With any other answer, an exception or no
+answer in five seconds the user reads the refusal of the platform, the same as without a package.
+
+| Id | The platform refuses | Map |
+| --- | --- | --- |
+| `drs.storageType` | 动态资源调度 of a cluster with a storage other than Ceph, SharedBlock and external ones | `clusterUuid`, `storageTypes` (all types of the cluster, comma-separated) |
+| `drs.cpuModel` | 动态资源调度 of a cluster whose hosts have different CPU models | `clusterUuid`, `cpuModels` (one model per line) |
+| `portForwarding.multipleVips` | a port forwarding rule for a VM that has rules of another VIP | `vipUuid`, `vmNicUuid`, `vmUuid` (null when the NIC has no VM) |
+| `localStorage.liveMigrate.guestPlatform` | the live migration of a VM on local storage whose platform is not Linux | `vmUuid`, `platform` |
+| `host.portDown` | a host on which a port of the VM's networks is down, while 业务网卡状态 is on in 高可用策略 | `hostUuid`, `interfaces` (the ports that are down or missing, it can be empty) and `l3NetworkUuids`, both comma-separated, `vmUuid` (null before the VM exists) |
+
+```xml
+<bean id="drs.cpuModel" class="org.zstack.plugin.sample.SameBaseline"/>
+```
+
+```java
+public class SameBaseline implements CheckDecider {
+    public Decision decide(Map<String, String> facts) {
+        return baselines.has(facts.get("clusterUuid")) ? Decision.ALLOW : Decision.DEFAULT;
+    }
+}
+```
+
+The other checks of the operation stay as they are:
+
+- The `drs` checks are made when the page asks for a cluster, when 动态资源调度 is created and before each of its runs, so they
+  refuse the next run after the uninstall. Each migration is checked as before.
+- `portForwarding.multipleVips` is asked when a rule is created for a NIC and when it is attached to one, and once for
+  the list of NICs a rule can be attached to, with `vmNicUuid` and `vmUuid` null: `ALLOW` leaves the VMs with rules of
+  another VIP in that list. Rules that exist work on after the uninstall.
+- A VM with data volumes on local storage or with an ISO still does not migrate, nor does any while the setting
+  `liveMigrationWithStorage.allow` is off. The platform has never moved another guest than Linux in this way, so try it
+  on real hosts with the systems you allow.
+- `host.portDown` is asked for each such host whenever a host is chosen, so answer from memory: after five seconds no
+  further host is asked about. It does not keep the agent from stopping highly available VMs on that port, see [Ports
+  that carry no business network](#ports-that-carry-no-business-network-contract-19).
+
 A contract 1.4 UI part can contain just translations. Declare only `ui.i18n` with the value
 `ui/locale/` and ship locale files such as `zh-CN.json` and `en-US.json` in that folder.
 Both primary languages are required. A route, slot, menu or other UI asset still requires a
@@ -565,13 +623,13 @@ Left out are the Java client SDK (`org.zstack.sdk`), implementation classes (a t
 generates (`$AjcClosure<n>`) and interfaces named `*ExtensionPoint`. A nested class is listed only when its
 outermost class is in the contract too, by a category or by an allow line of `contract-services.txt`: a plugin
 using a nested class references its outer class as well, and that reference is checked. So the enums nested in an
-`*ExtensionPoint` interface are listed only once a line admits the interface. The platform services and the
+`*ExtensionPoint` interface are listed only once a line admits the interface. Only a nested class with a line of its
+own (`VmInstanceSpec$ImageSpec`) is open without its outer class. The platform services and the
 extension interfaces whose implementations in a plugin the platform calls are listed by hand in
 `contract-services.txt`. A pattern there with `*` never admits an interface named `*ExtensionPoint`, only a line
 naming it does. The `!` lines apply when a package is checked, not to the list `gen-contract-list` prints: a
-class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`), and a `!` pattern ending with `*` (as
-`VmInstanceSpec*`) takes the nested classes off too. Third-party libraries the platform bundles but the services
-file does not name are refused: a plugin carries its own copy. `org.springframework.*` is admitted whole, so a
+class it prints may still be taken off (`KVMAgentCommands$StartVmCmd`). Third-party libraries the platform bundles but
+the services file does not name are refused: a plugin carries its own copy. `org.springframework.*` is admitted whole, so a
 bean looked up through `ApplicationContext.getBean`, like a class reached by reflection, is a way around the list
 the check cannot see.
 
@@ -581,6 +639,20 @@ message and inventory carries (`HostNUMANode` in `GetHostNumaTopologyReply`), se
 limit of messages at a time, `ThreadFacade.singleFlightSubmit`, which is reserved). What stays closed is closed on
 purpose: interceptors and hooks that would outlive the plugin, registries of types, `VmInstanceSpec`, and the quota
 classes, for which `ResourceQuota` stands.
+
+From contract 1.9 a plugin can use `VmInstanceSpec.ImageSpec`, the image in the messages that bring a template or an ISO
+to a primary storage:
+
+```java
+VmInstanceSpec.ImageSpec template = new VmInstanceSpec.ImageSpec();
+template.setInventory(ImageInventory.valueOf(image));
+template.setSelectedBackupStorage(ImageBackupStorageRefInventory.valueOf(copy)); // the copy to take it from
+DownloadVolumeTemplateToPrimaryStorageMsg msg = new DownloadVolumeTemplateToPrimaryStorageMsg();
+msg.setPrimaryStorageUuid(storageUuid);
+msg.setHostUuid(hostUuid);
+msg.setTemplateSpec(template);
+bus.makeTargetServiceIdByResourceUuid(msg, PrimaryStorageConstant.SERVICE_ID, storageUuid);
+```
 
 Besides its classes, the platform keeps data for plugins to read. An IAM2 project retiring by a time based policy
 (`<means> at <date>` or `<means> after <duration>`) has the system attribute `__RetireDate__`
@@ -613,6 +685,13 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | the router part on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) |
 | a search field of the object that the rows of a list belong to, such as the address of a load balancer | "Search fields of a related object" in [Selecting native controls](#selecting-native-controls-contract-15) |
 | a card on the administrator's monitor screen and on the inspection page | "Cards of the other pages" in [Page slots](#page-slots) |
+| 动态资源调度 of a cluster with another storage type or with different CPU models | "Refusals a package may lift" in [The plugin contract](#the-plugin-contract) |
+| port forwarding rules of several VIPs for one VM; live migration of other guests than Linux on local storage; a start on a host with a port that is down | the same |
+| a check before a scheduled job runs, before a snapshot is deleted and before a deleted VM or data volume goes for good | [Operation checks](#operation-checks-contract-18) |
+| guest systems in the lists for images and VMs | [More guest systems](#more-guest-systems-contract-19) |
+| other words for an error of the platform | [Other words for an error of the platform](#other-words-for-an-error-of-the-platform-contract-19) |
+| the image in the messages that bring a template or an ISO to a primary storage | `VmInstanceSpec.ImageSpec` in [The plugin contract](#the-plugin-contract) |
+| commands on a server that has no agent part, such as an image server | [Commands on a server over SSH](#commands-on-a-server-over-ssh-contract-19) |
 | a page that deletes the value one resource has of its own for a declared setting | "Deleting the value again" in [Plugin pages call the management node](#plugin-pages-call-the-management-node) |
 | a field, a column or a setting of the platform that a package hides, for everybody or for users only | "Hiding a field, a column or a setting" in [Selecting native controls](#selecting-native-controls-contract-15) |
 | a field of a command to the hosts, such as the port of a VXLAN network, that a before hook changes | [Agent command hooks](#agent-command-hooks) |
@@ -907,7 +986,14 @@ kvmagent:
 The handler and the hooks after this one get the command with the new values; whatever else `before` sets in `cmd` is
 dropped. A hook that fails changes nothing, the command fails as above. The agent's log names the plugin and the fields
 it changed, never the values. The management node is not told: its log shows the command as it was sent, and a host
-without the plugin runs it so.
+runs it so while the plugin is not loaded there, also for a moment at an upgrade.
+
+The port of a VXLAN network needs more than the field. A host gets `createbridges` when it is connected and
+`createbridge` when a VM starts there or moves there, so hook both. It keeps a VXLAN interface that it has, with its
+port: the hook has to remove one with another port, the platform then makes it anew and fills in the other hosts. An
+uninstall handler (`sdk.register_uninstall_handler`) removes the plugin's interfaces again; `stop()` is not the place,
+it also runs at every upgrade of the plugin. Hosts with different ports do not reach each other, so reconnect all hosts
+after the installation and after the uninstallation.
 
 The packer refuses a field that is not in the table. The table is `COMMAND_FIELDS` in `zpkg_tool.py`: a field added
 there needs no newer platform. One plugin changes a field of a command: the installation refuses a second one, and so
@@ -1065,7 +1151,8 @@ The check leaves them out: no VM is stopped when only such a port is down, and e
   it in `start()`, with names kept on the host (`sdk.data_dir`), not only when the management node sends them. When a
   list ends while one of its ports is down, the check stops the VMs on this port after its usual time.
 - Two things stay as they are. The VMs of a 业务网络组 follow the rule of their group. And while a port is down, the
-  platform starts no VM with a NIC on this port on the host, also when the check leaves the port out.
+  platform starts no VM with a NIC on this port on the host, also when the check leaves the port out. A package lifts
+  this with `host.portDown` ("Refusals a package may lift" in [The plugin contract](#the-plugin-contract)).
 
 The example is `premium/feature-plugins/ha-nic-exclude`.
 
@@ -1126,10 +1213,10 @@ has entered a native call. Use the SDK only on VMs the management node authorize
 
 ### A call that does not end
 
-A host connect, a host allocation and an operation do not wait for a plugin longer than its bound (30, 5 and 30
-seconds) and then go on without its answer: silence refuses nothing, only a refusal, a failure or an exception does.
-What must hold in any case does not belong in these hooks alone. A field a plugin adds to the start of a VM stays
-required: without the answer the VM does not start.
+A host connect, a router connect, a host allocation and an operation do not wait for a plugin longer than its bound
+(30, 10, 5 and 30 seconds, for a scheduled job 5) and then go on without its answer: silence refuses nothing, only a
+refusal, a failure or an exception does. What must hold in any case does not belong in these hooks alone. A field a
+plugin adds to the start of a VM stays required: without the answer the VM does not start.
 
 The management node's log names each operation that went on this way: `HostConnectHook <bean> of feature plugin <id> for
 host[uuid:<uuid>] gave no answer, the operation goes on without it: did not finish in 30 s`. While a call hangs, the
@@ -1138,9 +1225,9 @@ HostConnectHook did not finish in 30 s`. The event `FeaturePluginNotResponding` 
 `ManagementNodeIP` and `PluginIds`) is sent when a call passes its bound, at most once in ten minutes for a plugin on a
 node; the platform brings an alarm for it, "Feature Plugin Not Responding".
 
-A hook that hangs for one VM or host is still called for the others. Only while four of its calls hang, all the places
-it has, is it not called: a host connect, a host allocation and an operation then go on at once, the start of a VM
-fails at once with the cause `an earlier call has not finished`.
+A hook that hangs for one VM, host or router is still called for the others. Only while four of its calls hang, all the
+places it has, is it not called: a host connect, a router connect, a host allocation and an operation then go on at
+once, the start of a VM fails at once with the cause `an earlier call has not finished`.
 
 `VmNicCleanTrafficIpExtensionPoint`, which adds addresses to those the clean traffic of a NIC lets through, has 5
 seconds. Without an answer, or when it throws, the NIC keeps the addresses it has and the VM starts. The log names the
@@ -1482,11 +1569,29 @@ avoid side effects and do not assume a session or a single call per request.
 | `volume.delete` | `volumeUuid` | Cascade preflight and direct volume deletion, before native deletion callbacks |
 | `snapshot.create` | `volumeUuid`, `primaryStorageUuid`, `size` in bytes | Before the snapshot manager creates the tree |
 | `snapshot.revert` | `snapshotUuid`, `volumeUuid` | Group preflight and the individual volume's revert flow, before any protective snapshot |
+| `snapshot.delete` (1.9) | `snapshotUuid`, `volumeUuid`, `snapshotGroupUuid`, `snapshotUuids`: it and those that go with it, separated by commas | Before a snapshot is deleted, by a user, a job or the platform itself; not when its volume goes as a whole |
+| `vm.expunge` (1.9) | VM fields | Before a destroyed VM goes for good, with its root volume |
+| `volume.expunge` (1.9) | `volumeUuid` | Before a deleted data volume goes for good |
+| `job.start` (1.9) | `jobUuid`, `jobType`, `jobGroupUuid`, `targetResourceUuid`, `triggerUuid` | Each run of a scheduled job, before it does anything |
 
 Optional values can be null. These checks run for internal messages and scheduled tasks reaching the same
 handlers. They do not make a multi-resource operation atomic. A group or cascade can check several resources
 up front and check them again at execution, possibly on another management node. Keep policy consistent
-across nodes. Expunge, storage-driver-specific operations and direct database cleanup are separate paths.
+across nodes. Storage-driver-specific operations and direct database cleanup are separate paths.
+
+The names marked 1.9 are reserved (see [Contents](#contents)) and require `requires.contract: ">=1.9"`:
+
+- `job.start` has 5 seconds. A refused run ends as a failed one: one line in the job's history with the plugin's error,
+  one failed job in the result of its group and in the platform's alarm about it. To let the job run later, send
+  `RunSchedulerTriggerMsg` (`triggerUuid`, `jobUuids`, a new `fireInstanceId`) to `SchedulerConstant.SERVICE_ID` by the
+  uuid of the job; the check is asked about that run too.
+- `snapshot.delete` is asked about each snapshot of a group and of a batch. Those it does not refuse are deleted.
+- `vm.expunge` and `volume.expunge` are asked when a user expunges the resource and at each clean-up of the platform
+  after `expungePeriod`. With the deletion policy `Direct` a deletion is final at once: `vm.destroy` and `volume.delete`
+  are asked about it. VMs and volumes that the platform makes for fault tolerance, V2V or a backup are expunged as well,
+  and a refusal can make that work fail: refuse only what the package knows.
+
+Silence lets a deletion go on, so a check can hold a deletion back but is no proof that a resource stays.
 
 `vm.migrate` is asked for both kinds of live migration, the platform's migrate call and a migration together with its
 storage. A refusal stops either as a migration the platform refuses at that point: nothing has moved (no volume is
@@ -1668,6 +1773,68 @@ platform without it: such a setting keeps the platform's default. While the plug
 `UpdateGlobalConfig` call with the platform's default is refused (`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored
 already and the plugin's would stay. A caller that sends unchanged values back gets this error as well: send only what
 changes.
+
+### Other words for an error of the platform (contract 1.9)
+
+*Reserved, see [Contents](#contents).*
+
+A package has the messages of its own errors in `classes/i18n/globalErrorCodeMapping/global-error-<locale>.<plugin id>.json`
+(see "Query APIs of a plugin"). A code of the platform in this file gives that error other words while the package is
+loaded, `global-error-zh_CN.sample.json` for example:
+
+```json
+{"ORG_ZSTACK_STORAGE_SNAPSHOT_10022": "快照 %s 现在是 %s 状态，请等它恢复为 Ready 后再还原"}
+```
+
+- An answer carries the code in `globalErrorCode`. The platform's messages stand in
+  `WEB-INF/classes/i18n/globalErrorCodeMapping/global-error-<locale>.json`; a language without a text keeps the platform's.
+- The text shows all arguments that the platform's one in this language has: each as `%s` in the same order, or as
+  `%2$s` with its number. The packer refuses it otherwise. A platform whose own text has other arguments by then keeps its
+  words, and the management node's log names the code.
+- The words change in the answers of the APIs, for the pages too, and in the message of a task that fails from then on.
+  The code, the logs and what is stored already stay. A few errors have an explanation (`messages` in the answer), which
+  the pages show in place of the text: it stays the platform's.
+- Of two packages with a text for the same error, the first in the order of the ids counts.
+
+### More guest systems (contract 1.9)
+
+*Reserved, see [Contents](#contents).*
+
+A package can add guest systems to the list a user takes one from for an image or a VM. `classes/guestOs/guestOsCategory.xml`
+names them, in the form of the platform's own file:
+
+```xml
+<category xmlns="http://zstack.org/schema/zstack">
+    <osInfo>
+        <platform>Linux</platform>
+        <name>Sample OS</name>
+        <version>1</version>
+        <osRelease>Sample OS 1</osRelease>
+    </osInfo>
+</category>
+```
+
+A system that does not run on the hardware a VM has by default gets a line in `classes/guestOs/guestOsCharacter.xml`, one for
+each architecture, with any of `acpi`, `x2apic`, `cpuModel` and `nicDriver`:
+
+```xml
+<character xmlns="http://zstack.org/schema/zstack">
+    <osInfo>
+        <architecture>x86_64</architecture>
+        <platform>Linux</platform>
+        <osRelease>Sample OS 1</osRelease>
+        <nicDriver>e1000</nicDriver>
+    </osInfo>
+</character>
+```
+
+- `osRelease` is what the user sees and what an image and a VM keep. It has at most 64 characters, `name` and `version` at
+  most 32, and `platform` is `Linux`, `Windows` or `Other`, the same in both files. Only `version` can be empty. The
+  package does not load otherwise.
+- A system of the platform stays as it is, also when a package names it. Of two packages with the same system the first in
+  the order of the ids counts.
+- With the package its systems leave the list. Images and VMs keep the name, and a VM keeps its CPU model and NIC drivers;
+  for `acpi` and `x2apic` it has the platform's default from its next start.
 
 ### System tags on existing operations
 
@@ -2110,6 +2277,42 @@ await run({
   example, the change fails and the listener keeps the old one. Both routers of a pair and all instances of a dedicated
   load balancer take it or none: the change also fails while one of them is away.
 - A platform with contract 1.8 ignores the field and answers with success. A package that sends it needs `>=1.9`.
+
+### Commands on a server over SSH (contract 1.9)
+
+*Reserved, see [Contents](#contents).*
+
+`org.zstack.utils.ssh.Ssh` runs commands on a server that has no agent part of the plugin and copies files there, with
+the login the platform has for it. That of an image server stands in `ImageStoreBackupStorageVO`:
+
+```java
+Ssh ssh = new Ssh().setHostname(server.getHostname()).setPort(server.getSshPort())
+        .setUsername(server.getUsername()).setPassword(server.getPassword())
+        .setExecutionTimeout(TimeUnit.SECONDS.toMillis(30));
+try {
+    SshResult result = ssh.sudoCommand("sh -c " + quoted("mount " + quoted(directory) + " 2>&1")).run();
+    if (result.getReturnCode() != 0) {
+        return operr("ORG_ZSTACK_PLUGIN_SAMPLE_10003", "cannot mount %s on %s: %s", directory, server.getName(),
+                result.getExitErrorMessage() == null ? result.getStdout() : result.getExitErrorMessage());
+    }
+} finally {
+    ssh.close();
+}
+```
+
+`getStdout()` has what the command printed, its errors too. For a login other than root `sudoCommand` drops the errors
+unless the command redirects them itself, as here. Without a connection, or without an answer in time, the reason is in
+`getExitErrorMessage()`, which is null otherwise. A script for `shell(…)` passes a first shell: write `\$` for each `$`.
+
+The package holds the password of a server of the platform, so:
+
+- The password goes into `setPassword` and nowhere else: not into a command, a script, a log, a file or the text of an
+  error. `SshResult.toString()` has the whole command and what it printed, and the management node's log can have both a
+  command and a script.
+- The `description` in `plugin.yaml` says that the package logs in to these servers and what it does there.
+- Only administrators may start it: list its APIs in `adminOnlyAPIs`.
+- Every value in a command is quoted, or it can be a command of its own: `'` around it, and each `'` in it as `'\''`.
+- `run()` waits for the server. Call it on a thread of its own (`ThreadFacade`), with `setExecutionTimeout`.
 
 ### Secrets
 
@@ -3204,7 +3407,8 @@ virtual IP, a VM has an image. `<relation>.<field>` finds the rows by a field of
 The line `1.9 list.filter` of `ui-exports.txt` has them as `<name>/<relation>.<field>`. The field is one of the search in
 the list of that object and takes the same values there, and it is there only for users who may open that list: an
 account does not search its VMs by `host.name`. The title says whose field it is, 虚拟 IP 地址 and not 地址. A key goes
-over one relation, `vip.l3Network.name` is refused.
+over one relation, `vip.l3Network.name` is refused. The list keeps earlier searches and sends all of them in one request,
+so offer one or two related fields for a list: five or six at once can take the database more than a minute.
 
 From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
 `ui/slots.json`, for example `vm-primary-storage-filter` 1.2.0 with `list.filter` entries next to its

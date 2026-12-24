@@ -16,6 +16,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nService, Component, FeaturePluginRuntimeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(GlobalErrorCodeI18nServiceImpl.class);
@@ -25,6 +28,7 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     private static final String FILE_SUFFIX = ".json";
     private static final String CHINESE_ELABORATION_PREFIX = "错误信息: ";
     private static final String ENGLISH_ELABORATION_PREFIX = "Error message: ";
+    private static final Pattern PLACEHOLDER = Pattern.compile("%(\\d+\\$)?[-#+0,(]*\\d*(?:\\.\\d+)?([a-zA-Z%])");
 
     // locale -> (globalErrorCode -> template)
     private final Map<String, Map<String, String>> localeMessages = new ConcurrentHashMap<>();
@@ -40,18 +44,16 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
         return true;
     }
 
-    // messages read when the management node starts: the platform's and those of plugins installed the old way
     private final Map<String, Map<String, String>> platformMessages = new HashMap<>();
-    private final Map<String, Map<String, String>> startupPluginMessages = new HashMap<>();
     // plugin id -> locale -> messages of feature plugins loaded at runtime
-    private final Map<String, Map<String, Map<String, String>>> runtimePluginMessages = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, Map<String, String>>> runtimePluginMessages = new ConcurrentSkipListMap<>();
 
     private void loadAllJsonFiles() {
         // global-error-<locale>.json comes from the platform, global-error-<locale>.<plugin id>.json from feature plugins
         try {
             List<String> paths = PathUtil.scanFolderOnClassPath(I18N_FOLDER);
             for (String path : paths) {
-                readFile(new File(path), platformMessages, startupPluginMessages);
+                readFile(new File(path), platformMessages);
             }
         } catch (Exception e) {
             logger.warn(String.format("failed to scan i18n folder: %s", e.getMessage()));
@@ -59,20 +61,19 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
         merge();
     }
 
-    private void readFile(File file, Map<String, Map<String, String>> platform, Map<String, Map<String, String>> plugin) {
+    private void readFile(File file, Map<String, Map<String, String>> target) {
         String fileName = file.getName();
         if (!fileName.endsWith(FILE_SUFFIX) || !fileName.startsWith(FILE_PREFIX)) {
             return;
         }
 
         String name = fileName.substring(FILE_PREFIX.length(), fileName.length() - FILE_SUFFIX.length());
-        boolean fromPlugin = name.contains(".");
-        String locale = fromPlugin ? name.substring(0, name.indexOf('.')) : name;
+        String locale = name.contains(".") ? name.substring(0, name.indexOf('.')) : name;
         try {
             String content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
             @SuppressWarnings("unchecked")
             Map<String, String> messages = JSONObjectUtil.toObject(content, LinkedHashMap.class);
-            (fromPlugin ? plugin : platform).computeIfAbsent(locale, k -> new LinkedHashMap<>()).putAll(messages);
+            target.computeIfAbsent(locale, k -> new LinkedHashMap<>()).putAll(messages);
             logger.info(String.format("loaded %d i18n error messages for locale [%s] from %s",
                     messages.size(), locale, fileName));
         } catch (Exception e) {
@@ -81,19 +82,19 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     }
 
     private synchronized void merge() {
-        List<Map<String, Map<String, String>>> plugins = new ArrayList<>();
-        plugins.add(startupPluginMessages);
-        plugins.addAll(runtimePluginMessages.values());
-
         Set<String> locales = new HashSet<>(platformMessages.keySet());
-        plugins.forEach(m -> locales.addAll(m.keySet()));
+        runtimePluginMessages.values().forEach(m -> locales.addAll(m.keySet()));
         for (String locale : locales) {
-            Map<String, String> merged = new LinkedHashMap<>(platformMessages.getOrDefault(locale, Collections.emptyMap()));
-            for (Map<String, Map<String, String>> plugin : plugins) {
+            Map<String, String> platform = platformMessages.getOrDefault(locale, Collections.emptyMap());
+            Map<String, String> merged = new LinkedHashMap<>(platform);
+            for (Map<String, Map<String, String>> plugin : runtimePluginMessages.values()) {
                 plugin.getOrDefault(locale, Collections.emptyMap()).forEach((code, message) -> {
-                    if (merged.putIfAbsent(code, message) != null) {
+                    // featurePluginLoaded leaves only the messages in that may replace the platform's
+                    if (merged.get(code) == platform.get(code)) {
+                        merged.put(code, message);
+                    } else {
                         logger.warn(String.format("i18n error message of %s for locale [%s] from a feature plugin is ignored," +
-                                " the platform or another plugin defines it", code, locale));
+                                " another plugin defines it", code, locale));
                     }
                 });
             }
@@ -107,9 +108,50 @@ public class GlobalErrorCodeI18nServiceImpl implements GlobalErrorCodeI18nServic
     @Override
     public void featurePluginLoaded(LoadedFeaturePlugin plugin) {
         Map<String, Map<String, String>> messages = new HashMap<>();
-        plugin.filesUnder(I18N_FOLDER.replace(File.separator, "/") + "/").forEach(f -> readFile(f, messages, messages));
+        plugin.filesUnder(I18N_FOLDER.replace(File.separator, "/") + "/").forEach(f -> readFile(f, messages));
+        messages.forEach((locale, texts) -> checkPlatformMessages(plugin, locale, texts));
         runtimePluginMessages.put(plugin.getId(), messages);
         merge();
+    }
+
+    /**
+     * Since contract 1.9 a plugin may give an error of the platform another message. Those of earlier plugins are
+     * ignored, and so is one that does not show the arguments of the platform's, which may have changed after the plugin
+     * was built.
+     */
+    private void checkPlatformMessages(LoadedFeaturePlugin plugin, String locale, Map<String, String> texts) {
+        Map<String, String> platform = platformMessages.getOrDefault(locale, Collections.emptyMap());
+        Set<String> codes = new TreeSet<>(texts.keySet());
+        codes.retainAll(platform.keySet());
+        if (plugin.getContractMinor() < 9 && texts.keySet().removeAll(codes)) {
+            logger.warn(String.format("i18n error messages of %s for locale [%s] from feature plugin %s are ignored," +
+                    " the platform defines them", codes, locale, plugin.getId()));
+            return;
+        }
+        codes.forEach(code -> {
+            String text = texts.get(code);
+            Set<Integer> arguments = arguments(platform.get(code));
+            if (text == null || !arguments.equals(arguments(text)) || !isTemplateCompletelyFormatted(text,
+                    Collections.nCopies(arguments.stream().reduce(0, Math::max), "").toArray(new String[0]))) {
+                texts.remove(code);
+                logger.warn(String.format("i18n error message of %s for locale [%s] from feature plugin %s is ignored," +
+                        " it does not show the arguments of the platform's: %s",
+                        code, locale, plugin.getId(), platform.get(code)));
+            }
+        });
+    }
+
+    // the numbers of the arguments a message shows
+    private static Set<Integer> arguments(String message) {
+        Set<Integer> numbers = new TreeSet<>();
+        int next = 1;
+        Matcher m = PLACEHOLDER.matcher(message);
+        while (m.find()) {
+            if (!"%".equals(m.group(2)) && !"n".equals(m.group(2))) {
+                numbers.add(m.group(1) == null ? next++ : Integer.valueOf(m.group(1).replace("$", "")));
+            }
+        }
+        return numbers;
     }
 
     @Override

@@ -99,7 +99,7 @@ class CheckCase(unittest.TestCase):
                 z.writestr(n.replace('.', '/') + '.class', make_class(n, *spec))
 
     def run_check(self, refs=(), classes=None, desc=None, plugin_jars=(), global_configs=None, supers=None,
-                  class_files=None, migrations=None):
+                  class_files=None, migrations=None, files=None):
         stage = os.path.join(self.tmp, 'stage')
         shutil.rmtree(stage, ignore_errors=True)
         os.makedirs(os.path.join(stage, 'lib'))
@@ -121,6 +121,10 @@ class CheckCase(unittest.TestCase):
         for name, content in (global_configs or {}).items():
             os.makedirs(os.path.join(stage, 'classes', 'globalConfig'), exist_ok=True)
             with open(os.path.join(stage, 'classes', 'globalConfig', name), 'w') as f:
+                f.write(content)
+        for path, content in (files or {}).items():
+            os.makedirs(os.path.dirname(os.path.join(stage, path)), exist_ok=True)
+            with open(os.path.join(stage, path), 'w') as f:
                 f.write(content)
         jdeps = os.path.join(self.tmp, 'jdeps.txt')
         with open(jdeps, 'w') as f:
@@ -1123,6 +1127,51 @@ class TestContractList(CheckCase):
         desc['requires']['contract'] = '>=1.8'
         self.assertEqual([], self.run_check(refs=refs, desc=desc))
 
+    def test_commands_over_ssh_contract_floor(self):
+        refs = ['org.zstack.utils.ssh.' + name for name in ('Ssh', 'SshException', 'SshResult')]
+        self.plain(*refs)
+        desc = dict(CONTRACT_DESC, requires={'contract': '>=1.8'})
+        self.assertEqual(['contract-reference: ' + ref for ref in refs], self.run_check(refs=refs, desc=desc))
+        desc['requires']['contract'] = '>=1.9'
+        self.assertEqual([], self.run_check(refs=refs, desc=desc))
+
+    def test_a_check_the_platform_added_later_has_its_own_contract_floor(self):
+        def refused(contract, *beans):
+            xml = '<beans xmlns="http://www.springframework.org/schema/beans">%s</beans>' % ''.join(
+                '<bean id="%s" class="org.zstack.tpm.Check"/>' % name for name in beans)
+            return self.run_check(desc=dict(CONTRACT_DESC, requires={'contract': contract}),
+                                  files={'classes/pluginSpringConfigXml/tpm.xml': xml})
+        self.assertEqual([], refused('>=1.8', 'slb.cidrOverlap', 'tpmManager'))
+        self.assertEqual(['check drs.cpuModel requires contract >=1.9', 'check drs.storageType requires contract >=1.9'],
+                         refused('>=1.8', 'drs.storageType', 'slb.cidrOverlap', 'drs.cpuModel'))
+        self.assertEqual(['operation check vm.expunge requires contract >=1.9'],
+                         refused('>=1.8', 'vm.expunge', 'vm.migrate'))
+        self.assertEqual([], refused('>=1.9', 'drs.storageType', 'drs.cpuModel', 'vm.expunge'))
+
+    def test_guest_systems_require_contract_19(self):
+        def refused(contract):
+            return self.run_check(desc=dict(CONTRACT_DESC, requires={'contract': contract}),
+                                  files={'classes/guestOs/guestOsCategory.xml': '<category/>'})
+        self.assertEqual(['guestOs/guestOsCategory.xml requires contract >=1.9'], refused('>=1.8'))
+        self.assertEqual([], refused('>=1.9'))
+
+    def test_a_text_for_an_error_of_the_platform(self):
+        folder, code = 'classes/i18n/globalErrorCodeMapping', 'ORG_ZSTACK_STORAGE_PRIMARY_10001'
+        os.makedirs(os.path.join(self.war, 'WEB-INF', folder))
+        with open(os.path.join(self.war, 'WEB-INF', folder, 'global-error-zh_CN.json'), 'w') as f:
+            json.dump({code: '%s: %d s'}, f)
+
+        def refused(contract, text, language='zh_CN'):
+            return self.run_check(desc=dict(CONTRACT_DESC, requires={'contract': contract}), files={
+                '%s/global-error-%s.tpm.json' % (folder, language): json.dumps({code: text, 'ORG_ZSTACK_PLUGIN_TPM_10001': 'x'})})
+        self.assertEqual(['the text of %s requires contract >=1.9' % code], refused('>=1.8', '%s %s'))
+        for text in '%s %s', '%2$s %1$s 100%%':
+            self.assertEqual([], refused('>=1.9', text))
+        for text in 'x', '%s', '%s %s %s', '%1$s %3$s', '%s %d', '%s %s 100%', None:
+            self.assertEqual(["the text of %s in zh_CN has to show the arguments of the platform's, each as %%s or as %%2$s with "
+                              'its number: %%s: %%d s' % code], refused('>=1.9', text))
+        self.assertEqual([], refused('>=1.9', 'x', 'fr_FR'))
+
     def test_types_the_contract_no_longer_has_are_refused_with_what_took_their_place(self):
         package = 'org.zstack.header.plugin.contract.'
         desc = dict(CONTRACT_DESC, requires={'contract': '>=1.8'})
@@ -1336,6 +1385,10 @@ class TestContractReferences(unittest.TestCase):
                 'package org.zstack.header.vm; public class VmCanonicalEvents {'
                 ' public static final String VM_FULL_STATE_CHANGED_PATH = "/vm/state/change";'
                 ' public static class VmStateChangedData { } }',
+            'org/zstack/header/vm/VmInstanceSpec.java':
+                'package org.zstack.header.vm; public class VmInstanceSpec {'
+                ' public static class ImageSpec { } public static class IsoSpec { } public static class VolumeSpec { }'
+                ' public ImageSpec getImageSpec() { return null; } }',
             'org/zstack/core/cloudbus/AbstractEventFacadeCallback.java':
                 'package org.zstack.core.cloudbus; public abstract class AbstractEventFacadeCallback { }',
             'org/zstack/core/cloudbus/EventFacade.java':
@@ -1355,17 +1408,17 @@ class TestContractReferences(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def check(self, body):
+    def check(self, body, contract='>=1.0'):
         return self.check_sources({'org/zstack/plugin/tpm/Caller.java':
                                    'package org.zstack.plugin.tpm; public class Caller { Object run() { return %s; } }'
-                                   % body})
+                                   % body}, contract)
 
-    def check_sources(self, sources):
+    def check_sources(self, sources, contract='>=1.0'):
         stage = tempfile.mkdtemp(dir=self.tmp)
         lib = os.path.join(self.war, 'WEB-INF', 'lib', 'header-5.5.0.jar')
         compile_jar(self.tmp, sources, os.path.join(stage, 'lib', 'tpm-1.0.0.jar'), lib)
         with open(os.path.join(stage, 'plugin.yaml'), 'w') as f:
-            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': '>=1.0'}, 'mn': {'entities': []}}, f)
+            yaml.safe_dump({'id': 'tpm', 'version': '1.0.0', 'requires': {'contract': contract}, 'mn': {'entities': []}}, f)
         return zpkg_tool.check(stage, {BUILD: self.war})
 
     def check_annotated(self, source):
@@ -1405,6 +1458,22 @@ class TestContractReferences(unittest.TestCase):
 
     def test_nested_class_of_a_listed_holder_passes(self):
         self.assertEqual([], self.check('new org.zstack.kvm.KVMAgentCommands.PingCmd()'))
+
+    def test_a_nested_class_with_a_line_of_its_own_is_open_without_its_outer_class(self):
+        spec = 'org.zstack.header.vm.VmInstanceSpec'
+        image = 'new %s.ImageSpec()' % spec
+        self.assertEqual([], self.check(image, '>=1.9'))
+        self.assertEqual(['contract-reference: ' + spec, 'contract-reference: %s$ImageSpec' % spec],
+                         self.check(image, '>=1.8'))
+        # the outer class made, called, and kept by another class of the plugin
+        for use in ('new %s()', '((%s) null).getImageSpec()'):
+            self.assertEqual(['contract-reference: ' + spec],
+                             self.check('new Object[]{%s, %s}' % (image, use % spec), '>=1.9'), use)
+        self.assertEqual(['contract-reference: ' + spec], self.check_sources({
+            'org/zstack/plugin/tpm/Caller.java': 'package org.zstack.plugin.tpm; class Caller { Object o = %s; }' % image,
+            'org/zstack/plugin/tpm/Keeper.java': 'package org.zstack.plugin.tpm; class Keeper { %s spec; }' % spec}, '>=1.9'))
+        for nested in ('IsoSpec', 'VolumeSpec'):
+            self.assertIn('contract-reference: %s$%s' % (spec, nested), self.check('new %s.%s()' % (spec, nested), '>=1.9'))
 
     def test_a_plugin_hears_a_platform_event_with_its_data_and_unsubscribes(self):
         # the data class nested in a *CanonicalEvents class, and EventFacade.off with its parameter type
@@ -3156,6 +3225,16 @@ class TestPremiumSpringFiles(unittest.TestCase):
 
     def test_premium_copies_keep_the_plugin_extensions(self):
         self.assertEqual([], extensions_premium_lacks(SPRING_FILES, PREMIUM_SPRING_FILES))
+
+    def test_the_packer_has_the_contract_floor_of_each_check_of_the_war(self):
+        files = {os.path.basename(path): path for folder in (SPRING_FILES, PREMIUM_SPRING_FILES)
+                 for path in glob.glob(os.path.join(folder, '*.xml'))}
+        declared = {}
+        for path in files.values():
+            for bean in ET.parse(path).iter():
+                if bean.get('class') == 'org.zstack.core.plugin.DeclaredCheck$Point' and len(bean) == 2:
+                    declared[bean[0].get('value')] = int(bean[1].get('value'))
+        self.assertEqual(dict.fromkeys(zpkg_tool.CHECKS_1_9, 9), declared)
 
     def test_a_premium_copy_without_the_line_is_found(self):
         tmp = tempfile.mkdtemp()
