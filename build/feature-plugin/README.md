@@ -111,13 +111,12 @@ packed, not run.
 | --- | --- | --- |
 | build a page like the platform's own | [Cloud page components](#cloud-page-components), [Public page toolkit v1](#public-page-toolkit-v1-contract-16), [Page addresses](#page-addresses) | `ui/routes.json`, `ui/menus.json`, `@zstack/design-biz-cloud/feature-plugin-v1` |
 | add a tab, a field, a column, a tool or a card to a page of the platform | [Page slots](#page-slots) | `detail.tab`, `detail.field`, `list.column`, `list.toolbar`, `dashboard.card`; `list.action` (reserved) |
-| add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in, and `wizard.step`, are reserved |
+| add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in is reserved |
 | have a column exported | [Page slots](#page-slots), "Columns of a list" | `"export": true` |
 | show how many resources there are | [Selecting native controls](#selecting-native-controls-contract-15), "Cards that count" | `dashboard.card` with `count` |
 | add a button to the console of a VM | [Page slots](#page-slots) | `console.action` |
 | search a list by one more field, hide a button of the platform | [Selecting native controls](#selecting-native-controls-contract-15) | `list.filter`, `action.hide` |
 | show a setting on 全局设置 | [Settings on the global settings page](#settings-on-the-global-settings-page-contract-18) | `globalConfig.field` |
-| have the plugin's objects found in the header | [Find plugin objects in the Cloud header](#find-plugin-objects-in-the-cloud-header-contract-16) | `search.resource` |
 | read and write from a page, run operations of the platform | [Plugin pages call the management node](#plugin-pages-call-the-management-node) | `useFeaturePluginQuery`, `useFeaturePluginAction`, `platformActions` |
 | read what the pages of the platform show | [Public page toolkit v1](#public-page-toolkit-v1-contract-16) | `gql`, `useFeaturePluginListQuery`, `useFeaturePluginAccount` |
 | send a file as an image | [Sending a file as an image](#sending-a-file-as-an-image-contract-18) | `useFeaturePluginImageUpload` |
@@ -2526,15 +2525,12 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `form.field` | `CreateVolume`, `CreateImage`, `CreateHost`, `CreateCluster`, `CreateFlatNetwork`, `CreateVpcNetwork`, `CreateSecurityGroup`, `CreateVip`, `CreateEip`, `CreateLoadBalancer`, `CreateListener`, `CreateInstanceOffering`, `CreateDiskOffering`, `CreateBackupJob` (1.8) | the page that creates the resource ("Creation forms") | `{resourceUuids: [], resources: [], values, onChange(systemTags), onSubmitted}` | adds the tags it reports to the `systemTags` of the create call |
 | `form.field` with `"required": true` (reserved) | every resource of `form.field` (1.8) | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
 | `form.variant` (reserved) | `CreatePrimaryStorage` | standard primary storage creation, provider selector (1.6) | `{zoneUuid, value, onChange}` | offers an external storage provider |
-| `wizard.step` (reserved) | `CreateVmInstance` | standard VM creation wizard | `{values?, onChange({valid, systemTags})}` | adds a step and includes its current tags with the create request |
-| `wizard.step` (reserved) | `CreatePrimaryStorage` | initial setup wizard, storage types whose native form returns `systemTags` | the same | adds a step after the native form, before submission |
 | `list.toolbar` | `Snapshot`, `LocalBackupStorage`, `Host`, `Vip`, `PublicNetwork`, `BackupJob`, `VmInstance`; every list (1.8) | snapshots or main lists of local backup servers, hosts, VIPs, public networks, VM backup jobs and VMs; the list (1.8) | `{ query, loading, parentUuid? }`, `parentUuid` from contract 1.8 | adds a control alongside the native tools |
 | `list.action` (reserved) | `VmInstance`; every list with a batch menu (1.8) | main VM list; the list (1.8) | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` (reserved) | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
-| `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
 
 `list.filter`, `action.hide`, `globalConfig.field` and a `console.action` that names an action of the platform take no
 page code: [Selecting native controls](#selecting-native-controls-contract-15).
@@ -2805,39 +2801,8 @@ tag, for example `metrics::watched`, keeps the rows that have it. A toolbar in a
 virtual IDs and owners, bills, the performance and operation log lists, trash, IP ranges and IP statistics, services and
 data sets of the AI products, sensors and disks of a host.
 
-For a full step, require contract `>=1.5`. For example, package `storage-options` can publish the following
-entry in `ui/slots.json` and expose `./StorageOptions` from its remote module.
-
-```json
-[
-  {
-    "slot": "wizard.step",
-    "resource": "CreatePrimaryStorage",
-    "module": "./StorageOptions",
-    "title": "storage-options.step"
-  }
-]
-```
-
-Give `storage-options.step` a nonempty translation in both primary locales. Each module can appear once per
-wizard in a package. Other plugins may add their own steps to the same wizard. The initial storage wizard supplies the callback only.
-
-On hosts with the extended VM wizard, the standard create flow also supplies optional, read-only
-`values` with the same public fields as `form.field` for `CreateVmInstance`. Fields can be absent
-while the user is choosing an image. Check for `values` before using them on older hosts. The host
-does not share the whole form or any credential. Clear stale input and report updated validity and
-tags when the scope changes. Use one slot for the same input to avoid duplicate controls.
-An invalid step blocks forward navigation past that step and final submission. Users can still go
-back to correct earlier selections.
-
-Report the initial state on mount and report again when an option changes. For an optional step with nothing
-selected, call `onChange({valid: true, systemTags: []})`. While an entry needs correction, report
-`onChange({valid: false, systemTags: []})` to hold the step. Report valid tags only after the correction.
-The host drops a failed or unresponsive step and discards its tags. Uninstalling the plugin also removes
-its step and tags. A backend must enforce any required validation independently of the page.
-
-**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, and a `wizard.step` can hand `onChange`
-a second argument: what the user entered, for the step in which the page shows everything before the submit.
+**Lines for the confirm step (contract 1.8).** A `form.field`, required or not, can hand `onChange` a second argument:
+what the user entered, for the step in which the page shows everything before the submit.
 
 ```tsx
 onChange({ valid: true, systemTags }, [
@@ -2849,9 +2814,7 @@ onChange({ valid: true, systemTags }, [
 Each line is a `label` and a `value`, plain texts in the language of the user. A page shows at most 20 lines of a part
 and 200 characters of each text; a longer one ends with `…`. The lines belong to the call: a later one without them
 shows none, nor does an answer that is not valid. Where a VM or a backup job is created or hosts are added by scan, the
-lines of a `form.field` stand at the end of the group of the step that has the field, those of a `wizard.step` in a
-group of its own under the title of the step.
-Without lines there is no group. A page without a confirm step, and the pages of an earlier contract, ignore them.
+lines stand at the end of the group of the step that has the field. A page without a confirm step, and the pages of an earlier contract, ignore them.
 Never put a secret into a line.
 
 In contract 1.4, a `detail.tab`, `detail.field` or `list.column` with a host refresh handler also gets
@@ -2956,8 +2919,7 @@ The field's own input is not in the wizard's cached step data, so after
 a reload of the page the field is rendered fresh and reports again, and a value the user typed into it (a
 password) is gone. The same happens on a change between the standard and the quick tab: each tab has its own fields,
 the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The
-OVF import does not offer the slot, and a create from it carries no plugin tag; `wizard.step` belongs to the standard
-tab. A create call's system tags are checked by the
+OVF import does not offer the slot, and a create from it carries no plugin tag. A create call's system tags are checked by the
 platform against the loaded tag definitions (see "System tags on existing operations").
 `zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or resource.
 
@@ -3209,53 +3171,6 @@ In the list of VMs, rows that are equal in one of these four columns then follow
 pages. The order by name uses UTF-8 bytes: digits come before English letters and these before Han characters, digits
 inside a name are compared as text. The IP is the IPv4 address on the default network, compared as a number. In every
 other list the order is the one a click on the head of the column gives.
-
-### Find plugin objects in the Cloud header (contract 1.6)
-
-Use this slot for objects owned by the plugin. Keep normal platform resources in
-the native search. For example, a plugin named `sample` can publish its task page.
-Add one entry to `ui/slots.json` and the matching page to `ui/routes.json`.
-
-```json
-[{"slot":"search.resource","resource":"GlobalSearch","module":"./Tasks","title":"sample.tasks"}]
-```
-
-```json
-[{"path":"/plugin/sample/tasks","module":"./Tasks"}]
-```
-
-Translate `sample.tasks` in both locales. These entries default to administrator
-visibility. For tenant access declare identical `requiredApis` and, when applicable,
-`iam2Identities` on both. Include the search API and the APIs the page requires.
-Use one search slot per package. The module must resolve to exactly one literal
-page under the package's own prefix. The shell and both package tools must support
-this slot. Older shells cannot show these results.
-
-Implement a read-only GET at `/sample/search` relative to the management API root.
-Each eligible package receives the debounced search term in `keyword` (up to 32
-characters), `limit=5` and, if scoped, `zoneUuid`. Avoid logging the term or including
-private fields. Apply session permissions, ownership, zone and result limits in
-the management API. The UI's check cannot authorize access to an object.
-
-```json
-{"inventories":[{"uuid":"0123456789abcdef0123456789abcdef","name":"Nightly check","zoneUuid":"11111111111111111111111111111111"}]}
-```
-
-Return a nonempty name and a 32-digit hexadecimal UUID per match. Include the
-matching zone on every scoped result. Cloud renders up to five plugin matches
-in total, separately from the native result limit. A failed or slow provider
-cannot block the others. The shell discards late results after two seconds and
-cancels outstanding reads when the search changes. Selecting a result opens
-`/plugin/sample/tasks?uuid=0123456789abcdef0123456789abcdef`. A result cannot
-supply a URL. Cloud passes the selected lowercase UUID to the declared page
-as an optional `searchUuid` prop. Selecting another result updates that prop
-without remounting the page. Missing, malformed or repeated UUID parameters
-leave it undefined. A page without the search slot receives no search prop.
-
-Treat this value as a selection hint. Resolve it against objects visible to
-the current session before loading details. The net-probe example matches it
-against the tasks list. It clears the detail view for an unknown UUID and
-keeps an unfinished create form open when the selection changes.
 
 ### Plugin pages call the management node
 

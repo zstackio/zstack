@@ -84,8 +84,7 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             ('dashboard.card', 'Tenant'),
             ('list.toolbar', 'LocalBackupStorage'), ('list.toolbar', 'Snapshot'), ('list.toolbar', 'Host'), ('list.toolbar', 'Vip'),
             ('list.toolbar', 'PublicNetwork'), ('list.toolbar', 'BackupJob'), ('list.toolbar', 'VmInstance'),
-            ('list.action', 'VmInstance'), ('search.resource', 'GlobalSearch'),
-            ('wizard.step', 'CreateVmInstance'), ('wizard.step', 'CreatePrimaryStorage'),
+            ('list.action', 'VmInstance'),
             ('console.action', 'VmInstance'), ('globalConfig.field', 'VmInstance'), ('list.filter', 'VmInstance'),
             ('action.hide', 'L3Network'),
             *UI_TOOLKIT_SLOTS,
@@ -2342,10 +2341,10 @@ def _platform_action_problems(entry, where, contract, unusable):
 
 
 def _static_action_route(slot, routes, pid, version):
-    # A list action or search result may only navigate to its own, unambiguous page. From contract 1.8 a list action
-    # whose module has no page opens in place. A page opens through a role, so its button cannot do without one.
+    # A list action may only navigate to its own, unambiguous page. From contract 1.8 one whose module has no page opens
+    # in place. A page opens through a role, so its button cannot do without one.
     matches = [r for r in routes if isinstance(r, dict) and r.get('module') == slot['module']]
-    if not matches and slot['slot'] == 'list.action' and version >= (1, 8):
+    if not matches and version >= (1, 8):
         return True
     if len(matches) != 1 or slot.get('requiredApis') == []:
         return False
@@ -2355,14 +2354,9 @@ def _static_action_route(slot, routes, pid, version):
         return False
     if sum(1 for r in routes if isinstance(r, dict) and r.get('path') == path) != 1:
         return False
-    fields = ('requiredApis', 'iam2Identities') if slot['slot'] == 'search.resource' else ('requiredApis',)
-    for field in fields:
-        values = [item.get(field, []) for item in (route, slot)]
-        if not all(isinstance(a, list) and all(isinstance(v, str) for v in a) for a in values):
-            return False
-        if set(values[0]) != set(values[1]):
-            return False
-    return True
+    values = [item.get('requiredApis', []) for item in (route, slot)]
+    return (all(isinstance(a, list) and all(isinstance(v, str) for v in a) for a in values)
+            and set(values[0]) == set(values[1]))
 
 
 def react_range(required):
@@ -2948,18 +2942,17 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                 replacements.add(block)
         elif ui_form_of_18(slot) and ui_form_reasons(slot, version):
             problems += ui_form_reasons(slot, version)
-        elif (slot['slot'] in ('wizard.step', 'list.toolbar', 'list.action', 'form.variant', 'search.resource')
+        elif (slot['slot'] in ('list.toolbar', 'list.action', 'form.variant')
               or (slot['slot'], slot['resource']) in UI_TOOLKIT_SLOTS or ui_form_of_18(slot)):
             kind = slot['slot']
             resource, module = slot['resource'], slot['module']
             title = slot.get('title')
-            if (version[0] != 1 or version[1] < (5 if kind in ('wizard.step', 'list.toolbar', 'list.action') else 6)
+            if (version[0] != 1 or version[1] < (5 if kind in ('list.toolbar', 'list.action') else 6)
                     or not isinstance(module, str) or not re.fullmatch(r'[.]/[A-Za-z][A-Za-z0-9_]*', module)
                     or not isinstance(title, str) or not title.startswith(pid + '.')
                     or any(not isinstance(m, dict) or not isinstance(m.get(title), str)
                            or not m[title].strip() for m in messages)
-                    or (kind in ('list.action', 'search.resource') and not _static_action_route(slot, routes, pid, version))
-                    or (kind == 'search.resource' and any(key[0] == kind for key in scoped_modules))
+                    or (kind == 'list.action' and not _static_action_route(slot, routes, pid, version))
                     or (kind, resource, module) in scoped_modules):
                 problems.append('invalid or duplicate %s: %s' % (kind, resource))
             else:

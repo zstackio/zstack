@@ -2687,36 +2687,8 @@ class TestUiCheck(CheckCase):
                        [dict(page, requiredApis=['org.zstack.plugin.tpm.APIReadMsg'])]):
             self.assertTrue(any('list.action' in msg for msg in check([slot], routes)))
 
-    def test_global_search_requires_one_local_authorized_page(self):
-        self.platform_classes({API_MESSAGE: ((), (), 0x21)})
-        slot = dict(slot='search.resource', resource='GlobalSearch', module='./X', title='tpm.tab')
-        page = dict(path='/plugin/tpm/x', module='./X')
-        api = 'org.zstack.plugin.tpm.APIReadMsg'
-        def check(entries, routes, version='>=1.6'):
-            files = {'ui/slots.json': json.dumps(entries), 'ui/routes.json': json.dumps(routes)}
-            files['ui/remote/mf-manifest.json'] = json.dumps({'shared': [
-                {'name': name, 'singleton': True, 'requiredVersion': '^19.3.1' if name in ('react', 'react-dom') else None}
-                for name in ('react', 'react-dom', 'react-intl', '@zstack/design-biz-cloud/feature-plugin-v1')
-            ]})
-            return self.ui_stage(files=files, requires={'contract': version}, api_classes={api: (API_MESSAGE,)})
-        self.assertEqual([], check([slot], [page]))
-        self.assertTrue(check([slot], [page], '>=1.5'))
-        access = dict(requiredApis=[api], iam2Identities=['ProjectNormalUser'])
-        self.assertEqual([], check([dict(slot, **access)], [dict(page, **access)]))
-        self.assertTrue(check([dict(slot, **access)], [dict(page, requiredApis=[api])]))
-        self.assertTrue(check([slot, dict(slot, module='./Y')], [page, dict(path='/plugin/tpm/y', module='./Y')]))
-        self.assertTrue(check([dict(slot, title='other.tab')], [page]))
-        for entries in ([slot, slot], [dict(slot, resource='Host')], [dict(slot, module='./Other')]):
-            self.assertTrue(check(entries, [page]))
-        for path in ('/plugin/other/x', '/plugin/tpm/../x', '/plugin/tpm/:id', '/plugin/tpm/x?y', '/plugin/tpm/x#y'):
-            self.assertTrue(check([slot], [dict(page, path=path)]))
-        for routes in ([], [page, dict(page, module='./Other')], [page, dict(page, path='/plugin/tpm/y')],
-                       [dict(page, requiredApis=['org.zstack.plugin.tpm.APIReadMsg'])]):
-            self.assertTrue(any('search.resource' in msg for msg in check([slot], routes)))
-
-    def test_wizard_and_toolbar_accept_only_distinct_components_at_declared_locations(self):
-        item = {'slot': 'wizard.step', 'resource': 'CreateVmInstance', 'module': './Setup', 'title': 'tpm.tab'}
-        other = dict(item, resource='CreatePrimaryStorage')
+    def test_forms_and_toolbars_accept_only_distinct_components_at_declared_locations(self):
+        item = {'slot': 'list.toolbar', 'resource': 'Host', 'module': './Setup', 'title': 'tpm.tab'}
         def check(entries, version='>=1.5'):
             files = {'ui/slots.json': json.dumps(entries)}
             if version >= '>=1.6':
@@ -2725,7 +2697,7 @@ class TestUiCheck(CheckCase):
                     for name in ('react', 'react-dom', 'react-intl', '@zstack/design-biz-cloud/feature-plugin-v1')
                 ]})
             return self.ui_stage(files=files, requires={'contract': version})
-        tools = [dict(item, slot='list.toolbar', resource=r) for r in ('LocalBackupStorage', 'Snapshot', 'Host', 'Vip', 'PublicNetwork', 'BackupJob', 'VmInstance')]
+        tools = [dict(item, resource=r) for r in ('LocalBackupStorage', 'Snapshot', 'Host', 'Vip', 'PublicNetwork', 'BackupJob', 'VmInstance')]
         required = [dict(item, slot='form.field', resource=r, required=True)
                     for r in ('ResizeRootVolume', 'ResizeDataVolume', 'CreateVmInstance', 'CreateL2Network')]
         backup = [dict(item, slot='detail.field', resource='BackupJob')]
@@ -2747,22 +2719,17 @@ class TestUiCheck(CheckCase):
                         [dict(field, slot='list.toolbar', resource='Host', required='x', module='x')]):
             self.assertTrue(check(invalid, '>=1.8'))
         self.assertEqual([], check([dict(field, requiredApis=[])], '>=1.8'))
-        variant = dict(other, slot='form.variant')
-        self.assertEqual([], check([variant, other], '>=1.6'))
+        variant = dict(item, slot='form.variant', resource='CreatePrimaryStorage')
+        self.assertEqual([], check([variant], '>=1.6'))
         self.assertTrue(check([variant]))
         self.assertTrue(check([dict(variant, resource='CreateVmInstance')], '>=1.6'))
         self.assertTrue(check([variant, variant], '>=1.6'))
-        self.assertEqual([], check([item] + tools))
+        self.assertEqual([], check(tools + [dict(item, module='./Extra')]))
         self.assertTrue(check(tools, '>=1.4'))
         for bad in ([tools[0], tools[0]], [dict(tools[0], resource='CreateVmInstance')],
-                    [dict(item, resource='Snapshot')], [dict(tools[0], module='../Export')],
-                    [dict(tools[1], title='tpm.missing')]):
+                    [dict(tools[0], module='../Export')], [dict(tools[1], title='tpm.missing')],
+                    [dict(tools[1], title=None)]):
             self.assertTrue(check(bad))
-        self.assertEqual([], check([item, other, dict(item, module='./Extra')]))
-        for invalid in ([item, item], [dict(item, resource='CreateVolume')], [dict(item, module='../Step')],
-                        [dict(item, title='tpm.missing')], [dict(item, title=None)]):
-            self.assertTrue(check(invalid))
-        self.assertTrue(check([item], '>=1.4'))
 
     def test_replacement_needs_a_unique_platform_block_and_local_component(self):
         item = {'slot': 'replace.block', 'resource': 'L2Create.nicPicker', 'module': './NicPicker', 'title': 'tpm.tab'}
@@ -2894,8 +2861,8 @@ class TestUiCheck(CheckCase):
         self.assertEqual([refused % 'form.field CreateVmInstance'], check([note], '>=1.6'))
         page = {'path': '/plugin/tpm/x', 'module': './Page', 'requiredApis': []}
         self.assertIn(refused % '/plugin/tpm/x', check([note], routes=[page]))
-        for kind, resource in (('list.toolbar', 'Host'), ('wizard.step', 'CreateVmInstance'),
-                               ('replace.block', zpkg_tool.REPLACE_BLOCKS[0]), ('console.action', 'VmInstance')):
+        for kind, resource in (('list.toolbar', 'Host'), ('replace.block', zpkg_tool.REPLACE_BLOCKS[0]),
+                               ('console.action', 'VmInstance')):
             self.assertIn(refused % ('%s %s' % (kind, resource)), check([dict(note, slot=kind, resource=resource)]))
         configs = dict(note, resourceConfigs=[dict(category='vm', name='bootMenuSplashTimeout')])
         for contract in ('>=1.7', '>=1.8'):
