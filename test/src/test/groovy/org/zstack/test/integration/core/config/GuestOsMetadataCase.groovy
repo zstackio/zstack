@@ -98,7 +98,7 @@ class GuestOsMetadataCase extends SubCase {
             File folder = Files.createTempDirectory("guest-os").toFile()
             Map<String, String> texts = [
                     category : platforms.collect { osRelease, platform ->
-                        "<platform>$platform</platform><name>Sample</name><version>3</version><osRelease>$osRelease</osRelease>"
+                        "<platform>$platform</platform><name>Sample</name><version>${osRelease.find(/\d/) ?: ""}</version><osRelease>$osRelease</osRelease>"
                     },
                     character: characters.collect { osRelease ->
                         "<architecture>x86_64</architecture><platform>Linux</platform><osRelease>$osRelease</osRelease><acpi>false</acpi>"
@@ -120,7 +120,7 @@ class GuestOsMetadataCase extends SubCase {
 
         Map platform = table()
         dbf.persist(new FeaturePluginVO(id: "sample", version: "1.0.0", sha256: "0" * 64, packageName: "sample.zpkg", descriptor: "{}"))
-        LoadedFeaturePlugin first = sample(["Sample 3": "Linux", "CentOS 7": "Other"], ["Sample 3", "CentOS 7"])
+        LoadedFeaturePlugin first = sample(["Sample 3": "Linux", "CentOS 7": "Linux"], ["Sample 3", "CentOS 7"])
         load(first)
         Map brought = table()
         assert (brought - platform).keySet() == ["Sample 3"].toSet()
@@ -141,16 +141,16 @@ class GuestOsMetadataCase extends SubCase {
         assert table()["Sample 3"].drop(1) == ["Other", "Sample", "3"]
         registry.featurePluginUnloading(second)
 
-        LoadedFeaturePlugin third = sample(["Sample 4": "Linux"])
+        LoadedFeaturePlugin third = sample(["Sample": "Linux"])
         load(third)
-        assert (table() - platform).keySet() == ["Sample 4"].toSet()
+        assert (table() - platform).keySet() == ["Sample"].toSet()
 
         dbf.removeByPrimaryKey("sample", FeaturePluginVO.class)
         registry.featurePluginUnloading(third)
         assert table() == platform
 
         [sample(["Sample 3": "Solaris"]), sample(["": "Linux"]), sample([("S" * 65): "Linux"]),
-         sample(["Sample 3": "Linux"], ["Sample 4"])].each { wrong ->
+         sample(["Sample 3": "Linux"], ["Sample 4"]), sample(["Sample 3": "Other"], ["Sample 3"])].each { wrong ->
             expect(IllegalArgumentException.class) {
                 registry.featurePluginLoaded(wrong)
             }

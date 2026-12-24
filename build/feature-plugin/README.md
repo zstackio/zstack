@@ -1760,7 +1760,8 @@ each architecture, with any of `acpi`, `x2apic`, `cpuModel` and `nicDriver`:
 ```
 
 - `osRelease` is what the user sees and what an image and a VM keep. It has at most 64 characters, `name` and `version` at
-  most 32, and `platform` is `Linux`, `Windows` or `Other`. The package does not load otherwise.
+  most 32, and `platform` is `Linux`, `Windows` or `Other`, the same in both files. Only `version` can be empty. The
+  package does not load otherwise.
 - A system of the platform stays as it is, also when a package names it. Of two packages with the same system the first in
   the order of the ids counts.
 - With the package its systems leave the list. Images and VMs keep the name, and a VM keeps its CPU model and NIC drivers;

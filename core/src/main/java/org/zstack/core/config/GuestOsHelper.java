@@ -134,21 +134,21 @@ public class GuestOsHelper {
             }
         }
 
-        Set<String> own = new HashSet<>();
+        Map<String, String> platforms = new HashMap<>();
         for (GuestOsCategory.Config config : systems.categories) {
             // the lengths of the columns
-            if (!fits(config.getOsRelease(), 64) || !fits(config.getName(), 32) || !fits(config.getVersion(), 32)
-                    || !PLATFORMS.contains(config.getPlatform())) {
+            if (!fits(config.getOsRelease(), 64) || !fits(config.getName(), 32) || config.getVersion() == null
+                    || config.getVersion().length() > 32 || !PLATFORMS.contains(config.getPlatform())) {
                 throw new IllegalArgumentException(String.format("%s of feature plugin %s: %s needs an osRelease of at most"
-                                + " 64 characters, a name and a version of at most 32 and a platform of %s",
+                                + " 64 characters, a name and a version of at most 32, the version may be empty, and a platform of %s",
                         GUEST_OS_CATEGORY_FILE, plugin.getId(), JSONObjectUtil.toJsonString(config), PLATFORMS));
             }
-            own.add(config.getOsRelease());
+            platforms.put(config.getOsRelease(), config.getPlatform());
         }
         for (GuestOsCharacter.Config config : systems.characters) {
-            if (!own.contains(config.getOsRelease())) {
-                throw new IllegalArgumentException(String.format("%s of feature plugin %s names %s, which its %s does not have",
-                        GUEST_OS_CHARACTER_FILE, plugin.getId(), config.getOsRelease(), GUEST_OS_CATEGORY_FILE));
+            if (config.getPlatform() == null || !config.getPlatform().equals(platforms.get(config.getOsRelease()))) {
+                throw new IllegalArgumentException(String.format("%s of feature plugin %s names %s of %s, which its %s does not have",
+                        GUEST_OS_CHARACTER_FILE, plugin.getId(), config.getOsRelease(), config.getPlatform(), GUEST_OS_CATEGORY_FILE));
             }
             validateGuestOsCharacter(config);
         }
