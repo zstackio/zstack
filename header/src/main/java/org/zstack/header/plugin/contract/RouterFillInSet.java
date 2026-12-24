@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 public final class RouterFillInSet {
     private static final int MAX_LINE = 512;
     private static final int MAX_LINES = 256;
+    private static final int MAX_DNS_LINES = 2000;
     private static final Pattern LISTENER = Pattern.compile("\\*|[0-9a-f]{32}");
     private static final Pattern FILE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}");
 
@@ -87,8 +88,12 @@ public final class RouterFillInSet {
     }
 
     private static void add(List<String> to, String... lines) {
-        if (to.size() + lines.length > MAX_LINES) {
-            throw new IllegalArgumentException("more than " + MAX_LINES + " lines in one place");
+        add(MAX_LINES, to, lines);
+    }
+
+    private static void add(int most, List<String> to, String... lines) {
+        if (to.size() + lines.length > most) {
+            throw new IllegalArgumentException("more than " + most + " lines in one place");
         }
         for (String l : lines) {
             to.add(line(l));
@@ -162,7 +167,7 @@ public final class RouterFillInSet {
     }
 
     public RouterFillInSet dnsmasq(String... lines) {
-        add(dnsmasq, lines);
+        add(MAX_DNS_LINES, dnsmasq, lines);
         return this;
     }
 

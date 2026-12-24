@@ -251,8 +251,9 @@ each with `routerUuid`, `routerName`, `state` and `reason`. So check what a
 user types before it goes into a line. Call `set` in `RouterConnectHook.onConnected`, in `onPoll` and whenever the
 plugin's data changes, and use `postWithPeer`/`setWithPeer` for HA pairs. A set
 the router already has is sent again only after a reconnect and every five minutes, so a plugin keeps no record of
-what it has sent, and a set lost on the way goes out with the next poll. A set takes at most 128 files of up to
-64 KiB, 4 MiB in total; the files of all plugins on a router stay within 16 MiB, past which the router refuses the set.
+what it has sent, and a set lost on the way goes out with the next poll. A set takes at most 256 lines in one place, or
+2000 DNS records, and 128 files of up to 64 KiB, 4 MiB in total; the files of all plugins on a router stay within
+16 MiB, past which the router refuses the set.
 Server options that two plugins give one listener are joined in the order of the plugin ids; where they contradict each
 other, the last one counts and both plugins show Running. A router whose networks have no DNS service of the router runs
 no dnsmasq: DNS records given to it wait there until it does.
