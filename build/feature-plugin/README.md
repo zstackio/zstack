@@ -627,6 +627,8 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | bytes in both directions between a page and the plugin's part on a host | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) |
 | another certificate for an HTTPS listener in one step | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) |
 | the router part on the instances of dedicated load balancers | [Instances of dedicated load balancers](#instances-of-dedicated-load-balancers-contract-19) |
+| a search field of the object that the rows of a list belong to, such as the address of a load balancer | "Search fields of a related object" in [Selecting native controls](#selecting-native-controls-contract-15) |
+| a card on the administrator's monitor screen and on the inspection page | "Cards of the other pages" in [Page slots](#page-slots) |
 | a page that deletes the value one resource has of its own for a declared setting | "Deleting the value again" in [Plugin pages call the management node](#plugin-pages-call-the-management-node) |
 | a field, a column or a setting of the platform that a package hides, for everybody or for users only | "Hiding a field, a column or a setting" in [Selecting native controls](#selecting-native-controls-contract-15) |
 | a field of a command to the hosts, such as the port of a VXLAN network, that a before hook changes | [Agent command hooks](#agent-command-hooks) |
@@ -2718,7 +2720,9 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `list.action` (reserved) | `VmInstance`; every list with a batch menu (1.8) | main VM list; the list (1.8) | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` (reserved) | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
-| `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
+| `dashboard.card` | `Monitor` | the administrator's monitor screen (1.9) | `{}` | adds the card under the platform's screen, as on `Tenant` |
+| `dashboard.card` | `Inspection` | the inspection page 一键巡检 (1.9) | `{}` | adds the card under the content of the page; it has no part in the score and the report |
+| `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8), `Monitor` (1.9) | the same pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 
 `list.filter`, `action.hide`, `field.hide`, `column.hide`, `setting.hide`, `globalConfig.field` and a `console.action` that
@@ -2727,6 +2731,15 @@ names an action of the platform take no page code: [Selecting native controls](#
 Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
 `cluster-batch-l2` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
 `guest-partition-grow` (`form.field`), `mn-health` (`dashboard.card`) and `console-send-file` (`console.action`).
+
+**Cards of the other pages (contract 1.9).** `Monitor` is the screen of an administrator, `Tenant` that of an account or a
+project. The platform's part of the administrator's screen stays as high as the window: the cards follow when the user
+scrolls. `Inspection` takes page code only (`./Name`), before, during and after an inspection.
+
+```json
+[{"slot":"dashboard.card","resource":"Monitor","module":"count","title":"bare-metal.nodes","count":{"lists":["BareMetalNode"]}},
+ {"slot":"dashboard.card","resource":"Inspection","module":"./VolumeLocks","title":"volume-locks.card"}]
+```
 
 **Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
@@ -3197,10 +3210,22 @@ an error, never answered with a part of the VMs.
 **Search fields of the other lists (contract 1.8).** 587 lists take a `list.filter`, the VM list with more keys than the
 ones above. The line `1.8 list.filter` of `ui-exports.txt` has them as `<name>/<key>`, for example `Host/serverUuid` or
 `Cluster.Host/ipmiAddress`: fields of the rows as the management node calls them. A text finds every row that contains
-it, a number and a date take a range, sizes in GiB. `__systemTag__` and `__userTag__` look into the tags of the rows. A
-key that the list can search already adds nothing. Fields that are true or false are not among them, use a condition of
-a toolbar. With `"requiredApis": []` a key that is a column of the list is there for the users who may see the column,
-any other key for every user of the list.
+it, a number and a date take a range, sizes in GiB. A key that the list can search already adds nothing. Fields that are
+true or false are not among them. The tags of the rows, `__systemTag__` and `__userTag__`, still stand in that line, but
+the packer refuses them. For both use a condition of a toolbar. With `"requiredApis": []` a key that is a column of the
+list is there for the users who may see the column, any other key for every user of the list.
+
+**Search fields of a related object (contract 1.9).** The rows of a list belong to other objects: a load balancer has a
+virtual IP, a VM has an image. `<relation>.<field>` finds the rows by a field of such an object:
+
+```json
+{"slot":"list.filter","resource":"LoadBalancer","module":"vip.ip","title":"lb-search.address","requiredApis":[]}
+```
+
+The line `1.9 list.filter` of `ui-exports.txt` has them as `<name>/<relation>.<field>`. The field is one of the search in
+the list of that object and takes the same values there, and it is there only for users who may open that list: an
+account does not search its VMs by `host.name`. The title says whose field it is, 虚拟 IP 地址 and not 地址. A key goes
+over one relation, `vip.l3Network.name` is refused.
 
 From contract 1.6 a package that also has remote modules may carry native entries of every kind in the same
 `ui/slots.json`, for example `vm-primary-storage-filter` 1.2.0 with `list.filter` entries next to its
@@ -3228,7 +3253,7 @@ without page code. The platform counts in the session of the user, with one requ
 - A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
   `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50,
   `like` finds the value anywhere in the field.
-- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user may read. A
+- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` and `Monitor` what the user may read. A
   `MessageSource` has no owner, so its number on `Tenant` is 0. `Tenant` keeps the licence and the right the monitor
   screen has.
 - A card whose number cannot be read is not shown, the other cards stay. That happens when a condition names a field

@@ -75,6 +75,8 @@ UI_CREATE_FORMS_18 = (
     'CreateVolume', 'CreateImage', 'CreateHost', 'CreateCluster', 'CreateFlatNetwork', 'CreateVpcNetwork', 'CreateVip',
     'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateBackupJob',
     'CreateInstanceOffering', 'CreateDiskOffering')
+# The pages contract 1.9 opened to the cards of plugins.
+UI_CARD_PAGES_19 = ('Monitor', 'Inspection')
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'),
             ('list.column', 'Volume'), ('detail.field', 'VmInstance'),
@@ -89,6 +91,7 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             ('action.hide', 'L3Network'),
             *UI_TOOLKIT_SLOTS,
             *(('form.field', name) for name in UI_CREATE_FORMS_18),
+            *(('dashboard.card', name) for name in UI_CARD_PAGES_19),
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
@@ -1927,7 +1930,7 @@ def ui_form_of_18(entry):
     kind, own = entry.get('slot'), ui_own_code(entry)
     return (kind == 'list.column' and (not own or any(k in entry for k in ('column', 'export')))
             or kind == 'form.field' and ('required' in entry or entry.get('resource') in UI_CREATE_FORMS_18)
-            or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') == 'Tenant')
+            or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') in ('Tenant',) + UI_CARD_PAGES_19)
             or kind == 'console.action' and own)
 
 
@@ -1957,9 +1960,22 @@ def _ui_count(count):
                for conditions in [count.get('conditions', [])] + [g['conditions'] for g in groups])
 
 
+def ui_search_field_reason(field, version):
+    """What is wrong with the key of a list.filter: a field of the rows, or from contract 1.9 <relation>.<field> of an object
+    they belong to."""
+    if field in ('__systemTag__', '__userTag__'):
+        return ('list.filter %s: a tag is no field of a search, a part in list.toolbar can set it as a condition with '
+                'setFilterCondition' % field)
+    if not re.fullmatch(UI_KEY + r'(?:\.' + UI_KEY + ')?', field):
+        return 'invalid list.filter field'
+    return 'list.filter %s requires contract >=1.9' % field if '.' in field and version < (1, 9) else None
+
+
 def ui_form_reasons(entry, version):
     """What is wrong with an entry in a form of contract 1.8."""
     kind, own = entry['slot'], ui_own_code(entry)
+    if kind == 'dashboard.card' and entry['resource'] in UI_CARD_PAGES_19 and version < (1, 9):
+        return ['ui slot %s %s requires contract >=1.9' % (kind, entry['resource'])]
     if version < (1, 8):
         return ['ui slot %s %s in this form requires contract >=1.8' % (kind, entry['resource'])]
     if kind == 'list.column':
@@ -1971,6 +1987,8 @@ def ui_form_reasons(entry, version):
                       or own and 'column' not in entry and not entry.get('export')))
     elif kind == 'form.field':
         right = type(entry.get('required', False)) is bool
+    elif kind == 'dashboard.card' and entry['resource'] == 'Inspection' and not own:
+        return ['dashboard.card Inspection: the platform counts on Dashboard, Tenant and Monitor only']
     elif kind == 'dashboard.card':
         right = 'count' not in entry if own else entry.get('module') == 'count' and _ui_count(entry.get('count'))
     else:
@@ -2027,13 +2045,20 @@ def ui_order_places(settings):
 def ui_named_places(places):
     """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
     for what a package may hide, the fields it may add to the search and the columns it may sort a list by.
-    Lists that one query fills have the fields of the search once, at the list the others name in keysOf."""
+    Lists that one query fills have the fields of the search once, at the list the others name in keysOf. The objects its
+    rows belong to stand there in related, each with the list whose search has their fields, without those marked listOnly."""
     offered = {name: place['slots'] + [f for f in UI_LIST_FEATURES if place.get(UI_PLACE_KEYS.get(f, f))]
                for name, place in places.items()}
+
+    def keys(name, field):
+        place = places.get(name, {})
+        return place.get(field) or places.get(place.get('keysOf'), {}).get(field, {})
     return ({(kind, name) for name, kinds in offered.items() for kind in kinds}
-            | {(kind, name, key) for name, place in places.items()
-               for kind, field in UI_PLACE_KEYS.items() if kind in offered[name]
-               for key in place.get(field) or places.get(place.get('keysOf'), {}).get(field, ())})
+            | {(kind, name, key) for name in places
+               for kind, field in UI_PLACE_KEYS.items() if kind in offered[name] for key in keys(name, field)}
+            | {('list.filter', name, '%s.%s' % (relation, key)) for name in places if 'list.filter' in offered[name]
+               for relation, other in keys(name, 'related').items()
+               for key, search in keys(other, 'searchKeys').items() if not search.get('listOnly')})
 
 
 def ui_places(named):
@@ -2852,8 +2877,9 @@ def ui_problems(stage, desc, slots=(), platform_libs=(), mn_supers=None):
                 if version < (1, 8) and action not in UI_HIDEABLE_ACTIONS.get(resource, ()):
                     return problems + ['unpublished action.hide binding']
             elif kind == 'list.filter':
-                if not re.fullmatch(UI_KEY, action):
-                    return problems + ['invalid %s field' % kind]
+                reason = ui_search_field_reason(action, version)
+                if reason:
+                    return problems + [reason]
             elif kind == 'globalConfig.field':
                 reason = setting_reason(pid, action, own, version)
                 if reason:
