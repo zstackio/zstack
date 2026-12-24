@@ -63,6 +63,7 @@ packed, not run.
 | know what the platform does when one of these calls hangs | [A call that does not end](#a-call-that-does-not-end) | |
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
 | give texts and built-in events of the platform other words | [Contract mode](#contract-mode), "Texts of the platform" | `ui/terms.json` |
+| offer more guest systems for images and VMs | [More guest systems](#more-guest-systems-contract-19) | `classes/guestOs/` (reserved) |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
 
 **Data, settings and jobs of the plugin (management node)**
@@ -588,6 +589,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | 动态资源调度 of a cluster with another storage type or with different CPU models | "Refusals a package may lift" in [Contract mode](#contract-mode) |
 | port forwarding rules of several VIPs for one VM; live migration of other guests than Linux on local storage; a start on a host with a port that is down | the same |
 | a check before a scheduled job runs, before a snapshot is deleted and before a deleted VM or data volume goes for good | [Operation checks](#operation-checks-contract-18) |
+| guest systems in the lists for images and VMs | [More guest systems](#more-guest-systems-contract-19) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -1638,6 +1640,45 @@ platform without it: such a setting keeps the platform's default. While the plug
 `UpdateGlobalConfig` call with the platform's default is refused (`ORG_ZSTACK_CORE_CONFIG_10006`): that value is stored
 already and the plugin's would stay. A caller that sends unchanged values back gets this error as well: send only what
 changes.
+
+### More guest systems (contract 1.9)
+
+*Reserved, see [Contents](#contents).*
+
+A package can add guest systems to the list a user takes one from for an image or a VM. `classes/guestOs/guestOsCategory.xml`
+names them, in the form of the platform's own file:
+
+```xml
+<category xmlns="http://zstack.org/schema/zstack">
+    <osInfo>
+        <platform>Linux</platform>
+        <name>Sample OS</name>
+        <version>1</version>
+        <osRelease>Sample OS 1</osRelease>
+    </osInfo>
+</category>
+```
+
+A system that does not run on the hardware a VM has by default gets a line in `classes/guestOs/guestOsCharacter.xml`, one for
+each architecture, with any of `acpi`, `x2apic`, `cpuModel` and `nicDriver`:
+
+```xml
+<character xmlns="http://zstack.org/schema/zstack">
+    <osInfo>
+        <architecture>x86_64</architecture>
+        <platform>Linux</platform>
+        <osRelease>Sample OS 1</osRelease>
+        <nicDriver>e1000</nicDriver>
+    </osInfo>
+</character>
+```
+
+- `osRelease` is what the user sees and what an image and a VM keep. It has at most 64 characters, `name` and `version` at
+  most 32, and `platform` is `Linux`, `Windows` or `Other`. The package does not load otherwise.
+- A system of the platform stays as it is, also when a package names it. Of two packages with the same system the first in
+  the order of the ids counts.
+- With the package its systems leave the list. Images and VMs keep the name, and a VM keeps its CPU model and NIC drivers;
+  for `acpi` and `x2apic` it has the platform's default from its next start.
 
 ### System tags on existing operations
 

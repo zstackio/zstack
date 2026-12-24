@@ -1281,6 +1281,7 @@ def contract_19_problems(stage, contract):
         for bean in ET.parse(path).iter() if bean.tag.split('}')[-1] == 'bean'}
     used = ['check ' + name for name in CHECKS_1_9 if name in beans]
     used += ['operation check ' + name for name in OPERATIONS_1_9 if name in beans]
+    used += sorted('guestOs/' + os.path.basename(p) for p in glob.glob(os.path.join(stage, 'classes', 'guestOs', '*.xml')))
     return ['%s requires contract >=1.9' % name for name in used]
 
 

@@ -1,8 +1,14 @@
 package org.zstack.test.integration.core.config
 
 import org.zstack.core.Platform
+import org.zstack.core.config.GlobalConfigFacade
+import org.zstack.core.config.GuestOsHelper
 import org.zstack.core.config.RefreshGuestOsMetadataMsg
 import org.zstack.core.db.DatabaseFacade
+import org.zstack.core.db.Q
+import org.zstack.core.plugin.LoadedFeaturePlugin
+import org.zstack.header.core.external.plugin.FeaturePluginVO
+import org.zstack.header.image.GuestOsCategoryVO
 import org.zstack.header.managementnode.ManagementNodeInventory
 import org.zstack.header.managementnode.ManagementNodeState
 import org.zstack.header.managementnode.ManagementNodeVO
@@ -11,6 +17,8 @@ import org.zstack.sdk.GuestOsCharacterInventory
 import org.zstack.test.integration.kvm.KvmTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
+
+import java.nio.file.Files
 
 class GuestOsMetadataCase extends SubCase {
     EnvSpec env
@@ -30,6 +38,7 @@ class GuestOsMetadataCase extends SubCase {
         env.create {
             testGuestOsMetadataApi()
             testMultiNodeFailure()
+            testPackageBringsSystems()
         }
     }
 
@@ -76,6 +85,72 @@ class GuestOsMetadataCase extends SubCase {
 
         refreshGuestOsMetadata {}
         getGuestOsMetadata {}
+    }
+
+    void testPackageBringsSystems() {
+        DatabaseFacade dbf = bean(DatabaseFacade.class)
+        GlobalConfigFacade registry = bean(GlobalConfigFacade.class)
+        Closure<Map> table = {
+            Q.New(GuestOsCategoryVO.class).list().collectEntries { [it.osRelease, [it.uuid, it.platform, it.name, it.version]] }
+        }
+        Closure<Boolean> known = { getGuestOsMetadata {}.any { it.osRelease == "Sample 3" } }
+        Closure<LoadedFeaturePlugin> sample = { Map<String, String> platforms, List<String> characters = [] ->
+            File folder = Files.createTempDirectory("guest-os").toFile()
+            Map<String, String> texts = [
+                    category : platforms.collect { osRelease, platform ->
+                        "<platform>$platform</platform><name>Sample</name><version>3</version><osRelease>$osRelease</osRelease>"
+                    },
+                    character: characters.collect { osRelease ->
+                        "<architecture>x86_64</architecture><platform>Linux</platform><osRelease>$osRelease</osRelease><acpi>false</acpi>"
+                    }
+            ].collectEntries { root, systems ->
+                [root, "<$root xmlns='http://zstack.org/schema/zstack'>${systems.collect { "<osInfo>$it</osInfo>" }.join("")}</$root>"]
+            }
+            Map<String, File> files = texts.collectEntries { root, text ->
+                File file = new File(folder, "guestOs${root.capitalize()}.xml")
+                file.text = text
+                return ["guestOs/" + file.name, file]
+            }
+            return new LoadedFeaturePlugin("sample", getClass().classLoader, [], files, [], null)
+        }
+        Closure load = { LoadedFeaturePlugin plugin ->
+            registry.featurePluginLoaded(plugin)
+            registry.featurePluginActivated(plugin)
+        }
+
+        Map platform = table()
+        dbf.persist(new FeaturePluginVO(id: "sample", version: "1.0.0", sha256: "0" * 64, packageName: "sample.zpkg", descriptor: "{}"))
+        LoadedFeaturePlugin first = sample(["Sample 3": "Linux", "CentOS 7": "Other"], ["Sample 3", "CentOS 7"])
+        load(first)
+        Map brought = table()
+        assert brought - platform == ["Sample 3": [brought["Sample 3"][0], "Linux", "Sample", "3"]]
+        assert brought.size() == platform.size() + 1
+        assert known()
+        assert GuestOsHelper.instance.getGuestOsCharacter("x86_64", "Linux", "Sample 3").acpi == false
+        assert GuestOsHelper.instance.getGuestOsCharacter("x86_64", "Linux", "CentOS 7").acpi == null
+
+        // a start of this management node while the package runs on another one alone
+        registry.featurePluginUnloading(first)
+        refreshGuestOsMetadata {}
+        assert table() == brought
+        assert !known()
+
+        LoadedFeaturePlugin second = sample(["Sample 4": "Linux"])
+        load(second)
+        assert (table() - platform).keySet() == ["Sample 4"].toSet()
+
+        dbf.removeByPrimaryKey("sample", FeaturePluginVO.class)
+        registry.featurePluginUnloading(second)
+        assert table() == platform
+
+        [sample(["Sample 3": "Solaris"]), sample(["": "Linux"]), sample([("S" * 65): "Linux"]),
+         sample(["Sample 3": "Linux"], ["Sample 4"])].each { wrong ->
+            expect(IllegalArgumentException.class) {
+                registry.featurePluginLoaded(wrong)
+            }
+            registry.featurePluginUnloading(wrong)
+        }
+        assert table() == platform
     }
 
     void testGuestOsMetadataApi() {

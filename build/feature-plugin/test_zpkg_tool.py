@@ -1443,6 +1443,13 @@ class TestContractList(CheckCase):
                          refused('>=1.8', 'vm.expunge', 'vm.migrate'))
         self.assertEqual([], refused('>=1.9', 'drs.storageType', 'drs.cpuModel', 'vm.expunge'))
 
+    def test_guest_systems_require_contract_19(self):
+        def refused(contract):
+            return self.run_check(desc=dict(CONTRACT_DESC, requires={'contract': contract}),
+                                  files={'classes/guestOs/guestOsCategory.xml': '<category/>'})
+        self.assertEqual(['guestOs/guestOsCategory.xml requires contract >=1.9'], refused('>=1.8'))
+        self.assertEqual([], refused('>=1.9'))
+
     def test_types_the_contract_no_longer_has_are_refused_with_what_took_their_place(self):
         package = 'org.zstack.header.plugin.contract.'
         desc = dict(CONTRACT_DESC, requires={'contract': '>=1.8'})
