@@ -64,6 +64,7 @@ packed, not run.
 | give settings of the platform another default | [Another default for settings of the platform](#another-default-for-settings-of-the-platform-contract-18) | `DeclaredDefault` |
 | give texts and built-in events of the platform other words | [Contract mode](#contract-mode), "Texts of the platform" | `ui/terms.json` |
 | run a command in a guest | [A guest command without a guest file](#a-guest-command-without-a-guest-file-contract-18) | `GuestToolsExecuteCommandMsg` |
+| give a listener of a load balancer another certificate | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) | `APIChangeLoadBalancerListenerMsg` |
 
 **Data, settings and jobs of the plugin (management node)**
 
@@ -550,6 +551,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | bytes in both directions between a page and the plugin's part on a host | [Bytes between a browser and a host](#bytes-between-a-browser-and-a-host-contract-19) |
+| another certificate for an HTTPS listener in one step | [Another certificate for a listener](#another-certificate-for-a-listener-contract-19) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -2186,6 +2188,31 @@ bus.send(msg, new CloudBusCallBack(completion) {
 ```
 
 The platform does not check the license for this message ("Licensed platform capabilities").
+
+### Another certificate for a listener (contract 1.9)
+
+`APIChangeLoadBalancerListenerMsg` takes `certificateUuid`. The HTTPS listener goes over to that certificate in one step
+and is never without one: new connections get the new certificate, open ones go on with the old. From a page whose entry
+names the class in `platformActions`:
+
+```ts
+await run({
+  pluginId: "sample",
+  method: "PUT",
+  path: `/load-balancers/listeners/${listenerUuid}/actions`,
+  body: { changeLoadBalancerListener: { certificateUuid } },
+  name: t("change-certificate"),
+  resourceName: listenerName,
+});
+```
+
+- Without the field, and with the certificate the listener has already, nothing changes for its certificate.
+- Only the owner of the certificate and the administrator can use it, and only for an HTTPS listener. Anything else is
+  refused before something is changed.
+- The router tries the certificate before it uses it. If it cannot, because the key belongs to another certificate for
+  example, the change fails and the listener keeps the old one. Both routers of a pair and all instances of a dedicated
+  load balancer take it or none: the change also fails while one of them is away.
+- A platform with contract 1.8 ignores the field and answers with success. A package that sends it needs `>=1.9`.
 
 ### Secrets
 

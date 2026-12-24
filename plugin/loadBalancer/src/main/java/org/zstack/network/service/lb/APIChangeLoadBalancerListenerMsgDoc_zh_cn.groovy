@@ -284,6 +284,15 @@ doc {
 					values ("full_nat","nat","dr")
 				}
 				column {
+					name "certificateUuid"
+					enclosedIn "changeLoadBalancerListener"
+					desc "HTTPS监听器改用的证书UUID。更换一步完成，监听器在此期间不中断；路由器或实例拒绝新证书时恢复原证书"
+					location "body"
+					type "String"
+					optional true
+					since "5.7.0"
+				}
+				column {
 					name "systemTags"
 					enclosedIn ""
 					desc "系统标签"

@@ -103,6 +103,9 @@ public class APIChangeLoadBalancerListenerMsg extends APIMessage implements Load
     @APIParam(validValues = {LoadBalancerConstants.FORWARD_MODE_FULL_NAT, LoadBalancerConstants.FORWARD_MODE_NAT, LoadBalancerConstants.FORWARD_MODE_DR}, required = false)
     private String forwardMode;
 
+    @APIParam(resourceType = CertificateVO.class, checkAccount = true, operationTarget = true, required = false)
+    private String certificateUuid;
+
     @APINoSee
     private String loadBalancerUuid;
 
@@ -345,6 +348,14 @@ public class APIChangeLoadBalancerListenerMsg extends APIMessage implements Load
 
     public void setForwardMode(String forwardMode) {
         this.forwardMode = forwardMode;
+    }
+
+    public String getCertificateUuid() {
+        return certificateUuid;
+    }
+
+    public void setCertificateUuid(String certificateUuid) {
+        this.certificateUuid = certificateUuid;
     }
 
     public static APIChangeLoadBalancerListenerMsg __example__() {
