@@ -9,7 +9,6 @@ import org.zstack.header.Component;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.apimediator.GlobalApiMessageInterceptor;
 import org.zstack.core.config.GlobalConfig;
-import org.zstack.header.message.APICreateMessage;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.tag.APICreateSystemTagMsg;
 import org.zstack.header.tag.APICreateSystemTagsMsg;
@@ -26,7 +25,6 @@ import java.util.List;
 
 import static org.zstack.core.Platform.argerr;
 import static org.zstack.core.Platform.operr;
-import static org.zstack.utils.CollectionDSL.list;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_RESOURCECONFIG_10003;
 
 /**
@@ -65,9 +63,8 @@ public class MemoryConfigurationGuard implements Component, GlobalApiMessageInte
     @Override
     @SuppressWarnings("rawtypes")
     public List<Class> getMessageClassToIntercept() {
-        return list(APIDeleteResourceConfigMsg.class, APIResetGlobalConfigMsg.class, APIUpdateGlobalConfigMsg.class,
-                APIUpdateResourceConfigMsg.class, APIUpdateResourceConfigsMsg.class, APICreateMessage.class,
-                APICreateSystemTagMsg.class, APICreateSystemTagsMsg.class);
+        // intercept all, any API can carry system tags
+        return null;
     }
 
     @Override
@@ -118,8 +115,8 @@ public class MemoryConfigurationGuard implements Component, GlobalApiMessageInte
         if (msg instanceof APICreateSystemTagsMsg) {
             return hasVmSwitchTag(((APICreateSystemTagsMsg) msg).getTags());
         }
-        // Creating a resource, a VM or a batch of them, applies resource config system tags.
-        return msg instanceof APICreateMessage && hasVmSwitchTag(msg.getSystemTags());
+        // Creating or cloning VMs applies resource config system tags; cloning is no APICreateMessage.
+        return hasVmSwitchTag(msg.getSystemTags());
     }
 
     private static boolean hasVmSwitchTag(Collection<String> tags) {
