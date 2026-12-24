@@ -1923,7 +1923,6 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
         awaitPluginRequests(plugin.getId());
         // the property descriptors of the plugin's replies and events, which refer to their classes
         PropertyUtils.clearDescriptors();
-        asyncStore.forgetResultsOf(plugin.getClassLoader());
         RequestDataJSONObjectUtil.forgetTypes(plugin.getClassLoader());
     }
 
