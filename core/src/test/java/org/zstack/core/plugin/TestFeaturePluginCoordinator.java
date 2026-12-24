@@ -545,8 +545,9 @@ public class TestFeaturePluginCoordinator {
         loader.refused = FeaturePlugins.pluginDir("p", SHA_NEW);
         record("p", "1.0.1", SHA_NEW);
         Map<String, String> failures = coordinator.apply();
-        assertEquals("feature plugin p cannot be loaded: refused", failures.get("p"));
+        assertEquals("feature plugin p cannot be loaded: refused; version 0.9.0 still runs", failures.get("p"));
         assertEquals(FeaturePluginInventory.STATUS_FAILED, installed("p").getStatus());
+        assertEquals(failures.get("p"), installed("p").getError());
         assertEquals(FeaturePlugins.pluginDir("p", SHA_OLD), loader.loaded.get("p"));
 
         // the undo installs the old version again
@@ -1555,16 +1556,60 @@ public class TestFeaturePluginCoordinator {
     }
 
     @Test
-    public void theUndoOfAnUpgradeRemovesNothingAndSyncsThePackageUnderItsStoredName() throws Exception {
-        ScriptedCoordinator c = new ScriptedCoordinator();
-        c.answers.put("list --json", "[{\"path\": \"/repo/net-0.9.0-good.zpkg\", \"sha256\": \"" + SHA_OLD + "\"}]");
-        c.answers.put("install /repo/net-0.9.0-good.zpkg --json --rollback", "{\"package\": \"/repo/net-0.9.0.zpkg\"}");
+    public void theUndoOfAnUpgradeRemovesNothingAndNamesTheNodesThatDidNotGoBack() throws Exception {
         FeaturePluginVO previous = new FeaturePluginVO();
         previous.setSha256(SHA_OLD);
         previous.setVersion("0.9.0");
-        assertNull(c.undoInstall("net", previous, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
-        assertEquals(Arrays.asList("list --json", "install /repo/net-0.9.0-good.zpkg --json --rollback",
-                "APPLY /repo/net-0.9.0.zpkg"), c.calls);
+        FeaturePluginInventory peer = new FeaturePluginInventory();
+        peer.setId("net");
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        c.answers.put("list --json", "[{\"path\": \"/repo/net-0.9.0-good.zpkg\", \"sha256\": \"" + SHA_OLD + "\"}]");
+        c.answers.put("install /repo/net-0.9.0-good.zpkg --json --rollback", "{\"package\": \"/repo/net-0.9.0.zpkg\"}");
+        c.peerPlugins = Collections.singletonList(peer);
+        String next = "; the next install or uninstall of a plugin changes that, or a restart of such a node";
+        record("net", "0.9.0", SHA_OLD);
+        try {
+            FeaturePlugins.refresh();
+            FeaturePlugins.setState("net", FeaturePluginInventory.STATUS_LOADED, null);
+            // the other node answered too late, and went back
+            c.applyFailures = Collections.singletonMap("10.0.0.2", "timeout");
+            peer.setVersion("0.9.0");
+            peer.setSha256(SHA_OLD);
+            peer.setStatus(FeaturePluginInventory.STATUS_LOADED);
+            assertNull(c.undoInstall("net", previous, SHA_NEW, Collections.singletonList("table:NetTaskVO")));
+            assertEquals(Arrays.asList("list --json", "install /repo/net-0.9.0-good.zpkg --json --rollback",
+                    "APPLY /repo/net-0.9.0.zpkg"), c.calls);
+
+            peer.setVersion("1.0.0");
+            peer.setSha256(SHA_NEW);
+            assertEquals("management nodes [10.0.0.2] do not run version 0.9.0: {10.0.0.2=timeout; it lists version 1.0.0 as"
+                    + " Loaded}" + next, c.undoInstall("net", previous, SHA_NEW, null));
+
+            // a node whose loader cannot switch reports no failure
+            c.applyFailures = Collections.emptyMap();
+            peer.setVersion("0.9.0");
+            peer.setSha256(SHA_OLD);
+            peer.setStatus(FeaturePluginInventory.STATUS_FAILED);
+            peer.setError("busy; version 1.0.0 still runs");
+            assertEquals("management nodes [10.0.0.2] do not run version 0.9.0: {10.0.0.2=it lists version 0.9.0 as Failed:"
+                    + " busy; version 1.0.0 still runs}" + next, c.undoInstall("net", previous, SHA_NEW, null));
+
+            c.peerPlugins = null;
+            assertEquals("management nodes [10.0.0.2] do not run version 0.9.0: {10.0.0.2=it did not answer: no reply in 10s}"
+                    + next, c.undoInstall("net", previous, SHA_NEW, null));
+        } finally {
+            removeRecord("net");
+        }
+    }
+
+    @Test
+    public void theUndoOfAFirstInstallThatCreatedNothingNamesTheNodesThatKeepThePlugin() throws Exception {
+        ScriptedCoordinator c = new ScriptedCoordinator();
+        assertNull(c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
+        c.peerLoaded.add("net");
+        assertEquals("management nodes [10.0.0.2] still have the plugin: {10.0.0.2=it still has the plugin loaded}; the next"
+                + " install or uninstall of a plugin changes that, or a restart of such a node",
+                c.undoInstall("net", null, SHA_NEW, Collections.emptyList()));
     }
 
     @Test

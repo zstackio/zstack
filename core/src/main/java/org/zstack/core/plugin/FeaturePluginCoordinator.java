@@ -80,6 +80,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
 
     // plugin id -> sha256 of the package this node has loaded
     private final Map<String, String> loadedSha = new ConcurrentHashMap<>();
+    private final Map<String, String> loadedVersion = new ConcurrentHashMap<>();
     // Bound to the record checked by apply, even if ctl replaces a record before publication.
     private final Map<String, String> licensedSha = new HashMap<>();
     // Includes denied packages. A periodic check must never install a new record on behalf of ctl.
@@ -300,11 +301,14 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                 LoadedFeaturePlugin active = loader.isLoaded(id) ? loader.switchTo(id, dir) : loader.load(id, dir);
                 active.bindPackageSha256(r.getSha256());
                 loadedSha.put(id, r.getSha256());
+                loadedVersion.put(id, r.getVersion());
                 markLoaded(r);
             } catch (Throwable t) {
                 logger.warn(String.format("failed to load feature plugin %s from %s", id, dir), t);
-                failures.put(id, t.getMessage());
-                FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, t.getMessage());
+                String why = !loader.isLoaded(id) ? t.getMessage() : String.format("%s; version %s still runs",
+                        t.getMessage(), loadedVersion.get(id));
+                failures.put(id, why);
+                FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_FAILED, why);
                 if (!loader.isLoaded(id)) {
                     loadedSha.remove(id);
                     declaredDefaults.drop(id);
@@ -535,8 +539,7 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
     Map<String, String> nodesRunning(String pluginId) {
         Map<String, String> ret = new LinkedHashMap<>();
         pluginsOnNodes(ret).forEach((node, reply) -> {
-            FeaturePluginInventory listed = reply.getInventories() == null ? null : reply.getInventories().stream()
-                    .filter(p -> pluginId.equals(p.getId())).findFirst().orElse(null);
+            FeaturePluginInventory listed = listed(reply, pluginId);
             if (listed != null) {
                 ret.put(node, String.format("it still lists the plugin as %s", listed.getStatus()));
             } else if (reply.getLoadedIds() != null && reply.getLoadedIds().contains(pluginId)) {
@@ -544,6 +547,29 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             }
         });
         return ret;
+    }
+
+    /**
+     * @return host name of each running management node that does not run this package -&gt; what it has instead, or that
+     * it did not answer
+     */
+    Map<String, String> nodesNotRunning(String pluginId, String sha256) {
+        Map<String, String> ret = new LinkedHashMap<>();
+        pluginsOnNodes(ret).forEach((node, reply) -> {
+            FeaturePluginInventory listed = listed(reply, pluginId);
+            if (listed == null) {
+                ret.put(node, "it does not list the plugin");
+            } else if (!sha256.equals(listed.getSha256()) || !FeaturePluginInventory.STATUS_LOADED.equals(listed.getStatus())) {
+                ret.put(node, String.format("it lists version %s as %s%s", listed.getVersion(), listed.getStatus(),
+                        listed.getError() == null ? "" : ": " + listed.getError()));
+            }
+        });
+        return ret;
+    }
+
+    private static FeaturePluginInventory listed(GetFeaturePluginsOnNodeReply reply, String pluginId) {
+        return reply.getInventories() == null ? null : reply.getInventories().stream()
+                .filter(p -> pluginId.equals(p.getId())).findFirst().orElse(null);
     }
 
     // its records as the plugin list shows them, and what its loader holds
@@ -950,8 +976,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
      * upgrade removes nothing.
      *
      * @return what the caller's refusal adds: that the data was removed and where its backup is, why it is kept and
-     * the undo's own removal that removes it, that it may be partly removed and the command that finishes it, or why
-     * the undo did not finish; null if nothing
+     * the undo's own removal that removes it, that it may be partly removed and the command that finishes it, why
+     * the undo did not finish, or which nodes did not go back; null if nothing
      */
     String undoInstall(String pluginId, FeaturePluginVO previous, String sha256, List<String> created) {
         boolean createdData = previous == null && created != null && !created.isEmpty();
@@ -1000,7 +1026,16 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     : String.format("%s is kept, the undo did not finish: %s", what, why);
         }
         if (!removes) {
-            return null;
+            // by state, as an uninstall: a node that keeps the other version may report no failure
+            Map<String, String> left = previous == null ? nodesRunning(pluginId) : nodesNotRunning(pluginId, previous.getSha256());
+            for (Map.Entry<String, String> e : left.entrySet()) {
+                if (failures.containsKey(e.getKey())) {
+                    e.setValue(failures.get(e.getKey()) + "; " + e.getValue());
+                }
+            }
+            return left.isEmpty() ? null : String.format("management nodes %s %s: %s; the next install or uninstall of a"
+                    + " plugin changes that, or a restart of such a node", left.keySet(), previous == null
+                    ? "still have the plugin" : "do not run version " + previous.getVersion(), left);
         }
         // nothing was backed up or deleted yet
         if (createdData && !created.stream().allMatch(n -> CREATED_NAME.matcher(n).matches())) {

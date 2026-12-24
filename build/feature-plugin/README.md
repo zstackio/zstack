@@ -4170,7 +4170,10 @@ if (!license.isAuthorized("<module-id>")) {
   package's own, and, for a plugin with `lifecycle.cleanup` statements, the rows they delete (what its load made in
   platform tables). An install over what an earlier install left (the schema history exists) reports nothing
   created: its undo removes nothing but those rows of a plugin with cleanup statements (`--created ''`); the undo of
-  an upgrade (back to the version installed before) removes nothing. The install's error says the install is undone
+  an upgrade (back to the version installed before) removes nothing. An undo that removes nothing names in the
+  install's error each node that did not follow, with the version it has and why; that node follows with the next
+  install or uninstall of a plugin or when it starts again. As long as nodes have different versions the plugin list
+  names them in the plugin's error. The install's error says the install is undone
   and, when that removal deleted something, what was removed, naming the backup file and the management node it is
   on; when nothing was left to remove, it adds nothing. Before that removal it makes the same check of every running
   node as an uninstall (above). If that removal cannot run (a node could not unload the plugin, still lists it,
