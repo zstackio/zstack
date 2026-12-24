@@ -565,7 +565,7 @@ def plugin_jars(stage):
     return sorted(glob.glob(os.path.join(stage, 'lib', '*.jar')) + glob.glob(os.path.join(stage, 'drivers', '*.jar')))
 
 
-def plugin_classes(stage, mn_supers=None, jobs=None, mn_flags=None):
+def plugin_classes(stage, mn_supers=None, jobs=None):
     mn_jars = set(glob.glob(os.path.join(stage, 'lib', '*.jar'))) if mn_supers is not None else ()
     for jar in plugin_jars(stage):
         try:
@@ -576,8 +576,6 @@ def plugin_classes(stage, mn_supers=None, jobs=None, mn_flags=None):
                         name, strings, supers = class_info(data)
                         if jar in mn_jars and entry == name.replace('.', '/') + '.class':
                             mn_supers[name] = supers
-                            if mn_flags is not None:
-                                mn_flags[name] = access_flags(data)
                         if jobs is not None and LONG_JOB_FOR in strings:
                             target = dict(class_annotations(data)).get(LONG_JOB_FOR)
                             if target is not None:
@@ -1455,8 +1453,8 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
     modules = [read_module_package(p) for p in module_packages]
     problems += module_package_problems(desc, modules, platforms)
 
-    mn_supers, jobs, mn_flags = {}, {}, {}
-    classes = sorted(plugin_classes(stage, mn_supers, jobs, mn_flags))
+    mn_supers, jobs = {}, {}
+    classes = sorted(plugin_classes(stage, mn_supers, jobs))
     spec = contract_spec(requires.get('contract'))
     contract_version = tuple(map(int, spec.groups())) if spec else (0, 0)
     contract_15 = bool(spec and int(spec.group(1)) == 1 and int(spec.group(2)) >= 5)
@@ -1475,29 +1473,6 @@ def check(stage, platforms, hot_list, jdeps_outputs=None, module_packages=()):
                  for name in mn.get(key) or [] if not os.path.isfile(os.path.join(stage, name))]
     if 'longJobs' in mn and not contract_15:
         problems.append('mn.longJobs requires contract >=1.5')
-    if 'gc' in mn and not contract_15:
-        problems.append('mn.gc requires contract >=1.5')
-    if 'gc' in mn:
-        gc_names = mn.get('gc')
-        own_gc = []
-        roots = {'org.zstack.core.gc.GarbageCollector': 'garbage collector',
-                 'org.zstack.core.gc.EventBasedGarbageCollector': 'garbage collector',
-                 'org.zstack.core.gc.TimeBasedGarbageCollector': 'garbage collector',
-                 'org.zstack.core.gc.CycleBasedGarbageCollector': 'garbage collector'}
-        if not isinstance(gc_names, list) or not gc_names or any(not isinstance(n, str) for n in gc_names) \
-                or len(set(gc_names)) != len(gc_names):
-            problems.append('mn.gc must be a non-empty list of unique plugin GarbageCollector class names')
-        else:
-            prefix = 'org.zstack.plugin.' + desc['id'].replace('-', '') + '.'
-            own_names = {name for name, _, _, _ in classes}
-            for name in gc_names:
-                if (not name.startswith(prefix) or '$' in name or len(name) > 512
-                        or name not in mn_supers or name not in own_names
-                        or mn_flags.get(name, 0) & (0x0200 | 0x0400)
-                        or not _unsupported_kind(name, mn_supers, roots)):
-                    problems.append('invalid plugin mn.gc class: %s' % name)
-                else:
-                    own_gc.append(name)
     resources = {name for name, strings, supers, _ in classes
                  if ENTITY in strings and supers and supers[0] == RESOURCE_VO and name in mn_supers
                  and name in (mn.get('entities') or [])}

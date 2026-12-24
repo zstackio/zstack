@@ -242,15 +242,6 @@ org.zstack.header.rest.APINoSee
 # itself declares
 org.zstack.core.config.GlobalConfigUpdateExtensionPoint
 
-# the explicitly declared feature-plugin GarbageCollector classes (mn.gc, contract 1.5)
-org.zstack.core.gc.CycleBasedGarbageCollector
-org.zstack.core.gc.EventBasedGarbageCollector
-org.zstack.core.gc.GC
-org.zstack.core.gc.GCCompletion
-org.zstack.core.gc.GarbageCollector
-org.zstack.core.gc.TimeBasedGarbageCollector
-org.zstack.core.gc.Trigger
-
 # internal classes, even where a pattern above matches
 !*Impl
 !*Base

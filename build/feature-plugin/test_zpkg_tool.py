@@ -171,33 +171,6 @@ class TestCheck(CheckCase):
                     dict(pair, arch=['x86_64']), {'hostOs': ['h84r'], 'arch': ['aarch64']}):
             self.assertTrue(any('applicability' in e for e in self.run_check(desc=dict(d, applicability=bad))))
 
-    def test_declared_plugin_gc_must_be_a_concrete_owned_gc_class(self):
-        name = 'org.zstack.plugin.tpm.CleanupGC'
-        base = 'org.zstack.core.gc.EventBasedGarbageCollector'
-        self.platform_has(base)
-        good = {'requires': {'sdk': '>=1.0 <2', 'contract': '>=1.5'}, 'platform': None,
-                'mn': {'gc': [name]}}
-        class_files = {name: make_class(name, (), (base,))}
-        # with the annotation of the fields it keeps
-        self.assertEqual([], self.run_check(refs=['org.zstack.core.gc.GC'], desc=good, class_files=class_files))
-
-        for bad_name, bad_class in (
-                ('org.zstack.plugin.other.CleanupGC', class_files[name]),
-                (name, make_class(name, (), ('java.lang.Object',))),
-                (name, make_class(name, (), (base,), flags=0x421))):
-            bad = dict(good, mn={'gc': [bad_name]})
-            problems = self.run_check(desc=bad, class_files={bad_name: bad_class})
-            self.assertTrue(any(p.startswith('invalid plugin mn.gc class:') for p in problems), problems)
-
-    def test_gc_declaration_requires_contract_15_and_unique_names(self):
-        name = 'org.zstack.plugin.tpm.CleanupGC'
-        gc = {'gc': [name]}
-        self.assertIn('mn.gc requires contract >=1.5',
-                      self.run_check(desc={'mn': gc, 'platform': None}))
-        contract = {'requires': {'sdk': '>=1.0 <2', 'contract': '>=1.5'}, 'platform': None}
-        self.assertTrue(any('mn.gc must be a non-empty list of unique' in p
-                            for p in self.run_check(desc=dict(contract, mn={'gc': [name, name]}))))
-
     def test_reference_outside_hot_list_makes_restart(self):
         problems, activation, reasons = self.run_full(refs=['org.zstack.compute.vm.VmInstanceBase'])
         self.assertEqual([], problems)

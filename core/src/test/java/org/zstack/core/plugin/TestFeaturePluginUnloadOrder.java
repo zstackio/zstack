@@ -794,31 +794,6 @@ public class TestFeaturePluginUnloadOrder {
         }
     }
 
-    @Test(timeout = 60000)
-    public void cleanUpJobsDoNotWaitForAPluginThatIsBeingLoaded() throws Exception {
-        HangingBean.hangIn("start");
-        FeaturePluginLoader loader = loaderOfReadyNode();
-        limitTo(loader, 20000);
-        File dir = pluginDir(HANGING_BEAN);
-        Thread load = new Thread(() -> loader.load("probe", dir));
-        load.setDaemon(true);
-        load.start();
-        try {
-            while (!HangingBean.steps.contains("start")) {
-                Thread.sleep(10);
-            }
-            FutureTask<Class<?>> job = new FutureTask<>(() -> loader.garbageCollectorClass("org.zstack.core.gc.Probe"));
-            Thread lookup = new Thread(job);
-            lookup.setDaemon(true);
-            lookup.start();
-            assertNull(job.get(5, TimeUnit.SECONDS));
-        } finally {
-            HangingBean.released.countDown();
-            load.join();
-            FileUtils.deleteQuietly(dir);
-        }
-    }
-
     // the limits of a plugin's own code, and the text of a failure without the platform's error facade
     @SuppressWarnings("unchecked")
     static void limitTo(FeaturePluginLoader loader, long millis) throws Exception {

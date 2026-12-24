@@ -43,7 +43,6 @@ import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.header.identity.rbac.RBAC;
 import org.zstack.header.identity.rbac.RBACDescription;
-import org.zstack.core.gc.GarbageCollector;
 import org.zstack.header.longjob.LongJobFor;
 import org.zstack.header.managementnode.ManagementNodeReadyExtensionPoint;
 import org.zstack.header.message.APIMessage;
@@ -120,7 +119,6 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         int contractMinor = -1;
         List<Class<?>> classes = new ArrayList<>();
         List<Class<?>> entities = new ArrayList<>();
-        final Set<String> gcClasses = new HashSet<>();
         EntityManagerFactory emf;
         volatile GenericXmlApplicationContext context;
         final List<PluginExtension> extensions = new ArrayList<>();
@@ -248,20 +246,6 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
     synchronized List<RBAC.Role> contractRoles(String id) {
         Plugin plugin = loaded.get(id);
         return plugin != null && plugin.contractMinor >= 0 ? plugin.rbac.getRoles() : Collections.emptyList();
-    }
-
-    // asked for the jobs of the platform, too, and by a plugin's own code while this loader waits for it
-    public Class<?> garbageCollectorClass(String name) {
-        for (Plugin plugin : loaded.values()) {
-            if (plugin.gcClasses.contains(name)) {
-                for (Class<?> candidate : plugin.classes) {
-                    if (candidate.getName().equals(name) && candidate.getClassLoader() == plugin.classLoader) {
-                        return candidate;
-                    }
-                }
-            }
-        }
-        return null;
     }
 
     public Set<String> loadedIds() {
@@ -516,41 +500,6 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
                         if (e.getName().endsWith(".class")) {
                             String name = e.getName().substring(0, e.getName().length() - ".class".length()).replace('/', '.');
                             p.classes.add(Class.forName(name, false, p.classLoader));
-                        }
-                    }
-                }
-            }
-            Object declaredGc = mn.get("gc");
-            if (declaredGc != null || mn.containsKey("gc")) {
-                if (p.contractMinor < 5 || !(declaredGc instanceof List) || ((List<?>) declaredGc).isEmpty()) {
-                    throw new CloudRuntimeException("mn.gc must be a non-empty list and requires contract >=1.5");
-                }
-                String prefix = "org.zstack.plugin." + id.replace("-", "") + ".";
-                for (Object value : (List<?>) declaredGc) {
-                    if (!(value instanceof String)) {
-                        throw new CloudRuntimeException("mn.gc contains an invalid class name");
-                    }
-                    String name = (String) value;
-                    if (!name.startsWith(prefix) || name.length() > 512 || name.contains("$")
-                            || !p.gcClasses.add(name)) {
-                        throw new CloudRuntimeException("mn.gc contains an invalid or duplicate class: " + name);
-                    }
-                    Class<?> gcClass = null;
-                    for (Class<?> candidate : p.classes) {
-                        if (candidate.getName().equals(name)) {
-                            gcClass = candidate;
-                            break;
-                        }
-                    }
-                    int modifiers = gcClass == null ? Modifier.ABSTRACT : gcClass.getModifiers();
-                    if (gcClass == null || gcClass.getClassLoader() != p.classLoader
-                            || !GarbageCollector.class.isAssignableFrom(gcClass)
-                            || Modifier.isAbstract(modifiers) || Modifier.isInterface(modifiers)) {
-                        throw new CloudRuntimeException("mn.gc class must be a concrete plugin GarbageCollector: " + name);
-                    }
-                    for (Plugin loadedPlugin : loaded.values()) {
-                        if (!id.equals(loadedPlugin.id) && loadedPlugin.gcClasses.contains(name)) {
-                            throw new CloudRuntimeException("mn.gc class is already declared by another loaded plugin: " + name);
                         }
                     }
                 }

@@ -76,7 +76,6 @@ packed, not run.
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
 | do something at fixed times | [Running an action on the platform scheduler](#running-an-action-on-the-platform-scheduler-contract-15) | `ScheduledAction` (reserved) |
 | run a long task with progress | [Plugin long jobs](#plugin-long-jobs-contract-15) | `@LongJobFor` (reserved) |
-| repeat a clean-up until it works | [Jobs that clean up later](#jobs-that-clean-up-later-contract-15) | `mn.gc` (reserved) |
 | send many small changes in a few commands | [Requests that can go together](#requests-that-can-go-together-contract-18) | `CoalesceQueue` (reserved) |
 | name an operation and its resource in the audit | [Operation records](#operation-records) | `<id>.auditApi.<message class>`; `APIAuditor` (reserved) |
 | keep a password or a key | [Secrets](#secrets) | `@EncryptColumn`, `@NoLogging`; `secretCommand`, `<secret>true</secret>` (both reserved) |
@@ -1057,7 +1056,7 @@ in the host's queue, so a hook delays every operation on the host while it runs:
 `sdk.mask_reply_fields`.*
 
 The management node part calls a path of its own agent part, below `/plugin/<id>/`, with a `KVMHostAsyncHttpCallMsg` to
-the host and reads the answer from the reply. The example net-probe has both sides, "Jobs that clean up later" the call.
+the host and reads the answer from the reply. The example net-probe has both sides.
 
 A bean of the plugin that implements `org.zstack.header.plugin.contract.AgentCommandPayload` (contract 1.2; no
 extension declaration is needed, the plugin's beans are read when it loads) sends the plugin's data to its kvmagent
@@ -1950,88 +1949,6 @@ and support reading existing job data on upgrade.
 4. During unload, local unfinished jobs are released. Nodes without that job type leave them unclaimed.
    A permanent uninstall must pass the control tool's in-use check.
    Custom audit handlers and custom API timeout overrides are not supported for these jobs.
-
-### Jobs that clean up later (contract 1.5)
-
-*Reserved, see [Contents](#contents).*
-
-Some work has to be done although it cannot be done now: a host is not connected, a storage does not answer. The
-platform keeps such work as a job and runs it again until it succeeds. The package names the classes of its jobs:
-
-```yaml
-mn:
-  gc: [org.zstack.plugin.sample.ClearHostGC]
-```
-
-```java
-public class ClearHostGC extends TimeBasedGarbageCollector {
-    @GC
-    public String hostUuid; // the host to clean, kept with the job
-
-    static void later(String hostUuid) {
-        ClearHostGC gc = new ClearHostGC();
-        gc.NAME = "sample-clear-" + hostUuid;
-        gc.hostUuid = hostUuid;
-        gc.deduplicateSubmit(10L, TimeUnit.MINUTES);
-    }
-
-    @Override
-    protected void triggerNow(GCCompletion completion) {
-        if (!dbf.isExist(hostUuid, HostVO.class)) {
-            completion.cancel(); // the host is gone, nothing is left to clean
-            return;
-        }
-        KVMHostAsyncHttpCallMsg msg = new KVMHostAsyncHttpCallMsg();
-        msg.setHostUuid(hostUuid);
-        msg.setPath("/plugin/sample/clear");
-        msg.setCommand(Collections.emptyMap());
-        bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
-        bus.send(msg, new CloudBusCallBack(completion) {
-            @Override
-            public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
-                    completion.fail(reply.getError()); // again in 10 minutes
-                    return;
-                }
-                AgentResponse answer = ((KVMHostAsyncHttpCallReply) reply).toResponse(AgentResponse.class);
-                if (answer.isSuccess()) {
-                    completion.success();
-                } else {
-                    completion.fail(Platform.operr("ORG_ZSTACK_PLUGIN_SAMPLE_10003", "%s", answer.getError()));
-                }
-            }
-        });
-    }
-}
-```
-
-The plugin calls `ClearHostGC.later(hostUuid)` where it finds that the work cannot be done now.
-
-- `NAME` is the name of the job in the list of all jobs of the cloud: begin it with the id of the plugin.
-  `deduplicateSubmit` keeps no second job while one of this name waits, `submit` always keeps one more.
-- Only the fields with `@GC` are kept with the job. Every other field is empty when the job runs after a restart. They
-  are stored as plain text: put no secret into them.
-- `triggerNow` ends with exactly one call: `success()`, `cancel()` when nothing is left to do, or `fail(error)`.
-- The class it extends says when the job runs. `TimeBasedGarbageCollector`: after the time given, and again after the
-  same time as long as it fails. `CycleBasedGarbageCollector`: again after a success too. `EventBasedGarbageCollector`:
-  when an event comes that its `setup()` names with `onEvent(path, (tokens, data) -> ...)`, and once when a management
-  node takes the job over.
-- A class of the list is public, not nested, below `org.zstack.plugin.<id without hyphens>`, and has a constructor
-  without arguments. Build it with the `pom.xml` of the template: the weaving there fills `dbf`, `bus` and `evtf`.
-- **A waiting job survives an update of the package and a restart of the management nodes.** Within a minute the
-  platform starts it again, with the class that is loaded then. A new version therefore keeps the name of the class and
-  reads the fields that the old one stored.
-- A run that is in progress during the update may end with the old class, and the job then runs once more with the new
-  one. `triggerNow` must be safe to run twice.
-- Submit no job in the `stop()` of a component. The open jobs are handed over before it is called, so this one would go
-  on with the old class until it is done or the management node restarts.
-- Keep a class in the list, also when nothing submits it any more. A version that takes a class out, or puts one back,
-  is refused while the cloud has jobs of that class, finished ones too. A finished job is deleted after 14 days, unless
-  the administrator set another time.
-- The package cannot be uninstalled while one of its jobs is not finished. An uninstall that deletes the data of the
-  plugin deletes the finished ones.
-- An administrator lists the jobs with `QueryGCJob`, runs one at once with `TriggerGCJob` and deletes one with
-  `DeleteGCJob`, for example one that can never succeed.
 
 ### Operation records
 
