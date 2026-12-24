@@ -69,7 +69,7 @@ packed, not run.
 | limit what an account can use | [Limits per account](#limits-per-account) | `ResourceQuota` (reserved) |
 | have settings, for the cloud or for one resource | [Per-resource settings](#per-resource-settings) | `@GlobalConfigDefinition`, `@BindResourceConfig` |
 | take an option along with an operation of the platform | [System tags on existing operations](#system-tags-on-existing-operations) | `@TagDefinition` |
-| run a long task with progress | [Plugin long jobs](#plugin-long-jobs) | `@LongJobFor` (reserved) |
+| run a long task with progress | [Plugin long jobs](#plugin-long-jobs) | `@LongJobFor` |
 | send many small changes in a few commands | [Requests that can go together](#requests-that-can-go-together) | `CoalesceQueue` (reserved) |
 | name an operation and its resource in the audit | [Operation records](#operation-records) | `<id>.auditApi.<message class>`; `APIAuditor` |
 | keep a password or a key | [Secrets](#secrets) | `@EncryptColumn`, `@NoLogging`; `secretCommand`, `<secret>true</secret>` (both reserved) |
@@ -2146,8 +2146,6 @@ signature. The queue is one of the management node's: the other node has its own
 
 ### Plugin long jobs
 
-*Reserved, see [Contents](#contents).*
-
 For an export in plugin `job-probe`, declare the plugin's own API message in the descriptor.
 
 ~~~yaml
@@ -2165,22 +2163,32 @@ and support reading existing job data on upgrade.
    local longjob service with the simple API class name, the account, a stable request id and the job
    data. Use the original caller's account. Keep credentials and sessions out of job data.
    Direct submission of a plugin type through `APISubmitLongJobMsg` stays closed.
+   Answer the call at once, with the job of `SubmitLongJobReply.getInventory()` as the `inventory` of its event: the
+   operation on the page then ends when the job ends, and the list of current tasks shows its progress and offers to
+   cancel it. After any other answer the operation has ended, whatever the job does.
 2. Declare one concrete Spring bean in the plugin context implementing `LongJob`, annotated with
    `@LongJobFor(APIPlugin_job_probe_ExportMsg.class)`. The same bean handles concurrent jobs.
    Keep per-job state by job UUID. Report progress from the operation's API context with
    `ProgressReportService.reportProgress("33")`. A job of several steps divides its range with
    `splitTaskStage(getTaskStage(), weights)` and names the range of the step that runs with `markTaskStage`, so
-   an operation of the platform that the step asks for reports its progress within that range. For steps side by
+   an operation of the platform that the step asks for reports its progress within that range. A step that asks for
+   the same operation several times gives each its own range, or the progress goes back every time. For steps side by
    side `markParallelTaskStage` gives one stage, on which each step calls `markSubStage`. Return promptly and
    finish the supplied completion exactly once. The 30-second limit bounds the method call, including its queue time.
    Asynchronous work can outlive the call. Timing out does not interrupt a thread.
+   Fail with an error of the plugin's own that has the platform's as its cause: the page shows its text in the user's
+   language (`classes/i18n/globalErrorCodeMapping/`). A cancelled job keeps no reason.
 3. Override `cancel` if supported. Implement idempotent `resume` to continue interrupted work from
    persisted state. Loading after a switch or node loss uses the normal ownership hash to start waiting
    jobs and resume running jobs. Without resume support, cleanup and failure follow the platform rules.
+   A node that stops answers every message its jobs still wait for, with `SYS.1012` or with a failure that comes from
+   it, and `ResourceDestinationMaker.isNodeInCircle(Platform.getManagementServerId())` is false from then on. Undo
+   nothing in this case and do not complete the job: the other node resumes it.
    A user suspension is preserved. Completion from a removed registration is ignored. The plugin must
    stop its own workers when stopped. External side effects need their own idempotency checks.
 4. During unload, local unfinished jobs are released. Nodes without that job type leave them unclaimed.
-   A permanent uninstall must pass the control tool's in-use check.
+   A permanent uninstall must pass the control tool's in-use check, which refuses it while a job of the plugin has not
+   ended. An upgrade is not refused: the new version resumes the job.
    Custom audit handlers and custom API timeout overrides are not supported for these jobs.
 
 ### Operation records
