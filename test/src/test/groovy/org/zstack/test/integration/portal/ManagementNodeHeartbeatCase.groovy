@@ -1,6 +1,7 @@
 package org.zstack.test.integration.portal
 
 import org.zstack.core.Platform
+import org.zstack.core.cloudbus.ResourceDestinationMakerImpl
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.header.managementnode.ManagementNodeState
@@ -37,6 +38,7 @@ class ManagementNodeHeartbeatCase extends SubCase {
 
         testGetVersion()
         testUnexpectedManagementNodeRecord()
+        testStartingManagementNodeGetsNoWork()
         testRecreateManagementNodeRecordWithManagedExistingRecord()
     }
 
@@ -87,6 +89,37 @@ class ManagementNodeHeartbeatCase extends SubCase {
             }
         } finally {
             PortalGlobalProperty.MAX_HEARTBEAT_FAILURE = 5
+        }
+    }
+
+    void testStartingManagementNodeGetsNoWork() {
+        ResourceDestinationMakerImpl destinationMaker = bean(ResourceDestinationMakerImpl.class)
+        ManagementNodeVO vo = new ManagementNodeVO(
+                hostName: "127.0.0.33",
+                // mock a future heartbeat
+                heartBeat: Timestamp.valueOf(LocalDateTime.now().plusSeconds(5)),
+                uuid: Platform.uuid,
+                port: 8080,
+                state: ManagementNodeState.JOINING
+        )
+        dbf.persist(vo)
+
+        try {
+            // the first reply to it needs its address
+            assert destinationMaker.getNodeInfo(vo.uuid)?.nodeIP == vo.hostName
+            assert !destinationMaker.isNodeInCircle(vo.uuid)
+
+            vo.state = ManagementNodeState.RUNNING
+            dbf.update(vo)
+            retryInSecs {
+                assert destinationMaker.isNodeInCircle(vo.uuid)
+            }
+        } finally {
+            dbf.removeByPrimaryKey(vo.uuid, ManagementNodeVO.class)
+        }
+
+        retryInSecs {
+            assert !destinationMaker.isNodeInCircle(vo.uuid)
         }
     }
 

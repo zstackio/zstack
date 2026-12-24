@@ -7,6 +7,7 @@ import org.zstack.core.db.Q;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.managementnode.ManagementNodeChangeListener;
 import org.zstack.header.managementnode.ManagementNodeInventory;
+import org.zstack.header.managementnode.ManagementNodeState;
 import org.zstack.header.managementnode.ManagementNodeVO;
 import org.zstack.utils.hash.ApacheHash;
 import org.zstack.utils.hash.ConsistentHash;
@@ -85,8 +86,12 @@ public class ResourceDestinationMakerImpl implements ManagementNodeChangeListene
                 throw new ManagementNodeNotFoundException(nodeUuid);
             }
 
-            nodeHash.add(nodeUuid);
-            info = nodes.put(nodeUuid, new NodeInfo(vo));
+            info = new NodeInfo(vo);
+            // a node that is still starting gets its replies but no work: the heartbeat check knows running nodes only
+            if (vo.getState() == ManagementNodeState.RUNNING) {
+                nodeHash.add(nodeUuid);
+                nodes.put(nodeUuid, info);
+            }
         }
 
         return info;
