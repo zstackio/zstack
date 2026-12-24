@@ -4261,7 +4261,9 @@ running management node follows it within 30 seconds.
 ## Hosts that refuse or fail a plugin's kvmagent part
 
 - The management nodes load a plugin first; then each node pushes its kvmagent part to the connected hosts it
-  manages, and a host that is connecting or disconnected gets it from the kvm playbook when it connects. What a
+  manages, and a host that is connecting or disconnected gets it from the kvm playbook when it connects. The other
+  node may have run that playbook with other packages: the node that connects the host pushes what the host then
+  lacks. A part the connecting node does not list stays on the host until the host's next playbook. What a
   host answers never fails or undoes the install or upgrade: "installed on the platform, not yet on every host" is
   a normal state, and the plugin list shows it.
 - Both ways lay the same archive, which zstack-ctl cuts from the package: its files owned by root, each with its
