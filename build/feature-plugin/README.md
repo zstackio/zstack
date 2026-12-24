@@ -4305,7 +4305,7 @@ another cause first when a management node does not start (`management-server.lo
 | switch all plugins off | 全部停用 on the page, or `zstack-ctl plugin disable --all` on one management node |
 | switch it on again | 启用, or `zstack-ctl plugin enable <id>` (`--all` for every plugin). Dozens of plugins at once take one to two minutes. If it cannot run on a management node, it is off again and the page says why: the message shows two lines, click it to read all of it. In the list, rest the pointer on the state |
 | remove it, its data may go | uninstall it on the page. Its data is saved in a file first, then deleted |
-| go back to the version before | switch the plugin off, run `zstack-ctl plugin install <package of that version>.zpkg --rollback` on one management node, then switch it on again. It takes about two minutes, nothing is restarted, data, settings and roles stay, and a later upgrade goes as usual. While the plugin is enabled the command is refused: the management nodes would go on with the newer version. The page does not take a lower version |
+| go back to the version before | switch the plugin off, run `zstack-ctl plugin install <package of that version>.zpkg --rollback` on one management node, then switch it on again. It takes about two minutes, nothing is restarted, data, settings and roles stay, and a later upgrade goes as usual. If the other management node never had that version, run `zstack-ctl plugin add <package>` there first. The page does not take a lower version |
 | a management node does not start, and its log names a plugin | on that node `zstack-ctl plugin disable <id>`, then start it: `zstack-ctl start`, on a pair `zsha2 start-node` |
 | a package file is missing or damaged on a running management node | the list names the file, and the nodes that lack it when others have it. On each node that lacks it, as root, `zstack-ctl plugin add <file>` with the same package, then 启用 if the plugin is off, 停用 and 启用 if it is on: enabling a plugin that is on changes nothing. The name of the file has to end with `.zpkg`. It replaces a damaged file of the same name; if an installed plugin refers to other content under this name, give the file another name |
 | one host does not run it | remove the cause named in the list, then reconnect that host |
@@ -4541,9 +4541,8 @@ question whose states cannot be read.
 - The `managementNodeReady()` of the plugins run after those of the platform, once at each start of a node; of a plugin
   loaded into a running node, at the end of its load.
 - An install changes nothing when another running management node does not answer within ten seconds, and a change waits
-  at most five minutes for the other node. A node that missed a change catches up when a management node joins or
-  leaves; while the version it should run cannot be had, it keeps the one it runs until the next operation on any
-  package.
+  at most five minutes for the other node. A node that missed a change catches up within a minute or two; while the
+  version it should run cannot be had, it keeps the one it runs until the next operation on any package.
 - When an install was killed and the same package is refused because its files are not on this node, `zstack-ctl plugin
   reconcile` lays them out.
 
