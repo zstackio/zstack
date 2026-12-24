@@ -162,7 +162,7 @@ public class MemoryOperationExceptionI18nTest {
             MemoryConfigurationGuard tenant = guardFor(Collections.singletonList("host-1"));
             for (APIMessage api : vmSwitchMessages("tenant", key[0], key[1])) {
                 try {
-                    tenant.intercept(api);
+                    interceptAsMediator(tenant, api);
                     fail(api.getClass().getSimpleName() + " must be denied to a tenant for " + key[1]);
                 } catch (ApiMessageInterceptionException expected) {
                     assertEquals("MEMORY_PERMISSION_DENIED", expected.getError().getCode());
@@ -171,7 +171,7 @@ public class MemoryOperationExceptionI18nTest {
             MemoryConfigurationGuard admin = guardFor(null);
             for (APIMessage api : vmSwitchMessages("admin", key[0], key[1])) {
                 if (!(api instanceof APIDeleteResourceConfigMsg)) { // its capacity rule needs the repository
-                    admin.intercept(api);
+                    interceptAsMediator(admin, api);
                 }
             }
         }
@@ -199,13 +199,26 @@ public class MemoryOperationExceptionI18nTest {
         return guard;
     }
 
+    /** The API mediator hands a message only to the interceptors registered for its class; null stands for every class. */
+    @SuppressWarnings("rawtypes")
+    private static void interceptAsMediator(MemoryConfigurationGuard guard, APIMessage api) {
+        List<Class> classes = guard.getMessageClassToIntercept();
+        if (classes == null || classes.stream().anyMatch(clazz -> ((Class<?>) clazz).isInstance(api))) {
+            guard.intercept(api);
+        }
+    }
+
+    /** Like the premium API that clones VMs: no APICreateMessage, but its system tags go to the new VMs. */
+    private static class CloneLikeMsg extends APIMessage {
+    }
+
     private static SessionInventory session(String account) {
         SessionInventory session = new SessionInventory();
         session.setAccountUuid(account);
         return session;
     }
 
-    /** Every way a VM setting is set, changed or removed: by API, as a system tag, or when the VM is created. */
+    /** Every way a VM setting is set, changed or removed: by API, as a system tag, or when the VM is created or cloned. */
     private static List<APIMessage> vmSwitchMessages(String account, String category, String name) {
         String tag = String.format("resourceConfig::%s::%s::false", category, name);
         APIUpdateResourceConfigMsg update = new APIUpdateResourceConfigMsg();
@@ -222,7 +235,9 @@ public class MemoryOperationExceptionI18nTest {
         systemTags.setResourceUuid("vm-1"); systemTags.setTags(Collections.singletonList(tag));
         APICreateVmInstanceMsg create = new APICreateVmInstanceMsg();
         create.setSystemTags(Collections.singletonList(tag));
-        List<APIMessage> messages = Arrays.<APIMessage>asList(update, updates, delete, systemTag, systemTags, create);
+        CloneLikeMsg clone = new CloneLikeMsg();
+        clone.setSystemTags(Collections.singletonList(tag));
+        List<APIMessage> messages = Arrays.<APIMessage>asList(update, updates, delete, systemTag, systemTags, create, clone);
         messages.forEach(api -> api.setSession(session(account)));
         return messages;
     }
