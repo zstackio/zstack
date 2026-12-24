@@ -1138,7 +1138,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
                     : t.getMessage();
             // a failed rollback may leave the plugin installed, and remove-data refuses an installed plugin
             return !removes ? String.format("the undo did not finish: %s", why) : rolledBack && stop != null
-                    ? String.format("%s is kept, the undo did not finish: %s; to remove it, %s", what, why, stop)
+                    ? String.format("%s is kept, the undo did not finish: %s; to remove it, %s, or install the same"
+                            + " package again", what, why, stop)
                     : String.format("%s is kept, the undo did not finish: %s", what, why);
         }
         if (!removes) {
@@ -1171,8 +1172,8 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
         }
         if (!failures.isEmpty()) {
             // nothing was backed up or deleted
-            return String.format("%s is kept: management nodes %s could not unload the plugin: %s; to remove it, %s",
-                    what, failures.keySet(), failures, stop);
+            return String.format("%s is kept: management nodes %s could not unload the plugin: %s; to remove it, %s,"
+                    + " or install the same package again", what, failures.keySet(), failures, stop);
         }
         try {
             String backup = (String) runCtlJson(String.format("remove-data %s --json --sha256 %s --created %s",
