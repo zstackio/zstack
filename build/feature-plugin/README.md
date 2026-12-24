@@ -314,7 +314,9 @@ A DNS record is a line of dnsmasq: `address`, `host-record`, `cname`, `txt-recor
 `server` and `local` for a named domain, and since 1.9 `mx-host` with its host, `naptr-record` and `caa-record`. Blanks
 and `#` are for the texts of a `txt-record` only, since 1.9, each text in double quotes and at most 255 characters long.
 A router whose dnsmasq is older than 2.80 does not know `caa-record`; the plugin is Failed there and gives that router
-no record at all.
+no record at all. A domain in `address`, `server` or `local` and an alias in `cname` belong to the plugin that gave them
+to the router first: a set of another plugin that names one of them is refused, and the reason names the owner. A
+domain below it is free.
 
 ```java
 set.dnsmasq("host-record=mail.example.local,192.0.2.20", "mx-host=example.local,mail.example.local,10",
