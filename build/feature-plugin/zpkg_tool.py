@@ -75,6 +75,8 @@ UI_CREATE_FORMS_18 = (
     'CreateVolume', 'CreateImage', 'CreateHost', 'CreateCluster', 'CreateFlatNetwork', 'CreateVpcNetwork', 'CreateVip',
     'CreateEip', 'CreateSecurityGroup', 'CreateLoadBalancer', 'CreateListener', 'CreateBackupJob',
     'CreateInstanceOffering', 'CreateDiskOffering')
+# The pages contract 1.9 opened to the cards of plugins.
+UI_CARD_PAGES_19 = ('Monitor', 'Inspection')
 UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab', 'IAM2Project'),
             ('list.column', 'SecurityGroupRule'), ('list.column', 'Host.VmInstance'), ('list.column', 'VmInstance'),
             ('list.column', 'Volume'), ('detail.field', 'VmInstance'),
@@ -90,6 +92,7 @@ UI_SLOTS = (('detail.tab', 'Host'), ('detail.tab', 'VmInstance'), ('detail.tab',
             ('action.hide', 'L3Network'),
             *UI_TOOLKIT_SLOTS,
             *(('form.field', name) for name in UI_CREATE_FORMS_18),
+            *(('dashboard.card', name) for name in UI_CARD_PAGES_19),
             *(('replace.block', name) for name in REPLACE_BLOCKS))
 SLOT_KINDS = ('detail.tab', 'list.column', 'detail.field', 'form.field', 'dashboard.card')
 # Whose part may declare that it calls no interface of the plugin ("requiredApis": []), from contract 1.8.
@@ -2024,7 +2027,7 @@ def ui_form_of_18(entry):
     kind, own = entry.get('slot'), ui_own_code(entry)
     return (kind == 'list.column' and (not own or any(k in entry for k in ('column', 'export', 'filter')))
             or kind == 'form.field' and ('required' in entry or entry.get('resource') in UI_CREATE_FORMS_18)
-            or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') == 'Tenant')
+            or kind == 'dashboard.card' and (not own or 'count' in entry or entry.get('resource') in ('Tenant',) + UI_CARD_PAGES_19)
             or kind == 'console.action' and own)
 
 
@@ -2068,6 +2071,8 @@ def ui_search_field_reason(field, version):
 def ui_form_reasons(entry, version):
     """What is wrong with an entry in a form of contract 1.8."""
     kind, own = entry['slot'], ui_own_code(entry)
+    if kind == 'dashboard.card' and entry['resource'] in UI_CARD_PAGES_19 and version < (1, 9):
+        return ['ui slot %s %s requires contract >=1.9' % (kind, entry['resource'])]
     if version < (1, 8):
         return ['ui slot %s %s in this form requires contract >=1.8' % (kind, entry['resource'])]
     if kind == 'list.column':
@@ -2079,6 +2084,8 @@ def ui_form_reasons(entry, version):
                       or own and 'column' not in entry and not entry.get('export') and not entry.get('filter')))
     elif kind == 'form.field':
         right = type(entry.get('required', False)) is bool
+    elif kind == 'dashboard.card' and entry['resource'] == 'Inspection' and not own:
+        return ['dashboard.card Inspection: the platform counts on Dashboard, Tenant and Monitor only']
     elif kind == 'dashboard.card':
         right = 'count' not in entry if own else entry.get('module') == 'count' and _ui_count(entry.get('count'))
     else:

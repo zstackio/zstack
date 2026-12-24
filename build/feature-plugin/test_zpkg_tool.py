@@ -2259,6 +2259,21 @@ class TestUiCheck(CheckCase):
                         [dict(card, title='tpm.absent')], [dict(card, accountUuid='other')]):
             self.assertTrue(check(entries), entries)
 
+    def test_a_card_on_the_administrators_screen_or_the_inspection_page_needs_1_9(self):
+        screen = {'slot': 'dashboard.card', 'resource': 'Monitor', 'module': './Card', 'title': 'tpm.tab'}
+        page = dict(screen, resource='Inspection')
+        count = dict(screen, module='count', count={'lists': ['Vip']})
+        shared = json.dumps({'shared': [{'name': zpkg_tool.UI_TOOLKIT, 'singleton': True}]})
+
+        def check(entries, contract='>=1.9'):
+            return self.ui_stage(files={'ui/slots.json': json.dumps(entries), 'ui/remote/mf-manifest.json': shared},
+                                 requires={'contract': contract})
+
+        self.assertEqual([], check([screen, page, count]))
+        for entry in (screen, page, count):
+            self.assertEqual(['ui slot dashboard.card %s requires contract >=1.9' % entry['resource']], check([entry], '>=1.8'))
+        self.assertEqual(['dashboard.card Inspection: the platform counts on Dashboard, Tenant and Monitor only'],
+                         check([dict(count, resource='Inspection')]))
 
     def test_remote_package_may_declare_native_kinds(self):
         toolbar = {'slot': 'list.toolbar', 'resource': 'VmInstance', 'module': './Filter', 'title': 'tpm.tab'}

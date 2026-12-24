@@ -549,6 +549,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | the ports of a host whose loss does not count for its high availability | [Ports that carry no business network](#ports-that-carry-no-business-network-contract-19) |
 | a tab on the settings page 高可用策略 | "A page without an object" in [Page slots](#page-slots) |
 | a search field of the object that the rows of a list belong to, such as the address of a load balancer | "Search fields of a related object" in [Selecting native controls](#selecting-native-controls-contract-15) |
+| a card on the administrator's monitor screen and on the inspection page | "Cards of the other pages" in [Page slots](#page-slots) |
 
 ### What contract 1.8 changes for earlier packages
 
@@ -2756,7 +2757,9 @@ load-failed text. The platform's slots (a module package adds those its module d
 | `list.action` (reserved) | `VmInstance`; every list with a batch menu (1.8) | main VM list; the list (1.8) | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place (1.8): `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. From contract 1.8 a `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` (reserved) | `Tenant` | monitor screen of an account or a project (1.8) | `{}` | adds the card, on the white ground and with the text color it has on the home page |
-| `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8) | the same two pages | no page code | the platform counts and draws ("Cards that count") |
+| `dashboard.card` | `Monitor` | the administrator's monitor screen (1.9) | `{}` | adds the card under the platform's screen, as on `Tenant` |
+| `dashboard.card` | `Inspection` | the inspection page 一键巡检 (1.9) | `{}` | adds the card under the content of the page; it has no part in the score and the report |
+| `dashboard.card` with the module `count` | `Dashboard`, `Tenant` (1.8), `Monitor` (1.9) | the same pages | no page code | the platform counts and draws ("Cards that count") |
 | `console.action` with a module `./Name` | `VmInstance` | console of a VM (1.8) | `{uuid, title, trigger}` | a button of its own that opens the plugin's window |
 | `search.resource` | `GlobalSearch` | Cloud header search | the selected UUID in the declared page's query string | displays matching plugin objects with native resource rows |
 
@@ -2766,6 +2769,15 @@ page code: [Selecting native controls](#selecting-native-controls-contract-15).
 Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
 `cluster-batch-l2` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
 `guest-partition-grow` (`form.field`), `mn-health` (`dashboard.card`) and `console-send-file` (`console.action`).
+
+**Cards of the other pages (contract 1.9).** `Monitor` is the screen of an administrator, `Tenant` that of an account or a
+project. The platform's part of the administrator's screen stays as high as the window: the cards follow when the user
+scrolls. `Inspection` takes page code only (`./Name`), before, during and after an inspection.
+
+```json
+[{"slot":"dashboard.card","resource":"Monitor","module":"count","title":"bare-metal.nodes","count":{"lists":["BareMetalNode"]}},
+ {"slot":"dashboard.card","resource":"Inspection","module":"./VolumeLocks","title":"volume-locks.card"}]
+```
 
 **Names of lists and pages (contract 1.8).** `list.toolbar`, `list.action`, `list.column`, `list.filter`, `detail.tab`,
 `detail.field`, `globalConfig.field` and `action.hide` take the lists and detail pages of the whole platform as
@@ -3317,7 +3329,7 @@ without page code. The platform counts in the session of the user, with one requ
 - A condition has the key of a field of the rows, an operator (`=`, `!=`, `>`, `>=`, `<`, `<=`, `like`, `not like`, `in`,
   `not in`, `is null`, `not null`) and, except for the last two, a value; `in` and `not in` take a list of up to 50,
   `like` finds the value anywhere in the field.
-- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` what the user may read. A
+- `Tenant` counts what belongs to the signed-in account or project, `Dashboard` and `Monitor` what the user may read. A
   `MessageSource` has no owner, so its number on `Tenant` is 0. `Tenant` keeps the licence and the right the monitor
   screen has.
 - A card whose number cannot be read is not shown, the other cards stay. That happens when a condition names a field
