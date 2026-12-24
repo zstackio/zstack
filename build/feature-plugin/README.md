@@ -443,7 +443,9 @@ the types of the visible annotations); type annotations (on a use of a type) are
 is unsigned.
 
 The check reads the methods and fields the plugin uses from the classes of each build named with `--platform-war`, so a
-package that would fail to link on a build is refused there (`missing-member`, `missing-class`).
+package that would fail to link on a build is refused there (`missing-member`, `missing-class`). From the same war it
+takes the rules of the installation, in `WEB-INF/classes/tools/zstackctl-*.tar.gz`, and answers with the sentences of
+zstack-ctl.
 
 ### The plugin contract
 
@@ -3265,7 +3267,7 @@ password) is gone. The same happens on a change between the standard and the qui
 the create call carries only the tags of the tab it was sent from, and only that tab's fields hear the outcome. The
 OVF import does not offer the slot, and a create from it carries no plugin tag. A create call's system tags are checked by the
 platform against the loaded tag definitions (see "System tags on existing operations").
-`zpkg_tool.py` (`ui-slot`) and zstack-ctl refuse another slot kind or resource.
+The packer and zstack-ctl refuse another slot kind or resource.
 
 For `CreateVmInstance`, the optional `imageFormat` follows the selected image. The standard offering
 supplies the selected `rootDiskOfferingUuid`. A custom offering supplies `rootDiskSize` in bytes.
@@ -4130,11 +4132,11 @@ if (!license.isAuthorized("<module-id>")) {
   (the `CREATE TABLE` and `CREATE VIEW` names of the platform's own schema files in the war, `FeaturePluginVO`,
   `schema_version`) or of another installed plugin, or a table that exists and is not left by an earlier install
   of the same plugin (its schema history marks those). A schema file may change only tables the package itself
-  creates: the packer (`foreign-table`) and the install refuse a statement that changes any other table or its rows.
+  creates: the packer and the install refuse a statement that changes any other table or its rows.
   Reading a platform table is allowed. Write each `UPDATE` and `DELETE` on one table without an alias; an `UPDATE` reads
   a platform table in a subquery in brackets, not in a join. `CALL ADD_COLUMN`, `CREATE_INDEX` and the platform's other
   procedures that get the table first are judged by that table. A call of any other procedure the package does not
-  create is refused (`foreign-procedure`), `RENAME_TABLE` too: an uninstall could not follow the new name.
+  create is refused, `RENAME_TABLE` too: an uninstall could not follow the new name.
 - The records of a plugin's own tables (`mn.entities`) stand apart from the platform's. One statement (`SQL.New`,
   `Q.New` of several entities, `createQuery`) names records of the plugin or of the platform, never both, not in a
   subquery either: the platform refuses it when it runs, and a unit test that replaces the query does not see it. Read
@@ -4371,23 +4373,17 @@ question whose states cannot be read.
   double-quoted shell argument. The checks run when the uninstall is asked for (the License page's confirmation,
   `GET /feature-plugins/{id}/uninstall-check`, `zstack-ctl plugin uninstall <id> --check`) and again before it starts.
 - A check gives its `message` as one text or as the text in each page locale (other locales are let through).
-  `zpkg_tool.py` and zstack-ctl refuse every other message given (an empty text, a list, a number, a bool, a map
-  without both locales or with an empty or non-text value) with `lifecycle.inUseQueries message must be a text or give
-  both zh-CN and en-US: <message>`; a check without a message or a statement that is not one `SELECT` is zstack-ctl's
-  to refuse, at install, and a `lifecycle` or `inUseQueries` of another shape is a problem of `zpkg_tool.py`
-  (`lifecycle must be a map: …`, `lifecycle.inUseQueries must be a list: …`). The uninstall check answers such a
-  check's `message` in zh-CN and `messages` with both; the License page shows its locale's text.
+  The packer and zstack-ctl refuse every other message (an empty text, a list, a number, a bool, a map without both
+  locales or with an empty or non-text value), a check without a message and a statement that is not one `SELECT`. The
+  uninstall check answers such a check's `message` in zh-CN and `messages` with both; the License page shows its
+  locale's text.
 - A `lifecycle.cleanup` statement is `DELETE FROM <table>` or `DELETE FROM <table> WHERE <condition>`, one per
   entry, without `WHERE` only on a table the plugin's schema files create, and without `SELECT`,
   `USING`, `JOIN`, `ORDER BY`, `LIMIT` (outside `'…'` literals), `#`, `;`, `"`, `` ` ``, `$` or `\`: the rows it
   deletes are fixed by its table and its condition, so the removal's backup can hold them before it runs. Not
   covered: a non-deterministic condition (`NOW()` and the like, `RAND()`, `UUID()`, a user variable), whose rows the
   dump and the delete may differ on.
-  `zpkg_tool.py` and zstack-ctl's `add`, `check` and `install` refuse another form, with `--` and
-  `/* */` comments taken out first, as zstack-ctl's `cleanup_reason` does, with the same text: ``lifecycle.cleanup
-  takes one DELETE FROM <table> [WHERE <condition>] per entry, without WHERE only on a table of the plugin, and
-  without SELECT, USING, JOIN, ORDER BY, LIMIT, # ; " ` $ \: <statement>``; a `cleanup` that is not a list is a
-  problem of `zpkg_tool.py` (`lifecycle.cleanup must be a list: …`).
+  The packer and zstack-ctl refuse another form, with `--` and `/* */` comments taken out first.
 - A management node gives a plugin 120 seconds for each step of its load (the construction of its beans, each
   `Component.start()`, each `managementNodeReady()`), at an install as at a start, and 30 seconds for each
   `Component.stop()` and for closing its beans. The steps run on a thread of the platform. What the platform reads from
@@ -4407,7 +4403,8 @@ question whose states cannot be read.
 
 ## Test
 
-- zpkg_tool: `python3 -m unittest test_zpkg_tool` in this directory.
+- zpkg_tool: `python3 -m unittest test_zpkg_tool` in this directory, with zstack-utility beside this repository or
+  named in `ZPKG_TEST_UTILITY_REPO`.
 - kvmagent part of the example:
   `PYTHONPATH=src/main/zpkg/agent/kvmagent python3 -m unittest discover -s src/test/python` in `examples/net-probe`.
 - In addition to the WAR's `WEB-INF/classes/featurePluginKeys/`, the control tool reads local publisher public
