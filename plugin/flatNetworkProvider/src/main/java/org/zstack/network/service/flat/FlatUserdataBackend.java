@@ -34,6 +34,8 @@ import org.zstack.header.network.l2.L2NetworkInventory;
 import org.zstack.header.network.l2.L2NetworkUpdateExtensionPoint;
 import org.zstack.header.network.l3.*;
 import org.zstack.header.network.service.*;
+import org.zstack.header.tag.UserTagVO;
+import org.zstack.header.tag.UserTagVO_;
 import org.zstack.header.vm.*;
 import org.zstack.header.zone.ZoneVO;
 import org.zstack.kvm.*;
@@ -164,16 +166,40 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
         return results.get(0);
     }
 
-    private List<NetworkInterfaceDetails> getNetworkInterfaceDetails(String vmInstanceUuid) {
+    private boolean isNetworkInterfacesMetadataEnabled(String vmInstanceUuid) {
+        return Q.New(UserTagVO.class)
+                .eq(UserTagVO_.resourceUuid, vmInstanceUuid)
+                .eq(UserTagVO_.resourceType, VmInstanceVO.class.getSimpleName())
+                .eq(UserTagVO_.tag, UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG)
+                .isExists();
+    }
+
+    private List<String> filterVmsWithNetworkInterfacesMetadata(List<String> vmUuids) {
+        if (vmUuids == null || vmUuids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return Q.New(UserTagVO.class)
+                .select(UserTagVO_.resourceUuid)
+                .in(UserTagVO_.resourceUuid, vmUuids)
+                .eq(UserTagVO_.resourceType, VmInstanceVO.class.getSimpleName())
+                .eq(UserTagVO_.tag, UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG)
+                .listValues();
+    }
+
+    private List<NetworkInterfaceDetails> getNetworkInterfaceDetails(String vmInstanceUuid, String excludedNicUuid) {
         String sql = "select DISTINCT nic.mac, nic.ip, nic.netmask, nic.gateway, ipr.networkCidr " +
                 "from VmNicVO nic " +
                 "join IpRangeVO ipr on nic.l3NetworkUuid = ipr.l3NetworkUuid " +
                 "where nic.vmInstanceUuid = :vmInstanceUuid " +
-                "and nic.ipVersion = :ipVersion ";
+                "and nic.ipVersion = :ipVersion " +
+                (excludedNicUuid != null ? "and nic.uuid != :excludedNicUuid " : "");
 
         TypedQuery<Tuple> q = dbf.getEntityManager().createQuery(sql, Tuple.class);
         q.setParameter("vmInstanceUuid", vmInstanceUuid);
         q.setParameter("ipVersion", IPv6Constants.IPv4);
+        if (excludedNicUuid != null) {
+            q.setParameter("excludedNicUuid", excludedNicUuid);
+        }
         List<Tuple> ts = q.getResultList();
 
         List<NetworkInterfaceDetails> networkInterfaceDetailsList = new ArrayList<>();
@@ -396,7 +422,8 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
                 Map<String, String> dnsServers = getDnsServersIpByL3Uuid(l3Uuids);
                 Map<String, String> vpcIds = getVpcIdByL3Uuid(l3Uuids);
                 Map<String, String> zoneNames = getZoneNameByVmUuid(vmUuids);
-                Map<String, List<NetworkInterfaceDetails>> networkInterfaceDetails = getNetworkInterfaceDetailsByVmUuid(vmUuids);
+                List<String> networkInterfacesVmUuids = filterVmsWithNetworkInterfacesMetadata(vmUuids);
+                Map<String, List<NetworkInterfaceDetails>> networkInterfaceDetails = getNetworkInterfaceDetailsByVmUuid(networkInterfacesVmUuids);
 
                 for (String vmuuid : vmUuids) {
                     UserdataTO to = new UserdataTO();
@@ -825,6 +852,9 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
         VmNicInventory destNic = CollectionUtils.find(struct.getVmNics(), new Function<VmNicInventory, VmNicInventory>() {
             @Override
             public VmNicInventory call(VmNicInventory arg) {
+                if (Objects.equals(struct.getExcludedNicUuid(), arg.getUuid())) {
+                    return null;
+                }
                 return arg.getL3NetworkUuid().equals(struct.getL3NetworkUuid()) ? arg : null;
             }
         });
@@ -909,7 +939,9 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
                         to.vpcId = getVpcIdByVmInstanceUuid(struct.getVmUuid());
                         UserdataTO uto = new UserdataTO();
                         uto.metadata = to;
-                        uto.networkInterfaces = getNetworkInterfaceDetails(struct.getVmUuid());
+                        uto.networkInterfaces = isNetworkInterfacesMetadataEnabled(struct.getVmUuid())
+                                ? getNetworkInterfaceDetails(struct.getVmUuid(), struct.getExcludedNicUuid())
+                                : Collections.emptyList();
                         uto.userdataList = struct.getUserdataList();
                         uto.dhcpServerIp = dhcpServerIp;
                         uto.vmIp = ipv4.getIp();
