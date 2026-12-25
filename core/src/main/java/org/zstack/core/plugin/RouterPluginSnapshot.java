@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -362,21 +363,70 @@ public final class RouterPluginSnapshot {
         return new HashSet<>(owners.getManagementNodesInHashRing());
     }
 
+    private static final class Answer {
+        final long askedAt = System.nanoTime();
+        final Set<String> members;
+        Collection<GetFeaturePluginsOnNodeReply> nodes;
+
+        Answer(Set<String> members) {
+            this.members = members;
+        }
+    }
+
+    // how long the routers of one round of polls share an answer
+    long sharedNanos = TimeUnit.SECONDS.toNanos(5);
+    private volatile Answer lastAnswer;
+    private final Object sharing = new Object();
+    private long failedAt = System.nanoTime(); // guarded by sharing
+
+    // All routers are polled in one burst, and each poll needs the same answer. A stop, a removal and another version are
+    // read from the catalog (current), never from here. An answer by which a plugin does not run everywhere is not
+    // shared: the router gets the plugin as soon as it does.
+    private Set<String> inactiveInRound(Receipt receipt) {
+        if (receipt.targets.isEmpty() || !receipt.inactive.isEmpty()) {
+            return inactive(receipt.targets, receipt.members);
+        }
+        long arrived = System.nanoTime();
+        synchronized (sharing) {
+            // a silent node costs every poll that waited here its bound only once
+            require(failedAt - arrived <= 0, "Incomplete management node inventory");
+            Answer last = lastAnswer;
+            if (last != null && arrived - last.askedAt < sharedNanos && last.members.equals(receipt.members)
+                    && inactive(receipt.targets, last).isEmpty()) {
+                return Collections.emptySet();
+            }
+            try {
+                return inactive(receipt.targets, receipt.members);
+            } catch (RuntimeException failure) {
+                failedAt = System.nanoTime();
+                throw failure;
+            }
+        }
+    }
+
+    private Answer ask(Set<String> members) {
+        Answer answer = new Answer(members);
+        Map<String, String> silent = new HashMap<>();
+        answer.nodes = coordinator.pluginsOnNodes(silent).values();
+        Set<String> answered = new HashSet<>();
+        answer.nodes.forEach(node -> answered.add(node.getNodeUuid()));
+        require(silent.isEmpty() && answer.nodes.size() == members.size() && members.equals(answered),
+                "Incomplete management node inventory");
+        require(answer.nodes.stream().allMatch(node -> node.getInventories() != null && node.getLoadedIds() != null),
+                "Missing node state");
+        lastAnswer = answer;
+        return answer;
+    }
+
     // The plugins that do not run on every management node. A router keeps what it has of them; the others and the
     // removals do not wait for them.
     private Set<String> inactive(Map<String, Target> wanted, Set<String> members) {
+        return wanted.isEmpty() ? new HashSet<>() : inactive(wanted, ask(members));
+    }
+
+    private static Set<String> inactive(Map<String, Target> wanted, Answer answer) {
         Set<String> inactive = new HashSet<>();
-        if (wanted.isEmpty()) {
-            return inactive;
-        }
-        Map<String, String> silent = new HashMap<>();
-        Map<String, GetFeaturePluginsOnNodeReply> nodes = coordinator.pluginsOnNodes(silent);
-        Set<String> answered = new HashSet<>();
-        nodes.values().forEach(node -> answered.add(node.getNodeUuid()));
-        require(silent.isEmpty() && nodes.size() == members.size() && members.equals(answered),
-                "Incomplete management node inventory");
-        for (GetFeaturePluginsOnNodeReply node : nodes.values()) {
-            require(node.getInventories() != null && node.getLoadedIds() != null, "Missing node state");
+        for (GetFeaturePluginsOnNodeReply node : answer.nodes) {
             Map<String, FeaturePluginInventory> records = new HashMap<>();
             for (FeaturePluginInventory inv : node.getInventories()) {
                 require(records.put(inv.getId(), inv) == null, "Duplicate node record");
@@ -958,7 +1008,7 @@ public final class RouterPluginSnapshot {
         if (!router.equals(receipt.router) || !current(receipt)) {
             return false;
         }
-        return receipt.inactive.equals(inactive(receipt.targets, receipt.members)) && current(receipt);
+        return receipt.inactive.equals(inactiveInRound(receipt)) && current(receipt);
     }
 
     public boolean current(Receipt receipt) throws SQLException {

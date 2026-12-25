@@ -42,6 +42,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -601,6 +605,91 @@ public class TestRouterPluginSnapshot {
         tables.failed.clear();
         assertFalse("it goes to the router once every node runs it", snapshots.canReuse("router", sent.receipt));
         assertEquals(Collections.emptyMap(), snapshots.prepare("router").unsupported("openEuler 22.03", "x86_64", 9));
+    }
+
+    @Test
+    public void theRoutersOfARoundShareOneAnswerOfTheNodes() throws Exception {
+        Tables tables = new Tables();
+        int[] asked = {0};
+        RouterPluginSnapshot snapshots = onOneNode(tables, () -> {
+            asked[0]++;
+            return tables.packages.keySet();
+        });
+        long shared = snapshots.sharedNanos;
+        tables.install("a", "{" + PROGRAM + "}", ">=1.7", SHA);
+        Map<String, RouterPluginSnapshot.Receipt> sent = new TreeMap<>();
+        for (String router : Arrays.asList("r1", "r2", "r3")) {
+            tables.kinds.put(router, "vpcvrouter");
+            sent.put(router, snapshots.prepare(router).receipt);
+        }
+
+        asked[0] = 0;
+        snapshots.sharedNanos = 0;
+        assertTrue(snapshots.canReuse("r1", sent.get("r1")));
+        snapshots.sharedNanos = shared;
+        assertTrue(snapshots.canReuse("r2", sent.get("r2")));
+        assertTrue(snapshots.canReuse("r3", sent.get("r3")));
+        assertEquals("one question a round", 1, asked[0]);
+
+        // a stop and another version are in the catalog before any node is told: no answer hides them
+        tables.disabled.add("a");
+        assertFalse(snapshots.canReuse("r1", sent.get("r1")));
+        tables.disabled.clear();
+        tables.install("a", "{" + PROGRAM + "}", ">=1.7", OTHER_SHA);
+        assertFalse(snapshots.canReuse("r2", sent.get("r2")));
+        tables.install("a", "{" + PROGRAM + "}", ">=1.7", SHA);
+        assertEquals(1, asked[0]);
+
+        // a plugin that broke on a node is noticed in the next round
+        tables.failed.add("a");
+        snapshots.sharedNanos = 0;
+        assertFalse(snapshots.canReuse("r1", sent.get("r1")));
+        snapshots.sharedNanos = shared;
+        assertFalse("and by the other routers of that round", snapshots.canReuse("r2", sent.get("r2")));
+        tables.failed.clear();
+        assertTrue("one that runs again is not held back by the answer", snapshots.canReuse("r3", sent.get("r3")));
+    }
+
+    // Two routers are polled at a time.
+    @Test
+    public void routersPolledAtTheSameTimeWaitForOneAnswer() throws Exception {
+        Tables tables = new Tables();
+        tables.install("a", "{" + PROGRAM + "}", ">=1.7", SHA);
+        Map<String, RouterPluginSnapshot.Receipt> sent = new TreeMap<>();
+        for (String router : Arrays.asList("r1", "r2")) {
+            tables.kinds.put(router, "vpcvrouter");
+            sent.put(router, onOneNode(tables, tables.packages::keySet).prepare(router).receipt);
+        }
+        for (boolean silent : new boolean[]{false, true}) {
+            AtomicInteger asked = new AtomicInteger();
+            List<Thread> polls = new ArrayList<>();
+            RouterPluginSnapshot snapshots = onOneNode(tables, () -> {
+                asked.incrementAndGet();
+                // answers when the other poll waits, at the latest after 3 seconds
+                for (int i = 0; i < 300 && polls.stream().noneMatch(poll -> poll.getState() == Thread.State.BLOCKED); i++) {
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+                }
+                if (silent) {
+                    throw new IllegalStateException("the node is silent");
+                }
+                return tables.packages.keySet();
+            });
+            Map<String, Object> results = new ConcurrentHashMap<>();
+            sent.forEach((router, receipt) -> polls.add(new Thread(() -> {
+                try {
+                    results.put(router, snapshots.canReuse(router, receipt));
+                } catch (Throwable failure) {
+                    results.put(router, "failed");
+                }
+            })));
+            polls.forEach(Thread::start);
+            for (Thread poll : polls) {
+                poll.join();
+            }
+            Object expected = silent ? "failed" : true;
+            assertEquals(ImmutableMap.of("r1", expected, "r2", expected), results);
+            assertEquals("one question for both", 1, asked.get());
+        }
     }
 
     @Test
