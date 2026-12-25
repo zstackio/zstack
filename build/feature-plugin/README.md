@@ -2922,7 +2922,7 @@ load-failed text. The platform's slots:
 names an action of the platform take no page code: [Selecting native controls](#selecting-native-controls).
 
 Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
-`cluster-batch-l2` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
+`network-node` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
 `guest-partition-grow` (`form.field`), `mn-health` (`dashboard.card`) and `console-send-file` (`console.action`).
 
 **Cards of the other pages (contract 1.9).** `Monitor` is the screen of an administrator, `Tenant` that of an account or a
@@ -3840,9 +3840,9 @@ route that is answered by an event. Name their classes in `platformActions` of t
 
 ```json
 [{
-  "slot": "detail.field",
-  "resource": "Cluster",
-  "module": "./ClusterField",
+  "slot": "list.toolbar",
+  "resource": "Cluster.L2Network",
+  "module": "./AttachButton",
   "title": "cluster-batch-l2.field",
   "platformActions": ["org.zstack.header.network.l2.APIAttachL2NetworkToClusterMsg"]
 }]
@@ -3857,7 +3857,7 @@ await run({
   path: `/l2-networks/${l2Uuid}/clusters/${clusterUuid}`,
   body: {},
   name: t("attach"),
-  resourceName: clusterName,
+  resourceName: network.name,
 });
 ```
 
