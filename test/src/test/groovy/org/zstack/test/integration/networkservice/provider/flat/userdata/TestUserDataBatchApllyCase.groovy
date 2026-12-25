@@ -4,6 +4,7 @@ import org.springframework.http.HttpEntity
 import org.zstack.header.network.l3.L3NetworkType
 import org.zstack.header.network.service.NetworkServiceType
 import org.zstack.header.vm.VmInstanceVO
+import org.zstack.kvm.KVMConstant
 import org.zstack.network.service.eip.EipConstant
 import org.zstack.network.service.flat.FlatNetworkServiceConstant
 import org.zstack.network.service.flat.FlatUserdataBackend
@@ -119,6 +120,7 @@ class TestUserDataBatchApllyCase extends SubCase {
             testDesktopUserTagTakesEffectAfterRebootVm()
             testApplyUserdataAfterAttachNonDefaultVmNic()
             testApplyUserdataAfterAttachNonDefaultL3Network()
+            testAttachNonDefaultL3NetworkRollbackExcludesRolledBackNic()
             testReconnectHost()
         }
     }
@@ -359,6 +361,45 @@ class TestUserDataBatchApllyCase extends SubCase {
         }
 
         assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, [defaultNic.mac])
+
+        destroyVmInstance {
+            uuid = vm.uuid
+        }
+        expungeVmInstance {
+            uuid = vm.uuid
+        }
+    }
+
+    void testAttachNonDefaultL3NetworkRollbackExcludesRolledBackNic() {
+        L3NetworkInventory l31 = env.inventoryByName("l3-1")
+        L3NetworkInventory l32 = env.inventoryByName("l3-2")
+
+        VmInstanceInventory vm = createVmWithHostnameTag("vm-for-attach-rollback", l31.uuid,
+                [UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG])
+        VmNicInventory defaultNic = vm.vmNics.get(0)
+
+        Map userdataCmd = captureApplyUserdataCmd()
+        boolean failAttachNic = true
+        env.afterSimulator(KVMConstant.KVM_ATTACH_NIC_PATH) { rsp, HttpEntity<String> e ->
+            if (failAttachNic) {
+                rsp.setSuccess(false)
+                rsp.setError("mock attach nic failure")
+            }
+            return rsp
+        }
+
+        try {
+            expect(AssertionError.class) {
+                attachL3NetworkToVm {
+                    vmInstanceUuid = vm.uuid
+                    l3NetworkUuid = l32.uuid
+                }
+            }
+
+            assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, [defaultNic.mac])
+        } finally {
+            failAttachNic = false
+        }
 
         destroyVmInstance {
             uuid = vm.uuid
