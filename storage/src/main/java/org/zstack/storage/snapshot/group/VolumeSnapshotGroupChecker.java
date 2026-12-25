@@ -1,6 +1,8 @@
 package org.zstack.storage.snapshot.group;
 
 import org.zstack.core.db.Q;
+import org.zstack.core.db.SQL;
+import org.zstack.header.storage.snapshot.VolumeSnapshotStatus;
 import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupAvailability;
 import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupRefVO;
 import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupRefVO_;
@@ -125,13 +127,19 @@ public class VolumeSnapshotGroupChecker {
     private static VolumeSnapshotGroupAvailability getAvailability(VolumeSnapshotGroupVO group, Map<String, String> attachedVolUuidName) {
         List<String> reason = new ArrayList<>();
         List<String> deletedSnapshotInfos = new ArrayList<>();
+        List<String> deletingSnapshotInfos = new ArrayList<>();
         List<String> detachedVolInfos = new ArrayList<>();
 
+        List<String> deletingUuids = SQL.New("select sp.uuid from VolumeSnapshotVO sp, VolumeSnapshotGroupRefVO ref" +
+                " where sp.uuid = ref.volumeSnapshotUuid and ref.volumeSnapshotGroupUuid = :uuid and sp.status = :status", String.class)
+                .param("uuid", group.getUuid()).param("status", VolumeSnapshotStatus.Deleting).list();
         Set<String> attachedUuids = new HashSet<>(attachedVolUuidName.keySet());
         Map<String, String> newAttachedVol = new HashMap<>(attachedVolUuidName);
         for (VolumeSnapshotGroupRefVO ref : group.getVolumeSnapshotRefs()) {
             if (ref.isSnapshotDeleted()) {
                 deletedSnapshotInfos.add(String.format("[uuid:%s, name:%s]", ref.getVolumeSnapshotUuid(), ref.getVolumeSnapshotName()));
+            } else if (deletingUuids.contains(ref.getVolumeSnapshotUuid())) {
+                deletingSnapshotInfos.add(String.format("[uuid:%s, name:%s]", ref.getVolumeSnapshotUuid(), ref.getVolumeSnapshotName()));
             } else if (!attachedUuids.contains(ref.getVolumeUuid())) {
                 detachedVolInfos.add(String.format("[uuid:%s, name:%s]", ref.getVolumeUuid(), ref.getVolumeName()));
             }
@@ -141,6 +149,11 @@ public class VolumeSnapshotGroupChecker {
 
         if (!deletedSnapshotInfos.isEmpty()) {
             reason.add(i18n("snapshot(s) %s in the group has been deleted, can only revert one by one.", String.join(", ", deletedSnapshotInfos)));
+        }
+
+        if (!deletingSnapshotInfos.isEmpty()) {
+            reason.add(i18n("the deletion of snapshot(s) %s in the group is not finished, can only revert the others one by one. " +
+                    "Please delete it again.", String.join(", ", deletingSnapshotInfos)));
         }
 
         if (!detachedVolInfos.isEmpty()) {

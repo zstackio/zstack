@@ -32655,6 +32655,16 @@
     "fileName": "src/main/java/org/zstack/storage/snapshot/group/VolumeSnapshotGroupChecker.java"
   },
   {
+    "raw": "the deletion of snapshot(s) %s in the group is not finished, can only revert the others one by one. Please delete it again.",
+    "en_US": "the deletion of snapshot(s) {0} in the group is not finished, can only revert the others one by one. Please delete it again.",
+    "zh_CN": "快照组里的快照{0}的删除操作尚未完成，仅能对其他快照进行单盘恢复。请重新删除该快照。",
+    "arguments": [
+      "String.join(\", \", deletingSnapshotInfos)"
+    ],
+    "line": 155,
+    "fileName": "src/main/java/org/zstack/storage/snapshot/group/VolumeSnapshotGroupChecker.java"
+  },
+  {
     "raw": "volume(s) %s is no longer attached, can only revert one by one. If you need to group revert, please re-attach it.",
     "en_US": "volume(s) {0} is no longer attached, can only revert one by one. If you need to group revert, please re-attach it.",
     "zh_CN": "云盘{0}已被卸载，仅能单盘恢复；如果需要整组恢复，请重新加载再执行操作",

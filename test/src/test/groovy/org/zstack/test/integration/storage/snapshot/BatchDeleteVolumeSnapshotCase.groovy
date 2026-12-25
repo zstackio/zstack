@@ -1,13 +1,31 @@
 package org.zstack.test.integration.storage.snapshot
 
+import org.apache.logging.log4j.ThreadContext
 import org.springframework.http.HttpEntity
+import org.zstack.core.Platform
+import org.zstack.core.cloudbus.CloudBus
+import org.zstack.core.cloudbus.CloudBusCallBack
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
+import org.zstack.core.db.SimpleQuery
+import org.zstack.header.core.progress.TaskProgressRange
+import org.zstack.header.core.progress.TaskProgressVO
+import org.zstack.header.core.progress.TaskProgressVO_
+import org.zstack.header.host.HostStatus
+import org.zstack.header.host.HostVO
+import org.zstack.header.host.HostVO_
+import org.zstack.header.message.APIDeleteMessage
+import org.zstack.header.message.MessageReply
 import org.zstack.header.storage.primary.PrimaryStorageVO
 import org.zstack.header.storage.primary.PrimaryStorageVO_
+import org.zstack.header.storage.snapshot.DeleteVolumeSnapshotMsg
+import org.zstack.header.storage.snapshot.VolumeSnapshotConstant
+import org.zstack.header.storage.snapshot.VolumeSnapshotStatus
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO_
+import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupRefVO
+import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupVO
 import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.header.volume.VolumeVO
@@ -15,6 +33,7 @@ import org.zstack.header.volume.VolumeVO_
 import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMConstant
 import org.zstack.sdk.BatchDeleteVolumeSnapshotResult
+import org.zstack.sdk.CheckVolumeSnapshotGroupAvailabilityResult
 import org.zstack.sdk.PrimaryStorageInventory
 import org.zstack.sdk.VmInstanceInventory
 import org.zstack.sdk.VolumeSnapshotInventory
@@ -22,10 +41,18 @@ import org.zstack.storage.ceph.primary.CephPrimaryStorageBase
 import org.zstack.storage.snapshot.VolumeSnapshotGlobalConfig
 import org.zstack.test.integration.storage.StorageTest
 import org.zstack.testlib.EnvSpec
+import org.zstack.testlib.HttpError
+import org.zstack.testlib.LocalStorageSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 import org.zstack.utils.gson.JSONObjectUtil
 import org.zstack.storage.primary.local.LocalStorageKvmBackend
+
+import static org.zstack.core.progress.ProgressReportService.getTaskStage
+import static org.zstack.core.progress.ProgressReportService.markTaskStage
+import static org.zstack.header.Constants.THREAD_CONTEXT_API
+import static org.zstack.header.Constants.THREAD_CONTEXT_TASK_NAME
+import static org.zstack.header.Constants.THREAD_CONTEXT_TASK_STAGE
 
 /**
  * Create by weiwang at 2018-12-22
@@ -229,6 +256,13 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
                 value = 4
             }
 
+            testDeletionReportsWithinTheStageOfItsCaller()
+            testSnapshotIsNotRestoredAfterAMergeWithoutAKnownResult()
+            testChainDeletionKeepsASnapshotWhoseMergeWasCutOff()
+            testSnapshotTheDiskStandsOnIsNotDeleted()
+            testTwoInterruptedDeletionsDoNotWaitForEachOther()
+            testFileUnderTheDiskIsNamedToTheHost()
+            testSnapshotPulledBeforeIsNotMergedAgain()
             testBatchDeleteVolumeSnapshotOnLocal()
             testBatchDeleteVolumeSnapshotOnCeph()
             testBatchDeleteVolumeSnapshotOnLocalWhenVmDestroyed()
@@ -236,6 +270,245 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
             testDeleteVolumeSnapshotOnLocalWhenHasNoEnoughSpace()
             testBatchDeleteVolumeSnapshotTimeout()
         }
+    }
+
+    void testDeletionReportsWithinTheStageOfItsCaller() {
+        def bus = bean(CloudBus.class)
+        def progressOf = { List<TaskProgressRange> stages ->
+            def apiId = Platform.uuid
+            ThreadContext.put(THREAD_CONTEXT_API, apiId)
+            ThreadContext.put(THREAD_CONTEXT_TASK_NAME, "task")
+            stages.each {
+                def snapshot = createSnapshots(1)[0]
+                it == null ? ThreadContext.remove(THREAD_CONTEXT_TASK_STAGE) : markTaskStage(it)
+                def stage = getTaskStage().toString(), stageAfter = null
+                def msg = new DeleteVolumeSnapshotMsg(snapshotUuid: snapshot.uuid, volumeUuid: snapshot.volumeUuid,
+                        treeUuid: snapshot.treeUuid, deletionMode: APIDeleteMessage.DeletionMode.Permissive)
+                bus.makeTargetServiceIdByResourceUuid(msg, VolumeSnapshotConstant.SERVICE_ID, snapshot.volumeUuid)
+                bus.send(msg, new CloudBusCallBack(null) {
+                    @Override
+                    void run(MessageReply reply) {
+                        stageAfter = reply.success ? getTaskStage().toString() : reply.error
+                    }
+                })
+                retryInSecs { assert stageAfter == stage }
+            }
+            ThreadContext.clearMap()
+            return Q.New(TaskProgressVO.class).select(TaskProgressVO_.content).eq(TaskProgressVO_.apiId, apiId)
+                    .orderBy(TaskProgressVO_.id, SimpleQuery.Od.ASC).listValues()
+        }
+
+        assert progressOf([null]) == ["20", "90"]
+        assert progressOf([new TaskProgressRange(0, 50), new TaskProgressRange(50, 100)]) == ["10", "45", "60", "95"]
+    }
+
+    void testSnapshotIsNotRestoredAfterAMergeWithoutAKnownResult() {
+        def snapshots = createSnapshots(3)
+        def (older, middle, newer) = snapshots.uuid
+        def group = dbf.persistAndRefresh(new VolumeSnapshotGroupVO(uuid: Platform.uuid, name: "group", snapshotCount: 1,
+                vmInstanceUuid: localVm2.uuid, accountUuid: env.session.accountUuid))
+        dbf.persist(new VolumeSnapshotGroupRefVO(volumeSnapshotGroupUuid: group.uuid, volumeSnapshotUuid: older,
+                volumeSnapshotName: snapshots[0].name, volumeSnapshotInstallPath: snapshots[0].primaryStorageInstallPath,
+                volumeUuid: localVm2.rootVolumeUuid, volumeName: "root", volumeType: snapshots[0].volumeType, deviceId: 0))
+        def setHostStatus = { SQL.New(HostVO.class).eq(HostVO_.uuid, localVm2.hostUuid).set(HostVO_.status, it).update() }
+
+        // the host is not asked: nothing is written
+        setHostStatus(HostStatus.Connecting)
+        expectError { deleteSingle(older) }
+        assert statusOf(older) == VolumeSnapshotStatus.Ready
+
+        setHostStatus(HostStatus.Connected)
+        env.simulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { throw new HttpError(504, "on purpose") }
+        expectError { deleteSingle(older) }
+        assert statusOf(older) == VolumeSnapshotStatus.Deleting
+        assert statusOf(middle) == VolumeSnapshotStatus.Ready
+
+        // a second attempt that does not reach the host says nothing about the first
+        setHostStatus(HostStatus.Connecting)
+        expectError { deleteSingle(older) }
+        assert statusOf(older) == VolumeSnapshotStatus.Deleting
+        setHostStatus(HostStatus.Connected)
+
+        // nor is a file merged that itself may hold a part of a newer one
+        expectError { deleteSingle(middle) }
+        assert statusOf(middle) == VolumeSnapshotStatus.Deleting
+        expectApiFailure({ deleteSingle(older) }) { assert message.contains(middle) }
+
+        stopVmInstance { uuid = localVm2.uuid }
+        expectApiFailure({ revertVolumeFromSnapshot { uuid = older } }) { assert message.contains("deletion is not finished") }
+        expectApiFailure({ revertVmFromSnapshotGroup { uuid = group.uuid } }) { assert details.contains(older) }
+        def availability = checkVolumeSnapshotGroupAvailability { uuids = [group.uuid] } as CheckVolumeSnapshotGroupAvailabilityResult
+        assert !availability.results[0].available
+        assert availability.results[0].reason.contains(older)
+        startVmInstance { uuid = localVm2.uuid }
+
+        env.cleanSimulatorHandlers()
+        [middle, older, newer].each { deleteSingle(it) }
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testChainDeletionKeepsASnapshotWhoseMergeWasCutOff() {
+        def (older, middle, newer) = createSnapshots(3).uuid
+        env.simulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { throw new HttpError(504, "on purpose") }
+        expectError { deleteSingle(middle) }
+        expectApiFailure({ deleteSingle(older) }) { assert message.contains(middle) }
+
+        env.simulator(KVMConstant.KVM_MERGE_SNAPSHOT_PATH) { throw new HttpError(504, "on purpose") }
+        expectError { deleteVolumeSnapshot { uuid = older } }
+        assert [older, middle, newer].collect { statusOf(it) } ==
+                [VolumeSnapshotStatus.Ready, VolumeSnapshotStatus.Deleting, VolumeSnapshotStatus.Ready]
+
+        env.cleanSimulatorHandlers()
+        deleteVolumeSnapshot { uuid = older }
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testSnapshotTheDiskStandsOnIsNotDeleted() {
+        def image = fileUnder(diskPath())
+
+        // the newer one is pulled into the disk: the disk stands on the file of the older one
+        def (older, newer) = createSnapshots(2)
+        loseTheAnswer(KVMConstant.KVM_BLOCK_PULL_VOLUME_PATH) { deleteSingle(newer.uuid) }
+        stopVmInstance { uuid = localVm2.uuid }
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+        expectApiFailure({ deleteSingle(older.uuid) }) { assert message.contains(newer.uuid) }
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+        [newer, older].each { deleteSingle(it.uuid) }
+        assert fileUnder(diskPath()) == image
+
+        // the newer one is merged into the older one: the older one is deleted again, whether the VM runs or not
+        [false, true].each { running ->
+            startVmInstance { uuid = localVm2.uuid }
+            (older, newer) = createSnapshots(2)
+            loseTheAnswer(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { deleteSingle(older.uuid) }
+            assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+            if (!running) {
+                stopVmInstance { uuid = localVm2.uuid }
+            }
+            [older, newer].each { deleteSingle(it.uuid) }
+            assert fileUnder(diskPath()) == image
+        }
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testTwoInterruptedDeletionsDoNotWaitForEachOther() {
+        def image = fileUnder(diskPath())
+        def (older, middle, newer) = createSnapshots(3)
+        loseTheAnswer(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { deleteSingle(older.uuid) }
+
+        // the older one was merged: nothing stands on the file of the middle one, so there is nothing to merge into it
+        deleteSingle(middle.uuid)
+        assert statusOf(older.uuid) == VolumeSnapshotStatus.Deleting
+        [older, newer].each { deleteSingle(it.uuid) }
+        assert fileUnder(diskPath()) == image
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testFileUnderTheDiskIsNamedToTheHost() {
+        def image = fileUnder(diskPath())
+        def (oldest, older, newer) = createSnapshots(3)
+        loseTheAnswer(KVMConstant.KVM_BLOCK_PULL_VOLUME_PATH) { deleteSingle(newer.uuid) }
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+
+        // the file of the older one goes, so the host has to put the disk on that of the oldest one
+        stopVmInstance { uuid = localVm2.uuid }
+        LocalStorageKvmBackend.OfflineCommitSnapshotCmd cmd = null
+        env.preSimulator(LocalStorageKvmBackend.OFFLINE_COMMIT_PATH) { HttpEntity<String> e ->
+            cmd = JSONObjectUtil.toObject(e.body, LocalStorageKvmBackend.OfflineCommitSnapshotCmd.class)
+        }
+        deleteVolumeSnapshot {
+            uuid = oldest.uuid
+            scope = "single"
+            direction = "commit"
+        }
+        env.cleanSimulatorHandlers()
+        assert cmd.topChildrenInstallPathInDb as Set == [diskPath(), newer.primaryStorageInstallPath] as Set
+        assert fileUnder(diskPath()) == oldest.primaryStorageInstallPath
+
+        startVmInstance { uuid = localVm2.uuid }
+        [newer, older].each { deleteSingle(it.uuid) }
+        assert fileUnder(diskPath()) == image
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testSnapshotPulledBeforeIsNotMergedAgain() {
+        def image = fileUnder(diskPath())
+        def asked = []
+        [KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH, LocalStorageKvmBackend.OFFLINE_COMMIT_PATH].each { path ->
+            env.preSimulator(path) { HttpEntity<String> e -> asked.add(path) }
+        }
+
+        // the older one is pulled into the newer one by a stopped VM
+        [false, true].each { running ->
+            def (older, newer) = createSnapshots(2)
+            stopVmInstance { uuid = localVm2.uuid }
+            loseTheAnswer(LocalStorageKvmBackend.OFFLINE_MERGE_PATH) { deleteSingle(older.uuid) }
+            assert fileUnder(newer.primaryStorageInstallPath) == image
+            if (running) {
+                startVmInstance { uuid = localVm2.uuid }
+            }
+            deleteVolumeSnapshot {
+                uuid = older.uuid
+                scope = "single"
+                direction = "commit"
+            }
+            assert asked.isEmpty()
+            assert fileUnder(diskPath()) == newer.primaryStorageInstallPath
+            assert fileUnder(newer.primaryStorageInstallPath) == image
+            deleteSingle(newer.uuid)
+            if (!running) {
+                startVmInstance { uuid = localVm2.uuid }
+            }
+        }
+
+        // the same beside the branch of the disk
+        stopVmInstance { uuid = localVm2.uuid }
+        def (older, newer) = createSnapshots(2)
+        revertVolumeFromSnapshot { uuid = older.uuid }
+        loseTheAnswer(LocalStorageKvmBackend.OFFLINE_MERGE_PATH) { deleteSingle(older.uuid) }
+        assert fileUnder(newer.primaryStorageInstallPath) == image
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+        [older, newer].each { deleteSingle(it.uuid) }
+        assert fileUnder(diskPath()) == image
+        cleanUpTrashOnPrimaryStorage { uuid = (env.inventoryByName("local") as PrimaryStorageInventory).uuid }
+        startVmInstance { uuid = localVm2.uuid }
+        env.cleanSimulatorHandlers()
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    // the host does the work, the management node does not hear of it
+    void loseTheAnswer(String path, Closure work) {
+        env.hijackSimulator(path) { rsp, HttpEntity<String> e -> throw new HttpError(504, "on purpose") }
+        expectError(work)
+        env.cleanFinalSimulatorHandlers()
+    }
+
+    String diskPath() {
+        return Q.New(VolumeVO.class).select(VolumeVO_.installPath).eq(VolumeVO_.uuid, localVm2.rootVolumeUuid).findValue()
+    }
+
+    String fileUnder(String path) {
+        return LocalStorageSpec.vfs(localVm2.hostUuid, "/local_ps", env).getFile(path, true).backingQcow2()?.pathString()
+    }
+
+    List<VolumeSnapshotInventory> createSnapshots(int count) {
+        return (1..count).collect { i ->
+            createVolumeSnapshot {
+                volumeUuid = localVm2.rootVolumeUuid
+                name = "snapshot-${i}".toString()
+            } as VolumeSnapshotInventory
+        }
+    }
+
+    void deleteSingle(String snapshotUuid) {
+        deleteVolumeSnapshot {
+            uuid = snapshotUuid
+            scope = "single"
+        }
+    }
+
+    VolumeSnapshotStatus statusOf(String snapshotUuid) {
+        return Q.New(VolumeSnapshotVO.class).select(VolumeSnapshotVO_.status).eq(VolumeSnapshotVO_.uuid, snapshotUuid).findValue()
     }
 
     void testDeleteVolumeSnapshotOnLocalWhenHasNoEnoughSpace() {
