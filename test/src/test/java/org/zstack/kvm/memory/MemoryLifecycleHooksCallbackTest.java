@@ -3302,7 +3302,40 @@ public class MemoryLifecycleHooksCallbackTest {
                 "Unknown: TARGET Migration hold result must be reconciled: MIGRATION_HOLD_POOL_CHANGED"), unknownReasons);
         assertEquals("source", cmd.getSwapDirect().get("mode"));
         assertEquals("Released", repository.hold.targetHoldStatus);
-        assertEquals("TARGET Migration hold result must be reconciled: MIGRATION_HOLD_POOL_CHANGED", repository.hold.reason);
+        assertEquals("TARGET MIGRATION_HOLD_POOL_CHANGED", repository.hold.reason);
+    }
+
+    /** Choosing the method may take five seconds when the destination turns out not to be ready. */
+    @Test public void aBusyDestinationIsWaitedForThreeSecondsBeforeTheSourceDirectRead() throws Exception {
+        for (long retryAfter : new long[]{1, 5}) {
+            FakeRepository repository = heldMigration(); repository.hold.sourceHoldStatus = "Held";
+            for (String host : Arrays.asList("host-a", "host-b")) {
+                repository.hostObservations.put(host, sourceReadObservation(true, true, null, 2, "zram"));
+            }
+            List<String> steps = new ArrayList<>();
+            List<Long> waits = new ArrayList<>();
+            FakeManager others = preflightManager(steps, true, "lzo-rle");
+            MemoryLifecycleHooks hooks = new MemoryLifecycleHooks();
+            inject(hooks, "repository", repository); inject(hooks, "manager", new FakeManager() {
+                @Override void later(Runnable task, long seconds) { waits.add(seconds); task.run(); }
+                @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> callback) {
+                    if (!"acquire".equals(command.get("holdAction"))) {
+                        others.call(host, action, command, callback);
+                        return;
+                    }
+                    MemoryAgentResponse busy = response(host, null);
+                    busy.status = "Converging"; busy.reasonCode = "MIGRATION_HOLD_WAITING_FOR_IN_FLIGHT";
+                    busy.retryAfterSeconds = retryAfter;
+                    callback.accept(busy);
+                }
+            });
+            MigrateVmCmd cmd = migrationCommand(true);
+            assertArrayEquals(new boolean[]{true, false}, selectMigration(hooks, cmd));
+            assertEquals(retryAfter == 1 ? Arrays.asList(1L, 1L, 1L) : Collections.<Long>emptyList(), waits);
+            assertEquals(Arrays.asList("release", "preflight-host-a-source"), steps);
+            assertEquals("source", cmd.getSwapDirect().get("mode"));
+            assertEquals("TARGET MIGRATION_HOLD_WAITING_FOR_IN_FLIGHT", repository.hold.reason);
+        }
     }
 
     @Test public void theCountersOfASourceDirectReadAreRecordedWithItsHold() throws Exception {
