@@ -260,6 +260,7 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
             testSnapshotIsNotRestoredAfterAMergeWithoutAKnownResult()
             testChainDeletionKeepsASnapshotWhoseMergeWasCutOff()
             testSnapshotTheDiskStandsOnIsNotDeleted()
+            testTwoInterruptedDeletionsDoNotWaitForEachOther()
             testBatchDeleteVolumeSnapshotOnLocal()
             testBatchDeleteVolumeSnapshotOnCeph()
             testBatchDeleteVolumeSnapshotOnLocalWhenVmDestroyed()
@@ -348,6 +349,7 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
         def (older, middle, newer) = createSnapshots(3).uuid
         env.simulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { throw new HttpError(504, "on purpose") }
         expectError { deleteSingle(middle) }
+        expectApiFailure({ deleteSingle(older) }) { assert message.contains(middle) }
 
         env.simulator(KVMConstant.KVM_MERGE_SNAPSHOT_PATH) { throw new HttpError(504, "on purpose") }
         expectError { deleteVolumeSnapshot { uuid = older } }
@@ -393,6 +395,26 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
         [older, newer].each { deleteSingle(it.uuid) }
         assert fileUnderTheDisk() == image
         assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testTwoInterruptedDeletionsDoNotWaitForEachOther() {
+        def (older, middle, newer) = createSnapshots(3)
+        env.hijackSimulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { rsp, HttpEntity<String> e -> throw new HttpError(504, "on purpose") }
+        expectError { deleteSingle(older.uuid) }
+        env.cleanFinalSimulatorHandlers()
+
+        // the older one was merged: the disk no longer stands on the file of the middle one, so nothing can be merged into it
+        env.preSimulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { HttpEntity<String> e ->
+            if (JSONObjectUtil.toObject(e.body, KVMAgentCommands.BlockCommitCmd.class).base == middle.primaryStorageInstallPath) {
+                throw new HttpError(500, "could not find the image in the chain")
+            }
+        }
+        expectError { deleteSingle(middle.uuid) }
+        assert [older, middle].collect { statusOf(it.uuid) } == [VolumeSnapshotStatus.Deleting, VolumeSnapshotStatus.Deleting]
+
+        [older, middle, newer].each { deleteSingle(it.uuid) }
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+        env.cleanSimulatorHandlers()
     }
 
     List<VolumeSnapshotInventory> createSnapshots(int count) {

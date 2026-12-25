@@ -929,7 +929,8 @@ public class VolumeSnapshotTreeBase {
             }
 
             private void commit(VolumeTree.VolumeSnapshotLeaf child, VolumeTree volumeTree, boolean online, Completion completion) {
-                if (VolumeSnapshotStatus.Deleting.toString().equals(child.getInventory().getStatus())) {
+                boolean newerInterrupted = VolumeSnapshotStatus.Deleting.toString().equals(child.getInventory().getStatus());
+                if (newerInterrupted && currentRoot.getStatus() != VolumeSnapshotStatus.Deleting) {
                     completion.fail(interruptedDeletionOf(child.getInventory()));
                     return;
                 }
@@ -947,6 +948,45 @@ public class VolumeSnapshotTreeBase {
 
                     @Override
                     public void setup() {
+                        flow(new NoRollbackFlow() {
+                            String __name__ = "check-which-interrupted-deletion-goes-first";
+
+                            @Override
+                            public boolean skip(Map data) {
+                                return !newerInterrupted;
+                            }
+
+                            @Override
+                            public void run(FlowTrigger trigger, Map data) {
+                                GetVolumeBackingChainFromPrimaryStorageMsg gmsg = new GetVolumeBackingChainFromPrimaryStorageMsg();
+                                gmsg.setVolumeUuid(volume.getUuid());
+                                gmsg.setRootInstallPaths(list(volume.getInstallPath()));
+                                gmsg.setPrimaryStorageUuid(volume.getPrimaryStorageUuid());
+                                gmsg.setVolumeFormat(volume.getFormat());
+                                bus.makeTargetServiceIdByResourceUuid(gmsg, PrimaryStorageConstant.SERVICE_ID, volume.getPrimaryStorageUuid());
+                                bus.send(gmsg, new CloudBusCallBack(trigger) {
+                                    @Override
+                                    public void run(MessageReply reply) {
+                                        if (!reply.isSuccess()) {
+                                            trigger.fail(reply.getError());
+                                            return;
+                                        }
+
+                                        // the newer one can only be merged into its file while the volume stands on that. If it no longer
+                                        // does, the merge of this one was finished without an answer, and this one has to go first
+                                        GetVolumeBackingChainFromPrimaryStorageReply gr = reply.castReply();
+                                        List<String> volumeChain = gr.getBackingChainInstallPath(volume.getInstallPath());
+                                        if (volumeChain.contains(dstSnapshotInv.getPrimaryStorageInstallPath())
+                                                && !volumeChain.contains(srcSnapshotInv.getPrimaryStorageInstallPath())) {
+                                            trigger.next();
+                                        } else {
+                                            trigger.fail(interruptedDeletionOf(srcSnapshotInv));
+                                        }
+                                    }
+                                });
+                            }
+                        });
+
                         if (Objects.equals(srcSnapshotInv.getUuid(), volume.getUuid())) {
                             flow(new NoRollbackFlow() {
                                 String __name__ = String.format("get-volume-%s-current-size", volume.getUuid());
