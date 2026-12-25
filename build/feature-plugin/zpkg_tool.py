@@ -1187,9 +1187,11 @@ def check(stage, platforms, jdeps_outputs=None):
     mn_supers, jobs = {}, {}
     classes = sorted(plugin_classes(stage, mn_supers, jobs))
     contract_version = tuple(map(int, desc['requires']['contract'][len('>='):].split('.')))
-    mn = desc.get('mn') or {}
-    problems += ['%s in mn.%s is not in the package' % (name, key) for key in ('jars', 'config')
-                 for name in mn.get(key) or [] if not os.path.isfile(os.path.join(stage, name))]
+    mn, ui = desc.get('mn') or {}, desc.get('ui') or {}
+    named = [('mn.' + key, name) for key in ('jars', 'config') for name in mn.get(key) or []]
+    named += [('ui.' + key, ui[key]) for key in ('routes', 'menus', 'slots') if key in ui]
+    problems += ['%s in %s is not in the package' % (name, key) for key, name in named
+                 if not os.path.isfile(os.path.join(stage, name))]
     resources = {name for name, strings, supers, _ in classes
                  if ENTITY in strings and supers and supers[0] == RESOURCE_VO and name in mn_supers
                  and name in (mn.get('entities') or [])}

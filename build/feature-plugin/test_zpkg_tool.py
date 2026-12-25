@@ -1615,6 +1615,12 @@ class TestUiCheck(CheckCase):
         open(jdeps, 'w').close()
         return zpkg_tool.check(stage, {BUILD: self.war}, {BUILD: jdeps})
 
+    def test_the_files_plugin_yaml_names_are_in_the_package(self):
+        gone = {'ui/routes.json': None, 'ui/menus.json': None}
+        self.assertEqual(['ui/routes.json in ui.routes is not in the package', 'ui/menus.json in ui.menus is not in the package'],
+                         self.ui_stage(files=gone))
+        self.assertEqual([], self.ui_stage({k: v for k, v in UI_PART.items() if v not in gone}, gone))
+
     def test_a_script_that_cannot_run_again_is_named_not_refused(self):
         def run(**scripts):
             shutil.rmtree(os.path.join(self.tmp, 'ui-stage'), ignore_errors=True)
