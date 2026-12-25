@@ -1,6 +1,9 @@
 package org.zstack.kvm;
 
 import org.zstack.core.db.Q;
+import org.zstack.core.upgrade.AgentVersionVO;
+import org.zstack.core.upgrade.AgentVersionVO_;
+import org.zstack.core.upgrade.UpgradeGlobalConfig;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.host.HostVO_;
@@ -123,6 +126,7 @@ public final class KvmMigrationCompatibility {
         private final String source;
         private final Map<String, String> ept;
         private final Map<String, String> nested;
+        private final Set<String> legacyHosts;
 
         ModuleParameters(String vmUuid, String source, List<String> destinations) {
             this.vmUuid = vmUuid;
@@ -132,6 +136,34 @@ public final class KvmMigrationCompatibility {
             hosts.addAll(destinations);
             ept = read(hosts, KVMSystemTags.KVM_MODULE_EPT, KVM_EPT_TOKEN);
             nested = read(hosts, KVMSystemTags.KVM_MODULE_NESTED, KVM_NESTED_TOKEN);
+            legacyHosts = findLegacyHostsWithMissingParameters(hosts);
+        }
+
+        private Set<String> findLegacyHostsWithMissingParameters(List<String> hosts) {
+            if (!Boolean.TRUE.equals(UpgradeGlobalConfig.GRAYSCALE_UPGRADE.value(Boolean.class))) {
+                return Collections.emptySet();
+            }
+
+            List<String> missing = new ArrayList<>();
+            for (String host : hosts) {
+                if (ept.get(host) == null || nested.get(host) == null) {
+                    missing.add(host);
+                }
+            }
+            if (missing.isEmpty()) {
+                return Collections.emptySet();
+            }
+
+            Set<String> legacy = new HashSet<>();
+            List<AgentVersionVO> agents = Q.New(AgentVersionVO.class).in(AgentVersionVO_.uuid, missing).list();
+            for (AgentVersionVO agent : agents) {
+                String version = agent.getCurrentVersion();
+                if (version != null && version.matches("\\d+(?:\\.\\d+)*")
+                        && new VersionComparator(version).lessThan(KVMConstant.MIN_KVM_MODULE_PARAMETERS_AGENT_VERSION)) {
+                    legacy.add(agent.getUuid());
+                }
+            }
+            return legacy;
         }
 
         private static Map<String, String> read(List<String> hosts, PatternedSystemTag tag, String name) {
@@ -157,9 +189,13 @@ public final class KvmMigrationCompatibility {
             String src = values.get(source);
             String dst = values.get(destination);
             if (src == null || dst == null) {
-                return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] " +
-                        "is unavailable on host[uuid:%s]; reconnect the host to refresh its facts",
-                        vmUuid, name, src == null ? source : destination);
+                for (String host : Arrays.asList(source, destination)) {
+                    if (values.get(host) == null && !legacyHosts.contains(host)) {
+                        return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] " +
+                                "is unavailable on host[uuid:%s]; reconnect the host to refresh its facts", vmUuid, name, host);
+                    }
+                }
+                return null;
             }
             if (!src.equals(dst)) {
                 return operr(ORG_ZSTACK_KVM_10063, "cannot live migrate vm[uuid:%s]: KVM module parameter[%s] differs " +
