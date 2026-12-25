@@ -496,6 +496,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10101": "雲盤協議操作失敗：%s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "雲盤快照操作失敗：%s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "快照[uuid:%s, name:%s]暫時無法刪除，因為較新的快照[uuid:%s, name:%s]的刪除操作曾被中斷。請先重新刪除較新的快照。",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10032": "快照[uuid:%s, name:%s]的上一次刪除操作曾被中斷，只有在其雲盤掛載於運行中的雲主機時才能刪除。請啟動雲主機後重新刪除該快照。",
   "ORG_ZSTACK_COMPUTE_VM_10371": "快照組[uuid:%s]包含記憶體快照，無法從該快照組建立雲主機",
   "ORG_ZSTACK_COMPUTE_VM_10372": "不能刪除資源配置 %s：雲主機[uuid:%s]目前狀態為 %s，必須處於 %s 狀態",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10001": "快照組[uuid:%s]包含 TPM 或 NVRAM 安全附件，無法解綁",

@@ -532,6 +532,7 @@
   "ORG_ZSTACK_STORAGE_VOLUME_10101": "云盘协议操作失败：%s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "云盘快照操作失败：%s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "快照[uuid:%s, name:%s]暂时无法删除，因为较新的快照[uuid:%s, name:%s]的删除操作曾被中断。请先重新删除较新的快照。",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10032": "快照[uuid:%s, name:%s]的上一次删除操作曾被中断，只有在其云盘挂载于运行中的云主机时才能删除。请启动云主机后重新删除该快照。",
   "ORG_ZSTACK_COMPUTE_VM_10371": "快照组[uuid:%s]包含内存快照，无法从该快照组创建云主机",
   "ORG_ZSTACK_COMPUTE_VM_10372": "不能删除资源配置 %s：云主机[uuid:%s]当前状态为 %s，必须处于 %s 状态",
   "ORG_ZSTACK_COMPUTE_VM_10373": "无法为云主机[uuid:%s]开启安全引导，需要使用 UEFI 引导模式",

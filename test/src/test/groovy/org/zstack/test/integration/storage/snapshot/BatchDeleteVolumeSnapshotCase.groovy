@@ -42,6 +42,7 @@ import org.zstack.storage.snapshot.VolumeSnapshotGlobalConfig
 import org.zstack.test.integration.storage.StorageTest
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.HttpError
+import org.zstack.testlib.LocalStorageSpec
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 import org.zstack.utils.gson.JSONObjectUtil
@@ -258,6 +259,7 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
             testDeletionReportsWithinTheStageOfItsCaller()
             testSnapshotIsNotRestoredAfterAMergeWithoutAKnownResult()
             testChainDeletionKeepsASnapshotWhoseMergeWasCutOff()
+            testSnapshotTheDiskStandsOnIsNotDeleted()
             testBatchDeleteVolumeSnapshotOnLocal()
             testBatchDeleteVolumeSnapshotOnCeph()
             testBatchDeleteVolumeSnapshotOnLocalWhenVmDestroyed()
@@ -354,6 +356,42 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
 
         env.cleanSimulatorHandlers()
         deleteVolumeSnapshot { uuid = older }
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testSnapshotTheDiskStandsOnIsNotDeleted() {
+        def loseTheAnswer = { rsp, HttpEntity<String> e -> throw new HttpError(504, "on purpose") }
+        def fileUnderTheDisk = {
+            def disk = Q.New(VolumeVO.class).select(VolumeVO_.installPath).eq(VolumeVO_.uuid, localVm2.rootVolumeUuid).findValue() as String
+            return LocalStorageSpec.vfs(localVm2.hostUuid, "/local_ps", env).getFile(disk, true).backingQcow2()?.pathString()
+        }
+        def image = fileUnderTheDisk()
+
+        // the newer one is pulled into the disk: the disk stands on the file of the older one
+        def (older, newer) = createSnapshots(2)
+        env.hijackSimulator(KVMConstant.KVM_BLOCK_PULL_VOLUME_PATH, loseTheAnswer)
+        expectError { deleteSingle(newer.uuid) }
+        env.cleanFinalSimulatorHandlers()
+        stopVmInstance { uuid = localVm2.uuid }
+        assert fileUnderTheDisk() == older.primaryStorageInstallPath
+        expectApiFailure({ deleteSingle(older.uuid) }) { assert message.contains(newer.uuid) }
+        assert fileUnderTheDisk() == older.primaryStorageInstallPath
+        [newer, older].each { deleteSingle(it.uuid) }
+        assert fileUnderTheDisk() == image
+        startVmInstance { uuid = localVm2.uuid }
+
+        // the newer one is merged into the older one: the older one is the one to delete again, by the running VM
+        (older, newer) = createSnapshots(2)
+        env.hijackSimulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH, loseTheAnswer)
+        expectError { deleteSingle(older.uuid) }
+        env.cleanFinalSimulatorHandlers()
+        stopVmInstance { uuid = localVm2.uuid }
+        assert fileUnderTheDisk() == older.primaryStorageInstallPath
+        expectApiFailure({ deleteSingle(older.uuid) }) { assert message.contains("Start the VM") }
+        assert fileUnderTheDisk() == older.primaryStorageInstallPath
+        startVmInstance { uuid = localVm2.uuid }
+        [older, newer].each { deleteSingle(it.uuid) }
+        assert fileUnderTheDisk() == image
         assert !Q.New(VolumeSnapshotVO.class).isExists()
     }
 
