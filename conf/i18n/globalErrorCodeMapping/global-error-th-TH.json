@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "ไม่สามารถใช้ TLS สำหรับการย้าย VM %s บนโฮสต์ %s ได้ เนื่องจาก %s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls รับค่าได้เพียงค่าเดียว คือ true หรือ false",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "พารามิเตอร์เครือข่ายสำหรับการสร้างอินสแตนซ์ DPU Baremetal2 ไม่ถูกต้อง",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "ไม่มีเครือข่าย L3[uuid:%s] ที่ระบุ",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "พารามิเตอร์เครือข่ายสำหรับการสร้างอินสแตนซ์รองรับเฉพาะ Chassis DPU เท่านั้น",

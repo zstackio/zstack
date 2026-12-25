@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "Migrations-TLS ist für die VM %s auf dem Host %s nicht verfügbar: %s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "Für migrationTls ist nur ein Wert zulässig: true oder false",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "Ungültige Netzwerkparameter zum Erstellen einer DPU-Baremetal2-Instanz.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "Das angegebene L3-Netzwerk[uuid:%s] ist nicht vorhanden.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "Netzwerkparameter für die Instanzerstellung werden nur von DPU-Chassis unterstützt.",

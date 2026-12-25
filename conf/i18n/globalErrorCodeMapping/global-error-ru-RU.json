@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "TLS для миграции ВМ %s на хосте %s недоступен: %s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "Для migrationTls можно указать только одно значение: true или false",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "Недопустимые сетевые параметры для создания экземпляра DPU Baremetal2.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "Указанная сеть L3[uuid:%s] не существует.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "Сетевые параметры создания экземпляра поддерживаются только шасси DPU.",

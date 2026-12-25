@@ -3561,13 +3561,15 @@ public class KVMHost extends HostBase implements Host {
         chain.then(new ShareFlow() {
             @Override
             public void setup() {
+                boolean crossHostLiveMigration = !Objects.equals(srcHostUuid, dstHostUuid)
+                        && !VmInstanceState.Stopped.toString().equals(s.vmState);
+
                 flow(new NoRollbackFlow() {
                     String __name__ = "check-kvm-module-parameters-before-migrate";
 
                     @Override
                     public boolean skip(Map data) {
-                        return Objects.equals(srcHostUuid, dstHostUuid)
-                                || VmInstanceState.Stopped.toString().equals(s.vmState);
+                        return !crossHostLiveMigration;
                     }
 
                     @Override
@@ -3626,6 +3628,9 @@ public class KVMHost extends HostBase implements Host {
                         boolean xbzrle = KVMGlobalConfig.MIGRATE_XBZRLE.value(Boolean.class);
 
                         MigrateVmCmd cmd = new MigrateVmCmd();
+                        if (crossHostLiveMigration && VmSystemTags.requiresMigrationTls(s.systemTags)) {
+                            cmd.requireTls = true;
+                        }
                         cmd.setDestHostIp(dstHostMigrateIp);
                         cmd.setSrcHostIp(srcHostMigrateIp);
                         cmd.setDestHostManagementIp(dstHostMnIp);
@@ -3675,7 +3680,8 @@ public class KVMHost extends HostBase implements Host {
                         String migrateUrl = buildAgentUrl(
                                 migrateFromDestination ? dstHostMnIp : srcHostMnIp,
                                 KVMConstant.KVM_MIGRATE_VM_PATH);
-                        new Http<>(migrateUrl, cmd, MigrateVmResponse.class).call(migrateFromDestination ? dstHostUuid : srcHostUuid, new ReturnValueCompletion<MigrateVmResponse>(trigger) {
+                        String executionHostUuid = migrateFromDestination ? dstHostUuid : srcHostUuid;
+                        new Http<>(migrateUrl, cmd, MigrateVmResponse.class).call(executionHostUuid, new ReturnValueCompletion<MigrateVmResponse>(trigger) {
                             @Override
                             public void success(MigrateVmResponse ret) {
                                 if (!ret.isSuccess()) {
@@ -3684,6 +3690,12 @@ public class KVMHost extends HostBase implements Host {
                                             vmUuid, srcHostUuid, srcHostMigrateIp, dstHostMigrateIp, ret.getError()
                                     );
 
+                                    if (Boolean.TRUE.equals(cmd.requireTls) && ret.getError() != null
+                                            && ret.getError().startsWith(MIGRATION_TLS_UNAVAILABLE)) {
+                                        err = operr(MIGRATION_TLS_UNAVAILABLE, "Migration TLS unavailable for VM %s on host %s: %s",
+                                                vmUuid, executionHostUuid, ret.getError());
+                                        err.setCode(MIGRATION_TLS_UNAVAILABLE);
+                                    }
                                     trigger.fail(err);
                                 } else {
                                     String info = String.format("successfully migrated vm[uuid:%s] from kvm host[uuid:%s, ip:%s] to dest host[ip:%s]",
@@ -3835,6 +3847,7 @@ public class KVMHost extends HostBase implements Host {
     }
 
     class MigrateStruct {
+        List<String> systemTags;
         String vmUuid;
         String vmState;
         String dstHostMigrateIp;
@@ -3854,6 +3867,7 @@ public class KVMHost extends HostBase implements Host {
 
     private MigrateStruct buildMigrateStuct(final MigrateVmOnHypervisorMsg msg){
         MigrateStruct s = new MigrateStruct();
+        s.systemTags = msg.getSystemTags();
         s.vmUuid = msg.getVmInventory().getUuid();
         s.vmState = msg.getVmInventory().getState();
         s.srcHostUuid = msg.getSrcHostUuid();

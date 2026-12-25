@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "云主机 %s 在物理机 %s 上无法使用迁移 TLS：%s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls 只允许指定一个值，true 或 false",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "创建 DPU 弹性裸金属实例时，网络参数配置无效",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "指定的三层网络[uuid:%s]不存在",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "仅 DPU 机箱支持创建实例时指定网络参数",

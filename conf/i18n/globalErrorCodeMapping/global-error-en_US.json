@@ -1,4 +1,6 @@
 {
+  "CRYPTO.TLS_UNAVAILABLE": "Migration TLS unavailable for VM %s on host %s: %s",
+  "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls expects one value, true or false",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "Invalid network parameters for creating a DPU Baremetal2 instance.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "The specified L3 network[uuid:%s] does not exist.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "Network parameters for instance creation are supported only by DPU chassis.",

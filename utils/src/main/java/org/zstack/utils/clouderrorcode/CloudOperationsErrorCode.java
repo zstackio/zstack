@@ -1,6 +1,8 @@
 package org.zstack.utils.clouderrorcode;
 
 public class CloudOperationsErrorCode {
+    public static final String MIGRATION_TLS_UNAVAILABLE = "CRYPTO.TLS_UNAVAILABLE";
+    public static final String ORG_ZSTACK_COMPUTE_VM_10377 = "ORG_ZSTACK_COMPUTE_VM_10377";
 
     public static final String ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_PROMETHEUS_PUSHGATEWAY_10000 = "ORG_ZSTACK_PREMIUM_EXTERNALSERVICE_PROMETHEUS_PUSHGATEWAY_10000";
 

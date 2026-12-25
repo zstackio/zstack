@@ -1,5 +1,7 @@
 package org.zstack.storage.primary.local;
 
+import org.zstack.compute.vm.VmSystemTags;
+import org.zstack.header.message.NeedReplyMessage;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Configurable;
@@ -128,6 +130,9 @@ public class LocalStorageKvmMigrateVmFlow extends NoRollbackFlow {
         final VmInstanceSpec spec = (VmInstanceSpec) data.get(VmInstanceConstant.Params.VmInstanceSpec.toString());
         final String srcHostUuid = spec.getVmInventory().getHostUuid();
         final String dstHostUuid = spec.getDestHost().getUuid();
+        List<String> migrationTags = spec.getMessage() instanceof NeedReplyMessage
+                ? ((NeedReplyMessage) spec.getMessage()).getSystemTags() : null;
+        boolean requireTlsForPreCopy = VmSystemTags.requiresMigrationTls(migrationTags);
 
         SimpleQuery<LocalStorageResourceRefVO> q = dbf.createQuery(LocalStorageResourceRefVO.class);
         q.add(LocalStorageResourceRefVO_.resourceUuid, Op.EQ, spec.getVmInventory().getRootVolumeUuid());
@@ -203,6 +208,10 @@ public class LocalStorageKvmMigrateVmFlow extends NoRollbackFlow {
 
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
+                        if (requireTlsForPreCopy && !snapshotTrees.isEmpty()) {
+                            trigger.fail(tlsCopyUnavailable(spec.getVmInventory().getUuid(), dstHostUuid));
+                            return;
+                        }
                         GetVolumeBaseImagePathCmd cmd = new GetVolumeBaseImagePathCmd();
                         cmd.volumeInstallDir = backend.makeVolumeInstallDir(rootVolume);
                         cmd.volumeInstallPath = rootVolume.getInstallPath();
@@ -346,6 +355,10 @@ public class LocalStorageKvmMigrateVmFlow extends NoRollbackFlow {
                         boolean s = false;
 
                         private void migrate(final FlowTrigger trigger) {
+                            if (requireTlsForPreCopy) {
+                                trigger.fail(tlsCopyUnavailable(spec.getVmInventory().getUuid(), dstHostUuid));
+                                return;
+                            }
                             // sync here for migrating multiple volumes having the same backing file
                             thdf.chainSubmit(new ChainTask(trigger) {
                                 @Override
@@ -660,6 +673,7 @@ public class LocalStorageKvmMigrateVmFlow extends NoRollbackFlow {
                     @Override
                     public void run(final FlowTrigger trigger, Map data) {
                         MigrateVmOnHypervisorMsg msg = new MigrateVmOnHypervisorMsg();
+                        msg.setSystemTags(migrationTags);
                         msg.setVmInventory(spec.getVmInventory());
                         msg.setDestHostInventory(spec.getDestHost());
                         msg.setSrcHostUuid(spec.getVmInventory().getHostUuid());
@@ -1354,6 +1368,13 @@ public class LocalStorageKvmMigrateVmFlow extends NoRollbackFlow {
     }
 
     @Transactional(readOnly = true)
+    private ErrorCode tlsCopyUnavailable(String vmUuid, String hostUuid) {
+        ErrorCode error = operr(MIGRATION_TLS_UNAVAILABLE, "Migration TLS unavailable for VM %s on host %s: %s",
+                vmUuid, hostUuid, "local storage pre-copy requires a separate non-TLS transport");
+        error.setCode(MIGRATION_TLS_UNAVAILABLE);
+        return error;
+    }
+
     private List<VolumeInventory> getVolumeOnLocalStorage(VmInstanceSpec spec) {
         String sql = "select v from VolumeVO v, PrimaryStorageVO ps where v.primaryStorageUuid = ps.uuid" +
                 " and ps.type = :type and v.vmInstanceUuid = :vmUuid and v.type != :memoryType";

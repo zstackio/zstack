@@ -4544,6 +4544,8 @@ public class KVMAgentCommands {
         private long bandwidth;
         @GrayVersion(value = "5.5.12")
         private boolean useTls;
+        @GrayVersion("5.7.10")
+        public Boolean requireTls;
         @GrayVersion(value = "5.5.12")
         private String srcHostManagementIp;
 
