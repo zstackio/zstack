@@ -1234,8 +1234,13 @@ public class MemoryRepository {
         row.setReason(trim(reason));
         boolean swapDisk = desired != null && usesSwapDisk(desired, observed);
         boolean swapBackend = swapDisk && "active".equals(desired.get("control"));
-        row.setFeatureState(featureState(observed, zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE,
-                swapBackend));
+        String featureState = featureState(observed,
+                zramWanted && zramSupported(observed) ? ZramExpectation.RUNNING : ZramExpectation.NONE, swapBackend);
+        // The Agent of a Host with a swap disk always reports the drained ZRAM pool; the swap disk of a paused
+        // Host can still hold data.
+        boolean swapPaused = desired != null && "paused".equals(desired.get("control")) && "Drained".equals(featureState)
+                && !observedWithoutSwapDisk(observed.get("reclaim"));
+        row.setFeatureState(swapPaused ? "Paused" : featureState);
         row.setZramState(zramState(observed, desired, row.getStatus()));
         row.setAllowedActions(allowedActions(state.getControl(), state.getStatus(), observed, swapBackend));
         row.setLastObservedAt(state.getLastSampleTime());

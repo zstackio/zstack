@@ -457,6 +457,33 @@ public class MemoryRepositoryRulesTest {
         assertEquals(Arrays.asList("query", "resume"), publicState.getAllowedActions());
     }
 
+    @Test public void aPausedHostWithASwapDiskIsNotShownDrained() {
+        String desired = "{\"control\":\"%s\",\"ksm\":{\"enabled\":true},\"reclaim\":{\"backend\":\"swap\"},\"zram\":{}}";
+        String observed = "{\"control\":\"drained\",\"ksm\":{\"enabled\":false},\"reclaim\":%s,"
+                + "\"zram\":{\"serviceState\":\"inactive\",\"poolGeneration\":\"none\"}}";
+        stored.setLastSampleTime(System.currentTimeMillis());
+        stored.setControl("paused");
+        stored.setDesired(String.format(desired, "paused"));
+        // In use, or with a fault: its data is still there.
+        for (String disk : Arrays.asList("{\"backend\":\"swap\",\"generation\":\"disk-1\"}", "{\"reasons\":[\"SWAP_DISK_MISSING\"]}")) {
+            stored.setState(String.format(observed, disk));
+            repository.refreshHostState(em, stored, publicState);
+            assertEquals(disk, "Paused", publicState.getFeatureState());
+            assertEquals(Arrays.asList("query", "resume"), publicState.getAllowedActions());
+        }
+
+        // The Agent reports ZRAM once the swap disk is disabled: nothing is left.
+        stored.setState(String.format(observed, "{\"backend\":\"zram\"}"));
+        repository.refreshHostState(em, stored, publicState);
+        assertEquals("Drained", publicState.getFeatureState());
+
+        stored.setControl("drained");
+        stored.setDesired(String.format(desired, "drained"));
+        stored.setState(String.format(observed, "{\"backend\":\"swap\",\"generation\":\"disk-1\"}"));
+        repository.refreshHostState(em, stored, publicState);
+        assertEquals("Drained", publicState.getFeatureState());
+    }
+
     @Test public void onlyAPausedOrDrainedHostWhoseKsmTheAgentManagesHasItsKsmHeldStopped() {
         stored.setCapabilities("{\"supported\":true,\"ksm\":true}");
         assertFalse("an active Host runs the KSM its configuration asks for", MemoryRepository.ksmHeldStopped(stored));
