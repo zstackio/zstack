@@ -332,7 +332,7 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
         expectApiFailure({ deleteSingle(older) }) { assert message.contains(middle) }
 
         stopVmInstance { uuid = localVm2.uuid }
-        expectApiFailure({ revertVolumeFromSnapshot { uuid = older } }) { assert message.contains("status[Deleting]") }
+        expectApiFailure({ revertVolumeFromSnapshot { uuid = older } }) { assert message.contains("deletion is not finished") }
         expectApiFailure({ revertVmFromSnapshotGroup { uuid = group.uuid } }) { assert details.contains(older) }
         def availability = checkVolumeSnapshotGroupAvailability { uuids = [group.uuid] } as CheckVolumeSnapshotGroupAvailabilityResult
         assert !availability.results[0].available

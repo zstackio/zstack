@@ -497,6 +497,7 @@
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "operasi snapshot volume gagal: %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "Snapshot[uuid:%s, name:%s] belum dapat dihapus karena penghapusan snapshot yang lebih baru[uuid:%s, name:%s] terputus. Hapus kembali snapshot yang lebih baru terlebih dahulu.",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10032": "Snapshot[uuid:%s, name:%s] hanya dapat dihapus saat volumenya terpasang pada VM yang sedang berjalan karena penghapusan terakhirnya terputus. Jalankan VM lalu hapus kembali snapshot tersebut.",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10033": "Snapshot[uuid:%s, name:%s] tidak dapat dipulihkan atau digunakan karena penghapusan terakhirnya belum selesai. Hapus kembali snapshot tersebut.",
   "ORG_ZSTACK_COMPUTE_VM_10371": "Grup snapshot[uuid:%s] berisi snapshot memori, tidak dapat membuat VM darinya",
   "ORG_ZSTACK_COMPUTE_VM_10372": "tidak dapat menghapus %s dari vm[uuid:%s] dalam status %s, vm harus dalam status %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10001": "Grup snapshot[uuid:%s] menyimpan file cadangan TPM atau NVRAM, tidak dapat dilepas",

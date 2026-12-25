@@ -497,6 +497,7 @@
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "échec de l'opération de snapshot de volume : %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "Le snapshot[uuid:%s, name:%s] ne peut pas être supprimé pour le moment, car la suppression du snapshot plus récent[uuid:%s, name:%s] a été interrompue. Supprimez d'abord à nouveau le snapshot plus récent.",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10032": "Le snapshot[uuid:%s, name:%s] ne peut être supprimé que lorsque son volume est attaché à une VM en cours d'exécution, car sa dernière suppression a été interrompue. Démarrez la VM et supprimez à nouveau le snapshot.",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10033": "Le snapshot[uuid:%s, name:%s] ne peut être ni restauré ni utilisé, car sa dernière suppression n'est pas terminée. Supprimez à nouveau le snapshot.",
   "ORG_ZSTACK_COMPUTE_VM_10371": "Le groupe de snapshots[uuid:%s] contient un snapshot de mémoire ; impossible d'en créer une VM",
   "ORG_ZSTACK_COMPUTE_VM_10372": "impossible de supprimer %s de la VM[uuid:%s] dans l'état %s, la VM doit être dans l'état %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10001": "Le groupe de snapshots[uuid:%s] contient des fichiers de sauvegarde TPM ou NVRAM ; impossible de le dissocier",

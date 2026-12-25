@@ -159,6 +159,10 @@ public class VolumeSnapshotTreeBase {
     private ErrorCode isOperationAllowed(Message msg) {
         if (allowedStatus.isOperationAllowed(msg.getClass().getName(), currentRoot.getStatus().toString())) {
             return null;
+        } else if (currentRoot.getStatus() == VolumeSnapshotStatus.Deleting) {
+            return err(ORG_ZSTACK_STORAGE_SNAPSHOT_10033, VolumeSnapshotErrors.NOT_IN_CORRECT_STATE,
+                    "snapshot[uuid:%s, name:%s] cannot be restored or used, because its last deletion is not finished. Delete the snapshot again.",
+                    currentRoot.getUuid(), currentRoot.getName());
         } else {
             return err(ORG_ZSTACK_STORAGE_SNAPSHOT_10000, VolumeSnapshotErrors.NOT_IN_CORRECT_STATE,
                     "snapshot[uuid:%s, name:%s]'s status[%s] is not allowed for message[%s], allowed status%s",

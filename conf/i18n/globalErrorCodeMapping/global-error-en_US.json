@@ -533,6 +533,7 @@
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "volume snapshot operation failed: %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "snapshot[uuid:%s, name:%s] cannot be deleted now, because the deletion of the newer snapshot[uuid:%s, name:%s] was interrupted. Delete the newer snapshot again first.",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10032": "snapshot[uuid:%s, name:%s] can only be deleted while its volume is attached to a running VM, because its last deletion was interrupted. Start the VM and delete the snapshot again.",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10033": "snapshot[uuid:%s, name:%s] cannot be restored or used, because its last deletion is not finished. Delete the snapshot again.",
   "ORG_ZSTACK_COMPUTE_VM_10371": "volume snapshot group[uuid:%s] contains a memory snapshot, cannot create a vm from it",
   "ORG_ZSTACK_COMPUTE_VM_10372": "cannot delete %s of vm[uuid:%s] in state %s, the vm must be in state %s",
   "ORG_ZSTACK_COMPUTE_VM_10373": "cannot enable Secure Boot on vm[uuid:%s], UEFI boot mode is required",
