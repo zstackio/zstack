@@ -31,6 +31,15 @@ doc {
 					since "5.5.48"
 				}
 				column {
+					name "allowLowerVersion"
+					enclosedIn "params"
+					desc "是否允许已安装的插件回退到较低的版本，插件的数据和设置保留；默认只接受更高的版本"
+					location "body"
+					type "boolean"
+					optional true
+					since "5.7.0"
+				}
+				column {
 					name "systemTags"
 					enclosedIn ""
 					desc "系统标签"

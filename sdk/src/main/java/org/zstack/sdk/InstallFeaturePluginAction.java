@@ -29,6 +29,9 @@ public class InstallFeaturePluginAction extends AbstractAction {
     public java.lang.String packagePath;
 
     @Param(required = false)
+    public boolean allowLowerVersion = false;
+
+    @Param(required = false)
     public java.util.List systemTags;
 
     @Param(required = false)

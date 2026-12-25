@@ -1001,7 +1001,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
 
             coordinator.checkPeersAnswer();
             FeaturePluginVO previous = Q.New(FeaturePluginVO.class).eq(FeaturePluginVO_.id, pkg.getId()).find();
-            Map<String, Object> ret = coordinator.runCtlJson(String.format("install %s --json", pkg.getPath()));
+            Map<String, Object> ret = coordinator.runCtlJson(String.format("install %s --json%s", pkg.getPath(),
+                    msg.isAllowLowerVersion() ? " --allow-lower-version" : ""));
             coordinator.refreshDrivers();
             // every management node loads the plugin now, the install holds only when all of them could
             Map<String, String> failures = coordinator.applyOnAllNodes((String) ret.get("package"), pkg.getId());

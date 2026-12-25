@@ -19,6 +19,9 @@ import org.zstack.header.rest.RestRequest;
 public class APIInstallFeaturePluginMsg extends APIMessage implements APIAuditor {
     @APIParam(maxLength = 1024)
     private String packagePath;
+    /** the installed plugin may also go back to a lower version, its data and settings stay */
+    @APIParam(required = false)
+    private boolean allowLowerVersion;
 
     public String getPackagePath() {
         return packagePath;
@@ -26,6 +29,14 @@ public class APIInstallFeaturePluginMsg extends APIMessage implements APIAuditor
 
     public void setPackagePath(String packagePath) {
         this.packagePath = packagePath;
+    }
+
+    public boolean isAllowLowerVersion() {
+        return allowLowerVersion;
+    }
+
+    public void setAllowLowerVersion(boolean allowLowerVersion) {
+        this.allowLowerVersion = allowLowerVersion;
     }
 
     @Override
