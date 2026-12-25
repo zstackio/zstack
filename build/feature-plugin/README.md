@@ -4316,6 +4316,14 @@ another cause first when a management node does not start (`management-server.lo
 The two commands need the database and nothing else: they work without the page and the API, and with the management
 nodes stopped. A plugin stays off after a restart and after an upgrade of the platform until it is switched on.
 
+### When an older database is restored
+
+`zstack-ctl restore_mysql` brings the list of the plugins back with the database, and each management node follows it
+when it starts: a plugin installed after the backup is gone together with its tables, one upgraded since runs in its
+former version, whose package the repository keeps, settings and data are those of the backup. Nothing has to be done
+for the plugins; install or upgrade again what came later. On a pair the command leaves both management nodes stopped:
+`zsha2 start-node` on each. A restore also switches HA of the virtual machines off.
+
 ### When the upgrade of a pair was cut
 
 `zsha2 upgrade-mn` upgrades one management node after the other and starts both at its end. If its terminal is closed
