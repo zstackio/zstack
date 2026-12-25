@@ -256,7 +256,12 @@ public class MemoryClusterOperationTest {
         @Override public void recordPreparedBackend(String host, String resource, long capacity) {
             preparedBackend = resource; preparedCapacity = capacity;
         }
-        @Override public void setActiveJob(String host, String job, String previous) { }
+        final Map<String, String> activeJobs = new HashMap<>();
+        @Override public void setActiveJob(String host, String job, String previous) {
+            if (job != null || Objects.equals(previous, activeJobs.get(host))) {
+                activeJobs.put(host, job);
+            }
+        }
         @Override public void clearActiveJobs(Collection<String> hosts, Collection<String> runningJobs) {
             clearActiveJobsCalls++;
             if (failClearActiveJobs > 0) {
@@ -780,6 +785,35 @@ public class MemoryClusterOperationTest {
         Map<String, String> results = ((MemoryClusterOperationReply) replies.get(0)).getResults();
         assertEquals("MEMORY_HOST_NOT_CONNECTED: Host is not connected", results.get("host1"));
         assertEquals("success", results.get("host2"));
+    }
+
+    @Test public void aRefusedOperationLeavesTheJobOfTheRunningOneShown() throws Exception {
+        setup();
+        repository.swapHosts.add("host1");
+        manager.hostBus = bus(replies, manager);
+        MemoryHostOperationMsg running = preparation();
+        running.setAction(MemorySwapDiskRules.PREPARE); running.setJobUuid("job-running");
+        invokeHostOperation(manager, running);
+        assertEquals("job-running", repository.activeJobs.get("host1"));
+
+        for (String action : Arrays.asList(MemorySwapDiskRules.PREPARE, MemorySwapDiskRules.DISABLE,
+                MemoryBackendPreparationRules.ACTION, MemoryBackendPreparationRules.RELEASE)) {
+            MemoryHostOperationMsg refused = preparation();
+            refused.setAction(action); refused.setJobUuid("job-refused");
+            try {
+                invokeHostOperation(manager, refused);
+                fail(action + " must be refused while a disk is being prepared");
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                assertEquals("MEMORY_HOST_BUSY", ((MemoryOperationException) e.getCause()).getCode());
+            }
+            assertEquals(action, "job-running", repository.activeJobs.get("host1"));
+        }
+
+        manager.held.poll().accept(reply("Succeeded", null, null));
+        // The sample taken after the disk operation.
+        manager.held.poll().accept(null);
+        assertEquals(Collections.singletonList("success"), manager.outcomes);
+        assertNull("the finished job is no longer shown", repository.activeJobs.get("host1"));
     }
 
     @Test public void unreachableAgentKeepsTheOperationWaiting() throws Exception {

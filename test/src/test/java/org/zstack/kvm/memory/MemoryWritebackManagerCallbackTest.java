@@ -236,12 +236,13 @@ public class MemoryWritebackManagerCallbackTest {
             }
         });
         Method prepare = MemoryOptimizationManager.class.getDeclaredMethod("prepareBackend", String.class, String.class,
-                String.class, long.class, Consumer.class);
+                String.class, long.class, Runnable.class, Consumer.class);
         prepare.setAccessible(true);
         try {
             // A reconnecting Host answers the read-only preflight, but the KVM Host refuses the prepare itself.
             prepare.invoke(manager, HOST, "candidate:" + String.join("", Collections.nCopies(64, "a")), "account:user",
-                    System.currentTimeMillis() + 60_000L, (Consumer<String>) ignored -> fail("the request must be refused"));
+                    System.currentTimeMillis() + 60_000L, (Runnable) () -> fail("a refused request shows no job"),
+                    (Consumer<String>) ignored -> fail("the request must be refused"));
             fail("a disconnected Host must refuse the preparation");
         } catch (java.lang.reflect.InvocationTargetException e) {
             MemoryOperationException refused = (MemoryOperationException) e.getCause();
@@ -253,7 +254,8 @@ public class MemoryWritebackManagerCallbackTest {
         // The Host is free for the next preparation once it is connected.
         try {
             prepare.invoke(manager, HOST, "candidate:" + String.join("", Collections.nCopies(64, "a")), "account:user",
-                    System.currentTimeMillis() + 60_000L, (Consumer<String>) ignored -> fail("the request must be refused"));
+                    System.currentTimeMillis() + 60_000L, (Runnable) () -> fail("a refused request shows no job"),
+                    (Consumer<String>) ignored -> fail("the request must be refused"));
             fail("a disconnected Host must refuse the preparation again");
         } catch (java.lang.reflect.InvocationTargetException e) {
             assertEquals("not held by the refused request", "MEMORY_BACKEND_PREPARATION_INVALID",
@@ -315,9 +317,9 @@ public class MemoryWritebackManagerCallbackTest {
                         "isManagedByUs".equals(method.getName()) ? true : null));
 
         Method prepare = MemoryOptimizationManager.class.getDeclaredMethod("prepareBackend", String.class, String.class,
-                String.class, long.class, Consumer.class);
+                String.class, long.class, Runnable.class, Consumer.class);
         prepare.setAccessible(true);
-        prepare.invoke(manager, HOST, candidateId, "account:user", System.currentTimeMillis() - 1L,
+        prepare.invoke(manager, HOST, candidateId, "account:user", System.currentTimeMillis() - 1L, (Runnable) () -> { },
                 (Consumer<String>) value -> { outcome.set(value); outcomeReady.countDown(); });
 
         Map<String, Object> preflight = new LinkedHashMap<>();
@@ -345,6 +347,7 @@ public class MemoryWritebackManagerCallbackTest {
 
         try {
             prepare.invoke(manager, HOST, candidateId, "account:user", System.currentTimeMillis() + 60_000L,
+                    (Runnable) () -> fail("a refused request shows no job"),
                     (Consumer<String>) ignored -> fail("a second prepare must not replace the unconfirmed task"));
             fail("an unconfirmed preparation must reserve the Host against duplicate writes");
         } catch (java.lang.reflect.InvocationTargetException e) {
@@ -384,6 +387,7 @@ public class MemoryWritebackManagerCallbackTest {
         }
         try {
             prepare.invoke(manager, HOST, candidateId, "account:user", System.currentTimeMillis() + 60_000L,
+                    (Runnable) () -> fail("a refused request shows no job"),
                     (Consumer<String>) ignored -> fail("an unproven receipt must keep the same disk reserved"));
             fail("a second prepare must stay blocked until a terminal receipt is proven");
         } catch (java.lang.reflect.InvocationTargetException e) {
@@ -618,9 +622,9 @@ public class MemoryWritebackManagerCallbackTest {
 
     private static void releaseBackend(MemoryOptimizationManager manager, Consumer<String> finish) throws Exception {
         Method release = MemoryOptimizationManager.class.getDeclaredMethod("releaseBackend", String.class, long.class,
-                Consumer.class);
+                Runnable.class, Consumer.class);
         release.setAccessible(true);
-        release.invoke(manager, HOST, System.currentTimeMillis() + 60_000L, finish);
+        release.invoke(manager, HOST, System.currentTimeMillis() + 60_000L, (Runnable) () -> { }, finish);
     }
 
     @Test

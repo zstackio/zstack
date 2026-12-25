@@ -481,8 +481,13 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             }
             replyHostOperation(msg, outcome);
         };
+        // Only an accepted operation shows its job: a refused one leaves the job of the operation still running.
+        Runnable accepted = () -> {
+            if (msg.getJobUuid() != null) {
+                markActiveJob(host, msg.getJobUuid(), null);
+            }
+        };
         if (msg.getJobUuid() != null) {
-            markActiveJob(host, msg.getJobUuid(), null);
             // A rejected operation ends here: handleMessage replies its error.
             Defer.guard(() -> markActiveJob(host, null, msg.getJobUuid()));
         }
@@ -492,16 +497,16 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         repository.targets("Host", host);
         if (MemoryBackendPreparationRules.ACTION.equals(msg.getAction())) {
             MemoryBackendPreparationRules.validate(msg.getCandidateId());
-            prepareBackend(host, msg.getCandidateId(), actor, deadline, finish);
+            prepareBackend(host, msg.getCandidateId(), actor, deadline, accepted, finish);
             return;
         }
         if (MemoryBackendPreparationRules.RELEASE.equals(msg.getAction())) {
-            releaseBackend(host, deadline, finish);
+            releaseBackend(host, deadline, accepted, finish);
             return;
         }
         if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) || MemorySwapDiskRules.DISABLE.equals(msg.getAction())) {
             if (MemorySwapDiskRules.PREPARE.equals(msg.getAction())) { MemoryBackendPreparationRules.validate(msg.getCandidateId()); }
-            swapDiskOperation(host, msg, actor, deadline, finish);
+            swapDiskOperation(host, msg, actor, deadline, accepted, finish);
             return;
         }
         String control = PAUSE.equals(msg.getAction()) ? "paused" : RESUME.equals(msg.getAction()) ? "active"
@@ -515,6 +520,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             control = "paused";
         }
         MemoryRepository.Planned planned = repository.plan(host, control, msg.getAction(), actor, License.VALID, Origin.OPERATOR);
+        accepted.run();
         waiters.put(planned.task, new Waiter(host, deadline, finish));
         deliver(host);
         completeWaiters();
@@ -760,7 +766,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     /** Prepares the selected disk, resending until the Agent finishes, then binds it to the Host. */
     @Deferred
     private void prepareBackend(String host, String candidateId, String actor, long deadline,
-                                Consumer<String> finish) {
+                                Runnable accepted, Consumer<String> finish) {
         if (!preparing.add(host)) {
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY", "A writeback backend is already being prepared on this Host"));
         }
@@ -777,6 +783,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         long generation = repository.plan(host, null, "connect", actor, License.VALID, Origin.SYSTEM).generation;
         String task = repository.startTask(host, MemoryBackendPreparationRules.ACTION, actor, generation);
+        accepted.run();
         AtomicBoolean answered = new AtomicBoolean();
         Consumer<String> done = outcome -> {
             if (!answered.compareAndSet(false, true)) {
@@ -1295,7 +1302,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
      */
     @Deferred
     private void swapDiskOperation(String host, MemoryHostOperationMsg msg, String actor, long deadline,
-                                   Consumer<String> finish) {
+                                   Runnable accepted, Consumer<String> finish) {
         if (MemorySwapDiskRules.PREPARE.equals(msg.getAction()) && !repository.wantsSwap(host)) {
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", "Select the swap reclaim backend before preparing a disk"));
         }
@@ -1307,6 +1314,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY", "A disk is already being prepared on this Host"));
         }
         Defer.guard(() -> preparing.remove(host));
+        accepted.run();
         AtomicBoolean answered = new AtomicBoolean();
         Consumer<String> done = outcome -> {
             if (!answered.compareAndSet(false, true)) { return; }
@@ -1353,7 +1361,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
      * like a preparation, so the two never interleave.
      */
     @Deferred
-    private void releaseBackend(String host, long deadline, Consumer<String> finish) {
+    private void releaseBackend(String host, long deadline, Runnable accepted, Consumer<String> finish) {
         if (!preparing.add(host)) {
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_HOST_BUSY", "A disk is already being prepared on this Host"));
         }
@@ -1369,6 +1377,7 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         if (refusal != null) {
             throw new MemoryOperationException(MemoryErrors.error("MEMORY_BACKEND_PREPARATION_INVALID", refusal));
         }
+        accepted.run();
         AtomicBoolean answered = new AtomicBoolean();
         Consumer<String> done = outcome -> {
             if (!answered.compareAndSet(false, true)) { return; }
