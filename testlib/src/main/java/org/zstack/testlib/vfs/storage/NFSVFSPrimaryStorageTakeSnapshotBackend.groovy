@@ -39,6 +39,9 @@ class NFSVFSPrimaryStorageTakeSnapshotBackend implements AbstractFileSystemBased
 
     @Override
     void mergeSnapshots(HttpEntity<String> e, EnvSpec spec, KVMAgentCommands.MergeSnapshotCmd cmd, VolumeInventory volume) {
+        VFS vfs = NfsPrimaryStorageSpec.vfs(volume.getPrimaryStorageUuid(), spec)
+        Qcow2 volumePath = vfs.getFile(volume.getInstallPath(), true)
+        Qcow2.pull(vfs, cmd.fullRebase ? null : cmd.srcPath, volumePath)
     }
 
     @Override

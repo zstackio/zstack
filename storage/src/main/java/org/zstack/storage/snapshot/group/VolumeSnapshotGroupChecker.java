@@ -1,6 +1,8 @@
 package org.zstack.storage.snapshot.group;
 
 import org.zstack.core.db.Q;
+import org.zstack.core.db.SQL;
+import org.zstack.header.storage.snapshot.VolumeSnapshotStatus;
 import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupAvailability;
 import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupRefVO;
 import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupRefVO_;
@@ -84,13 +86,14 @@ public class VolumeSnapshotGroupChecker {
                 .collect(Collectors.groupingBy(t -> t.get(0, String.class),
                         Collectors.toMap(it -> ((Tuple) it).get(1, String.class), it -> ((Tuple) it).get(2, String.class))));
 
+        Set<String> deletingSnapshotUuids = getDeletingSnapshotUuids(groupVmRef.keySet());
         for (VolumeSnapshotGroupVO group : groups) {
             if (!hasMemorySnapshot(group)) {
-                results.add(getAvailability(group, vmAttachedVolsWithoutMemoryVolume.get(group.getVmInstanceUuid())));
+                results.add(getAvailability(group, vmAttachedVolsWithoutMemoryVolume.get(group.getVmInstanceUuid()), deletingSnapshotUuids));
                 continue;
             }
 
-            results.add(getAvailability(group, vmAttachedVols.get(group.getVmInstanceUuid())));
+            results.add(getAvailability(group, vmAttachedVols.get(group.getVmInstanceUuid()), deletingSnapshotUuids));
         }
 
         return results;
@@ -119,12 +122,25 @@ public class VolumeSnapshotGroupChecker {
                     .listTuple();
         }
         return getAvailability(group, attachedVolUuids.stream().collect(
-                Collectors.toMap(it -> it.get(0, String.class), it -> it.get(1, String.class))));
+                Collectors.toMap(it -> it.get(0, String.class), it -> it.get(1, String.class))),
+                getDeletingSnapshotUuids(Collections.singletonList(group.getUuid())));
     }
 
-    private static VolumeSnapshotGroupAvailability getAvailability(VolumeSnapshotGroupVO group, Map<String, String> attachedVolUuidName) {
+    private static Set<String> getDeletingSnapshotUuids(Collection<String> groupUuids) {
+        if (groupUuids.isEmpty()) {
+            return Collections.emptySet();
+        }
+
+        return new HashSet<>(SQL.New("select sp.uuid from VolumeSnapshotVO sp, VolumeSnapshotGroupRefVO ref" +
+                " where sp.uuid = ref.volumeSnapshotUuid and ref.volumeSnapshotGroupUuid in (:uuids) and sp.status = :status", String.class)
+                .param("uuids", groupUuids).param("status", VolumeSnapshotStatus.Deleting).list());
+    }
+
+    private static VolumeSnapshotGroupAvailability getAvailability(VolumeSnapshotGroupVO group, Map<String, String> attachedVolUuidName,
+                                                                   Set<String> deletingSnapshotUuids) {
         List<String> reason = new ArrayList<>();
         List<String> deletedSnapshotInfos = new ArrayList<>();
+        List<String> deletingSnapshotInfos = new ArrayList<>();
         List<String> detachedVolInfos = new ArrayList<>();
 
         Set<String> attachedUuids = new HashSet<>(attachedVolUuidName.keySet());
@@ -132,6 +148,8 @@ public class VolumeSnapshotGroupChecker {
         for (VolumeSnapshotGroupRefVO ref : group.getVolumeSnapshotRefs()) {
             if (ref.isSnapshotDeleted()) {
                 deletedSnapshotInfos.add(String.format("[uuid:%s, name:%s]", ref.getVolumeSnapshotUuid(), ref.getVolumeSnapshotName()));
+            } else if (deletingSnapshotUuids.contains(ref.getVolumeSnapshotUuid())) {
+                deletingSnapshotInfos.add(String.format("[uuid:%s, name:%s]", ref.getVolumeSnapshotUuid(), ref.getVolumeSnapshotName()));
             } else if (!attachedUuids.contains(ref.getVolumeUuid())) {
                 detachedVolInfos.add(String.format("[uuid:%s, name:%s]", ref.getVolumeUuid(), ref.getVolumeName()));
             }
@@ -141,6 +159,11 @@ public class VolumeSnapshotGroupChecker {
 
         if (!deletedSnapshotInfos.isEmpty()) {
             reason.add(i18n("snapshot(s) %s in the group has been deleted, can only revert one by one.", String.join(", ", deletedSnapshotInfos)));
+        }
+
+        if (!deletingSnapshotInfos.isEmpty()) {
+            reason.add(i18n("the deletion of snapshot(s) %s in the group is not finished, can only revert the others one by one. " +
+                    "Please delete it again.", String.join(", ", deletingSnapshotInfos)));
         }
 
         if (!detachedVolInfos.isEmpty()) {
