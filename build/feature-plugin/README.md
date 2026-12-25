@@ -467,7 +467,15 @@ The kvmagent of a host provides the contract too: a host whose kvmagent is older
 part that requires more than it provides, until the host is reconnected (see "Hosts that refuse or fail a plugin's
 kvmagent part").
 
-Every API of a package stands in `adminOnlyAPIs` unless the package opens it to projects ("Project access").
+Every API of a package stands in `adminOnlyAPIs` unless the package opens it to projects ("Project access"). Such an
+API, and a page entry without `requiredApis`, is for the login `admin` and for the platform administrators
+(`PlatformAdmin`) who manage all zones. The package declares nothing for it. A platform administrator of certain zones
+gets neither.
+
+These administrators work on the admin's account. A check in the package's own code therefore asks for the account,
+`AccountConstant.isAdminPermission(msg.getSession())`. `AccountConstant.isAdmin` is true for the login `admin` alone: a
+platform administrator would see the entry and be refused behind it. In an interceptor of a platform API the check also
+lets the platform administrators of certain zones through, who do not see the entry.
 
 A page remote (`ui/remote/`) runs on the React of the Cloud UI that serves it. Build it in the
 zstack-ui-next tree of the release it is for (React 19 on 5.7.0). `zpkg_tool.py check` and zstack-ctl refuse a remote
@@ -779,7 +787,8 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    ```
 
    The Cloud BFF requires every listed API to be allowed and identified as belonging to this package.
-   Menus inherit their route. Missing declarations keep that entry admin-only. Hiding a page cannot
+   Menus inherit their route. Missing declarations keep that entry for administrators
+   ([The plugin contract](#the-plugin-contract) says which). Hiding a page cannot
    authorize requests. Recheck API access on each request even if a previously opened page is visible.
 
    A slot of the kinds `detail.tab`, `detail.field`, `list.column`, `dashboard.card`, `form.field`, `list.toolbar`,
@@ -3517,7 +3526,8 @@ Use a fresh page or let Cloud refresh the plugin catalog before checking the res
 
 #### Settings on the global settings page
 
-One `globalConfig.field` entry puts one setting on 全局设置 > 基本设置. Only the account admin sees the page.
+One `globalConfig.field` entry puts one setting on 全局设置 > 基本设置. The login `admin` and the platform
+administrators who manage all zones see it there.
 
 ```json
 [{"slot":"globalConfig.field","resource":"SecurityGroup","module":"sample.keepDays","title":"sample.keepDays"}]
