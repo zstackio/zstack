@@ -675,7 +675,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                     }, () -> fail(error("MEMORY_MIGRATION_HOLD_PENDING", "Cannot prepare the direct migration command")));
                 }
                 @Override public void fail(ErrorCode errorCode) {
-                    String reason = hold.reason == null && errorCode != null ? errorCode.getDetails() : hold.reason;
+                    // The migration method tells the Host's own reason; only the hold itself is to be reconciled.
+                    String reason = hold.reason != null ? hold.reason.replace(HOLD_UNCONFIRMED, "")
+                            : errorCode == null ? null : errorCode.getDetails();
                     // A source that refused its own preflight cannot read its cold pages back either.
                     boolean readBack = selection.sourceRead && reason != null && !reason.startsWith("SOURCE ");
                     returnToOrdinary(hold, reason, ordinary, readBack ? released -> sourceRead(hold, released, ordinary, sendDirect) : ordinary);
@@ -1010,6 +1012,9 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
     /** Attempts at a hold while the Host answers that another change is still in progress. */
     private static final int HOLD_ATTEMPTS = 6;
 
+    /** Recorded with an unconfirmed side before the Host's own reason. */
+    private static final String HOLD_UNCONFIRMED = "Migration hold result must be reconciled: ";
+
     /** Whether the source Agent confirmed a hold action. */
     private enum HoldResult { CONFIRMED, UNCONFIRMED }
 
@@ -1067,7 +1072,7 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
                 boolean confirmed = MemoryResultRules.succeeded(hold.operationUuid, response);
                 safely(hold.vmUuid, what + " result recording", () -> {
                     recordHoldResult(hold, side, confirmed ? ("acquire".equals(action) ? "Held" : "Released") : "Unknown",
-                            confirmed ? null : MemoryRepository.trim("Migration hold result must be reconciled: "
+                            confirmed ? null : MemoryRepository.trim(HOLD_UNCONFIRMED
                                     + MemoryOptimizationManager.failure(response)));
                     finishHold(completed, completion, confirmed ? HoldResult.CONFIRMED : HoldResult.UNCONFIRMED);
                 }, unconfirmed);

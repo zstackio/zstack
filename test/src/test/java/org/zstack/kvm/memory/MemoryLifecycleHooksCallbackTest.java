@@ -3302,7 +3302,7 @@ public class MemoryLifecycleHooksCallbackTest {
                 "Unknown: TARGET Migration hold result must be reconciled: MIGRATION_HOLD_POOL_CHANGED"), unknownReasons);
         assertEquals("source", cmd.getSwapDirect().get("mode"));
         assertEquals("Released", repository.hold.targetHoldStatus);
-        assertEquals("TARGET Migration hold result must be reconciled: MIGRATION_HOLD_POOL_CHANGED", repository.hold.reason);
+        assertEquals("TARGET MIGRATION_HOLD_POOL_CHANGED", repository.hold.reason);
     }
 
     @Test public void theCountersOfASourceDirectReadAreRecordedWithItsHold() throws Exception {
