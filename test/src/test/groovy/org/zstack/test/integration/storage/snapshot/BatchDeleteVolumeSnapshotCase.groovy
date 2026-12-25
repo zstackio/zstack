@@ -261,6 +261,8 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
             testChainDeletionKeepsASnapshotWhoseMergeWasCutOff()
             testSnapshotTheDiskStandsOnIsNotDeleted()
             testTwoInterruptedDeletionsDoNotWaitForEachOther()
+            testFileUnderTheDiskIsNamedToTheHost()
+            testSnapshotPulledBeforeIsNotMergedAgain()
             testBatchDeleteVolumeSnapshotOnLocal()
             testBatchDeleteVolumeSnapshotOnCeph()
             testBatchDeleteVolumeSnapshotOnLocalWhenVmDestroyed()
@@ -362,59 +364,131 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
     }
 
     void testSnapshotTheDiskStandsOnIsNotDeleted() {
-        def loseTheAnswer = { rsp, HttpEntity<String> e -> throw new HttpError(504, "on purpose") }
-        def fileUnderTheDisk = {
-            def disk = Q.New(VolumeVO.class).select(VolumeVO_.installPath).eq(VolumeVO_.uuid, localVm2.rootVolumeUuid).findValue() as String
-            return LocalStorageSpec.vfs(localVm2.hostUuid, "/local_ps", env).getFile(disk, true).backingQcow2()?.pathString()
-        }
-        def image = fileUnderTheDisk()
+        def image = fileUnder(diskPath())
 
         // the newer one is pulled into the disk: the disk stands on the file of the older one
         def (older, newer) = createSnapshots(2)
-        env.hijackSimulator(KVMConstant.KVM_BLOCK_PULL_VOLUME_PATH, loseTheAnswer)
-        expectError { deleteSingle(newer.uuid) }
-        env.cleanFinalSimulatorHandlers()
+        loseTheAnswer(KVMConstant.KVM_BLOCK_PULL_VOLUME_PATH) { deleteSingle(newer.uuid) }
         stopVmInstance { uuid = localVm2.uuid }
-        assert fileUnderTheDisk() == older.primaryStorageInstallPath
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
         expectApiFailure({ deleteSingle(older.uuid) }) { assert message.contains(newer.uuid) }
-        assert fileUnderTheDisk() == older.primaryStorageInstallPath
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
         [newer, older].each { deleteSingle(it.uuid) }
-        assert fileUnderTheDisk() == image
-        startVmInstance { uuid = localVm2.uuid }
+        assert fileUnder(diskPath()) == image
 
-        // the newer one is merged into the older one: the older one is the one to delete again, by the running VM
-        (older, newer) = createSnapshots(2)
-        env.hijackSimulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH, loseTheAnswer)
-        expectError { deleteSingle(older.uuid) }
-        env.cleanFinalSimulatorHandlers()
-        stopVmInstance { uuid = localVm2.uuid }
-        assert fileUnderTheDisk() == older.primaryStorageInstallPath
-        expectApiFailure({ deleteSingle(older.uuid) }) { assert message.contains("Start the VM") }
-        assert fileUnderTheDisk() == older.primaryStorageInstallPath
-        startVmInstance { uuid = localVm2.uuid }
-        [older, newer].each { deleteSingle(it.uuid) }
-        assert fileUnderTheDisk() == image
+        // the newer one is merged into the older one: the older one is deleted again, whether the VM runs or not
+        [false, true].each { running ->
+            startVmInstance { uuid = localVm2.uuid }
+            (older, newer) = createSnapshots(2)
+            loseTheAnswer(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { deleteSingle(older.uuid) }
+            assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+            if (!running) {
+                stopVmInstance { uuid = localVm2.uuid }
+            }
+            [older, newer].each { deleteSingle(it.uuid) }
+            assert fileUnder(diskPath()) == image
+        }
         assert !Q.New(VolumeSnapshotVO.class).isExists()
     }
 
     void testTwoInterruptedDeletionsDoNotWaitForEachOther() {
+        def image = fileUnder(diskPath())
         def (older, middle, newer) = createSnapshots(3)
-        env.hijackSimulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { rsp, HttpEntity<String> e -> throw new HttpError(504, "on purpose") }
-        expectError { deleteSingle(older.uuid) }
-        env.cleanFinalSimulatorHandlers()
+        loseTheAnswer(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { deleteSingle(older.uuid) }
 
-        // the older one was merged: the disk no longer stands on the file of the middle one, so nothing can be merged into it
-        env.preSimulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { HttpEntity<String> e ->
-            if (JSONObjectUtil.toObject(e.body, KVMAgentCommands.BlockCommitCmd.class).base == middle.primaryStorageInstallPath) {
-                throw new HttpError(500, "could not find the image in the chain")
+        // the older one was merged: nothing stands on the file of the middle one, so there is nothing to merge into it
+        deleteSingle(middle.uuid)
+        assert statusOf(older.uuid) == VolumeSnapshotStatus.Deleting
+        [older, newer].each { deleteSingle(it.uuid) }
+        assert fileUnder(diskPath()) == image
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testFileUnderTheDiskIsNamedToTheHost() {
+        def image = fileUnder(diskPath())
+        def (oldest, older, newer) = createSnapshots(3)
+        loseTheAnswer(KVMConstant.KVM_BLOCK_PULL_VOLUME_PATH) { deleteSingle(newer.uuid) }
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+
+        // the file of the older one goes, so the host has to put the disk on that of the oldest one
+        stopVmInstance { uuid = localVm2.uuid }
+        LocalStorageKvmBackend.OfflineCommitSnapshotCmd cmd = null
+        env.preSimulator(LocalStorageKvmBackend.OFFLINE_COMMIT_PATH) { HttpEntity<String> e ->
+            cmd = JSONObjectUtil.toObject(e.body, LocalStorageKvmBackend.OfflineCommitSnapshotCmd.class)
+        }
+        deleteVolumeSnapshot {
+            uuid = oldest.uuid
+            scope = "single"
+            direction = "commit"
+        }
+        env.cleanSimulatorHandlers()
+        assert cmd.topChildrenInstallPathInDb as Set == [diskPath(), newer.primaryStorageInstallPath] as Set
+        assert fileUnder(diskPath()) == oldest.primaryStorageInstallPath
+
+        startVmInstance { uuid = localVm2.uuid }
+        [newer, older].each { deleteSingle(it.uuid) }
+        assert fileUnder(diskPath()) == image
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testSnapshotPulledBeforeIsNotMergedAgain() {
+        def image = fileUnder(diskPath())
+        def asked = []
+        [KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH, LocalStorageKvmBackend.OFFLINE_COMMIT_PATH].each { path ->
+            env.preSimulator(path) { HttpEntity<String> e -> asked.add(path) }
+        }
+
+        // the older one is pulled into the newer one by a stopped VM
+        [false, true].each { running ->
+            def (older, newer) = createSnapshots(2)
+            stopVmInstance { uuid = localVm2.uuid }
+            loseTheAnswer(LocalStorageKvmBackend.OFFLINE_MERGE_PATH) { deleteSingle(older.uuid) }
+            assert fileUnder(newer.primaryStorageInstallPath) == image
+            if (running) {
+                startVmInstance { uuid = localVm2.uuid }
+            }
+            deleteVolumeSnapshot {
+                uuid = older.uuid
+                scope = "single"
+                direction = "commit"
+            }
+            assert asked.isEmpty()
+            assert fileUnder(diskPath()) == newer.primaryStorageInstallPath
+            assert fileUnder(newer.primaryStorageInstallPath) == image
+            deleteSingle(newer.uuid)
+            if (!running) {
+                startVmInstance { uuid = localVm2.uuid }
             }
         }
-        expectError { deleteSingle(middle.uuid) }
-        assert [older, middle].collect { statusOf(it.uuid) } == [VolumeSnapshotStatus.Deleting, VolumeSnapshotStatus.Deleting]
 
-        [older, middle, newer].each { deleteSingle(it.uuid) }
-        assert !Q.New(VolumeSnapshotVO.class).isExists()
+        // the same beside the branch of the disk
+        stopVmInstance { uuid = localVm2.uuid }
+        def (older, newer) = createSnapshots(2)
+        revertVolumeFromSnapshot { uuid = older.uuid }
+        loseTheAnswer(LocalStorageKvmBackend.OFFLINE_MERGE_PATH) { deleteSingle(older.uuid) }
+        assert fileUnder(newer.primaryStorageInstallPath) == image
+        assert fileUnder(diskPath()) == older.primaryStorageInstallPath
+        [older, newer].each { deleteSingle(it.uuid) }
+        assert fileUnder(diskPath()) == image
+        cleanUpTrashOnPrimaryStorage { uuid = (env.inventoryByName("local") as PrimaryStorageInventory).uuid }
+        startVmInstance { uuid = localVm2.uuid }
         env.cleanSimulatorHandlers()
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    // the host does the work, the management node does not hear of it
+    void loseTheAnswer(String path, Closure work) {
+        env.hijackSimulator(path) { rsp, HttpEntity<String> e -> throw new HttpError(504, "on purpose") }
+        expectError(work)
+        env.cleanFinalSimulatorHandlers()
+    }
+
+    String diskPath() {
+        return Q.New(VolumeVO.class).select(VolumeVO_.installPath).eq(VolumeVO_.uuid, localVm2.rootVolumeUuid).findValue()
+    }
+
+    String fileUnder(String path) {
+        return LocalStorageSpec.vfs(localVm2.hostUuid, "/local_ps", env).getFile(path, true).backingQcow2()?.pathString()
     }
 
     List<VolumeSnapshotInventory> createSnapshots(int count) {

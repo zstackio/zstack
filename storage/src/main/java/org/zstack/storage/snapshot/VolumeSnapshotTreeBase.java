@@ -1,5 +1,6 @@
 package org.zstack.storage.snapshot;
 
+import org.apache.commons.io.FilenameUtils;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.zstack.core.plugin.OperationChecks;
@@ -82,6 +83,7 @@ import static org.zstack.core.Platform.operr;
 import static org.zstack.core.progress.ProgressReportService.getTaskStage;
 import static org.zstack.core.progress.ProgressReportService.markTaskStage;
 import static org.zstack.core.progress.ProgressReportService.reportProgress;
+import static org.zstack.utils.CollectionDSL.concat;
 import static org.zstack.utils.CollectionDSL.e;
 import static org.zstack.utils.CollectionDSL.list;
 import static org.zstack.utils.CollectionDSL.map;
@@ -160,7 +162,7 @@ public class VolumeSnapshotTreeBase {
         if (allowedStatus.isOperationAllowed(msg.getClass().getName(), currentRoot.getStatus().toString())) {
             return null;
         } else if (currentRoot.getStatus() == VolumeSnapshotStatus.Deleting) {
-            return err(ORG_ZSTACK_STORAGE_SNAPSHOT_10033, VolumeSnapshotErrors.NOT_IN_CORRECT_STATE,
+            return err(ORG_ZSTACK_STORAGE_SNAPSHOT_10032, VolumeSnapshotErrors.NOT_IN_CORRECT_STATE,
                     "snapshot[uuid:%s, name:%s] cannot be restored or used, because its last deletion is not finished. Delete the snapshot again.",
                     currentRoot.getUuid(), currentRoot.getName());
         } else {
@@ -827,6 +829,7 @@ public class VolumeSnapshotTreeBase {
     private void deleteSingleFlows() {
         flow(new NoRollbackFlow() {
             VmInstanceState vmState;
+            String hostUuid;
             String srcSnapshotParentPath;
 
             String __name__ = "delete-single-volume-snapshot";
@@ -904,37 +907,111 @@ public class VolumeSnapshotTreeBase {
                     }
                 };
                 VolumeTree.VolumeSnapshotLeaf child = children.get(0);
+                boolean byCommit = false;
                 if (children.size() == 1) {
                     DeleteVolumeSnapshotDirection direction = volumeTree.resolveDirection(currentRoot.getUuid(), child.getUuid(),
                             msg.getDirection(), currentRoot.isLatest(), vmState);
-                    boolean online = volumeTree.isOnline(current, currentRoot.getUuid(), child.getUuid(), vmState);
-                    if (Objects.equals(direction, DeleteVolumeSnapshotDirection.Commit)) {
-                        commit(child, volumeTree, online, comp);
-                    } else {
-                        pull(child, volumeTree, online, comp);
-                    }
-                } else {
-                    if (onlineChild != null && Objects.equals(child.getUuid(), onlineChild.getUuid())) {
-                        child = children.get(1);
-                    }
-                    boolean online = volumeTree.isOnline(current, currentRoot.getUuid(), child.getUuid(), vmState);
-                    pull(child, volumeTree, online, comp);
+                    byCommit = Objects.equals(direction, DeleteVolumeSnapshotDirection.Commit);
+                } else if (onlineChild != null && Objects.equals(child.getUuid(), onlineChild.getUuid())) {
+                    child = children.get(1);
                 }
+                boolean online = volumeTree.isOnline(current, currentRoot.getUuid(), child.getUuid(), vmState);
+                merge(child, volumeTree, online, byCommit, comp);
             }
 
-            private ErrorCode interruptedDeletionOf(VolumeSnapshotInventory newer) {
-                return operr(ORG_ZSTACK_STORAGE_SNAPSHOT_10031, "snapshot[uuid:%s, name:%s] cannot be deleted now, because the deletion " +
-                        "of the newer snapshot[uuid:%s, name:%s] was interrupted. Delete the newer snapshot again first.",
-                        currentRoot.getUuid(), currentRoot.getName(), newer.getUuid(), newer.getName());
+            // a merge ends on the host although its answer is lost: the files tell what is left to do, the records may be behind
+            private void merge(VolumeTree.VolumeSnapshotLeaf child, VolumeTree volumeTree, boolean online, boolean byCommit, Completion completion) {
+                if (volume.getVmInstanceUuid() != null && (vmState == VmInstanceState.Running || vmState == VmInstanceState.Paused)) {
+                    hostUuid = Q.New(VmInstanceVO.class).eq(VmInstanceVO_.uuid, volume.getVmInstanceUuid())
+                            .select(VmInstanceVO_.hostUuid).findValue();
+                }
+
+                List<String> tops = new ArrayList<>();
+                child.walkDownAll(leaf -> {
+                    if (leaf.getChildren().isEmpty()) {
+                        tops.add(leaf.getInventory().getPrimaryStorageInstallPath());
+                    }
+                });
+
+                GetVolumeBackingChainFromPrimaryStorageMsg gmsg = new GetVolumeBackingChainFromPrimaryStorageMsg();
+                gmsg.setVolumeUuid(volume.getUuid());
+                gmsg.setRootInstallPaths(tops);
+                gmsg.setPrimaryStorageUuid(currentRoot.getPrimaryStorageUuid());
+                gmsg.setHostUuid(hostUuid);
+                gmsg.setVolumeFormat(volume.getFormat());
+                bus.makeTargetServiceIdByResourceUuid(gmsg, PrimaryStorageConstant.SERVICE_ID, gmsg.getPrimaryStorageUuid());
+                bus.send(gmsg, new CloudBusCallBack(completion) {
+                    @Override
+                    public void run(MessageReply reply) {
+                        if (!reply.isSuccess()) {
+                            completion.fail(reply.getError());
+                            return;
+                        }
+
+                        GetVolumeBackingChainFromPrimaryStorageReply gr = reply.castReply();
+                        List<List<String>> chains = tops.stream()
+                                .map(top -> concat(list(top), gr.getBackingChainInstallPath(top))).collect(Collectors.toList());
+                        String file = currentRoot.getPrimaryStorageInstallPath();
+                        String newerFile = child.getInventory().getPrimaryStorageInstallPath();
+                        Set<String> upperFiles = getFilesOn(file, chains);
+                        boolean inOrder = upperFiles.equals(Collections.singleton(newerFile));
+                        boolean newerInterrupted = VolumeSnapshotStatus.Deleting.toString().equals(child.getInventory().getStatus());
+                        boolean newerMerged = !inOrder && !upperFiles.isEmpty() && child.getParent().getChildren().size() == 1
+                                && currentRoot.getStatus() == VolumeSnapshotStatus.Deleting;
+
+                        if (inOrder && !byCommit) {
+                            List<String> chain = chains.stream().filter(c -> c.contains(file)).findFirst().get();
+                            srcSnapshotParentPath = chain.stream().skip(chain.indexOf(file) + 1).findFirst().orElse(null);
+                            pull(child, volumeTree, online, completion);
+                        } else if (inOrder && !newerInterrupted || newerMerged) {
+                            upperFiles.addAll(getFilesOn(newerFile, chains));
+                            child.getChildren().forEach(c -> upperFiles.add(c.getInventory().getPrimaryStorageInstallPath()));
+                            upperFiles.remove(newerFile);
+                            commit(child, volumeTree, online, new ArrayList<>(upperFiles), completion);
+                        } else if (!chains.toString().contains(FilenameUtils.getName(file)) && chains.stream().anyMatch(c -> c.contains(newerFile))) {
+                            updateDatabaseAfterLostAnswer(child, volumeTree, completion);
+                        } else {
+                            completion.fail(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_10031, "snapshot[uuid:%s, name:%s] cannot be deleted now, " +
+                                            "because the deletion of the newer snapshot[uuid:%s, name:%s] was interrupted. Delete the newer snapshot again first.",
+                                    currentRoot.getUuid(), currentRoot.getName(), child.getUuid(), child.getInventory().getName()));
+                        }
+                    }
+                });
             }
 
-            private void commit(VolumeTree.VolumeSnapshotLeaf child, VolumeTree volumeTree, boolean online, Completion completion) {
-                boolean newerInterrupted = VolumeSnapshotStatus.Deleting.toString().equals(child.getInventory().getStatus());
-                if (newerInterrupted && currentRoot.getStatus() != VolumeSnapshotStatus.Deleting) {
-                    completion.fail(interruptedDeletionOf(child.getInventory()));
+            private Set<String> getFilesOn(String file, List<List<String>> chains) {
+                return chains.stream().filter(c -> c.indexOf(file) > 0).map(c -> c.get(c.indexOf(file) - 1)).collect(Collectors.toSet());
+            }
+
+            private void updateDatabaseAfterLostAnswer(VolumeTree.VolumeSnapshotLeaf child, VolumeTree volumeTree, Completion completion) {
+                VolumeSnapshotInventory snapshot = VolumeSnapshotInventory.valueOf(currentRoot);
+                if (Objects.equals(child.getUuid(), volume.getUuid())) {
+                    volumeTree.updateDatabaseAfterPullToVolume(snapshot);
+                    completion.success();
                     return;
                 }
 
+                SyncVolumeSizeOnPrimaryStorageMsg smsg = new SyncVolumeSizeOnPrimaryStorageMsg();
+                smsg.setPrimaryStorageUuid(volume.getPrimaryStorageUuid());
+                smsg.setVolumeUuid(volume.getUuid());
+                smsg.setInstallPath(child.getInventory().getPrimaryStorageInstallPath());
+                bus.makeTargetServiceIdByResourceUuid(smsg, PrimaryStorageConstant.SERVICE_ID, volume.getPrimaryStorageUuid());
+                bus.send(smsg, new CloudBusCallBack(completion) {
+                    @Override
+                    public void run(MessageReply reply) {
+                        if (!reply.isSuccess()) {
+                            completion.fail(reply.getError());
+                            return;
+                        }
+
+                        SyncVolumeSizeOnPrimaryStorageReply r = reply.castReply();
+                        volumeTree.updateDatabaseAfterPull(snapshot, child, r.getActualSize());
+                        completion.success();
+                    }
+                });
+            }
+
+            private void commit(VolumeTree.VolumeSnapshotLeaf child, VolumeTree volumeTree, boolean online, List<String> childrenInstallPath, Completion completion) {
                 FlowChain chain = FlowChainBuilder.newShareFlowChain();
                 chain.setName(String.format("delete-single-volume-snapshot-%s-by-commit", currentRoot.getUuid()));
                 chain.then(new ShareFlow() {
@@ -948,45 +1025,6 @@ public class VolumeSnapshotTreeBase {
 
                     @Override
                     public void setup() {
-                        flow(new NoRollbackFlow() {
-                            String __name__ = "check-which-interrupted-deletion-goes-first";
-
-                            @Override
-                            public boolean skip(Map data) {
-                                return !newerInterrupted;
-                            }
-
-                            @Override
-                            public void run(FlowTrigger trigger, Map data) {
-                                GetVolumeBackingChainFromPrimaryStorageMsg gmsg = new GetVolumeBackingChainFromPrimaryStorageMsg();
-                                gmsg.setVolumeUuid(volume.getUuid());
-                                gmsg.setRootInstallPaths(list(volume.getInstallPath()));
-                                gmsg.setPrimaryStorageUuid(volume.getPrimaryStorageUuid());
-                                gmsg.setVolumeFormat(volume.getFormat());
-                                bus.makeTargetServiceIdByResourceUuid(gmsg, PrimaryStorageConstant.SERVICE_ID, volume.getPrimaryStorageUuid());
-                                bus.send(gmsg, new CloudBusCallBack(trigger) {
-                                    @Override
-                                    public void run(MessageReply reply) {
-                                        if (!reply.isSuccess()) {
-                                            trigger.fail(reply.getError());
-                                            return;
-                                        }
-
-                                        // the newer one can only be merged into its file while the volume stands on that. If it no longer
-                                        // does, the merge of this one was finished without an answer, and this one has to go first
-                                        GetVolumeBackingChainFromPrimaryStorageReply gr = reply.castReply();
-                                        List<String> volumeChain = gr.getBackingChainInstallPath(volume.getInstallPath());
-                                        if (volumeChain.contains(dstSnapshotInv.getPrimaryStorageInstallPath())
-                                                && !volumeChain.contains(srcSnapshotInv.getPrimaryStorageInstallPath())) {
-                                            trigger.next();
-                                        } else {
-                                            trigger.fail(interruptedDeletionOf(srcSnapshotInv));
-                                        }
-                                    }
-                                });
-                            }
-                        });
-
                         if (Objects.equals(srcSnapshotInv.getUuid(), volume.getUuid())) {
                             flow(new NoRollbackFlow() {
                                 String __name__ = String.format("get-volume-%s-current-size", volume.getUuid());
@@ -1107,9 +1145,6 @@ public class VolumeSnapshotTreeBase {
 
                             @Override
                             public void run(FlowTrigger trigger, Map data) {
-                                List<String> childrenInstallPath = child.getChildren().stream().map(c ->
-                                        c.getInventory().getPrimaryStorageInstallPath()).collect(Collectors.toList());
-
                                 if (online) {
                                     String hostUuid = Q.New(VmInstanceVO.class).eq(VmInstanceVO_.uuid, volume.getVmInstanceUuid())
                                             .select(VmInstanceVO_.hostUuid).findValue();
@@ -1203,69 +1238,11 @@ public class VolumeSnapshotTreeBase {
                     final VolumeSnapshotInventory srcSnapshotInv = VolumeSnapshotInventory.valueOf(currentRoot);
                     final VolumeSnapshotInventory dstSnapshotInv = child.getInventory();
                     final VolumeTree.VolumeSnapshotLeaf dstSnapshotLeaf = child;
-                    final boolean underVolume = !Objects.equals(child.getUuid(), volume.getUuid())
-                            && volumeTree.getAliveChainSnapshotUuids().contains(child.getUuid());
-                    String hostUuid;
                     long newInstallPathSize;
                     String allocatedInstall;
 
                     @Override
                     public void setup() {
-                        if (volume.getVmInstanceUuid() != null && (vmState == VmInstanceState.Running || vmState == VmInstanceState.Paused)) {
-                            hostUuid = Q.New(VmInstanceVO.class).eq(VmInstanceVO_.uuid, volume.getVmInstanceUuid())
-                                    .select(VmInstanceVO_.hostUuid).findValue();
-                        }
-
-                        flow(new NoRollbackFlow() {
-                            String __name__ = "get-snapshot-backing-chain";
-
-                            @Override
-                            public boolean skip(Map data) {
-                                return srcSnapshotParentPath != null && !underVolume;
-                            }
-
-                            @Override
-                            public void run(FlowTrigger trigger, Map data) {
-                                GetVolumeBackingChainFromPrimaryStorageMsg gmsg = new GetVolumeBackingChainFromPrimaryStorageMsg();
-                                gmsg.setVolumeUuid(volume.getUuid());
-                                gmsg.setRootInstallPaths(underVolume ? list(srcSnapshotInv.getPrimaryStorageInstallPath(), volume.getInstallPath())
-                                        : list(srcSnapshotInv.getPrimaryStorageInstallPath()));
-                                gmsg.setPrimaryStorageUuid(srcSnapshotInv.getPrimaryStorageUuid());
-                                gmsg.setHostUuid(hostUuid);
-                                gmsg.setVolumeFormat(volume.getFormat());
-                                bus.makeTargetServiceIdByResourceUuid(gmsg, PrimaryStorageConstant.SERVICE_ID, gmsg.getPrimaryStorageUuid());
-                                bus.send(gmsg, new CloudBusCallBack(trigger) {
-                                    @Override
-                                    public void run(MessageReply reply) {
-                                        if (!reply.isSuccess()) {
-                                            trigger.fail(reply.getError());
-                                            return;
-                                        }
-
-                                        GetVolumeBackingChainFromPrimaryStorageReply gr = reply.castReply();
-                                        List<String> backingChainInstallPath = gr.getBackingChainInstallPath().get(srcSnapshotInv.getPrimaryStorageInstallPath());
-                                        if (!CollectionUtils.isEmpty(backingChainInstallPath)) {
-                                            srcSnapshotParentPath = backingChainInstallPath.get(0);
-                                        }
-
-                                        // a merge ends on the host although its answer is lost: the volume may stand on this file without the child
-                                        List<String> volumeChain = gr.getBackingChainInstallPath().get(volume.getInstallPath());
-                                        if (!underVolume || !volumeChain.contains(srcSnapshotInv.getPrimaryStorageInstallPath())
-                                                || volumeChain.contains(dstSnapshotInv.getPrimaryStorageInstallPath())) {
-                                            trigger.next();
-                                        } else if (currentRoot.getStatus() == VolumeSnapshotStatus.Deleting) {
-                                            trigger.fail(operr(ORG_ZSTACK_STORAGE_SNAPSHOT_10032, "snapshot[uuid:%s, name:%s] can only be deleted " +
-                                                            "while its volume is attached to a running VM, because its last deletion was interrupted. " +
-                                                            "Start the VM and delete the snapshot again.",
-                                                    currentRoot.getUuid(), currentRoot.getName()));
-                                        } else {
-                                            trigger.fail(interruptedDeletionOf(dstSnapshotInv));
-                                        }
-                                    }
-                                });
-                            }
-                        });
-
                         flow(new Flow() {
                             String __name__ = "allocate-primary-storage-capacity";
 
