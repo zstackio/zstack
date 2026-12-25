@@ -9,14 +9,19 @@ import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.OperationFailureException;
+import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.APIChangeResourceOwnerMsg;
 import org.zstack.header.identity.OwnedByAccount;
 import org.zstack.header.identity.quota.FunctionalSizeRequiredRequest;
 import org.zstack.header.identity.quota.QuotaDefinition;
 import org.zstack.header.identity.quota.QuotaMessageHandler;
+import org.zstack.header.identity.rbac.RBAC;
+import org.zstack.header.identity.rbac.RBACDescription;
+import org.zstack.header.identity.rbac.RBACEntity;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.plugin.contract.ResourceQuota;
 import org.zstack.header.vo.ResourceVO;
+import org.zstack.identity.rbac.OperationTargetAPIRequestChecker;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
@@ -38,6 +43,25 @@ public class TestPluginResourceQuotas {
 
     static class CreateItem extends APIMessage {
         long size;
+    }
+
+    public static class ItemRbac implements RBACDescription {
+        @Override
+        public void permissions() {
+            permissionBuilder().name("item-test").adminOnlyAPIs(CreateItem.class).build();
+        }
+
+        @Override
+        public void contributeToRoles() {
+        }
+
+        @Override
+        public void roles() {
+        }
+
+        @Override
+        public void globalReadableResources() {
+        }
     }
 
     private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -115,6 +139,37 @@ public class TestPluginResourceQuotas {
             assertFalse(manager.getQuotasDefinitions().containsKey("item_test.num"));
             assertFalse(manager.getQuotaMessageHandlerMap().containsKey(CreateItem.class));
             assertEquals(owners, ownerChecks(manager));
+        }
+    }
+
+    // whether the check of the resources an API names finds the permission of CreateItem
+    private static boolean permissionKnown() {
+        return new OperationTargetAPIRequestChecker() {
+            boolean known() {
+                rbacEntity = new RBACEntity(create(1));
+                try {
+                    return getRBACInfo() != null;
+                } catch (CloudRuntimeException none) {
+                    return false;
+                }
+            }
+        }.known();
+    }
+
+    @Test
+    public void theCheckOfNamedResourcesKeepsNoApiOfAnUnloadedPlugin() throws Exception {
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            LoadedFeaturePlugin plugin = plugin(context);
+            assertFalse(permissionKnown());
+            RBAC.PluginRbac rbac = RBAC.addContractDescriptions(plugin.getId(), Arrays.asList(ItemRbac.class, CreateItem.class),
+                    plugin.getClassLoader());
+            try {
+                assertTrue(permissionKnown());
+            } finally {
+                manager().featurePluginDrained(plugin);
+                RBAC.remove(rbac);
+            }
+            assertFalse(permissionKnown());
         }
     }
 

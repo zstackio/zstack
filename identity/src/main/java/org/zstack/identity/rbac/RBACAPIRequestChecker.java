@@ -89,8 +89,8 @@ public class RBACAPIRequestChecker implements APIRequestChecker {
         return evalAllowStatements(policies, getPoliciesForAPI());
     }
 
-    private boolean evalAllowStatements(Map<PolicyInventory, List<PolicyStatement>> policies,
-                                        List<PolicyInventory> snapshot) {
+    protected boolean evalAllowStatements(Map<PolicyInventory, List<PolicyStatement>> policies,
+                                          List<PolicyInventory> snapshot) {
         Set<String> apiNeedToCheck = new HashSet<>();
         apiNeedToCheck.add(rbacEntity.getApiName());
         apiNeedToCheck.addAll(rbacEntity.getAdditionalApisToCheck());

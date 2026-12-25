@@ -71,6 +71,11 @@ public class OperationTargetAPIRequestChecker implements APIRequestChecker {
         });
     }
 
+    /** Drops what was found for the APIs of a feature plugin that is unloaded. */
+    public static void forget(ClassLoader plugin) {
+        rbacInfos.keySet().removeIf(api -> api.getClassLoader() == plugin);
+    }
+
     private static class AccountResourceBundle {
         String accountUuid;
         String resourceUuid;

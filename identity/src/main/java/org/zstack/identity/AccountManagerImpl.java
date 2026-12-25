@@ -45,6 +45,7 @@ import org.zstack.header.rest.RestAuthenticationBackend;
 import org.zstack.header.rest.RestAuthenticationParams;
 import org.zstack.header.rest.RestAuthenticationType;
 import org.zstack.header.vo.*;
+import org.zstack.identity.rbac.OperationTargetAPIRequestChecker;
 import org.zstack.identity.rbac.PolicyUtils;
 import org.zstack.utils.*;
 import org.zstack.utils.function.ForEachFunction;
@@ -1105,6 +1106,7 @@ public class AccountManagerImpl extends AbstractService implements AccountManage
 
     @Override
     public void featurePluginDrained(LoadedFeaturePlugin plugin) {
+        OperationTargetAPIRequestChecker.forget(plugin.getClassLoader());
         if (pluginQuotaBeans.remove(plugin) != null) {
             pluginQuotas = pluginQuotaBeans.isEmpty() ? null : pluginQuotas(pluginQuotaBeans);
         }
