@@ -762,6 +762,10 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    checks the loaded class, license status and role source. Use `GetIAM2VirtualIDAPIPermission` for the
    current project user. Legacy account permission checks keep the admin restriction.
 
+   The pages show the name of the role as it is, `predefined: trial.reader`: say in the usage text of the package which
+   role it is, who gives it and on which page. The name and the APIs of an installed role stay the same in every later
+   version. A package cannot be uninstalled while anybody has its role, so the text also says how to take it away.
+
 2. **Which records can they see?** For an `@AutoQuery` operation, map the inventory to a resource of the plugin with
    an owner ("Plugin resource types", "Open to projects"). Set the account from the authenticated
    session before `DatabaseFacade.persist`. Use the platform query path with the session so list and count receive
@@ -1175,6 +1179,11 @@ Call `sdk.data_dir('disk-stats')` from the loaded module for a private directory
 The code directory is replaced on deployment. The private directory survives restarts and upgrades, including a
 failed upgrade. Make saved data readable by the previous version for rollback. An uninstall deletes the directory on
 the hosts, and so does a disable, which leaves the plugin's data in the database. Do not store user data here.
+
+The host agent runs without a umask. A file written without a mode can be changed by every user of the host (0666, a
+directory 0777), and `mkdir(mode=..., parents=True)` gives the mode to the last directory only. Name the mode of each
+file and directory that the part creates outside its private directory, which is closed to others (0700):
+`os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)`.
 
 A plugin can register `sdk.register_uninstall_handler('disk-stats', self.uninstall, timeout=10)` in `start()`.
 Before a hot uninstall the loader calls the registered functions without arguments while the plugin is still
@@ -1744,7 +1753,8 @@ them as a bean under `classes/pluginSpringConfigXml/`, which needs no plugin jar
 
 A key is the setting's category, a dot and its name. The values are in effect while every setting of the group still has
 the platform's default: an administrator who changes one of them selects the platform's values for the whole group, and
-resetting it brings the plugin's back. What is stored in the database is never touched, and unloading the plugin ends
+resetting it brings the plugin's back. So give each setting that somebody may want to change alone a bean of its own.
+What is stored in the database is never touched, and unloading the plugin ends
 the effect. Each value passes the check of its setting when the package loads. One setting takes a default from one
 plugin only; a second plugin that names it fails to load. Settings that the platform checks against each other, such as
 `mevoco.aio.native` and `kvm.vm.cacheMode`, belong into one group, also one that keeps the platform's value: an
@@ -2766,6 +2776,12 @@ milliseconds for periodic refresh. Neither read is answered from a cache; the fu
 `FeaturePluginApiError` on failure. Validate page completeness before exporting. Keep the platform's existing
 permission declarations and visibility checks. Never share a whole Apollo client with the plugin.
 
+Ask for the `uuid` of every object in the selection, also of one inside another: without it the browser drops the
+answer. The page server narrows some lists down for the page that uses them, without an error: the rule sets and rules
+of a VPC firewall come without the direction `local`, a list of VMs takes only the first of two conditions `hostUuid`.
+A test with an answer of one's own does not show this. Compare each question once with what the management node has, on
+a running platform and with objects of every kind the part is made for.
+
 The queries of the platform's own pages are no interface. A remote that binds `@apollo/client` or `@zstack/gql-cloud` at
 run time is refused by the packer, whatever contract the package asks for; the message names the functions of the
 toolkit to use. A document that is copied from `@zstack/gql-cloud` when the remote is built stays allowed.
@@ -3352,6 +3368,20 @@ records it (the portal's), or for an error the page cannot read, the listener st
 after 5 s, without `error`. A throwing listener is logged in the browser console; the platform's own result
 display is unchanged. Every form that has a field calls the listeners; a field that never registers gets nothing.
 
+**Room on a small screen.** Look at each part in a window of 1366 x 640, which is what a browser has on a small
+notebook, in both languages and with the longest names (Chinese names have up to 128 characters), several of them.
+
+- A dialog of the platform is at most 80 % of the window high, and some do not scroll, for example the one that resizes
+  the disks of several VMs. A field that lists something limits its height and scrolls inside it, otherwise the
+  buttons of the dialog are out of reach.
+- A tab of a detail page is 1062 px wide there. The columns of a `FeaturePluginTable` add up to 1040 px at most; more
+  than that is cut on the right.
+- A text without spaces, such as `80,443,8080-8090`, is one word, and a cell cuts it. Allow a break after each comma
+  (`<wbr />`).
+
+**What a host or a router answers.** Reasons that come from the agent, the router or the platform are English. A page of
+the package shows them in the language of the user, at least those the user can do something about.
+
 ### Selecting native controls
 
 Use a declaration when Cloud already knows how to perform the action, search or update.
@@ -3669,6 +3699,9 @@ each gauge to the first gauge's scrape time. No raw expression or tenant endpoin
 `snapshot()` returns the most recent result by host UUID and suffix. Treat points as read-only.
 Discard missing, ambiguous or stale data. Check the timestamp gauge's value in seconds, since
 `Datapoint.getTime()` is the query time. Failure, a partial multi-node reply and unload clear the snapshot.
+A snapshot can be older than the host's own answer by the platform's scrape interval (20 seconds) and these 30 seconds
+together. After an operation on a host take the timestamp gauge to tell what was measured before its end from what came
+after it, or ask the agent part.
 Without usable observations, the example leaves the platform's host order unchanged. Online logical CPUs
 are a topology hint only. The plugin does not bind vCPUs, reserve memory or change running VMs.
 
