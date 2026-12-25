@@ -2901,7 +2901,7 @@ load-failed text. The platform's slots:
 | `form.field` with `"required": true` (reserved) | every resource of `form.field` | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
 | `form.variant` (reserved) | `CreatePrimaryStorage` | standard primary storage creation, provider selector | `{zoneUuid, value, onChange}` | offers an external storage provider |
 | `list.toolbar` | every list, such as `VmInstance` and `Snapshot` | the list | `{ query, loading, parentUuid? }`, `parentUuid` on the page of another object | adds a control alongside the native tools |
-| `list.action` | every list with a batch menu, such as `VmInstance` | the list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place: `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows. It opens the page whose route has the same `module`. A `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
+| `list.action` | every list with a batch menu, such as `VmInstance` | the list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place: `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows, and to the menu of each row, for that row alone. It opens the page whose route has the same `module`. A `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` | `Tenant` | monitor screen of an account or a project | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` | `Monitor` | the administrator's monitor screen (1.9) | `{}` | adds the card under the platform's screen, as on `Tenant` |
@@ -2982,7 +2982,7 @@ of the package is still installed and opens nothing otherwise. Unlike a native a
 suitable guest, the button stands in the console of every VM; the window says when it cannot work on this one.
 
 A `list.action` whose module has no page brings its dialog in the same way. It gets the rows that were chosen at the
-click. An entry `{"slot":"list.action","resource":"Volume","module":"./CheckVolumes","title":"sample.check"}` has the
+click, or the one row whose menu was used. An entry `{"slot":"list.action","resource":"Volume","module":"./CheckVolumes","title":"sample.check"}` has the
 component:
 
 ```tsx
