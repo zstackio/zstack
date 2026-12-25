@@ -3698,25 +3698,43 @@ public class MemoryLifecycleHooksCallbackTest {
         assertEquals(Boolean.TRUE, f.reply.getState().get("applied"));
     }
 
+    @Test public void aGlobalVmSwitchChangesWithoutALicenseOnlyBackToItsDefault() throws Exception {
+        VmConfigurationFixture f = new VmConfigurationFixture();
+        f.licenseExpired = true;
+        java.lang.reflect.Field defaultValue = org.zstack.core.config.GlobalConfig.class.getDeclaredField("defaultValue");
+        defaultValue.setAccessible(true);
+        org.zstack.core.config.GlobalConfig reclaim = MemoryStandardGlobalConfig.VM_ZRAM_RECLAIM_ENABLED;
+        Object previous = defaultValue.get(reclaim);
+        int installedBefore = reclaim.getValidators().size();
+        try {
+            f.installVmConfiguration();
+            for (org.zstack.core.config.GlobalConfig config : Arrays.asList(reclaim, f.repository.pageSharingGlobal)) {
+                defaultValue.set(config, "true");
+                org.zstack.core.config.GlobalConfigValidatorExtensionPoint license =
+                        config.getValidators().get(config.getValidators().size() - 1);
+                license.validateGlobalConfig(config.getCategory(), config.getName(), "false", "false");
+                try {
+                    license.validateGlobalConfig(config.getCategory(), config.getName(), "true", "false");
+                    fail("a global change is refused without a License, as a VM-level one is");
+                } catch (org.zstack.core.config.GlobalConfigException expected) {
+                    assertEquals("expired", expected.getMessage());
+                }
+                license.validateGlobalConfig(config.getCategory(), config.getName(), "false", "true");
+            }
+        } finally {
+            defaultValue.set(reclaim, previous);
+            reclaim.getValidators().subList(installedBefore, reclaim.getValidators().size()).clear();
+        }
+    }
+
     @Test public void aGlobalPageSharingChangeReachesTheRunningVmsThatInheritIt() {
         VmConfigurationFixture f = new VmConfigurationFixture();
         List<?> reclaimValidators = MemoryStandardGlobalConfig.VM_ZRAM_RECLAIM_ENABLED.getValidators();
         int installedBefore = reclaimValidators.size();
         try {
-            f.coordinator.install((org.zstack.resourceconfig.ResourceConfigFacade) Proxy.newProxyInstance(getClass().getClassLoader(),
-                    new Class[]{org.zstack.resourceconfig.ResourceConfigFacade.class},
-                    (proxy, method, args) -> new org.zstack.resourceconfig.ResourceConfig()));
+            f.installVmConfiguration();
         } finally {
             reclaimValidators.subList(installedBefore, reclaimValidators.size()).clear();
-        }
-        f.licenseExpired = true;
-        org.zstack.core.config.GlobalConfigValidatorExtensionPoint license = f.repository.pageSharingGlobal.getValidators().get(0);
-        license.validateGlobalConfig("vmMemory", "memory.backing.share.pages", "true", "true");
-        try {
-            license.validateGlobalConfig("vmMemory", "memory.backing.share.pages", "true", "false");
-            fail("a global change is refused without a License, as a VM-level one is");
-        } catch (org.zstack.core.config.GlobalConfigException expected) {
-            assertEquals("expired", expected.getMessage());
         }
         // The global value is already saved as off: the VMs without a value of their own read it.
         f.repository.sharePages = false;
@@ -3849,6 +3867,11 @@ public class MemoryLifecycleHooksCallbackTest {
             proof.put("instanceGeneration", "current-instance"); proof.put("supported", true);
             proof.put("backends", Collections.singletonList(Collections.singletonMap("merge", false)));
             coordinator = new MemoryVmConfiguration(bus(true), threads(true), repository, manager);
+        }
+        void installVmConfiguration() {
+            coordinator.install((org.zstack.resourceconfig.ResourceConfigFacade) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class[]{org.zstack.resourceconfig.ResourceConfigFacade.class},
+                    (proxy, method, args) -> new org.zstack.resourceconfig.ResourceConfig()));
         }
         /** A CloudBus that delivers to this VM owner; the owner's queue is run by the test. */
         org.zstack.core.cloudbus.CloudBus bus(boolean owner) {
