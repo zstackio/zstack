@@ -53,7 +53,6 @@ import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
 import org.zstack.storage.addon.primary.ExternalPrimaryStorageNameHelper;
 import org.zstack.storage.volume.VolumeGlobalConfig;
-import org.zstack.storage.volume.VolumeSystemTags;
 import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.TagUtils;
 import org.zstack.utils.Utils;
@@ -147,6 +146,7 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
         capabilities.setSupportStorageQos(false);
         capabilities.setSupportLiveExpandVolume(false);
         capabilities.setSupportMultiSpace(true);
+        capabilities.setEncryptedVolumeProtocols(Collections.singletonList(VolumeProtocol.CBD));
         capabilities.setSupportedImageFormats(Collections.singletonList(ImageConstant.RAW_FORMAT_STRING));
         capabilities.setDefaultIsoActiveProtocol(VolumeProtocol.CBD);
         capabilities.setDefaultImageExportProtocol(VolumeProtocol.NBD);
@@ -1369,11 +1369,7 @@ public class ZbsStorageController implements PrimaryStorageControllerSvc, Primar
         QueryVolumeCmd cmd = new QueryVolumeCmd();
         cmd.setPath(installPath);
 
-        boolean encrypted = SQL.New("select tag.uuid from SystemTagVO tag, VolumeVO vol where tag.resourceUuid = vol.uuid" +
-                " and tag.tag = :tag and vol.primaryStorageUuid = :ps and vol.installPath = :path")
-                .param("tag", VolumeSystemTags.ENCRYPTED.getTagFormat()).param("ps", self.getUuid())
-                .param("path", ZbsHelper.normalizeToZbsPath(installPath)).limit(1).find() != null;
-        httpCall(encrypted ? QUERY_LUKS_VOLUME_PATH : QUERY_VOLUME_PATH, cmd, QueryVolumeRsp.class, new ReturnValueCompletion<QueryVolumeRsp>(comp) {
+        httpCall(QUERY_VOLUME_PATH, cmd, QueryVolumeRsp.class, new ReturnValueCompletion<QueryVolumeRsp>(comp) {
             @Override
             public void success(QueryVolumeRsp returnValue) {
                 VolumeStats stats = new VolumeStats();

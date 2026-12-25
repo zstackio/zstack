@@ -272,7 +272,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                     public void rollback(FlowRollback trigger, Map data) {
                         if (success && !dbInstallPathSwitched) {
                             if (primaryStorageReinitSucceeded) {
-                                cleanupReinitNewVolumeBits(self.getPrimaryStorageUuid(), reinitNewVolumeInstallPath, self);
+                                cleanupReinitVolumeBits(self.getPrimaryStorageUuid(), reinitNewVolumeInstallPath, self);
                                 trigger.rollback();
                                 return;
                             }
@@ -346,6 +346,9 @@ public class VolumeBase extends AbstractVolume implements Volume {
                                     }
                                 }.execute();
                                 dbInstallPathSwitched = true;
+                                if (re.getInstallPathToGc() != null) {
+                                    cleanupReinitVolumeBits(vo.getPrimaryStorageUuid(), re.getInstallPathToGc(), vo);
+                                }
                                 trigger.next();
                             }
                         });
@@ -483,7 +486,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                     public void rollback(FlowRollback trigger, Map data) {
                         if (success && !dbInstallPathSwitched) {
                             if (primaryStorageReinitSucceeded) {
-                                cleanupReinitNewVolumeBits(self.getPrimaryStorageUuid(), reinitNewVolumeInstallPath, self);
+                                cleanupReinitVolumeBits(self.getPrimaryStorageUuid(), reinitNewVolumeInstallPath, self);
                                 trigger.rollback();
                                 return;
                             }
@@ -609,7 +612,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
         }).start();
     }
 
-    private void cleanupReinitNewVolumeBits(String primaryStorageUuid, String installPath, VolumeVO volume) {
+    private void cleanupReinitVolumeBits(String primaryStorageUuid, String installPath, VolumeVO volume) {
         if (primaryStorageUuid == null || installPath == null || volume == null) {
             return;
         }
@@ -629,7 +632,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                     return;
                 }
 
-                logger.warn(String.format("failed to delete reinit new volume bits[path:%s, volumeUuid:%s], submit GC. %s",
+                logger.warn(String.format("failed to delete reinit volume bits[path:%s, volumeUuid:%s], submit GC. %s",
                         installPath, volume.getUuid(), reply.getError()));
                 PrimaryStorageDeleteBitGC gc = new PrimaryStorageDeleteBitGC();
                 gc.NAME = String.format("gc-delete-reinit-volume-%s-bits-on-primary-storage-%s", volume.getUuid(), primaryStorageUuid);
@@ -640,6 +643,14 @@ public class VolumeBase extends AbstractVolume implements Volume {
                         TimeUnit.SECONDS);
             }
         });
+    }
+
+    protected static int updateVolumeStatus(String uuid, VolumeStatus expected, VolumeStatus target) {
+        UpdateQuery query = SQL.New(VolumeVO.class).eq(VolumeVO_.uuid, uuid);
+        if (expected != null) {
+            query.eq(VolumeVO_.status, expected);
+        }
+        return query.set(VolumeVO_.status, target).update();
     }
 
     private void handle(ChangeVolumeStatusMsg msg) {
@@ -671,7 +682,7 @@ public class VolumeBase extends AbstractVolume implements Volume {
                 }
 
                 VolumeStatus bs = self.getStatus();
-                SQL.New(VolumeVO.class).eq(VolumeVO_.uuid, msg.getVolumeUuid()).set(VolumeVO_.status, msg.getStatus()).update();
+                updateVolumeStatus(msg.getVolumeUuid(), null, msg.getStatus());
                 refreshVO();
                 logger.debug(String.format("volume[uuid:%s] status changed from %s to %s in db", self.getUuid(), bs, self.getStatus()));
                 chain.next();
@@ -684,11 +695,15 @@ public class VolumeBase extends AbstractVolume implements Volume {
         });
     }
 
+    protected static String instantiateVolumeSyncSignature(String uuid) {
+        return "instantiate-volume-" + uuid;
+    }
+
     private void handle(InstantiateVolumeMsg msg) {
         thdf.chainSubmit(new ChainTask(msg) {
             @Override
             public String getSyncSignature() {
-                return String.format("instantiate-volume-%s", self.getUuid());
+                return instantiateVolumeSyncSignature(self.getUuid());
             }
 
             @Override

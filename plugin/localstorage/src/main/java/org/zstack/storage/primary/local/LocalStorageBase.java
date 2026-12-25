@@ -1,4 +1,7 @@
 package org.zstack.storage.primary.local;
+import org.zstack.header.volume.encryption.ConvertVolumeEncryptionOnHostMsg;
+import org.zstack.header.volume.encryption.VolumeEncryptionConstant;
+
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
@@ -930,7 +933,11 @@ public class LocalStorageBase extends PrimaryStorageBase {
 
     @Override
     public void handleLocalMessage(Message msg) {
-        if (msg instanceof InitPrimaryStorageOnHostConnectedMsg) {
+        if (msg instanceof ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof ConvertVolumeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof InitPrimaryStorageOnHostConnectedMsg) {
             handle((InitPrimaryStorageOnHostConnectedMsg) msg);
         } else if (msg instanceof RemoveHostFromLocalStorageMsg) {
             handle((RemoveHostFromLocalStorageMsg) msg);
@@ -983,6 +990,27 @@ public class LocalStorageBase extends PrimaryStorageBase {
         } else {
             super.handleLocalMessage(msg);
         }
+    }
+
+    private void handle(ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg msg) {
+        convertVolumeEncryption(msg);
+    }
+
+    private void handle(ConvertVolumeEncryptionOnPrimaryStorageMsg msg) {
+        convertVolumeEncryption(msg);
+    }
+
+    private void convertVolumeEncryption(VolumeEncryptionOnPrimaryStorageMsg msg) {
+        ConvertVolumeEncryptionOnHostMsg convert = msg.toHostMsg();
+        convert.setHostUuid(getHostUuidByResourceUuid(convert.getVolumeUuid()));
+        convert.setAgentPath("/localstorage/volume/convertencryption");
+        bus.makeTargetServiceIdByResourceUuid(convert, VolumeEncryptionConstant.SERVICE_ID, convert.getVolumeUuid());
+        bus.send(convert, new CloudBusCallBack(msg) {
+            @Override
+            public void run(MessageReply reply) {
+                bus.reply(msg, msg.toPrimaryStorageReply(reply));
+            }
+        });
     }
 
     private void handle(DownloadBitsFromKVMHostToPrimaryStorageMsg msg) {

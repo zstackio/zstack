@@ -17,6 +17,7 @@ import org.zstack.header.message.APIMessage;
 import org.zstack.header.storage.primary.*;
 import org.zstack.header.storage.snapshot.*;
 import org.zstack.storage.snapshot.group.VolumeSnapshotGroupBase;
+import org.zstack.storage.volume.VolumeUtils;
 import org.zstack.header.vm.APIGetCandidatePrimaryStoragesForCreatingVmMsg;
 import org.zstack.header.vm.APIGetCandidateZonesClustersHostsForCreatingVmMsg;
 import org.zstack.header.storage.snapshot.group.*;
@@ -91,6 +92,12 @@ public class VolumeSnapshotApiInterceptor implements GlobalApiMessageInterceptor
         }
 
         setServiceId(msg);
+
+        if (msg instanceof APIRevertVolumeFromSnapshotMsg || msg instanceof APIDeleteVolumeSnapshotMsg) {
+            VolumeUtils.rejectMigratingVolumes(Collections.singletonList(((VolumeSnapshotMessage) msg).getVolumeUuid()));
+        } else if (msg instanceof APIBatchDeleteVolumeSnapshotMsg) {
+            VolumeUtils.rejectMigratingVolumes(Collections.singletonList(((APIBatchDeleteVolumeSnapshotMsg) msg).getVolumeUuid()));
+        }
 
         return msg;
     }

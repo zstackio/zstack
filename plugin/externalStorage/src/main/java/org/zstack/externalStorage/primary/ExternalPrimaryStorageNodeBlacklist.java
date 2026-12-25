@@ -30,8 +30,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.zstack.header.storage.primary.PrimaryStorageCanonicalEvent.PRIMARY_STORAGE_DELETED_PATH;
-import static org.zstack.kvm.KVMSystemTags.NODE_BLACKLIST;
-import static org.zstack.kvm.KVMSystemTags.NODE_BLACKLIST_PRIMARY_STORAGE_UUID_TOKEN;
+import static org.zstack.tag.StorageNodeSystemTags.NODE_BLACKLIST;
+import static org.zstack.tag.StorageNodeSystemTags.blacklistTag;
 
 public class ExternalPrimaryStorageNodeBlacklist implements HostExtensionManager, Component {
     @Autowired
@@ -139,10 +139,5 @@ public class ExternalPrimaryStorageNodeBlacklist implements HostExtensionManager
                     String.format("host[uuid:%s] no longer exists", hostUuid)));
         }
         return host;
-    }
-
-    private String blacklistTag(String psUuid) {
-        return NODE_BLACKLIST.instantiateTag(
-                Collections.singletonMap(NODE_BLACKLIST_PRIMARY_STORAGE_UUID_TOKEN, psUuid));
     }
 }

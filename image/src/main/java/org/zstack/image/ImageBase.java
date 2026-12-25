@@ -38,6 +38,7 @@ import org.zstack.header.message.*;
 import org.zstack.header.storage.backup.*;
 import org.zstack.header.vm.*;
 import org.zstack.header.volume.VolumeType;
+import org.zstack.tag.ImageEncryptionSystemTags;
 import org.zstack.tag.SystemTagCreator;
 import org.zstack.tag.TagManager;
 import org.zstack.utils.CollectionUtils;
@@ -267,13 +268,15 @@ public class ImageBase implements Image {
                     completion.fail(reply.getError());
                 } else {
                     SyncImageSizeOnBackupStorageReply sr = reply.castReply();
-                    self.setSize(sr.getSize());
+                    if (self.getSize() == 0 || !ImageEncryptionSystemTags.ENCRYPTED.hasTag(self.getUuid())) {
+                        self.setSize(sr.getSize());
+                    }
                     self.setActualSize(sr.getActualSize());
                     dbf.update(self);
 
                     ImageSize ret = new ImageSize();
                     ret.actualSize = sr.getActualSize();
-                    ret.size = sr.getSize();
+                    ret.size = self.getSize();
                     completion.success(ret);
                 }
             }

@@ -635,7 +635,11 @@ public class SMPPrimaryStorageBase extends PrimaryStorageBase implements KVMTake
 
     @Override
     public void handleLocalMessage(Message msg) {
-        if (msg instanceof TakeSnapshotMsg) {
+        if (msg instanceof ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof ConvertVolumeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof TakeSnapshotMsg) {
             handle((TakeSnapshotMsg) msg);
         } else if (msg instanceof CheckSnapshotMsg) {
             handle((CheckSnapshotMsg) msg);
@@ -671,6 +675,21 @@ public class SMPPrimaryStorageBase extends PrimaryStorageBase implements KVMTake
             super.handleLocalMessage(msg);
         }
     }
+
+    private void handle(ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg msg) {
+        rejectConversion(msg, new ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageReply());
+    }
+
+    private void handle(ConvertVolumeEncryptionOnPrimaryStorageMsg msg) {
+        rejectConversion(msg, new ConvertVolumeEncryptionOnPrimaryStorageReply());
+    }
+
+    private void rejectConversion(VolumeEncryptionOnPrimaryStorageMsg msg, VolumeEncryptionOnPrimaryStorageReply reply) {
+        reply.setError(operr(ORG_ZSTACK_STORAGE_ADDON_PRIMARY_ENCRYPTION_10000,
+                "primary storage[uuid:%s] does not support encrypted volumes", self.getUuid()));
+        bus.reply(msg, reply);
+    }
+
     private void handle(final DownloadBitsFromKVMHostToPrimaryStorageMsg msg) {
         HypervisorFactory f = getHypervisorFactoryByHostUuid(msg.getDestHostUuid());
         HypervisorBackend bkd = f.getHypervisorBackend(self);

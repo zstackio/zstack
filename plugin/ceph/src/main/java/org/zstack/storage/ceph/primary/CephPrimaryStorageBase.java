@@ -1852,6 +1852,34 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
                 .limit(1).find();
     }
 
+    private void handle(ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg msg) {
+        ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageReply reply = new ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageReply();
+        reply.setError(operr(ORG_ZSTACK_STORAGE_CEPH_PRIMARY_ENCRYPTION_10003,
+                "primary storage[uuid:%s] does not support historical snapshot tree conversion", self.getUuid()));
+        bus.reply(msg, reply);
+    }
+
+    private void handle(ConvertVolumeEncryptionOnPrimaryStorageMsg msg) {
+        if (!msg.getSnapshots().isEmpty()) {
+            ConvertVolumeEncryptionOnPrimaryStorageReply reply = new ConvertVolumeEncryptionOnPrimaryStorageReply();
+            reply.setError(operr(ORG_ZSTACK_STORAGE_CEPH_PRIMARY_ENCRYPTION_10003,
+                    "Ceph conversion requires a single current volume"));
+            bus.reply(msg, reply);
+            return;
+        }
+
+        ConvertVolumeEncryptionOnHostMsg convert = msg.toHostMsg();
+        convert.setHostUuid(selectHost());
+        convert.setAgentPath("/ceph/primarystorage/kvmhost/encryptinplace");
+        bus.makeTargetServiceIdByResourceUuid(convert, VolumeEncryptionConstant.SERVICE_ID, msg.getVolumeUuid());
+        bus.send(convert, new CloudBusCallBack(msg) {
+            @Override
+            public void run(MessageReply reply) {
+                bus.reply(msg, msg.toPrimaryStorageReply(reply));
+            }
+        });
+    }
+
     private LuksVolumeTarget newLuksVolumeTarget(String volumeUuid, String installPath, Long size) {
         LuksVolumeTarget target = new LuksVolumeTarget();
         target.setResourceType(VolumeVO.class.getSimpleName());
@@ -5032,7 +5060,11 @@ public class CephPrimaryStorageBase extends PrimaryStorageBase {
 
     @Override
     protected void handleLocalMessage(Message msg) {
-        if (msg instanceof ResizeVolumeOnPrimaryStorageMsg) {
+        if (msg instanceof ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof ConvertVolumeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof ResizeVolumeOnPrimaryStorageMsg) {
             handle((ResizeVolumeOnPrimaryStorageMsg) msg);
         } else if (msg instanceof TakeSnapshotMsg) {
             handle((TakeSnapshotMsg) msg);

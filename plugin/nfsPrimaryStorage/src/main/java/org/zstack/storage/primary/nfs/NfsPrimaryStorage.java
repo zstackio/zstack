@@ -1,4 +1,7 @@
 package org.zstack.storage.primary.nfs;
+import org.zstack.header.volume.encryption.ConvertVolumeEncryptionOnHostMsg;
+import org.zstack.header.volume.encryption.VolumeEncryptionConstant;
+
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
@@ -100,7 +103,11 @@ public class NfsPrimaryStorage extends PrimaryStorageBase {
 
     @Override
     protected void handleLocalMessage(Message msg) {
-        if (msg instanceof PrimaryStorageRemoveCachedImageMsg) {
+        if (msg instanceof ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof ConvertVolumeEncryptionOnPrimaryStorageMsg) {
+            handle((ConvertVolumeEncryptionOnPrimaryStorageMsg) msg);
+        } else if (msg instanceof PrimaryStorageRemoveCachedImageMsg) {
             handle((PrimaryStorageRemoveCachedImageMsg) msg);
         } else if (msg instanceof TakeSnapshotMsg) {
             handle((TakeSnapshotMsg) msg);
@@ -139,6 +146,27 @@ public class NfsPrimaryStorage extends PrimaryStorageBase {
         } else {
             super.handleLocalMessage(msg);
         }
+    }
+
+    private void handle(ConvertVolumeSnapshotTreeEncryptionOnPrimaryStorageMsg msg) {
+        convertVolumeEncryption(msg);
+    }
+
+    private void handle(ConvertVolumeEncryptionOnPrimaryStorageMsg msg) {
+        convertVolumeEncryption(msg);
+    }
+
+    private void convertVolumeEncryption(VolumeEncryptionOnPrimaryStorageMsg msg) {
+        ConvertVolumeEncryptionOnHostMsg convert = msg.toHostMsg();
+        convert.setHostUuid(factory.getConnectedHostForOperation(getSelfInventory()).get(0).getUuid());
+        convert.setAgentPath("/nfsprimarystorage/volume/convertencryption");
+        bus.makeTargetServiceIdByResourceUuid(convert, VolumeEncryptionConstant.SERVICE_ID, convert.getVolumeUuid());
+        bus.send(convert, new CloudBusCallBack(msg) {
+            @Override
+            public void run(MessageReply reply) {
+                bus.reply(msg, msg.toPrimaryStorageReply(reply));
+            }
+        });
     }
 
     protected void updateMountPoint(String newUrl, Completion completion) {
