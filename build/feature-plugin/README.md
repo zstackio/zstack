@@ -676,6 +676,7 @@ say so otherwise, and a platform with contract 1.8 refuses the package.
 | server options for one port of a server in the haproxy lines of a cloud router | [Router plugins](#router-plugins) |
 | a client kept on one server, and limits per client, in the haproxy lines of a cloud router | [Router plugins](#router-plugins) |
 | the running services of a cloud router and the end of their logs, for the program on the router | [Router plugins](#router-plugins) |
+| 动态资源调度 asks the host filters, those of earlier packages too, before it picks a host for a VM | [Host candidates](#host-candidates) |
 
 What a package gives or asks a router while it runs is not in the package for the packer to see. A router of contract 1.8
 refuses such a line, so the package has to say `>=1.9` itself.
@@ -1459,6 +1460,11 @@ makes it from the plugin's `ORG_ZSTACK_PLUGIN_<ID>_` codes: users read it in the
 record exists, without a host; for the list of candidates for a VM not yet created, `vm` is a stand-in with the uuid
 `Platform.FAKE_UUID` carrying the requested offering, image and default network. The filters of several plugins run
 one after another in plugin id order, each seeing the candidates the earlier ones left.
+
+动态资源调度 asks the same question before it advises or starts a migration, with the operation `Migrate` and the other
+hosts of the cluster it looks at: in each of its runs once for each VM that could leave a host above the threshold. A
+filter that throws or refuses every host keeps the VM where it is. After a call that reached the bound of 5 seconds the
+rest of the run asks no filter; the migration itself still does.
 
 What a filter costs: it must answer in milliseconds from what the plugin already holds, with no call to a host and no
 long query. By default (the global config `hostAllocator.concurrent` of category `hostAllocator` is false) a
