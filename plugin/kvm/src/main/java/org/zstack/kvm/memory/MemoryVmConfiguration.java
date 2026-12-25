@@ -42,7 +42,7 @@ final class MemoryVmConfiguration {
     void install(ResourceConfigFacade configs) {
         GlobalConfig reclaim = MemoryStandardGlobalConfig.VM_ZRAM_RECLAIM_ENABLED;
         reclaim.installValidateExtension((category, name, oldValue, newValue) -> {
-            requireLicenseForChange(oldValue, newValue);
+            requireLicenseForChange(reclaim, oldValue, newValue);
             if (!"true".equals(newValue) && !"false".equals(newValue)) {
                 throw new GlobalConfigException("VM ZRAM reclaim must be true or false");
             }
@@ -56,13 +56,16 @@ final class MemoryVmConfiguration {
         installSaveThenApply(ksm, APPLY_KSM, "ksm");
         // A VM without a value of its own takes the global one, so a global change is a change of that VM.
         GlobalConfig global = repository.vmPageSharingGlobalConfig();
-        global.installValidateExtension((category, name, oldValue, newValue) -> requireLicenseForChange(oldValue, newValue));
+        global.installValidateExtension((category, name, oldValue, newValue) -> requireLicenseForChange(global, oldValue, newValue));
         global.installLocalUpdateExtension((oldConfig, newConfig) -> applyGlobalKsmAfterSave());
     }
 
-    /** The same rule as a VM-level save; a value that does not change, as at start-up, is not a change. */
-    private void requireLicenseForChange(String oldValue, String newValue) {
-        if (!Objects.equals(oldValue, newValue)) {
+    /**
+     * The same rule as a VM-level save. A value that does not change, as at start-up, is not a change, and the default
+     * can always be restored, as for the Host-side settings.
+     */
+    private void requireLicenseForChange(GlobalConfig config, String oldValue, String newValue) {
+        if (!Objects.equals(oldValue, newValue) && !Objects.equals(config.getDefaultValue(), newValue)) {
             manager.checkConfigurationLicense();
         }
     }
