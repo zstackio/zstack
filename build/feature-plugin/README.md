@@ -3048,6 +3048,10 @@ export default function CheckVolumes({ selectedUuids, close, refresh }: {
 }
 ```
 
+Call `close` and `refresh` in one step, in either order, as above. After a further `await` the closed dialog is gone and
+`refresh` does nothing. When the list stands on a detail page, that page is read again, too, as soon as the change is
+reported and the dialog is closed; the first builds of 1.9 read only the list again.
+
 Add `"required": true` to a `form.field` for an input the user must complete. The field component owns
 the input and explains validation errors.
 For example, a resize confirmation can report the current checkbox state.
