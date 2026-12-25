@@ -115,6 +115,8 @@ class TestUserDataBatchApllyCase extends SubCase {
     @Override
     void test() {
         env.create {
+            testDefaultVmOmitsNetworkInterfacesMetadata()
+            testDesktopUserTagTakesEffectAfterRebootVm()
             testApplyUserdataAfterAttachNonDefaultVmNic()
             testApplyUserdataAfterAttachNonDefaultL3Network()
             testReconnectHost()
@@ -124,6 +126,77 @@ class TestUserDataBatchApllyCase extends SubCase {
     @Override
     void clean() {
         env.delete()
+    }
+
+    void testDefaultVmOmitsNetworkInterfacesMetadata() {
+        L3NetworkInventory l31 = env.inventoryByName("l3-1")
+
+        Map userdataCmd = captureApplyUserdataCmd()
+        VmInstanceInventory vm = createVmWithHostnameTag("vm-default-no-net-md", l31.uuid)
+        VmNicInventory nic = vm.vmNics.get(0)
+
+        retryInSecs {
+            assert userdataCmd.cmd != null
+            assert userdataCmd.cmd.userdata.vmIp == nic.ip
+            assert userdataCmd.cmd.userdata.networkInterfaces != null
+            assert userdataCmd.cmd.userdata.networkInterfaces.isEmpty()
+        }
+
+        destroyVmInstance {
+            uuid = vm.uuid
+        }
+        expungeVmInstance {
+            uuid = vm.uuid
+        }
+    }
+
+    void testDesktopUserTagTakesEffectAfterRebootVm() {
+        L3NetworkInventory l31 = env.inventoryByName("l3-1")
+
+        VmInstanceInventory vm = createVmWithHostnameTag("vm-tag-reboot", l31.uuid)
+        VmNicInventory nic = vm.vmNics.get(0)
+
+        Map userdataCmd = captureApplyUserdataCmd()
+
+        TagInventory desktopTag = createUserTag {
+            resourceType = VmInstanceVO.class.getSimpleName()
+            resourceUuid = vm.uuid
+            tag = UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG
+        }
+
+        rebootVmInstance {
+            uuid = vm.uuid
+        }
+
+        retryInSecs {
+            assert userdataCmd.cmd != null
+            assert userdataCmd.cmd.userdata.vmIp == nic.ip
+            assert userdataCmd.cmd.userdata.networkInterfaces.size() == 1
+            assert userdataCmd.cmd.userdata.networkInterfaces[0].macAddress == nic.mac
+        }
+
+        userdataCmd.cmd = null
+        deleteTag {
+            uuid = desktopTag.uuid
+        }
+
+        rebootVmInstance {
+            uuid = vm.uuid
+        }
+
+        retryInSecs {
+            assert userdataCmd.cmd != null
+            assert userdataCmd.cmd.userdata.vmIp == nic.ip
+            assert userdataCmd.cmd.userdata.networkInterfaces != null
+            assert userdataCmd.cmd.userdata.networkInterfaces.isEmpty()
+        }
+
+        destroyVmInstance {
+            uuid = vm.uuid
+        }
+        expungeVmInstance {
+            uuid = vm.uuid
+        }
     }
 
     void testReconnectHost() {
@@ -138,6 +211,7 @@ class TestUserDataBatchApllyCase extends SubCase {
             instanceOfferingUuid = offer.uuid
             imageUuid = image.uuid
             l3NetworkUuids = [l31.uuid]
+            userTags = [UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG]
         }
         createSystemTag {
             resourceUuid = vm1.uuid
@@ -194,12 +268,17 @@ class TestUserDataBatchApllyCase extends SubCase {
 //            assert to.metadata.dnsServersIp
 //            assert to.metadata.vpcId
 
-            for (FlatUserdataBackend.NetworkInterfaceDetails nid : to.networkInterfaces) {
-                assert nid.ip == nic1.ip || nid.ip == nic2.ip || nid.ip == nic3.ip
-                assert nid.netmask == nic1.netmask || nid.netmask == nic2.netmask || nid.netmask == nic3.netmask
-                assert nid.gateway == nic1.gateway || nid.gateway == nic2.gateway || nid.gateway == nic3.gateway
-                assert nid.macAddress == nic1.mac || nid.macAddress == nic2.mac || nid.macAddress == nic3.mac
-                assert nid.vpcCidrBlock == l31.ipRanges.get(0).networkCidr || nid.vpcCidrBlock == l32.ipRanges.get(0).networkCidr
+            if (to.metadata.vmUuid == vm1.uuid) {
+                assert to.networkInterfaces.size() == 1
+                FlatUserdataBackend.NetworkInterfaceDetails nid = to.networkInterfaces[0]
+                assert nid.ip == nic1.ip
+                assert nid.netmask == nic1.netmask
+                assert nid.gateway == nic1.gateway
+                assert nid.macAddress == nic1.mac
+                assert nid.vpcCidrBlock == l31.ipRanges.get(0).networkCidr
+            } else {
+                assert to.networkInterfaces != null
+                assert to.networkInterfaces.isEmpty()
             }
         }
 
@@ -222,7 +301,8 @@ class TestUserDataBatchApllyCase extends SubCase {
         L3NetworkInventory l31 = env.inventoryByName("l3-1")
         L3NetworkInventory l32 = env.inventoryByName("l3-2")
 
-        VmInstanceInventory vm = createVmWithHostnameTag("vm-for-attach-nic", l31.uuid)
+        VmInstanceInventory vm = createVmWithHostnameTag("vm-for-attach-nic", l31.uuid,
+                [UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG])
         VmNicInventory defaultNic = vm.vmNics.get(0)
 
         VmNicInventory nic = createVmNic {
@@ -236,8 +316,19 @@ class TestUserDataBatchApllyCase extends SubCase {
             vmNicUuid = nic.uuid
         }
 
-        assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, nic)
+        assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, [defaultNic.mac, nic.mac])
+
+        userdataCmd.cmd = null
+        detachL3NetworkFromVm {
+            vmNicUuid = nic.uuid
+        }
+
+        assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, [defaultNic.mac])
+
         destroyVmInstance {
+            uuid = vm.uuid
+        }
+        expungeVmInstance {
             uuid = vm.uuid
         }
     }
@@ -246,7 +337,8 @@ class TestUserDataBatchApllyCase extends SubCase {
         L3NetworkInventory l31 = env.inventoryByName("l3-1")
         L3NetworkInventory l32 = env.inventoryByName("l3-2")
 
-        VmInstanceInventory vm = createVmWithHostnameTag("vm-for-attach-l3", l31.uuid)
+        VmInstanceInventory vm = createVmWithHostnameTag("vm-for-attach-l3", l31.uuid,
+                [UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG])
         VmNicInventory defaultNic = vm.vmNics.get(0)
 
         Map userdataCmd = captureApplyUserdataCmd()
@@ -259,13 +351,24 @@ class TestUserDataBatchApllyCase extends SubCase {
             conditions = ["vmInstance.uuid=${vm.uuid}", "l3NetworkUuid=${l32.uuid}"]
         }[0]
 
-        assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, attachedNic)
+        assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, [defaultNic.mac, attachedNic.mac])
+
+        userdataCmd.cmd = null
+        detachL3NetworkFromVm {
+            vmNicUuid = attachedNic.uuid
+        }
+
+        assertApplyUserdataMetadataRefreshed(userdataCmd, defaultNic, [defaultNic.mac])
+
         destroyVmInstance {
+            uuid = vm.uuid
+        }
+        expungeVmInstance {
             uuid = vm.uuid
         }
     }
 
-    private VmInstanceInventory createVmWithHostnameTag(String vmName, String l3NetworkUuid) {
+    private VmInstanceInventory createVmWithHostnameTag(String vmName, String l3NetworkUuid, List<String> tags = null) {
         ImageInventory image = env.inventoryByName("image")
         InstanceOfferingInventory offer = env.inventoryByName("instanceOffering")
 
@@ -274,6 +377,9 @@ class TestUserDataBatchApllyCase extends SubCase {
             instanceOfferingUuid = offer.uuid
             imageUuid = image.uuid
             l3NetworkUuids = [l3NetworkUuid]
+            if (tags != null) {
+                userTags = tags
+            }
         }
         createSystemTag {
             resourceUuid = vm.uuid
@@ -294,13 +400,13 @@ class TestUserDataBatchApllyCase extends SubCase {
         return holder
     }
 
-    private void assertApplyUserdataMetadataRefreshed(Map holder, VmNicInventory defaultNic, VmNicInventory attachedNic) {
+    private void assertApplyUserdataMetadataRefreshed(Map holder, VmNicInventory defaultNic, List<String> expectedMacs) {
         retryInSecs {
             assert holder.cmd != null
             assert holder.cmd.userdata.vmIp == defaultNic.ip
             assert holder.cmd.userdata.l3NetworkUuid == defaultNic.l3NetworkUuid
-            assert holder.cmd.userdata.networkInterfaces.size() == 2
-            assert holder.cmd.userdata.networkInterfaces.collect { it.macAddress }.toSet() == [defaultNic.mac, attachedNic.mac].toSet()
+            assert holder.cmd.userdata.networkInterfaces.size() == expectedMacs.size()
+            assert holder.cmd.userdata.networkInterfaces.collect { it.macAddress }.toSet() == expectedMacs.toSet()
         }
     }
 }

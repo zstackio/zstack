@@ -34,6 +34,8 @@ import org.zstack.header.network.l2.L2NetworkInventory;
 import org.zstack.header.network.l2.L2NetworkUpdateExtensionPoint;
 import org.zstack.header.network.l3.*;
 import org.zstack.header.network.service.*;
+import org.zstack.header.tag.UserTagVO;
+import org.zstack.header.tag.UserTagVO_;
 import org.zstack.header.vm.*;
 import org.zstack.header.zone.ZoneVO;
 import org.zstack.kvm.*;
@@ -162,6 +164,26 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
         }
 
         return results.get(0);
+    }
+
+    private boolean isNetworkInterfacesMetadataEnabled(String vmInstanceUuid) {
+        return Q.New(UserTagVO.class)
+                .eq(UserTagVO_.resourceUuid, vmInstanceUuid)
+                .eq(UserTagVO_.resourceType, VmInstanceVO.class.getSimpleName())
+                .eq(UserTagVO_.tag, UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG)
+                .isExists();
+    }
+
+    private List<String> filterVmsWithNetworkInterfacesMetadata(List<String> vmUuids) {
+        if (vmUuids == null || vmUuids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return Q.New(UserTagVO.class)
+                .select(UserTagVO_.resourceUuid)
+                .in(UserTagVO_.resourceUuid, vmUuids)
+                .eq(UserTagVO_.resourceType, VmInstanceVO.class.getSimpleName())
+                .eq(UserTagVO_.tag, UserdataConstant.NETWORK_INTERFACES_METADATA_USER_TAG)
+                .listValues();
     }
 
     private List<NetworkInterfaceDetails> getNetworkInterfaceDetails(String vmInstanceUuid) {
@@ -396,7 +418,8 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
                 Map<String, String> dnsServers = getDnsServersIpByL3Uuid(l3Uuids);
                 Map<String, String> vpcIds = getVpcIdByL3Uuid(l3Uuids);
                 Map<String, String> zoneNames = getZoneNameByVmUuid(vmUuids);
-                Map<String, List<NetworkInterfaceDetails>> networkInterfaceDetails = getNetworkInterfaceDetailsByVmUuid(vmUuids);
+                List<String> networkInterfacesVmUuids = filterVmsWithNetworkInterfacesMetadata(vmUuids);
+                Map<String, List<NetworkInterfaceDetails>> networkInterfaceDetails = getNetworkInterfaceDetailsByVmUuid(networkInterfacesVmUuids);
 
                 for (String vmuuid : vmUuids) {
                     UserdataTO to = new UserdataTO();
@@ -909,7 +932,9 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
                         to.vpcId = getVpcIdByVmInstanceUuid(struct.getVmUuid());
                         UserdataTO uto = new UserdataTO();
                         uto.metadata = to;
-                        uto.networkInterfaces = getNetworkInterfaceDetails(struct.getVmUuid());
+                        uto.networkInterfaces = isNetworkInterfacesMetadataEnabled(struct.getVmUuid())
+                                ? getNetworkInterfaceDetails(struct.getVmUuid())
+                                : Collections.emptyList();
                         uto.userdataList = struct.getUserdataList();
                         uto.dhcpServerIp = dhcpServerIp;
                         uto.vmIp = ipv4.getIp();
