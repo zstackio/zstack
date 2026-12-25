@@ -918,7 +918,18 @@ public class VolumeSnapshotTreeBase {
                 }
             }
 
+            private ErrorCode interruptedDeletionOf(VolumeSnapshotInventory newer) {
+                return operr(ORG_ZSTACK_STORAGE_SNAPSHOT_10031, "snapshot[uuid:%s, name:%s] cannot be deleted now, because the deletion " +
+                        "of the newer snapshot[uuid:%s, name:%s] was interrupted. Delete the newer snapshot again first.",
+                        currentRoot.getUuid(), currentRoot.getName(), newer.getUuid(), newer.getName());
+            }
+
             private void commit(VolumeTree.VolumeSnapshotLeaf child, VolumeTree volumeTree, boolean online, Completion completion) {
+                if (VolumeSnapshotStatus.Deleting.toString().equals(child.getInventory().getStatus())) {
+                    completion.fail(interruptedDeletionOf(child.getInventory()));
+                    return;
+                }
+
                 FlowChain chain = FlowChainBuilder.newShareFlowChain();
                 chain.setName(String.format("delete-single-volume-snapshot-%s-by-commit", currentRoot.getUuid()));
                 chain.then(new ShareFlow() {
@@ -927,6 +938,8 @@ public class VolumeSnapshotTreeBase {
                     final VolumeSnapshotInventory dstSnapshotInv = VolumeSnapshotInventory.valueOf(currentRoot);
                     long size = srcSnapshotInv.getSize();
                     String allocatedInstall;
+                    // by its state or status, before anything was merged
+                    boolean hostRefused;
 
                     @Override
                     public void setup() {
@@ -1003,6 +1016,46 @@ public class VolumeSnapshotTreeBase {
                             }
                         });
 
+                        flow(new Flow() {
+                            String __name__ = String.format("change-volume-snapshot-status-%s", VolumeSnapshotStatus.Deleting);
+
+                            @Override
+                            public void run(FlowTrigger trigger, Map data) {
+                                changeStatusOfSnapshots(StatusEvent.delete, list(dstSnapshotInv), new Completion(trigger) {
+                                    @Override
+                                    public void success() {
+                                        trigger.next();
+                                    }
+
+                                    @Override
+                                    public void fail(ErrorCode errorCode) {
+                                        trigger.fail(errorCode);
+                                    }
+                                });
+                            }
+
+                            @Override
+                            public void rollback(FlowRollback trigger, Map data) {
+                                if (!hostRefused) {
+                                    // a part may have been merged, or all of it: only a further deletion makes an end
+                                    trigger.rollback();
+                                    return;
+                                }
+
+                                changeStatusOfSnapshots(StatusEvent.ready, list(dstSnapshotInv), new Completion(trigger) {
+                                    @Override
+                                    public void success() {
+                                        trigger.rollback();
+                                    }
+
+                                    @Override
+                                    public void fail(ErrorCode errorCode) {
+                                        trigger.rollback();
+                                    }
+                                });
+                            }
+                        });
+
                         flow(new NoRollbackFlow() {
                             String __name__ = "commit-volume-snapshot-on-primary-storage";
 
@@ -1027,7 +1080,7 @@ public class VolumeSnapshotTreeBase {
                                         @Override
                                         public void run(MessageReply r) {
                                             if (!r.isSuccess()) {
-                                                trigger.fail(r.getError());
+                                                failMerge(r.getError(), trigger);
                                                 return;
                                             }
                                             CommitVolumeSnapshotOnHypervisorReply re = r.castReply();
@@ -1047,7 +1100,7 @@ public class VolumeSnapshotTreeBase {
                                         @Override
                                         public void run(MessageReply r) {
                                             if (!r.isSuccess()) {
-                                                trigger.fail(r.getError());
+                                                failMerge(r.getError(), trigger);
                                                 return;
                                             }
                                             CommitVolumeSnapshotOnPrimaryStorageReply re = r.castReply();
@@ -1057,6 +1110,11 @@ public class VolumeSnapshotTreeBase {
                                         }
                                     });
                                 }
+                            }
+
+                            private void failMerge(ErrorCode err, FlowTrigger trigger) {
+                                hostRefused = list(ORG_ZSTACK_COMPUTE_HOST_10117, ORG_ZSTACK_COMPUTE_HOST_10118).contains(err.getGlobalErrorCode());
+                                trigger.fail(err);
                             }
 
                             private void updateDatabase() {
@@ -1669,7 +1727,15 @@ public class VolumeSnapshotTreeBase {
         });
     }
 
-    private void changeStatusOfSnapshots(final StatusEvent evt, final List<VolumeSnapshotInventory> snapshots, final Completion completion) {
+    private void changeStatusOfSnapshots(final StatusEvent evt, final List<VolumeSnapshotInventory> all, final Completion completion) {
+        // one that was Deleting before this deletion stays so, its file may hold a part of a newer snapshot
+        final List<VolumeSnapshotInventory> snapshots = all.stream()
+                .filter(it -> !VolumeSnapshotStatus.Deleting.toString().equals(it.getStatus())).collect(Collectors.toList());
+        if (snapshots.isEmpty()) {
+            completion.success();
+            return;
+        }
+
         List<ChangeVolumeSnapshotStatusMsg> msgs = CollectionUtils.transformToList(snapshots, new Function<ChangeVolumeSnapshotStatusMsg, VolumeSnapshotInventory>() {
             @Override
             public ChangeVolumeSnapshotStatusMsg call(VolumeSnapshotInventory arg) {

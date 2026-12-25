@@ -495,6 +495,7 @@
   "ORG_ZSTACK_KVM_10166": "%sファイル[path:%s]（VM[uuid:%s]）をホスト[uuid:%s]上で読み取れません。ファイルが存在しないか破損している可能性があります。元のファイルを復元してからVMを起動してください",
   "ORG_ZSTACK_STORAGE_VOLUME_10101": "ボリュームプロトコル操作に失敗しました: %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "ボリュームスナップショット操作に失敗しました: %s",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "スナップショット[uuid:%s, name:%s]は現在削除できません。より新しいスナップショット[uuid:%s, name:%s]の削除が中断されたためです。先に新しい方のスナップショットをもう一度削除してください。",
   "ORG_ZSTACK_COMPUTE_VM_10371": "スナップショットグループ[uuid:%s]にはメモリースナップショットが含まれているため、そこから VM を作成できません",
   "ORG_ZSTACK_COMPUTE_VM_10372": "リソース設定 %s を削除できません：VM[uuid:%s] の現在の状態は %s です。VM は %s 状態である必要があります",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10001": "スナップショットグループ[uuid:%s]には TPM または NVRAM のバックアップファイルが含まれているため、グループ解除できません",

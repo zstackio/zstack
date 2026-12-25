@@ -531,6 +531,7 @@
   "ORG_ZSTACK_KVM_10166": "%s 文件[path:%s]（云主机[uuid:%s]）在物理机[uuid:%s]上无法读取，文件可能缺失或已损坏，请恢复原文件后再启动云主机",
   "ORG_ZSTACK_STORAGE_VOLUME_10101": "云盘协议操作失败：%s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "云盘快照操作失败：%s",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "快照[uuid:%s, name:%s]暂时无法删除，因为较新的快照[uuid:%s, name:%s]的删除操作曾被中断。请先重新删除较新的快照。",
   "ORG_ZSTACK_COMPUTE_VM_10371": "快照组[uuid:%s]包含内存快照，无法从该快照组创建云主机",
   "ORG_ZSTACK_COMPUTE_VM_10372": "不能删除资源配置 %s：云主机[uuid:%s]当前状态为 %s，必须处于 %s 状态",
   "ORG_ZSTACK_COMPUTE_VM_10373": "无法为云主机[uuid:%s]开启安全引导，需要使用 UEFI 引导模式",

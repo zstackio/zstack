@@ -495,6 +495,7 @@
   "ORG_ZSTACK_KVM_10166": "%s-Datei[path:%s] der VM[uuid:%s] kann auf dem Host[uuid:%s] nicht gelesen werden, sie fehlt möglicherweise oder ist beschädigt; stellen Sie die Originaldatei wieder her, bevor Sie die VM starten",
   "ORG_ZSTACK_STORAGE_VOLUME_10101": "Volume-Protokolloperation fehlgeschlagen: %s",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_10030": "Volume-Snapshot-Operation fehlgeschlagen: %s",
+  "ORG_ZSTACK_STORAGE_SNAPSHOT_10031": "Der Snapshot[uuid:%s, name:%s] kann derzeit nicht gelöscht werden, da das Löschen des neueren Snapshots[uuid:%s, name:%s] unterbrochen wurde. Löschen Sie zuerst den neueren Snapshot erneut.",
   "ORG_ZSTACK_COMPUTE_VM_10371": "Die Snapshot-Gruppe[uuid:%s] enthält einen Speicher-Snapshot; daraus kann keine VM erstellt werden",
   "ORG_ZSTACK_COMPUTE_VM_10372": "%s der VM[uuid:%s] kann im Zustand %s nicht gelöscht werden, die VM muss sich im Zustand %s befinden",
   "ORG_ZSTACK_STORAGE_SNAPSHOT_GROUP_10001": "Die Snapshot-Gruppe[uuid:%s] enthält TPM- oder NVRAM-Sicherungsdateien und kann nicht aufgelöst werden",

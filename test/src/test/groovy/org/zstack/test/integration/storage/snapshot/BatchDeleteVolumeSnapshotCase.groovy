@@ -12,14 +12,20 @@ import org.zstack.core.db.SimpleQuery
 import org.zstack.header.core.progress.TaskProgressRange
 import org.zstack.header.core.progress.TaskProgressVO
 import org.zstack.header.core.progress.TaskProgressVO_
+import org.zstack.header.host.HostStatus
+import org.zstack.header.host.HostVO
+import org.zstack.header.host.HostVO_
 import org.zstack.header.message.APIDeleteMessage
 import org.zstack.header.message.MessageReply
 import org.zstack.header.storage.primary.PrimaryStorageVO
 import org.zstack.header.storage.primary.PrimaryStorageVO_
 import org.zstack.header.storage.snapshot.DeleteVolumeSnapshotMsg
 import org.zstack.header.storage.snapshot.VolumeSnapshotConstant
+import org.zstack.header.storage.snapshot.VolumeSnapshotStatus
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO_
+import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupRefVO
+import org.zstack.header.storage.snapshot.group.VolumeSnapshotGroupVO
 import org.zstack.header.vm.VmInstanceState
 import org.zstack.header.vm.VmInstanceVO
 import org.zstack.header.volume.VolumeVO
@@ -27,6 +33,7 @@ import org.zstack.header.volume.VolumeVO_
 import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMConstant
 import org.zstack.sdk.BatchDeleteVolumeSnapshotResult
+import org.zstack.sdk.CheckVolumeSnapshotGroupAvailabilityResult
 import org.zstack.sdk.PrimaryStorageInventory
 import org.zstack.sdk.VmInstanceInventory
 import org.zstack.sdk.VolumeSnapshotInventory
@@ -34,6 +41,7 @@ import org.zstack.storage.ceph.primary.CephPrimaryStorageBase
 import org.zstack.storage.snapshot.VolumeSnapshotGlobalConfig
 import org.zstack.test.integration.storage.StorageTest
 import org.zstack.testlib.EnvSpec
+import org.zstack.testlib.HttpError
 import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 import org.zstack.utils.gson.JSONObjectUtil
@@ -248,6 +256,8 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
             }
 
             testDeletionReportsWithinTheStageOfItsCaller()
+            testSnapshotIsNotRestoredAfterAMergeWithoutAKnownResult()
+            testChainDeletionKeepsASnapshotWhoseMergeWasCutOff()
             testBatchDeleteVolumeSnapshotOnLocal()
             testBatchDeleteVolumeSnapshotOnCeph()
             testBatchDeleteVolumeSnapshotOnLocalWhenVmDestroyed()
@@ -287,6 +297,66 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
         assert progressOf([new TaskProgressRange(0, 50), new TaskProgressRange(50, 100)]) == ["10", "45", "60", "95"]
     }
 
+    void testSnapshotIsNotRestoredAfterAMergeWithoutAKnownResult() {
+        def snapshots = createSnapshots(3)
+        def (older, middle, newer) = snapshots.uuid
+        def group = dbf.persistAndRefresh(new VolumeSnapshotGroupVO(uuid: Platform.uuid, name: "group", snapshotCount: 1,
+                vmInstanceUuid: localVm2.uuid, accountUuid: env.session.accountUuid))
+        dbf.persist(new VolumeSnapshotGroupRefVO(volumeSnapshotGroupUuid: group.uuid, volumeSnapshotUuid: older,
+                volumeSnapshotName: snapshots[0].name, volumeSnapshotInstallPath: snapshots[0].primaryStorageInstallPath,
+                volumeUuid: localVm2.rootVolumeUuid, volumeName: "root", volumeType: snapshots[0].volumeType, deviceId: 0))
+        def setHostStatus = { SQL.New(HostVO.class).eq(HostVO_.uuid, localVm2.hostUuid).set(HostVO_.status, it).update() }
+
+        // the host is not asked: nothing is written
+        setHostStatus(HostStatus.Connecting)
+        expectError { deleteSingle(older) }
+        assert statusOf(older) == VolumeSnapshotStatus.Ready
+
+        setHostStatus(HostStatus.Connected)
+        env.simulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { throw new HttpError(504, "on purpose") }
+        expectError { deleteSingle(older) }
+        assert statusOf(older) == VolumeSnapshotStatus.Deleting
+        assert statusOf(middle) == VolumeSnapshotStatus.Ready
+
+        // a second attempt that does not reach the host says nothing about the first
+        setHostStatus(HostStatus.Connecting)
+        expectError { deleteSingle(older) }
+        assert statusOf(older) == VolumeSnapshotStatus.Deleting
+        setHostStatus(HostStatus.Connected)
+
+        // nor is a file merged that itself may hold a part of a newer one
+        expectError { deleteSingle(middle) }
+        assert statusOf(middle) == VolumeSnapshotStatus.Deleting
+        expectApiFailure({ deleteSingle(older) }) { assert message.contains(middle) }
+
+        stopVmInstance { uuid = localVm2.uuid }
+        expectApiFailure({ revertVolumeFromSnapshot { uuid = older } }) { assert message.contains("status[Deleting]") }
+        expectApiFailure({ revertVmFromSnapshotGroup { uuid = group.uuid } }) { assert details.contains(older) }
+        def availability = checkVolumeSnapshotGroupAvailability { uuids = [group.uuid] } as CheckVolumeSnapshotGroupAvailabilityResult
+        assert !availability.results[0].available
+        assert availability.results[0].reason.contains(older)
+        startVmInstance { uuid = localVm2.uuid }
+
+        env.cleanSimulatorHandlers()
+        [middle, older, newer].each { deleteSingle(it) }
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
+    void testChainDeletionKeepsASnapshotWhoseMergeWasCutOff() {
+        def (older, middle, newer) = createSnapshots(3).uuid
+        env.simulator(KVMConstant.KVM_BLOCK_COMMIT_VOLUME_PATH) { throw new HttpError(504, "on purpose") }
+        expectError { deleteSingle(middle) }
+
+        env.simulator(KVMConstant.KVM_MERGE_SNAPSHOT_PATH) { throw new HttpError(504, "on purpose") }
+        expectError { deleteVolumeSnapshot { uuid = older } }
+        assert [older, middle, newer].collect { statusOf(it) } ==
+                [VolumeSnapshotStatus.Ready, VolumeSnapshotStatus.Deleting, VolumeSnapshotStatus.Ready]
+
+        env.cleanSimulatorHandlers()
+        deleteVolumeSnapshot { uuid = older }
+        assert !Q.New(VolumeSnapshotVO.class).isExists()
+    }
+
     List<VolumeSnapshotInventory> createSnapshots(int count) {
         return (1..count).collect { i ->
             createVolumeSnapshot {
@@ -294,6 +364,17 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
                 name = "snapshot-${i}".toString()
             } as VolumeSnapshotInventory
         }
+    }
+
+    void deleteSingle(String snapshotUuid) {
+        deleteVolumeSnapshot {
+            uuid = snapshotUuid
+            scope = "single"
+        }
+    }
+
+    VolumeSnapshotStatus statusOf(String snapshotUuid) {
+        return Q.New(VolumeSnapshotVO.class).select(VolumeSnapshotVO_.status).eq(VolumeSnapshotVO_.uuid, snapshotUuid).findValue()
     }
 
     void testDeleteVolumeSnapshotOnLocalWhenHasNoEnoughSpace() {
