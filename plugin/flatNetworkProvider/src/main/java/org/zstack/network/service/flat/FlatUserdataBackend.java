@@ -186,16 +186,20 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
                 .listValues();
     }
 
-    private List<NetworkInterfaceDetails> getNetworkInterfaceDetails(String vmInstanceUuid) {
+    private List<NetworkInterfaceDetails> getNetworkInterfaceDetails(String vmInstanceUuid, String excludedNicUuid) {
         String sql = "select DISTINCT nic.mac, nic.ip, nic.netmask, nic.gateway, ipr.networkCidr " +
                 "from VmNicVO nic " +
                 "join IpRangeVO ipr on nic.l3NetworkUuid = ipr.l3NetworkUuid " +
                 "where nic.vmInstanceUuid = :vmInstanceUuid " +
-                "and nic.ipVersion = :ipVersion ";
+                "and nic.ipVersion = :ipVersion " +
+                (excludedNicUuid != null ? "and nic.uuid != :excludedNicUuid " : "");
 
         TypedQuery<Tuple> q = dbf.getEntityManager().createQuery(sql, Tuple.class);
         q.setParameter("vmInstanceUuid", vmInstanceUuid);
         q.setParameter("ipVersion", IPv6Constants.IPv4);
+        if (excludedNicUuid != null) {
+            q.setParameter("excludedNicUuid", excludedNicUuid);
+        }
         List<Tuple> ts = q.getResultList();
 
         List<NetworkInterfaceDetails> networkInterfaceDetailsList = new ArrayList<>();
@@ -848,6 +852,9 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
         VmNicInventory destNic = CollectionUtils.find(struct.getVmNics(), new Function<VmNicInventory, VmNicInventory>() {
             @Override
             public VmNicInventory call(VmNicInventory arg) {
+                if (Objects.equals(struct.getExcludedNicUuid(), arg.getUuid())) {
+                    return null;
+                }
                 return arg.getL3NetworkUuid().equals(struct.getL3NetworkUuid()) ? arg : null;
             }
         });
@@ -933,7 +940,7 @@ public class FlatUserdataBackend implements UserdataBackend, KVMHostConnectExten
                         UserdataTO uto = new UserdataTO();
                         uto.metadata = to;
                         uto.networkInterfaces = isNetworkInterfacesMetadataEnabled(struct.getVmUuid())
-                                ? getNetworkInterfaceDetails(struct.getVmUuid())
+                                ? getNetworkInterfaceDetails(struct.getVmUuid(), struct.getExcludedNicUuid())
                                 : Collections.emptyList();
                         uto.userdataList = struct.getUserdataList();
                         uto.dhcpServerIp = dhcpServerIp;
