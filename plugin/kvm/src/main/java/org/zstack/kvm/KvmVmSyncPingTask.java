@@ -1,9 +1,11 @@
 package org.zstack.kvm;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.zstack.compute.host.HostGlobalConfig;
 import org.zstack.compute.vm.DeleteVmGC;
 import org.zstack.compute.vm.VmTracer;
 import org.zstack.core.Platform;
+import org.zstack.core.asyncbatch.While;
 import org.zstack.core.cloudbus.*;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.db.DatabaseFacade;
@@ -15,12 +17,18 @@ import org.zstack.core.thread.ThreadFacade;
 import org.zstack.header.Component;
 import org.zstack.header.apimediator.ApiMediatorConstant;
 import org.zstack.header.core.Completion;
+import org.zstack.header.core.CoreConstant;
+import org.zstack.header.core.GetLocalTaskMsg;
+import org.zstack.header.core.GetLocalTaskReply;
 import org.zstack.header.core.NoErrorCompletion;
 import org.zstack.header.core.NopeCompletion;
+import org.zstack.header.core.WhileDoneCompletion;
+import org.zstack.header.core.progress.ChainInfo;
 import org.zstack.header.core.workflow.Flow;
 import org.zstack.header.core.workflow.FlowTrigger;
 import org.zstack.header.core.workflow.NoRollbackFlow;
 import org.zstack.header.errorcode.ErrorCode;
+import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.host.*;
 import org.zstack.header.managementnode.ManagementNodeChangeListener;
@@ -39,6 +47,7 @@ import org.zstack.utils.logging.CLogger;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 import static org.zstack.core.Platform.getReflections;
 import static org.zstack.core.Platform.operr;
@@ -55,6 +64,8 @@ public class KvmVmSyncPingTask extends VmTracer implements KVMPingAgentNoFailure
     private DatabaseFacade dbf;
     @Autowired
     private CloudBus bus;
+    @Autowired
+    private ResourceDestinationMaker destMaker;
     @Autowired
     private ThreadFacade thdf;
     @Autowired
@@ -273,12 +284,70 @@ public class KvmVmSyncPingTask extends VmTracer implements KVMPingAgentNoFailure
                     }
 
                     checkVmInShutdown(ret.getVmInShutdowns(), states);
-                    reportVmState(host.getUuid(), states, vmsToSkipSetHostSide, mgmtSideStates);
-                    completion.success();
+                    skipHaStartingVms(mgmtSideStates, states, vmsToSkipSetHostSide, new NoErrorCompletion(completion) {
+                        @Override
+                        public void done() {
+                            reportVmState(host.getUuid(), states, vmsToSkipSetHostSide, mgmtSideStates);
+                            completion.success();
+                        }
+                    });
                 } else {
                     ErrorCode errorCode = operr(ORG_ZSTACK_KVM_10151, "unable to do vm sync on host[uuid:%s, ip:%s] because %s", host.getUuid(), host.getManagementIp(), ret.getError());
                     completion.fail(errorCode);
                 }
+            }
+        });
+    }
+
+    private void skipHaStartingVms(Map<String, VmInstanceState> mgmtStates, Map<String, VmInstanceState> hostStates,
+                                   Set<String> skipped, NoErrorCompletion completion) {
+        // A newly joined MN may have missed the skip event for an HA start still running on another MN.
+        Map<String, String> candidates = new HashMap<>();
+        mgmtStates.forEach((uuid, state) -> {
+            if (state == VmInstanceState.Starting && !skipped.contains(uuid)
+                    && hostStates.getOrDefault(uuid, VmInstanceState.Stopped) == VmInstanceState.Stopped) {
+                candidates.put(VmInstanceConstant.VM_SYNC_SIGNATURE_PREFIX + uuid, uuid);
+            }
+        });
+        if (candidates.isEmpty()) {
+            completion.done();
+            return;
+        }
+
+        List<String> signatures = new ArrayList<>(candidates.keySet());
+        Collection<String> nodes = destMaker.getManagementNodesInHashRing();
+        Set<String> starting = ConcurrentHashMap.newKeySet();
+        new While<>(nodes).step((mnId, next) -> {
+            GetLocalTaskMsg msg = new GetLocalTaskMsg();
+            msg.setSyncSignatures(signatures);
+            msg.setOnlyRunningTask(true);
+            msg.setTimeout(TimeUnit.SECONDS.toMillis(HostGlobalConfig.PING_HOST_TIMEOUT.value(Long.class)));
+            bus.makeServiceIdByManagementNodeId(msg, CoreConstant.SERVICE_ID, mnId);
+            bus.send(msg, new CloudBusCallBack(next) {
+                @Override
+                public void run(MessageReply reply) {
+                    if (!reply.isSuccess()) {
+                        logger.warn(String.format("failed to check HA starts on MN[%s], defer VM stop detection: %s", mnId, reply.getError()));
+                        starting.addAll(candidates.values());
+                        next.done();
+                        return;
+                    }
+
+                    GetLocalTaskReply tasks = reply.castReply();
+                    candidates.forEach((signature, uuid) -> {
+                        ChainInfo chain = tasks.getResults().get(signature);
+                        if (chain == null || chain.getRunningTask().stream().anyMatch(task -> "ha-start-vm".equals(task.getName()))) {
+                            starting.add(uuid);
+                        }
+                    });
+                    next.done();
+                }
+            });
+        }, nodes.size()).run(new WhileDoneCompletion(completion) {
+            @Override
+            public void done(ErrorCodeList errors) {
+                skipped.addAll(nodes.isEmpty() ? candidates.values() : starting);
+                completion.done();
             }
         });
     }
