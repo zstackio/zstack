@@ -1,11 +1,23 @@
 package org.zstack.test.integration.storage.snapshot
 
+import org.apache.logging.log4j.ThreadContext
 import org.springframework.http.HttpEntity
+import org.zstack.core.Platform
+import org.zstack.core.cloudbus.CloudBus
+import org.zstack.core.cloudbus.CloudBusCallBack
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
+import org.zstack.core.db.SimpleQuery
+import org.zstack.header.core.progress.TaskProgressRange
+import org.zstack.header.core.progress.TaskProgressVO
+import org.zstack.header.core.progress.TaskProgressVO_
+import org.zstack.header.message.APIDeleteMessage
+import org.zstack.header.message.MessageReply
 import org.zstack.header.storage.primary.PrimaryStorageVO
 import org.zstack.header.storage.primary.PrimaryStorageVO_
+import org.zstack.header.storage.snapshot.DeleteVolumeSnapshotMsg
+import org.zstack.header.storage.snapshot.VolumeSnapshotConstant
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO
 import org.zstack.header.storage.snapshot.VolumeSnapshotVO_
 import org.zstack.header.vm.VmInstanceState
@@ -26,6 +38,12 @@ import org.zstack.testlib.SubCase
 import org.zstack.utils.data.SizeUnit
 import org.zstack.utils.gson.JSONObjectUtil
 import org.zstack.storage.primary.local.LocalStorageKvmBackend
+
+import static org.zstack.core.progress.ProgressReportService.getTaskStage
+import static org.zstack.core.progress.ProgressReportService.markTaskStage
+import static org.zstack.header.Constants.THREAD_CONTEXT_API
+import static org.zstack.header.Constants.THREAD_CONTEXT_TASK_NAME
+import static org.zstack.header.Constants.THREAD_CONTEXT_TASK_STAGE
 
 /**
  * Create by weiwang at 2018-12-22
@@ -229,12 +247,52 @@ public class BatchDeleteVolumeSnapshotCase extends SubCase {
                 value = 4
             }
 
+            testDeletionReportsWithinTheStageOfItsCaller()
             testBatchDeleteVolumeSnapshotOnLocal()
             testBatchDeleteVolumeSnapshotOnCeph()
             testBatchDeleteVolumeSnapshotOnLocalWhenVmDestroyed()
             testBatchDeleteVolumeSnapshotOnCephWhenVmDestroyed()
             testDeleteVolumeSnapshotOnLocalWhenHasNoEnoughSpace()
             testBatchDeleteVolumeSnapshotTimeout()
+        }
+    }
+
+    void testDeletionReportsWithinTheStageOfItsCaller() {
+        def bus = bean(CloudBus.class)
+        def progressOf = { List<TaskProgressRange> stages ->
+            def apiId = Platform.uuid
+            ThreadContext.put(THREAD_CONTEXT_API, apiId)
+            ThreadContext.put(THREAD_CONTEXT_TASK_NAME, "task")
+            stages.each {
+                def snapshot = createSnapshots(1)[0]
+                it == null ? ThreadContext.remove(THREAD_CONTEXT_TASK_STAGE) : markTaskStage(it)
+                def stage = getTaskStage().toString(), stageAfter = null
+                def msg = new DeleteVolumeSnapshotMsg(snapshotUuid: snapshot.uuid, volumeUuid: snapshot.volumeUuid,
+                        treeUuid: snapshot.treeUuid, deletionMode: APIDeleteMessage.DeletionMode.Permissive)
+                bus.makeTargetServiceIdByResourceUuid(msg, VolumeSnapshotConstant.SERVICE_ID, snapshot.volumeUuid)
+                bus.send(msg, new CloudBusCallBack(null) {
+                    @Override
+                    void run(MessageReply reply) {
+                        stageAfter = reply.success ? getTaskStage().toString() : reply.error
+                    }
+                })
+                retryInSecs { assert stageAfter == stage }
+            }
+            ThreadContext.clearMap()
+            return Q.New(TaskProgressVO.class).select(TaskProgressVO_.content).eq(TaskProgressVO_.apiId, apiId)
+                    .orderBy(TaskProgressVO_.id, SimpleQuery.Od.ASC).listValues()
+        }
+
+        assert progressOf([null]) == ["20", "90"]
+        assert progressOf([new TaskProgressRange(0, 50), new TaskProgressRange(50, 100)]) == ["10", "45", "60", "95"]
+    }
+
+    List<VolumeSnapshotInventory> createSnapshots(int count) {
+        return (1..count).collect { i ->
+            createVolumeSnapshot {
+                volumeUuid = localVm2.rootVolumeUuid
+                name = "snapshot-${i}".toString()
+            } as VolumeSnapshotInventory
         }
     }
 

@@ -24,6 +24,7 @@ import org.zstack.core.trash.TrashType;
 import org.zstack.core.workflow.FlowChainBuilder;
 import org.zstack.core.workflow.ShareFlow;
 import org.zstack.header.core.*;
+import org.zstack.header.core.progress.TaskProgressRange;
 import org.zstack.header.core.workflow.*;
 import org.zstack.header.errorcode.ErrorCode;
 import org.zstack.header.errorcode.ErrorCodeList;
@@ -78,6 +79,8 @@ import java.util.stream.Collectors;
 
 import static org.zstack.core.Platform.err;
 import static org.zstack.core.Platform.operr;
+import static org.zstack.core.progress.ProgressReportService.getTaskStage;
+import static org.zstack.core.progress.ProgressReportService.markTaskStage;
 import static org.zstack.core.progress.ProgressReportService.reportProgress;
 import static org.zstack.utils.CollectionDSL.e;
 import static org.zstack.utils.CollectionDSL.list;
@@ -2961,7 +2964,10 @@ public class VolumeSnapshotTreeBase {
         FlowChain chain = FlowChainBuilder.newSimpleFlowChain();
         chain.setName(String.format("delete-snapshot-%s", msg.getSnapshotUuid()));
 
-        reportProgress("20");
+        final TaskProgressRange parentStage = getTaskStage();
+        final TaskProgressRange DELETE_SNAPSHOT_STAGE = new TaskProgressRange(20, 90);
+        TaskProgressRange stage = markTaskStage(parentStage, DELETE_SNAPSHOT_STAGE);
+        reportProgress(stage.getStart().toString());
         if (msg.getDeletionMode() == APIDeleteMessage.DeletionMode.Permissive) {
             chain.then(new NoRollbackFlow() {
                 @Override
@@ -3016,7 +3022,9 @@ public class VolumeSnapshotTreeBase {
         chain.done(new FlowDoneHandler(completion) {
             @Override
             public void handle(Map data) {
-                reportProgress("90");
+                reportProgress(stage.getEnd().toString());
+                // the reply takes the stage back to the caller
+                markTaskStage(parentStage);
                 casf.asyncCascadeFull(CascadeConstant.DELETION_CLEANUP_CODE, issuer, ctx, new NopeCompletion());
                 new FireSnapShotCanonicalEvent()
                         .fireSnapShotStatusChangedEvent(currentRoot.getStatus(), VolumeSnapshotInventory.valueOf(currentRoot));
@@ -3025,6 +3033,7 @@ public class VolumeSnapshotTreeBase {
         }).error(new FlowErrorHandler(completion) {
             @Override
             public void handle(ErrorCode errCode, Map data) {
+                markTaskStage(parentStage);
                 completion.fail(err(ORG_ZSTACK_STORAGE_SNAPSHOT_10009, SysErrors.DELETE_RESOURCE_ERROR, errCode, errCode.getDetails()));
             }
         }).start();
