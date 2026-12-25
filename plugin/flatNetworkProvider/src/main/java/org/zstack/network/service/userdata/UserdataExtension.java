@@ -304,7 +304,10 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
                 return;
             }
 
-            applyUserdata(vm, excludedNicUuid, new Completion(null) {
+            Class<?> lifecycleExtension = attachedNicUuid != null
+                    ? VmAfterAttachNicExtensionPoint.class
+                    : VmDetachNicExtensionPoint.class;
+            applyUserdata(vm, excludedNicUuid, lifecycleExtension, new Completion(null) {
                 @Override
                 public void success() {
                     completion.done();
@@ -345,10 +348,15 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
             return;
         }
 
-        applyUserdata(VmInstanceInventory.valueOf(vmVO), null, completion);
+        applyUserdata(VmInstanceInventory.valueOf(vmVO), null, null, completion);
     }
 
-    private void applyUserdata(VmInstanceInventory vm, String excludedNicUuid, Completion completion) {
+    private boolean backendHandlesExtension(UserdataBackend bkd, Class<?> extensionClass) {
+        return extensionClass.isInstance(bkd)
+                && pluginRgty.getExtensionList(extensionClass).contains(bkd);
+    }
+
+    private void applyUserdata(VmInstanceInventory vm, String excludedNicUuid, Class<?> lifecycleExtension, Completion completion) {
         L3NetworkVO defaultL3VO = Q.New(L3NetworkVO.class)
                 .eq(L3NetworkVO_.uuid, vm.getDefaultL3NetworkUuid())
                 .find();
@@ -365,6 +373,10 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         }
 
         UserdataBackend bkd = getUserdataBackend(provider.getType());
+        if (lifecycleExtension != null && backendHandlesExtension(bkd, lifecycleExtension)) {
+            completion.success();
+            return;
+        }
         if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4) && !bkd.supportsIpv6Only()) {
             completion.success();
             return;
