@@ -457,6 +457,27 @@ public class MemoryRepositoryRulesTest {
         assertEquals(Arrays.asList("query", "resume"), publicState.getAllowedActions());
     }
 
+    @Test public void aPausedHostUsingItsSwapDiskIsNotShownDrained() {
+        String desired = "{\"control\":\"%s\",\"ksm\":{\"enabled\":true},\"reclaim\":{\"backend\":\"swap\"},\"zram\":{}}";
+        stored.setLastSampleTime(System.currentTimeMillis());
+        stored.setState("{\"control\":\"drained\",\"ksm\":{\"enabled\":false},"
+                + "\"reclaim\":{\"backend\":\"swap\",\"generation\":\"disk-1\"},"
+                + "\"zram\":{\"serviceState\":\"inactive\",\"poolGeneration\":\"none\"}}");
+
+        stored.setControl("paused");
+        stored.setDesired(String.format(desired, "paused"));
+        assertTrue(repository.refreshHostState(em, stored, null));
+        assertEquals("Paused", publicState.getFeatureState());
+        assertEquals("Disabled", publicState.getZramState());
+        assertEquals(Arrays.asList("query", "resume"), publicState.getAllowedActions());
+
+        // Drained by the administrator, it waits for a resume.
+        stored.setControl("drained");
+        stored.setDesired(String.format(desired, "drained"));
+        assertTrue(repository.refreshHostState(em, stored, publicState));
+        assertEquals("Drained", publicState.getFeatureState());
+    }
+
     @Test public void onlyAPausedOrDrainedHostWhoseKsmTheAgentManagesHasItsKsmHeldStopped() {
         stored.setCapabilities("{\"supported\":true,\"ksm\":true}");
         assertFalse("an active Host runs the KSM its configuration asks for", MemoryRepository.ksmHeldStopped(stored));
