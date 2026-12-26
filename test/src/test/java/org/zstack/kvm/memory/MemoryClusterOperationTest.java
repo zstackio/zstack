@@ -304,6 +304,10 @@ public class MemoryClusterOperationTest {
         @Override void later(Runnable task, long seconds) { deferred.add(task); laterSeconds.add(seconds); }
         int cancelAfter = -1;
         boolean canceled;
+        final List<Object> swapDevices = new ArrayList<>();
+        @Override void saveSwapDevices(String host, Map<String, Object> state) {
+            swapDevices.add(state == null ? null : state.get("swapDevices"));
+        }
         @Override boolean jobCanceled(String job) { return canceled; }
         @Override void call(String host, String action, Map<String, Object> command, Consumer<MemoryAgentResponse> completion) {
             Map<String, Object> recorded = new LinkedHashMap<>(command); recorded.put("path", action);
@@ -761,6 +765,21 @@ public class MemoryClusterOperationTest {
         assertEquals(Arrays.asList("MEMORY_RESULT_NEEDS_ADMINISTRATOR: SWAP_DISK_NOT_CONFIGURED", "success"), manager.outcomes);
         assertEquals("the generation is sent again without waiting for the retry", Arrays.asList("host1", "host1"), appliedHosts());
         assertEquals(MemoryRepository.SUCCEEDED, repository.tasks.values().iterator().next().getStatus());
+    }
+
+    @Test public void aSwapDiskOperationThatFailedPartWayStillRefreshesTheSwapsOfTheHost() throws Exception {
+        setup();
+        manager.hostBus = bus(replies, manager);
+        MemoryAgentResponse failed = reply("Failed", "SWAP_DISK_COMMAND_FAILED", null);
+        failed.state.put("swapDevices", "");
+        manager.script("host1", "swap-disks", failed);
+        MemoryHostOperationMsg disable = new MemoryHostOperationMsg();
+        disable.setHostUuid("host1"); disable.setAction(MemorySwapDiskRules.DISABLE);
+        disable.setAccountUuid("account"); disable.setUserUuid("user"); disable.setTimeout(7200000L);
+        invokeHostOperation(manager, disable);
+
+        assertEquals(Collections.singletonList("Failed: SWAP_DISK_COMMAND_FAILED"), manager.outcomes);
+        assertEquals(Collections.<Object>singletonList(""), manager.swapDevices);
     }
 
     @Test public void aReasonRecordedBeforeTheOperationDoesNotAnswerIt() throws Exception {
