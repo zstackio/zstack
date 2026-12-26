@@ -17,6 +17,7 @@ import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The feature plugins installed on this management node, from the records zstack-ctl keeps outside the war in
@@ -65,6 +66,7 @@ public class FeaturePlugins {
             inv.setVersion(r.getVersion());
             inv.setSha256(r.getSha256());
             inv.setLicenseAddon(r.getLicenseAddon());
+            inv.setTellsUsage(r.getTellsUsage());
             inv.setRequires(r.getRequires());
             inv.setStatus(r.getStatus());
             inv.setError(r.getError());
@@ -450,6 +452,9 @@ public class FeaturePlugins {
             if (license != null && license.containsKey("addon")) {
                 inv.setLicenseAddon(license.get("addon") == null ? "" : (String) license.get("addon"));
             }
+            Map<String, Object> lifecycle = (Map<String, Object>) desc.get("lifecycle");
+            inv.setTellsUsage(lifecycle != null && Stream.of("usedBy", "inUseQueries").map(lifecycle::get)
+                    .anyMatch(entries -> entries != null && !((List<?>) entries).isEmpty()));
 
             // zstack-ctl leaves a record without files when a plugin cannot be brought to its desired state
             Map<String, Object> skip = (Map<String, Object>) desc.get("skip");

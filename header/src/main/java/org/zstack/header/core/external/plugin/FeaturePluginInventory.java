@@ -22,6 +22,8 @@ public class FeaturePluginInventory {
     private String error;
     private String sha256;
     private String licenseAddon;
+    // whether the plugin says what uses it, which APICheckFeaturePluginDisableMsg then answers
+    private Boolean tellsUsage;
     // hosts that do not run the plugin's agent part: they get it when they connect, or they refused or failed it
     private Integer deployingHosts;
     // Per-router delivery is independent of KVM host deployment and management node loading.
@@ -139,6 +141,14 @@ public class FeaturePluginInventory {
 
     public void setLicenseAddon(String licenseAddon) {
         this.licenseAddon = licenseAddon;
+    }
+
+    public Boolean getTellsUsage() {
+        return tellsUsage;
+    }
+
+    public void setTellsUsage(Boolean tellsUsage) {
+        this.tellsUsage = tellsUsage;
     }
 
     public List<String> getAppliedNodes() {

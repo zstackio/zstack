@@ -68,6 +68,14 @@ public class FeaturePluginInventory  {
         return this.licenseAddon;
     }
 
+    public java.lang.Boolean tellsUsage;
+    public void setTellsUsage(java.lang.Boolean tellsUsage) {
+        this.tellsUsage = tellsUsage;
+    }
+    public java.lang.Boolean getTellsUsage() {
+        return this.tellsUsage;
+    }
+
     public java.lang.Integer deployingHosts;
     public void setDeployingHosts(java.lang.Integer deployingHosts) {
         this.deployingHosts = deployingHosts;

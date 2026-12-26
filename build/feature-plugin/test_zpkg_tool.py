@@ -210,6 +210,7 @@ INSERT INTO TpmVO (uuid, name) VALUES ('a', 'DROP TABLE x; rename table y');
                                    ('cleanup', 'lifecycle must be a map: cleanup'),
                                    ({'inUseQueries': 'SELECT 1'}, 'lifecycle.inUseQueries must be a list: SELECT 1'),
                                    ({'inUseQueries': 3}, 'lifecycle.inUseQueries must be a list: 3'),
+                                   ({'usedBy': 'SELECT 1'}, 'lifecycle.usedBy must be a list: SELECT 1'),
                                    ({'cleanup': 'DELETE FROM TpmVO'}, 'lifecycle.cleanup must be a list: DELETE FROM TpmVO'),
                                    ({'cleanup': 3}, 'lifecycle.cleanup must be a list: 3')):
             self.assertEqual([problem], self.run_check(desc={'lifecycle': lifecycle}), lifecycle)

@@ -1585,9 +1585,13 @@ public class TestFeaturePluginCoordinator {
                 plugins.put(id, SHA_OLD);
                 peer.add(listed(id, FeaturePluginInventory.STATUS_LOADED, null));
             }
+            FileUtils.writeStringToFile(new File(FeaturePlugins.recordDir(), "b.yaml"), "lifecycle:\n  inUseQueries:\n"
+                    + "    - sql: SELECT name FROM VmInstanceVO\n", StandardCharsets.UTF_8, true);
             FileUtils.writeStringToFile(new File(FeaturePlugins.recordDir(), "c.yaml"), "requires: {plugins: [b]}\n",
                     StandardCharsets.UTF_8, true);
             FeaturePlugins.refresh();
+            assertFalse(installed("a").getTellsUsage());
+            assertTrue(installed("b").getTellsUsage());
             plugins.keySet().forEach(id -> FeaturePlugins.setState(id, FeaturePluginInventory.STATUS_LOADED, null));
 
             c.peerPlugins = null;

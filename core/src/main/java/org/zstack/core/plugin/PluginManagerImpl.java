@@ -413,6 +413,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             handle((APIChangeFeaturePluginStateMsg) msg);
         } else if (msg instanceof APICheckFeaturePluginUninstallMsg) {
             handle((APICheckFeaturePluginUninstallMsg) msg);
+        } else if (msg instanceof APICheckFeaturePluginDisableMsg) {
+            handle((APICheckFeaturePluginDisableMsg) msg);
         } else {
             handleLocalMessage(msg);
         }
@@ -1108,25 +1110,53 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
     private void handle(APIChangeFeaturePluginStateMsg msg) {
         APIChangeFeaturePluginStateEvent event = new APIChangeFeaturePluginStateEvent(msg.getId());
         submitFeaturePluginOperation(msg, event, String.format("%s-feature-plugins", msg.getStateEvent()), () -> {
-            List<FeaturePluginVO> plugins = Q.New(FeaturePluginVO.class).in(FeaturePluginVO_.id, msg.getPluginIds()).list();
-            Set<String> ids = plugins.stream().map(FeaturePluginVO::getId).collect(Collectors.toCollection(TreeSet::new));
-            // only an id the database has goes on the command line of zstack-ctl
-            String unknown = msg.getPluginIds().stream().filter(id -> !ids.contains(id))
-                    .map(id -> String.format("feature plugin %s is not installed", id)).collect(Collectors.joining("; "));
-            if (!unknown.isEmpty()) {
-                throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", unknown));
-            }
+            Map<String, FeaturePluginVO> plugins = installed(msg.getPluginIds());
+            Set<String> ids = plugins.keySet();
             if ("disable".equals(msg.getStateEvent())) {
                 ids.forEach(this::checkPlatformFeaturePluginUninstallable);
                 coordinator.disable(ids);
             } else {
-                coordinator.enable(plugins.stream().filter(p -> p.getState() == FeaturePluginState.Disabled)
+                coordinator.enable(plugins.values().stream().filter(p -> p.getState() == FeaturePluginState.Disabled)
                         .collect(Collectors.toMap(FeaturePluginVO::getId, FeaturePluginVO::getSha256)));
             }
             event.setInventories(coordinator.installedOnAllNodes().stream().filter(p -> ids.contains(p.getId()))
                     .collect(Collectors.toList()));
             return null;
         });
+    }
+
+    /**
+     * The installed plugins by their ids; one that is not installed is refused: only an id the database has goes on the
+     * command line of zstack-ctl.
+     */
+    private static Map<String, FeaturePluginVO> installed(List<String> pluginIds) {
+        List<FeaturePluginVO> found = Q.New(FeaturePluginVO.class).in(FeaturePluginVO_.id, pluginIds).list();
+        Map<String, FeaturePluginVO> ret = new TreeMap<>();
+        found.forEach(vo -> ret.put(vo.getId(), vo));
+        String unknown = pluginIds.stream().filter(id -> !ret.containsKey(id))
+                .map(id -> String.format("feature plugin %s is not installed", id)).collect(Collectors.joining("; "));
+        if (!unknown.isEmpty()) {
+            throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", unknown));
+        }
+        return ret;
+    }
+
+    private void handle(APICheckFeaturePluginDisableMsg msg) {
+        APICheckFeaturePluginDisableReply reply = new APICheckFeaturePluginDisableReply();
+        try {
+            reply.setUsages(usages(coordinator.runCtlJson(String.format("disable %s --check --json",
+                    String.join(",", installed(msg.getPluginIds()).keySet())))));
+        } catch (OperationFailureException e) {
+            reply.setError(e.getErrorCode());
+        }
+        bus.reply(msg, reply);
+    }
+
+    // what zstack-ctl disable --check --json found, as the API answers it
+    @SuppressWarnings("unchecked")
+    static List<FeaturePluginUsage> usages(Map<String, Object> ret) {
+        return JSONObjectUtil.toCollection(JSONObjectUtil.toJsonString(ret.get("usages")), ArrayList.class,
+                FeaturePluginUsage.class);
     }
 
     @SuppressWarnings("unchecked")

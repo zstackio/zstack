@@ -1147,7 +1147,7 @@ def installer_reasons(rules, stage, desc):
     lifecycle = desc.get('lifecycle') or {}
     if not isinstance(lifecycle, dict):
         return ['lifecycle must be a map: %s' % (lifecycle,)]
-    reasons = ['lifecycle.%s must be a list: %s' % (key, lifecycle[key]) for key in ('inUseQueries', 'cleanup')
+    reasons = ['lifecycle.%s must be a list: %s' % (key, lifecycle[key]) for key in ('usedBy', 'inUseQueries', 'cleanup')
                if not isinstance(lifecycle.get(key) or [], list)] or rules.validate_descriptor(desc)
     if reasons:
         return reasons

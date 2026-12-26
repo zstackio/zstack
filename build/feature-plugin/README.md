@@ -666,6 +666,7 @@ still loads there, and works as before. Only a package that is of no use without
 | the buttons a package adds to the rows of a list, in 更多操作 of the object's own page too | "Buttons in the header of a page" in [Page slots](#page-slots) |
 | the platform's own order of the host preferences, by their kind | [Soft host preference](#soft-host-preference) |
 | a host filter without whose answer no host is used | "A filter that must answer" in [Host candidates](#host-candidates) |
+| 停用 shows what still uses the plugin | "What still uses it" in [Disable and enable](#disable-and-enable) |
 
 ### What contract 1.9 adds
 
@@ -4382,6 +4383,13 @@ dozens of plugins are enabled at once.
 - A plugin whose hook still runs stays loaded on that management node. The answer names the node, and the node unloads
   the plugin once the hook is done. Its parts on the hosts and routers may be gone by then, and what the hook sends them
   is refused. A node that does not answer is named too and follows as soon as it can.
+- What still uses it (contract 1.10): the window of 停用 and of 全部停用 lists it, for each type of object the first ten
+  names and the number. A plugin names it in `lifecycle.usedBy` ([Loading and lifecycle](#loading-and-lifecycle)); one
+  that does not is asked by the checks of its `lifecycle.inUseQueries`, and one with neither has nothing in the window.
+  The list is there to be read: 停用 can be pressed from the start, and when there is no list within five seconds the
+  window says so and that it does not matter for 停用. The same comes from `GET
+  /zstack/v1/feature-plugins/disable-check?pluginIds=<id>` (administrators only) and from `zstack-ctl plugin disable
+  <id> --check`, which changes nothing.
 - An enable needs an answer of every running management node, or it changes nothing. A plugin that one of them cannot
   run is disabled again, with the ones that require it; the answer says why, and the others stay enabled.
 - The installation of another version enables a disabled plugin. An uninstall takes a disabled plugin as any other and
@@ -4616,6 +4624,9 @@ question whose states cannot be read.
 - `lifecycle` in `plugin.yaml` keeps a plugin installed while its data is in use and deletes the data it made for itself:
   ```
   lifecycle:
+    usedBy:            # what 停用 lists as still using the plugin; it keeps nothing from being disabled or uninstalled
+      - type: {zh-CN: "云主机", en-US: "VM instance"}
+        sql: "SELECT v.name FROM VmInstanceVO v, SystemTagVO t WHERE t.resourceUuid = v.uuid AND t.tag = '…'"
     inUseQueries:      # data that keeps the plugin installed; {rows} lists up to ten rows found
       - sql: "SELECT p.name FROM IAM2ProjectVO p, IAM2ProjectAttributeVO a WHERE ..."
         message: {zh-CN: "以下项目使用了…，请先…：{rows}", en-US: "These projects use … : {rows}"}
@@ -4625,6 +4636,10 @@ question whose states cannot be read.
   Each entry is one statement (`SELECT` or `DELETE`) without `; " ` $ \`: the mysql command line gets it inside a
   double-quoted shell argument. The checks run when the uninstall is asked for (the License page's confirmation,
   `GET /feature-plugins/{id}/uninstall-check`, `zstack-ctl plugin uninstall <id> --check`) and again before it starts.
+- Contract 1.10: an entry of `lifecycle.usedBy` has the type of the objects in both page locales and a `SELECT` of their
+  names, one row for each object: the window shows the names as the rows give them, so select the name a user knows, not
+  a uuid. A plugin whose `inUseQueries` find the same objects needs no `usedBy`; give those entries the same `type`,
+  otherwise the window shows names and number without it. Earlier platforms ignore both.
 - A check gives its `message` as one text or as the text in each page locale (other locales are let through).
   The packer and zstack-ctl refuse every other message (an empty text, a list, a number, a bool, a map without both
   locales or with an empty or non-text value), a check without a message and a statement that is not one `SELECT`. The

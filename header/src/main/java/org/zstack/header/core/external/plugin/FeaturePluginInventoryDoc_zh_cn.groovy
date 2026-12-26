@@ -55,6 +55,12 @@ doc {
 		since "5.5.48"
 	}
 	field {
+		name "tellsUsage"
+		desc "插件是否说明哪些对象在使用它，说明了的可以在停用前查询"
+		type "Boolean"
+		since "5.7.0"
+	}
+	field {
 		name "deployingHosts"
 		desc "没有运行插件当前物理机部分的物理机数量：等待连接时补装的，以及拒绝或加载失败的"
 		type "Integer"

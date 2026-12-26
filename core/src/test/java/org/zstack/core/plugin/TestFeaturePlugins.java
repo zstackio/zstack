@@ -4,6 +4,7 @@ import org.junit.Test;
 import org.zstack.header.core.external.plugin.APIGetFeaturePluginsReply;
 import org.zstack.header.core.external.plugin.FeaturePluginInventory;
 import org.zstack.header.core.external.plugin.FeaturePluginUninstallCheck;
+import org.zstack.header.core.external.plugin.FeaturePluginUsage;
 import org.zstack.utils.gson.JSONObjectUtil;
 
 import java.util.ArrayList;
@@ -316,5 +317,22 @@ public class TestFeaturePlugins {
         // a check whose message is one text has no map
         assertEquals("change the policy first: p-1", checks.get(1).getMessage());
         assertNull(checks.get(1).getMessages());
+    }
+
+    @Test
+    public void theDisableCheckReplyNamesWhatUsesEachPlugin() {
+        // the last line of zstack-ctl disable --check --json, read as the coordinator reads it
+        List<FeaturePluginUsage> usages = PluginManagerImpl.usages(JSONObjectUtil.toObject("{\"usages\": ["
+                + "{\"pluginId\": \"menu\", \"type\": {\"zh-CN\": \"云主机\", \"en-US\": \"VM instance\"},"
+                + " \"names\": [\"生产数据库-01\", \"生产数据库-02\"], \"total\": 23},"
+                + "{\"pluginId\": \"old\", \"type\": null, \"names\": [\"p-1\"], \"total\": 1},"
+                + "{\"pluginId\": \"broken\", \"error\": \"database error\"}]}", LinkedHashMap.class));
+        assertEquals(Arrays.asList("menu", "old", "broken"),
+                usages.stream().map(FeaturePluginUsage::getPluginId).collect(Collectors.toList()));
+        assertEquals("云主机", usages.get(0).getType().get("zh-CN"));
+        assertEquals(Arrays.asList("生产数据库-01", "生产数据库-02"), usages.get(0).getNames());
+        assertEquals(23, usages.get(0).getTotal());
+        assertNull(usages.get(1).getType());
+        assertEquals("database error", usages.get(2).getError());
     }
 }
