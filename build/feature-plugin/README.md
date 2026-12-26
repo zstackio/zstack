@@ -671,6 +671,23 @@ calls `hostVersions`, which is not there before.
 | 停用 shows what still uses the plugin | "What still uses it" in [Disable and enable](#disable-and-enable) |
 | which version of a plugin each host runs, on the page and for the plugin | [A plugin asks where it does not run](#a-plugin-asks-where-it-does-not-run) |
 
+What a package gains, and when to require it:
+
+Without any change, on a platform with 1.10:
+
+- The buttons a package adds to the rows of a list are also in 更多操作 of the object's own page.
+- The page 插件和模块 shows which version each host runs, for a package with a part for hosts.
+- 停用 lists the objects that keep the package from being uninstalled (`lifecycle.inUseQueries`).
+
+With a small addition; the package still installs on 1.8 and 1.9, which ignore it:
+
+- `mustAnswer()`: no VM is created, started by hand, cloned or migrated without the filter's answer.
+- `kind()`: a host preference for a place comes before one for the load, whatever the packages are called.
+- `lifecycle.usedBy`, or a `type` at each uninstall check: 停用 says what kind of object still uses it.
+
+Require `>=1.10` only if the package calls `hostVersions`, or is of no use without one of these. It then no longer
+installs on 1.8 or 1.9.
+
 ### What contract 1.9 adds
 
 Nothing changes for earlier packages. A package that uses one of these requires `>=1.9`; the packer and the installation
