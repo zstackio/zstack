@@ -3,6 +3,7 @@ package org.zstack.test.integration.kvm.hostallocator
 import org.springframework.http.HttpEntity
 import org.zstack.compute.allocator.HostCandidateFilterAdapter
 import org.zstack.core.cloudbus.CloudBus
+import org.zstack.header.allocator.DesignatedAllocateHostMsg
 import org.zstack.header.allocator.HostAllocatorConstant
 import org.zstack.header.errorcode.ErrorCode
 import org.zstack.header.message.MessageReply
@@ -10,6 +11,7 @@ import org.zstack.header.plugin.contract.HostCandidateFilter
 import org.zstack.header.vm.HaStartVmInstanceMsg
 import org.zstack.header.vm.HaStartVmJudger
 import org.zstack.header.vm.VmInstanceConstant
+import org.zstack.header.vm.VmInstanceVO
 import org.zstack.kvm.KVMAgentCommands
 import org.zstack.kvm.KVMConstant
 import org.zstack.network.securitygroup.SecurityGroupConstant
@@ -225,6 +227,27 @@ class LastHostPreferredAllocatorCase extends SubCase {
                 uuid = vm.uuid
             }
         }
+        // the lists of hosts stay empty
+        def toStart = getVmStartingCandidateClustersHosts { uuid = vm.uuid }
+        assert toStart.hosts.isEmpty() && toStart.clusters.isEmpty()
+        def toCreate = getCandidateZonesClustersHostsForCreatingVm {
+            instanceOfferingUuid = vm.instanceOfferingUuid
+            imageUuid = vm.imageUuid
+            l3NetworkUuids = [vm.defaultL3NetworkUuid]
+        }
+        assert toCreate.hosts.isEmpty() && toCreate.clusters.isEmpty() && toCreate.zones.isEmpty()
+        // an operation that first looks whether there is a host, such as a clone, tells why it stops
+        DesignatedAllocateHostMsg look = new DesignatedAllocateHostMsg()
+        look.vmInstance = org.zstack.header.vm.VmInstanceInventory.valueOf(dbFindByUuid(vm.uuid, VmInstanceVO.class))
+        look.cpuCapacity = vm.cpuNum
+        look.memoryCapacity = vm.memorySize
+        look.l3NetworkUuids = [vm.defaultL3NetworkUuid]
+        look.allocatorStrategy = HostAllocatorConstant.DESIGNATED_HOST_ALLOCATOR_STRATEGY_TYPE
+        look.dryRun = true
+        bean(CloudBus.class).makeLocalServiceId(look, HostAllocatorConstant.SERVICE_ID)
+        MessageReply looked = bean(CloudBus.class).call(look)
+        assert !looked.success
+        assert looked.error.details.contains('the plugin "hangs" did not answer within 5 seconds')
 
         // a plugin that hangs does not keep a VM down after its host has failed, nor when the start is tried again
         Closure<MessageReply> startByHa = {

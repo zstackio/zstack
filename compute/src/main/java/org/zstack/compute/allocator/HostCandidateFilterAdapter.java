@@ -178,6 +178,17 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
                 || spec.getOpaque() != null && spec.getOpaque().containsKey(STARTED_BY_HA);
     }
 
+    /** Whether there is no host because a filter that must answer did not, or broke. */
+    static boolean isWithoutAnswer(ErrorCode error) {
+        for (ErrorCode e = error; e != null; e = e.getCause()) {
+            if (ORG_ZSTACK_PLUGIN_SDK_10004.equals(e.getGlobalErrorCode())
+                    || ORG_ZSTACK_PLUGIN_SDK_10005.equals(e.getGlobalErrorCode())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // silence of a filter refuses no host, unless it has to answer
     private Map<String, ErrorCode> ask(Hook<HostCandidateFilter> hook, String forWhat, boolean mustAnswer,
                                        Callable<Map<String, ErrorCode>> refuse) {

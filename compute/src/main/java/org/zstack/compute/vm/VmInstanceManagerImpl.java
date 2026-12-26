@@ -30,6 +30,7 @@ import org.zstack.header.AbstractService;
 import org.zstack.header.allocator.AllocateHostDryRunReply;
 import org.zstack.header.allocator.DesignatedAllocateHostMsg;
 import org.zstack.header.allocator.HostAllocatorConstant;
+import org.zstack.header.allocator.HostAllocatorError;
 import org.zstack.header.apimediator.ApiMessageInterceptionException;
 import org.zstack.header.apimediator.GlobalApiMessageInterceptor;
 import org.zstack.header.cluster.ClusterInventory;
@@ -754,15 +755,17 @@ public class VmInstanceManagerImpl extends AbstractService implements
         bus.send(amsg, new CloudBusCallBack(msg) {
             @Override
             public void run(MessageReply reply) {
-                if (!reply.isSuccess()) {
+                if (!reply.isSuccess()
+                        && !HostAllocatorError.NO_AVAILABLE_HOST.toString().equals(reply.getError().getCode())) {
                     areply.setError(reply.getError());
                 } else {
-                    AllocateHostDryRunReply re = reply.castReply();
+                    List<HostInventory> hosts = reply.isSuccess()
+                            ? reply.<AllocateHostDryRunReply>castReply().getHosts() : new ArrayList<>();
 
-                    if (!re.getHosts().isEmpty()) {
-                        areply.setHosts(re.getHosts());
+                    if (!hosts.isEmpty()) {
+                        areply.setHosts(hosts);
 
-                        Set<String> clusterUuids = re.getHosts().stream().
+                        Set<String> clusterUuids = hosts.stream().
                                 map(HostInventory::getClusterUuid).collect(Collectors.toSet());
                         List<ClusterInventory> clusters = ClusterInventory.valueOf(dbf.listByPrimaryKeys(clusterUuids, ClusterVO.class));
                         areply.setClusters(clusters);

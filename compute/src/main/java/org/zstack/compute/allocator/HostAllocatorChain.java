@@ -88,7 +88,9 @@ public class HostAllocatorChain implements HostAllocatorTrigger, HostAllocatorSt
     private void done() {
         if (result == null) {
             if (isDryRun) {
-                if (HostAllocatorError.NO_AVAILABLE_HOST.toString().equals(errorCode.getCode())) {
+                // "it is not known" is no empty list
+                if (HostAllocatorError.NO_AVAILABLE_HOST.toString().equals(errorCode.getCode())
+                        && !HostCandidateFilterAdapter.isWithoutAnswer(errorCode)) {
                     dryRunCompletion.success(new ArrayList<HostInventory>());
                 } else {
                     dryRunCompletion.fail(errorCode);

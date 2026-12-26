@@ -1005,7 +1005,6 @@ public class VmInstanceBase extends AbstractVmInstance {
                         } else {
                             reply.setError(errorCode);
                         }
-                        reply.setSuccess(false);
                         bus.reply(msg, reply);
                         chain.next();
                     }
