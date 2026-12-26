@@ -323,6 +323,12 @@ public class FeaturePlugins {
         return hooks == null ? null : hooks.values().iterator().next();
     }
 
+    /** The name the plugin list shows, the id for a plugin without a record. */
+    static String nameOf(String id) {
+        return records().stream().filter(r -> r.getId().equals(id) && r.getName() != null)
+                .map(FeaturePluginInventory::getName).findFirst().orElse(id);
+    }
+
     static boolean failed(String id) {
         String[] state = states.get(id);
         return state != null && FeaturePluginInventory.STATUS_FAILED.equals(state[0]);

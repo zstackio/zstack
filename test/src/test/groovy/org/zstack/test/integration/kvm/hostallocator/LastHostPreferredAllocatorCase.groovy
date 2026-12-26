@@ -1,11 +1,25 @@
 package org.zstack.test.integration.kvm.hostallocator
 
+import org.springframework.http.HttpEntity
+import org.zstack.compute.allocator.HostCandidateFilterAdapter
+import org.zstack.core.cloudbus.CloudBus
 import org.zstack.header.allocator.HostAllocatorConstant
+import org.zstack.header.errorcode.ErrorCode
+import org.zstack.header.message.MessageReply
+import org.zstack.header.plugin.contract.HostCandidateFilter
+import org.zstack.header.vm.HaStartVmInstanceMsg
+import org.zstack.header.vm.HaStartVmJudger
+import org.zstack.header.vm.VmInstanceConstant
+import org.zstack.kvm.KVMAgentCommands
+import org.zstack.kvm.KVMConstant
 import org.zstack.network.securitygroup.SecurityGroupConstant
 import org.zstack.sdk.VmInstanceInventory
 import org.zstack.test.integration.kvm.KvmTest
 import org.zstack.testlib.*
 import org.zstack.utils.data.SizeUnit
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class LastHostPreferredAllocatorCase extends SubCase {
     EnvSpec env
@@ -128,6 +142,14 @@ class LastHostPreferredAllocatorCase extends SubCase {
     void test() {
         env.create {
             testLastHostPreferredAllocator()
+            testNoHostIsUsedWithoutTheAnswerOfAPluginThatMustAnswer()
+        }
+    }
+
+    static class StartAlways implements HaStartVmJudger {
+        @Override
+        boolean whetherStartVm(org.zstack.header.vm.VmInstanceInventory vm) {
+            return true
         }
     }
 
@@ -156,4 +178,88 @@ class LastHostPreferredAllocatorCase extends SubCase {
 
     }
 
+    void testNoHostIsUsedWithoutTheAnswerOfAPluginThatMustAnswer() {
+        VmInstanceInventory vm = env.inventoryByName("vm")
+        HostCandidateFilterAdapter filters = bean(HostCandidateFilterAdapter.class)
+        CountDownLatch end = new CountDownLatch(1)
+        filters.add("hangs", [new HostCandidateFilter() {
+            @Override
+            Map<String, ErrorCode> refuse(org.zstack.header.vm.VmInstanceInventory asked, String operation, List<String> hosts) {
+                end.await(5, TimeUnit.MINUTES)
+                return null
+            }
+
+            @Override
+            boolean mustAnswer() {
+                return true
+            }
+        }])
+        Closure refused = { Closure call ->
+            expectApiFailure(call) {
+                assert details.contains('the plugin "hangs" did not answer within 5 seconds')
+            }
+        }
+
+        List others = queryHost {}.uuid - vm.hostUuid
+        // as after a filter that refuses every host
+        assert getVmMigrationCandidateHosts { vmInstanceUuid = vm.uuid }.isEmpty()
+        refused {
+            migrateVm {
+                vmInstanceUuid = vm.uuid
+                hostUuid = others[0]
+            }
+        }
+        refused {
+            createVmInstance {
+                name = "new"
+                instanceOfferingUuid = vm.instanceOfferingUuid
+                imageUuid = vm.imageUuid
+                l3NetworkUuids = [vm.defaultL3NetworkUuid]
+            }
+        }
+        stopVmInstance {
+            uuid = vm.uuid
+        }
+        refused {
+            startVmInstance {
+                uuid = vm.uuid
+            }
+        }
+
+        // a plugin that hangs does not keep a VM down after its host has failed, nor when the start is tried again
+        Closure<MessageReply> startByHa = {
+            HaStartVmInstanceMsg msg = new HaStartVmInstanceMsg()
+            msg.vmInstanceUuid = vm.uuid
+            msg.judgerClassName = StartAlways.class.name
+            CloudBus bus = bean(CloudBus.class)
+            bus.makeTargetServiceIdByResourceUuid(msg, VmInstanceConstant.SERVICE_ID, vm.uuid)
+            return bus.call(msg)
+        }
+        boolean failed = false
+        env.afterSimulator(KVMConstant.KVM_START_VM_PATH) { KVMAgentCommands.StartVmResponse rsp, HttpEntity<String> e ->
+            if (!failed) {
+                failed = true
+                rsp.setError("the start fails on purpose")
+            }
+            return rsp
+        }
+        MessageReply reply = startByHa()
+        assert reply.error.toString().contains("the start fails on purpose")
+        assert startByHa().success
+        env.cleanAfterSimulatorHandlers()
+        vm = queryVmInstance { conditions = ["uuid=${vm.uuid}"] }[0]
+        assert vm.state == "Running"
+
+        // disabled, it is not asked
+        filters.remove("hangs")
+        others = queryHost {}.uuid - vm.hostUuid
+        assert (getVmMigrationCandidateHosts { vmInstanceUuid = vm.uuid }.uuid as Set) == (others as Set)
+        stopVmInstance {
+            uuid = vm.uuid
+        }
+        startVmInstance {
+            uuid = vm.uuid
+        }
+        end.countDown()
+    }
 }

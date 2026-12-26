@@ -15,10 +15,11 @@ import java.util.Map;
  * earlier ones left. By default a management node runs its allocations one after another, so a filter's time is added
  * to every allocation waiting behind it: a filter must answer in milliseconds from what the plugin already holds. A
  * filter runs on a thread of the platform for at most 5 seconds per call. One that throws fails the allocation with an
- * error naming the plugin; one that does not return within that bound removes no host, and the log names the plugin. A
- * filter that refuses every candidate left fails the allocation: the user reads the reason of a refused host as the
- * plugin wrote it, the details name the plugin and the hosts. A call past the bound is not interrupted and its late
- * answer is ignored; while four calls of a filter hang, it is not asked and removes no host.
+ * error naming the plugin; one that does not return within that bound removes no host, unless it declares mustAnswer(),
+ * and the log names the plugin. A filter that refuses every candidate left fails the allocation: the user reads the
+ * reason of a refused host as the plugin wrote it, the details name the plugin and the hosts. A call past the bound is
+ * not interrupted and its late answer is ignored; while four calls of a filter hang, it is not asked, as if it had not
+ * answered.
  * Since contract 1.8 a reason is an ErrorCode; before it was a text. A plugin with such a filter requires >=1.8.
  */
 @PluginSdk(since = "1.2")
@@ -32,4 +33,15 @@ public interface HostCandidateFilter {
      * OperationFailureException thrown fails the allocation with its own error
      */
     Map<String, ErrorCode> refuse(VmInstanceInventory vm, String vmOperation, List<String> candidateHostUuids);
+
+    /**
+     * Since 1.10. Whether no host may be used without the answer of this filter. true: where it does not answer within
+     * its bound, or throws anything but an OperationFailureException, the allocation fails, and the user reads which
+     * plugin it was and that an administrator can disable it. A start by high availability goes on without the answer as
+     * before: a plugin that hangs must not keep VMs down after a host has failed. Read once, when the plugin loads. An
+     * earlier platform does not ask, and no answer removes no host there.
+     */
+    default boolean mustAnswer() {
+        return false;
+    }
 }

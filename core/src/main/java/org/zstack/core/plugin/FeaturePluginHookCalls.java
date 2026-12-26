@@ -14,6 +14,7 @@ import org.zstack.utils.logging.CLogger;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.zstack.core.Platform.operr;
 import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10002;
@@ -39,7 +41,8 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTAC
  * comes. A call that throws, fails or runs past its bound gives the failure naming the plugin; a call past its bound is
  * not interrupted, its late end is logged once, and with hangingLimit of them new calls of the same hook fail at once
  * until one ends. In the form callOrPass a call without an answer in time does not fail: what the hook was asked about
- * goes on without it.
+ * goes on without it. In the form callOrRefuse it fails with an error of the caller's, for the user to read. Both mark
+ * the plugin as not responding.
  * Platform internal, not part of the plugin contract.
  */
 public class FeaturePluginHookCalls {
@@ -154,6 +157,16 @@ public class FeaturePluginHookCalls {
         return error.getClass() == ErrorCodeList.class ? error.copy() : new ErrorCode(error);
     }
 
+    /**
+     * @return an error in words for the user, whose first argument is the name the plugin list shows for the plugin
+     */
+    public ErrorCode forUser(String globalErrorCode, String fmt, String pluginId, Object... args) {
+        List<Object> all = new ArrayList<>();
+        all.add(FeaturePlugins.nameOf(pluginId));
+        Collections.addAll(all, args);
+        return codedError(globalErrorCode, fmt, all.toArray());
+    }
+
     public ErrorCode failure(String pluginId, String cause) {
         return error("feature plugin[%s] failed in %s: %s", pluginId, hookInterface, cause);
     }
@@ -234,10 +247,32 @@ public class FeaturePluginHookCalls {
                 cause -> passed(thdf, pluginId, key, forWhat, loaded, boundMillis, cause));
     }
 
-    // the log names every operation that goes on, and the plugin's state says until the call ends that it hangs
+    /**
+     * callOrPass(), for a hook without whose answer the operation must not go on: it fails with the error refusal gives.
+     * A hook unloaded meanwhile is asked nothing any more, and the operation goes on.
+     */
+    public <T> T callOrRefuse(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
+                              long boundMillis, Callable<T> fn, Supplier<ErrorCode> refusal) {
+        return call(thdf, pluginId, key, forWhat, loaded, boundMillis, fn, cause -> {
+            if (!loaded.getAsBoolean()) {
+                return;
+            }
+            logger.warn(String.format("%s gave no answer, the operation is refused: %s", what(pluginId, key, forWhat), cause));
+            notResponding(thdf, pluginId, key, loaded, boundMillis, cause);
+            throw new OperationFailureException(refusal.get());
+        });
+    }
+
+    // the log names every operation that goes on
     private void passed(ThreadFacade thdf, String pluginId, String key, String forWhat, BooleanSupplier loaded,
                         long boundMillis, String cause) {
         logger.warn(String.format("%s gave no answer, the operation goes on without it: %s", what(pluginId, key, forWhat), cause));
+        notResponding(thdf, pluginId, key, loaded, boundMillis, cause);
+    }
+
+    // the plugin's state says until the call ends that it hangs
+    private void notResponding(ThreadFacade thdf, String pluginId, String key, BooleanSupplier loaded, long boundMillis,
+                               String cause) {
         // a call of a package unloaded meanwhile says nothing about the one loaded since
         if (!loaded.getAsBoolean()) {
             return;
@@ -247,7 +282,7 @@ public class FeaturePluginHookCalls {
                 FeaturePlugins.notResponding(pluginId, key, hookInterface + " " + bound(boundMillis));
             }
         }
-        // once for the call that hangs, not for the operations that go on meanwhile
+        // once for the call that hangs, not for the operations that ask meanwhile
         boolean[] due = new boolean[1];
         if (pluginId != null && !EARLIER_CALL.equals(cause)) {
             long now = System.nanoTime();

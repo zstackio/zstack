@@ -8,6 +8,7 @@ import org.springframework.context.support.GenericApplicationContext;
 import org.zstack.compute.vm.TestVmMigrationCheckAdapter;
 import org.zstack.core.errorcode.GlobalErrorCodeI18nServiceImpl;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
+import org.zstack.header.allocator.AllocateHostMsg;
 import org.zstack.header.allocator.HostAllocationPurpose;
 import org.zstack.header.host.HostInventory;
 import org.zstack.header.plugin.contract.HostCandidatePreference;
@@ -20,7 +21,11 @@ import org.zstack.header.errorcode.ErrorCodeList;
 import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.plugin.contract.HostCandidateFilter;
+import org.zstack.header.message.NeedReplyMessage;
+import org.zstack.header.vm.HaStartVmInstanceMsg;
+import org.zstack.header.vm.StartVmInstanceMsg;
 import org.zstack.header.vm.VmInstanceInventory;
+import org.zstack.header.vm.VmInstanceSpec;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
@@ -526,6 +531,116 @@ public class TestHostCandidateFilterAdapter {
         } finally {
             never.countDown();
         }
+    }
+
+    private static HostCandidateFilter mustAnswer(HostCandidateFilter filter) {
+        return new HostCandidateFilter() {
+            @Override
+            public Map<String, ErrorCode> refuse(VmInstanceInventory vm, String op, List<String> candidates) {
+                return filter.refuse(vm, op, candidates);
+            }
+
+            @Override
+            public boolean mustAnswer() {
+                return true;
+            }
+        };
+    }
+
+    private static ErrorCode errorOf(HostCandidateFilterAdapter adapter, HostAllocatorSpec spec) {
+        try {
+            List<HostVO> left = adapter.filterHostCandidates(hosts("h1", "h2"), spec);
+            throw new AssertionError("the allocation goes on with " + uuids(left));
+        } catch (OperationFailureException e) {
+            return e.getErrorCode();
+        }
+    }
+
+    // the VM is started by the message, the allocation asked for with the purpose
+    private static HostAllocatorSpec startedBy(HostCandidateFilterAdapter adapter, NeedReplyMessage message,
+                                               HostAllocationPurpose purpose) {
+        VmInstanceSpec vm = new VmInstanceSpec();
+        vm.setMessage(message);
+        AllocateHostMsg msg = new AllocateHostMsg();
+        msg.setVmInstance(spec().getVmInstance());
+        msg.setVmOperation("Start");
+        msg.setPurpose(purpose);
+        adapter.beforeVmAllocateHost(msg, vm);
+        return HostAllocatorSpec.fromAllocationMsg(msg);
+    }
+
+    @Test
+    public void noHostIsUsedWithoutTheAnswerOfAFilterThatMustAnswer() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(1000);
+        CountDownLatch never = new CountDownLatch(1);
+        adapter.add("p1", Collections.singletonList(mustAnswer((vm, op, candidates) -> {
+            try {
+                never.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        })));
+        try {
+            ErrorCode error = errorOf(adapter, startedBy(adapter, new StartVmInstanceMsg(), HostAllocationPurpose.ALLOCATE));
+            assertEquals("ORG_ZSTACK_PLUGIN_SDK_10004", error.getGlobalErrorCode());
+            assertEquals(Arrays.asList("p1", "1"), Arrays.asList(error.getFormatArgs()));
+            // a plugin that hangs keeps no VM down after a host has failed, a cloud router neither
+            for (HostAllocatorSpec ha : Arrays.asList(
+                    startedBy(adapter, new HaStartVmInstanceMsg(), HostAllocationPurpose.HA_START),
+                    startedBy(adapter, new HaStartVmInstanceMsg(), HostAllocationPurpose.ALLOCATE),
+                    startedBy(adapter, null, HostAllocationPurpose.HA_PRECHECK))) {
+                assertEquals(Arrays.asList("h1", "h2"), uuids(adapter.filterHostCandidates(hosts("h1", "h2"), ha)));
+            }
+            // four calls hang: it is not asked any more, and nothing waits
+            long start = System.currentTimeMillis();
+            assertEquals("ORG_ZSTACK_PLUGIN_SDK_10004", errorOf(adapter, spec()).getGlobalErrorCode());
+            assertTrue(System.currentTimeMillis() - start < 500);
+            // disabled, it is in nobody's way
+            adapter.remove("p1");
+            assertEquals(Arrays.asList("h1", "h2"), uuids(adapter.filterHostCandidates(hosts("h1", "h2"), spec())));
+        } finally {
+            never.countDown();
+        }
+    }
+
+    @Test
+    public void aFilterThatMustAnswerIsNoLongerWaitedForOnceItsPluginIsDisabled() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(200);
+        CountDownLatch never = new CountDownLatch(1);
+        adapter.add("p1", Collections.singletonList(mustAnswer((vm, op, candidates) -> {
+            adapter.remove("p1");
+            try {
+                never.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        })));
+        try {
+            assertEquals(Arrays.asList("h1", "h2"), uuids(adapter.filterHostCandidates(hosts("h1", "h2"), spec())));
+        } finally {
+            never.countDown();
+        }
+    }
+
+    @Test
+    public void aFilterThatMustAnswerTellsTheUserWhyThereIsNoHost() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        RuntimeException[] thrown = {new IllegalStateException("no baseline")};
+        adapter.add("p1", Collections.singletonList(mustAnswer((vm, op, candidates) -> {
+            if (thrown[0] != null) {
+                throw thrown[0];
+            }
+            return Collections.singletonMap("h1", reason("not here"));
+        })));
+        ErrorCode error = errorOf(adapter, spec());
+        assertEquals("ORG_ZSTACK_PLUGIN_SDK_10005", error.getGlobalErrorCode());
+        assertEquals(Collections.singletonList("p1"), Arrays.asList(error.getFormatArgs()));
+        thrown[0] = new OperationFailureException(reason("the baseline is being measured"));
+        assertEquals("the baseline is being measured", errorOf(adapter, spec()).getDetails());
+        thrown[0] = null;
+        assertEquals(Collections.singletonList("h2"), uuids(adapter.filterHostCandidates(hosts("h1", "h2"), spec())));
     }
 
     // the order of each declaration of a host filter in the spring files of a folder, by "<file>:<bean id>"

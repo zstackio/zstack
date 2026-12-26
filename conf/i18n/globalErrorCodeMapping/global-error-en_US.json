@@ -2449,6 +2449,8 @@
   "ORG_ZSTACK_CORE_PLUGIN_10006": "feature plugin[%s] is in use: %s",
   "ORG_ZSTACK_PLUGIN_SDK_10002": "feature plugin[%s] failed in %s: %s",
   "ORG_ZSTACK_PLUGIN_SDK_10003": "%s",
+  "ORG_ZSTACK_PLUGIN_SDK_10004": "the plugin \"%s\" did not answer within %s seconds, so it is not known whether the hosts meet its requirements, and the operation was not carried out. Try again later. If this goes on, ask an administrator to disable the plugin on the Plugins and Modules tab of the License Management page",
+  "ORG_ZSTACK_PLUGIN_SDK_10005": "the plugin \"%s\" failed while it checked the hosts, so it is not known whether they meet its requirements, and the operation was not carried out. Try again later. If this goes on, ask an administrator to disable the plugin on the Plugins and Modules tab of the License Management page",
   "ORG_ZSTACK_STORAGE_VOLUME_10055": "To detach a shareable data volume with UUID [%s], the UUID of the virtual machine is required.",
   "ORG_ZSTACK_STORAGE_VOLUME_10050": "image[uuid:%s] is not Ready, it\u0027s in %s state",
   "ORG_ZSTACK_STORAGE_VOLUME_10052": "volume[uuid:%s] is in state[%s], a data volume can only be attached when its state is %s",

@@ -665,6 +665,7 @@ still loads there, and works as before. Only a package that is of no use without
 |---|---|
 | the buttons a package adds to the rows of a list, in 更多操作 of the object's own page too | "Buttons in the header of a page" in [Page slots](#page-slots) |
 | the platform's own order of the host preferences, by their kind | [Soft host preference](#soft-host-preference) |
+| a host filter without whose answer no host is used | "A filter that must answer" in [Host candidates](#host-candidates) |
 
 ### What contract 1.9 adds
 
@@ -1228,7 +1229,8 @@ has entered a native call. Use the SDK only on VMs the management node authorize
 A host connect, a router connect, a host allocation and an operation do not wait for a plugin longer than its bound
 (30, 10, 5 and 30 seconds, for a scheduled job 5) and then go on without its answer: silence refuses nothing, only a
 refusal, a failure or an exception does. What must hold in any case does not belong in these hooks alone. A field a
-plugin adds to the start of a VM stays required: without the answer the VM does not start.
+plugin adds to the start of a VM stays required: without the answer the VM does not start. So does a host filter that
+says it must answer ("A filter that must answer" in [Host candidates](#host-candidates)).
 
 The management node's log names each operation that went on this way: `HostConnectHook <bean> of feature plugin <id> for
 host[uuid:<uuid>] gave no answer, the operation goes on without it: did not finish in 30 s`. While a call hangs, the
@@ -1501,8 +1503,8 @@ filter on that queue's thread: a filter's time is added to every VM create, star
 that node, and to the lists of candidate hosts. The bound is 5 seconds per call, counted from the allocation's call;
 with the global config `hostAllocator.usePagination` on, the allocation calls the filter once per page of hosts and
 the bound applies to each page. A filter that throws fails the allocation with `feature plugin[<id>] failed in
-HostCandidateFilter: <cause>`. One that does not return within its bound refuses no host: the allocation goes on with
-the hosts it was asked about (see "A call that does not end"). The call is not interrupted, its late answer is ignored
+HostCandidateFilter: <cause>`. One that does not return within its bound refuses no host, unless it must answer (below): the
+allocation goes on with the hosts it was asked about (see "A call that does not end"). The call is not interrupted, its late answer is ignored
 and logged. With `hostAllocator.concurrent` on, at most four calls of one filter run at a time and a further call waits
 for its turn within its own bound; one whose bound passes while it waits is not made and refuses no host either.
 
@@ -1515,6 +1517,19 @@ it is. The allocation treats these failures as it treats a platform filter that 
 with that error, a list of candidate hosts comes back empty, and with pagination on, the allocation goes on with the
 next page of hosts. A plugin's filters go with it when it is unloaded; a call that began before still runs, and its
 answer is still used.
+
+**A filter that must answer (contract 1.10).** By default no answer means no objection. A filter whose rule must hold in
+any case overrides `mustAnswer()` and returns `true`. Then a create, a start, a clone or a migration that somebody asks
+for fails when the filter does not answer within its bound or breaks with an exception. The user reads: 插件“…”在 5 秒内
+没有答复，无法确认物理机是否符合要求，操作没有进行, and that an administrator can disable the plugin on the page. The plugin
+list shows the plugin as not responding, and the alarm comes, as for every hook. 动态资源调度 leaves a VM where it is.
+While such a filter hangs, no VM can be created, started by hand or migrated, a host whose VMs must move away cannot be
+put into maintenance mode, and the lists of candidate hosts come back empty: declare it only for a rule that is worth
+that, and answer from memory. `mustAnswer()` does not hold for a start by 高可用, because a plugin that hangs must not
+keep VMs down after a host has failed; that start goes on without the answer, and what the filter does answer counts
+there too. Once the plugin is disabled, nothing asks it any more. On 1.8 and 1.9 no answer refuses nothing.
+Before you deliver such a package, create a VM once while its filter hangs and once while it throws: both are refused
+with the text above, and after 停用 the VM is created.
 
 For example, a filter that keeps some hosts free holds their uuids in memory:
 

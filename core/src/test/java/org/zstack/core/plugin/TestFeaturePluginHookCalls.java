@@ -367,6 +367,22 @@ public class TestFeaturePluginHookCalls {
     }
 
     @Test
+    public void aHookThatHasToAnswerFailsInTheCallersWordsAndIsMarkedLikeTheOthers() throws Exception {
+        FeaturePluginHookCalls hooks = calls(FeaturePluginHookCalls.CONCURRENT_CALLS);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            ErrorCode error = org.junit.Assert.assertThrows(OperationFailureException.class, () ->
+                    hooks.callOrRefuse(thdf, "must", "k", "for a vm", () -> true, 200, () -> release.await(10, TimeUnit.SECONDS),
+                            () -> hooks.forUser("CODE", "%s gave no answer in %s s", "must", 5))).getErrorCode();
+            assertEquals("must gave no answer in 5 s", error.getDetails());
+            assertEquals("must", alarms.poll(5, TimeUnit.SECONDS));
+            assertEquals("AgentCommandPayload did not finish in 0.2 s", FeaturePlugins.notResponding("must"));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
     public void unknownOperationsFailLoadingAndFaultyChecksRefuseOnlyWhileLoaded() throws Exception {
         OperationChecks checks = new OperationChecks(200);
         checks.calls = calls(FeaturePluginHookCalls.CONCURRENT_CALLS);

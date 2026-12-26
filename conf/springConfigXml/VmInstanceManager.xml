@@ -356,6 +356,7 @@
     <bean id="HostCandidateFilterAdapter" class="org.zstack.compute.allocator.HostCandidateFilterAdapter">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.allocator.HostAllocatorFilterExtensionPoint" order="-10000" />
+            <zstack:extension interface="org.zstack.header.vm.BeforeVmAllocateHostExtensionPoint" />
             <zstack:extension interface="org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint" />
         </zstack:plugin>
     </bean>

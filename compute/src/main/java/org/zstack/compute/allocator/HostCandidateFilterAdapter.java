@@ -5,6 +5,7 @@ import org.zstack.core.plugin.FeaturePluginHookCalls;
 import org.zstack.core.plugin.FeaturePluginRuntimeExtensionPoint;
 import org.zstack.core.plugin.LoadedFeaturePlugin;
 import org.zstack.core.thread.ThreadFacade;
+import org.zstack.header.allocator.AllocateHostMsg;
 import org.zstack.header.allocator.HostAllocationPurpose;
 import org.zstack.header.allocator.HostAllocatorFilterExtensionPoint;
 import org.zstack.header.allocator.HostAllocatorSpec;
@@ -14,6 +15,9 @@ import org.zstack.header.host.HostInventory;
 import org.zstack.header.host.HostVO;
 import org.zstack.header.plugin.contract.HostCandidateFilter;
 import org.zstack.header.plugin.contract.HostCandidatePreference;
+import org.zstack.header.vm.BeforeVmAllocateHostExtensionPoint;
+import org.zstack.header.vm.HaStartVmInstanceMsg;
+import org.zstack.header.vm.VmInstanceSpec;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
@@ -27,24 +31,38 @@ import java.util.List;
 import java.util.Set;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
+
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10004;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTACK_PLUGIN_SDK_10005;
 
 /**
  * Asks the HostCandidateFilters of feature plugins, in plugin id order, which of the candidates of a host allocation
  * the VM must not use, and removes them. Declared with an order lower than every platform filter's, it runs after
  * them. The filters are read when a plugin loads and dropped when it unloads. A filter runs on a thread of the platform
- * for at most the bound; one that runs past it refuses no host, one that throws fails the allocation with an error naming
+ * for at most the bound; one that runs past it refuses no host (but see HostCandidateFilter.mustAnswer), one that throws
+ * fails the allocation with an error naming
  * the plugin (FeaturePluginHookCalls), and so does one that refuses every candidate left: the adapter throws with the
  * plugin's reasons, and those of the plugins that refused other hosts before it, rather than return an empty list, which
  * FilterFlow would answer with a generic error naming no plugin. The reasons are also the causes of that error, whose
  * details name the plugins and the hosts; it has no text of its own, so a user reads the first cause's.
  */
-public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionPoint, FeaturePluginRuntimeExtensionPoint {
+public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionPoint, BeforeVmAllocateHostExtensionPoint,
+        FeaturePluginRuntimeExtensionPoint {
     static final long HOOK_BOUND_SECONDS = 5;
+    // in the opaque data of an allocation: high availability starts the VM
+    private static final String STARTED_BY_HA = "startedByHighAvailability";
     // the refused hosts named for each plugin in the error of a filter that left none
     static final int LISTED_HOSTS = 5;
+
+    private static final String NO_ANSWER = "the plugin \"%s\" did not answer within %s seconds, so it is not known whether"
+            + " the hosts meet its requirements, and the operation was not carried out";
+    private static final String FAILED = "the plugin \"%s\" failed while it checked the hosts, so it is not known whether"
+            + " they meet its requirements, and the operation was not carried out";
 
     @Autowired
     private ThreadFacade thdf;
@@ -63,6 +81,7 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         final String key;
         // the platform's order of the kinds of preferences, before the plugin id; the same for every filter
         final int rank;
+        final boolean mustAnswer;
 
         Hook(String pluginId, T bean, long load) {
             this.pluginId = pluginId;
@@ -70,6 +89,7 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
             this.key = String.format("%s-%s-%s", pluginId, bean.getClass().getName(), load);
             String kind = bean instanceof HostCandidatePreference ? ((HostCandidatePreference) bean).kind() : null;
             this.rank = HostCandidatePreference.LOCATION.equals(kind) ? -1 : HostCandidatePreference.LOAD.equals(kind) ? 1 : 0;
+            this.mustAnswer = bean instanceof HostCandidateFilter && ((HostCandidateFilter) bean).mustAnswer();
         }
     }
 
@@ -140,6 +160,35 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         remove(plugin.getId());
     }
 
+    // the purpose does not tell it for every start: a cloud router's keeps ALLOCATE
+    @Override
+    @SuppressWarnings("unchecked")
+    public void beforeVmAllocateHost(AllocateHostMsg msg, VmInstanceSpec spec) {
+        if (!(spec.getMessage() instanceof HaStartVmInstanceMsg)) {
+            return;
+        }
+        if (msg.getOpaque() == null) {
+            msg.setOpaque(new LinkedHashMap<>());
+        }
+        msg.getOpaque().put(STARTED_BY_HA, true);
+    }
+
+    private static boolean byHighAvailability(HostAllocatorSpec spec) {
+        return spec.getPurpose() == HostAllocationPurpose.HA_START || spec.getPurpose() == HostAllocationPurpose.HA_PRECHECK
+                || spec.getOpaque() != null && spec.getOpaque().containsKey(STARTED_BY_HA);
+    }
+
+    // silence of a filter refuses no host, unless it has to answer
+    private Map<String, ErrorCode> ask(Hook<HostCandidateFilter> hook, String forWhat, boolean mustAnswer,
+                                       Callable<Map<String, ErrorCode>> refuse) {
+        // unloaded while the call waited for its turn
+        BooleanSupplier loaded = () -> filters.hooks.contains(hook);
+        return mustAnswer
+                ? calls.callOrRefuse(thdf, hook.pluginId, hook.key, forWhat, loaded, boundMillis, refuse,
+                        () -> calls.forUser(ORG_ZSTACK_PLUGIN_SDK_10004, NO_ANSWER, hook.pluginId, boundMillis / 1000))
+                : calls.callOrPass(thdf, hook.pluginId, hook.key, forWhat, loaded, boundMillis, refuse);
+    }
+
     @Override
     public List<HostVO> filterHostCandidates(List<HostVO> candidates, HostAllocatorSpec spec) {
         List<Hook<HostCandidateFilter>> current = filters.hooks;
@@ -151,18 +200,23 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
             String vmUuid = spec.getVmInstance() == null ? null : spec.getVmInstance().getUuid();
             // the error of a filter that threw its own
             ErrorCode[] own = new ErrorCode[1];
-            Map<String, ErrorCode> refused = calls.callOrPass(thdf, hook.pluginId, hook.key,
-                    String.format("for vm[uuid:%s] (%s)", vmUuid, spec.getVmOperation()),
-                    // unloaded while the call waited for its turn
-                    () -> filters.hooks.contains(hook),
-                    boundMillis, () -> {
-                        try {
-                            return hook.bean.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids);
-                        } catch (OperationFailureException e) {
-                            own[0] = calls.refusal(hook.pluginId, e.getErrorCode());
-                            return null;
-                        }
-                    });
+            boolean mustAnswer = hook.mustAnswer && !byHighAvailability(spec);
+            String forWhat = String.format("for vm[uuid:%s] (%s)", vmUuid, spec.getVmOperation());
+            Map<String, ErrorCode> refused = ask(hook, forWhat, mustAnswer, () -> {
+                try {
+                    return hook.bean.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids);
+                } catch (OperationFailureException e) {
+                    own[0] = calls.refusal(hook.pluginId, e.getErrorCode());
+                    return null;
+                } catch (RuntimeException | LinkageError e) {
+                    if (!mustAnswer) {
+                        throw e;
+                    }
+                    logger.warn(String.format("the host filter of feature plugin[%s] failed %s", hook.pluginId, forWhat), e);
+                    own[0] = calls.forUser(ORG_ZSTACK_PLUGIN_SDK_10005, FAILED, hook.pluginId);
+                    return null;
+                }
+            });
             if (own[0] != null) {
                 logger.info(String.format("feature plugin[%s] refuses the allocation of a host for vm[uuid:%s] (%s): %s",
                         hook.pluginId, vmUuid, spec.getVmOperation(), own[0].getDetails()));
