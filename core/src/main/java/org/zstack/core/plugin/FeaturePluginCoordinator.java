@@ -48,6 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -162,15 +163,51 @@ public class FeaturePluginCoordinator implements ManagementNodeReadyExtensionPoi
             pluginsOnNodes(new HashMap<>()).values().stream().filter(reply -> reply.getRouterProblems() != null)
                     .forEach(reply -> problemsByNode.put(reply.getNodeUuid(), reply.getRouterProblems()));
         }
+        if (PluginDeploymentQuery.HOST.equals(kind)) {
+            // one that refused an update runs the version before
+            return hostStates(pluginId, uuids).stream()
+                    .filter(row -> !FeaturePluginInventory.STATUS_LOADED.equals(row.get("state")) && row.get("version") == null)
+                    .collect(Collectors.toList());
+        }
+        return deployedPart(pluginId, kind, ext -> PluginDeploymentQuery.ROUTER.equals(kind)
+                ? ext.routersNotRunning(pluginId, uuids, problemsByNode) : null);
+    }
+
+    /**
+     * The version of the plugin's part each host runs and the one it should run, see PluginDeploymentQuery.
+     *
+     * @param hostUuids null for every host the part is deployed to
+     */
+    List<Map<String, String>> hostVersions(String pluginId, Collection<String> hostUuids) {
+        List<Map<String, String>> rows = hostStates(pluginId, hostUuids);
+        String wanted = installedVersion(pluginId);
+        for (Map<String, String> row : rows) {
+            row.put("wantedVersion", wanted);
+            if (FeaturePluginInventory.STATUS_LOADED.equals(row.get("state"))) {
+                row.put("version", wanted);
+            }
+        }
+        return rows;
+    }
+
+    private List<Map<String, String>> hostStates(String pluginId, Collection<String> hostUuids) {
+        return deployedPart(pluginId, PluginDeploymentQuery.HOST, ext -> ext.hostStates(pluginId, hostUuids));
+    }
+
+    // the answer of the module that deploys the plugin's part of this kind
+    private List<Map<String, String>> deployedPart(String pluginId, String kind,
+            Function<FeaturePluginAgentExtensionPoint, List<Map<String, String>>> question) {
         for (FeaturePluginAgentExtensionPoint ext : pluginRgty.getExtensionList(FeaturePluginAgentExtensionPoint.class)) {
-            List<Map<String, String>> rows = PluginDeploymentQuery.ROUTER.equals(kind)
-                    ? ext.routersNotRunning(pluginId, uuids, problemsByNode)
-                    : PluginDeploymentQuery.HOST.equals(kind) ? ext.hostsNotRunning(pluginId, uuids) : null;
+            List<Map<String, String>> rows = question.apply(ext);
             if (rows != null) {
                 return rows;
             }
         }
         throw new OperationFailureException(error("feature plugin %s has no part for %s", pluginId, kind));
+    }
+
+    String installedVersion(String pluginId) {
+        return Q.New(FeaturePluginVO.class).select(FeaturePluginVO_.version).eq(FeaturePluginVO_.id, pluginId).findValue();
     }
 
     void packageAdded(FeaturePluginPackageInventory pkg) {

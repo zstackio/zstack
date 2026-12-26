@@ -25,8 +25,8 @@ public interface FeaturePluginAgentExtensionPoint {
     }
 
     /**
-     * @return plugin id -&gt; the hosts that do not run the plugin's current agent part, read from the database:
-     * {hostUuid, hostName, state, version, reason}; state is Waiting (it gets the agent part when it connects),
+     * @return for each plugin with an agent part, its id -&gt; the hosts that do not run its current one, read from the
+     * database: {hostUuid, hostName, state, version, reason}; state is Waiting (it gets the agent part when it connects),
      * Refused or Failed (with the reason, and the version the host still runs if any)
      */
     default Map<String, List<Map<String, String>>> deployingHosts() {
@@ -44,17 +44,19 @@ public interface FeaturePluginAgentExtensionPoint {
     }
 
     /**
-     * For PluginDeploymentQuery: {uuid, name, state, reason} of each of the given hosts on which the plugin's agent part
-     * is not known to run. A host the module does not deploy to is Unbound.
+     * For PluginDeploymentQuery: {uuid, name, state, version, reason} of each of the given hosts, or of every host the
+     * module deploys to (null). state is Loaded where the plugin's current agent part runs, otherwise as in
+     * deployingHosts() or, for a host the module does not deploy to, Unbound. version is there only when the host is
+     * known to run another one than the current.
      *
      * @return null when the plugin has no agent part
      */
-    default List<Map<String, String>> hostsNotRunning(String pluginId, Collection<String> hostUuids) {
+    default List<Map<String, String>> hostStates(String pluginId, Collection<String> hostUuids) {
         return null;
     }
 
     /**
-     * The same for the plugin's part on routers.
+     * {uuid, name, state, reason} of each of the given routers on which the plugin's part is not known to run.
      *
      * @param problemsByNode as in deployingRouters
      */

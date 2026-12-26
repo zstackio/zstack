@@ -24,7 +24,8 @@ public class RBACInfo implements RBACDescription {
                         APIUninstallFeaturePluginMsg.class,
                         APIChangeFeaturePluginStateMsg.class,
                         APICheckFeaturePluginUninstallMsg.class,
-                        APICheckFeaturePluginDisableMsg.class
+                        APICheckFeaturePluginDisableMsg.class,
+                        APIGetFeaturePluginHostsMsg.class
                 ).build();
     }
 

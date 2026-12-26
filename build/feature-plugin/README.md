@@ -658,8 +658,9 @@ dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted
 
 ### What contract 1.10 adds
 
-Nothing changes for earlier packages. A platform with contract 1.8 or 1.9 ignores each of these: a package that uses one
-still loads there, and works as before. Only a package that is of no use without it declares `>=1.10`.
+Nothing changes for earlier packages. A platform with contract 1.8 or 1.9 ignores what a package declares of these: it
+still loads there, and works as before. A package that is of no use without it declares `>=1.10`, and so does one that
+calls `hostVersions`, which is not there before.
 
 | Added | See |
 |---|---|
@@ -667,6 +668,7 @@ still loads there, and works as before. Only a package that is of no use without
 | the platform's own order of the host preferences, by their kind | [Soft host preference](#soft-host-preference) |
 | a host filter without whose answer no host is used | "A filter that must answer" in [Host candidates](#host-candidates) |
 | 停用 shows what still uses the plugin | "What still uses it" in [Disable and enable](#disable-and-enable) |
+| which version of a plugin each host runs, on the page and for the plugin | [A plugin asks where it does not run](#a-plugin-asks-where-it-does-not-run) |
 
 ### What contract 1.9 adds
 
@@ -4398,8 +4400,8 @@ dozens of plugins are enabled at once.
 ## When a plugin causes trouble
 
 Look first. 许可证管理 (user menu at the top right) > 插件和模块 shows for each plugin whether it runs, the management nodes
-with another version and up to 20 hosts that do not run its part, each with the reason. Without the page, also while
-the management node is stopped:
+with another version and up to 20 hosts that do not run its part, each with the reason; 查看物理机版本 lists every host.
+Without the page, also while the management node is stopped:
 `zstack-ctl plugin list` and `zstack-ctl plugin status <id>` on a management node.
 
 A plugin that cannot start does not keep the platform from starting: it is left out, shown as `Failed` with the
@@ -4618,6 +4620,13 @@ HA backup whose program is stopped on purpose, and a router that ran the plugin 
 `state`; `reason` is a text to show. The answer comes on another thread, for routers after the other management nodes
 have answered, and a silent node takes ten seconds. A plugin without a part for that kind gets a failure, and so does a
 question whose states cannot be read.
+
+**Which version a host runs (contract 1.10).** `hostVersions(hostUuids, completion)` answers one row for every host asked
+about, those included where the part runs: `uuid`, `name`, `state`, `version`, `wantedVersion` and `reason`. `state` is
+`Loaded` where the installed version runs, otherwise one of the table above. `version` is the one that runs: a host that
+refused an update has the version before, and there is none where nothing runs or where it is not known, as on a host
+that is not connected. The administrator sees the same on the tab 插件和模块, in 查看物理机版本 of a plugin that has a part
+for hosts, and gets it from `GET /zstack/v1/feature-plugins/<id>/hosts`.
 
 ## Loading and lifecycle
 

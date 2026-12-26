@@ -693,6 +693,13 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
 
     @Override
     public Map<String, List<Map<String, String>>> deployingHosts() {
+        Map<String, List<Map<String, String>>> ret = new HashMap<>();
+        currentIndex().keySet().forEach(pluginId -> ret.put(pluginId, new ArrayList<>()));
+        ret.putAll(markedHosts());
+        return ret;
+    }
+
+    private Map<String, List<Map<String, String>>> markedHosts() {
         List<Tuple> tags = Q.New(SystemTagVO.class).select(SystemTagVO_.resourceUuid, SystemTagVO_.tag)
                 .eq(SystemTagVO_.resourceType, HostVO.class.getSimpleName())
                 .like(SystemTagVO_.tag, MARK_PREFIX + "%")
@@ -734,29 +741,32 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
     }
 
     @Override
-    public List<Map<String, String>> hostsNotRunning(String pluginId, Collection<String> hostUuids) {
-        if (!readIndex(new File(index())).containsKey(pluginId)) {
+    public List<Map<String, String>> hostStates(String pluginId, Collection<String> hostUuids) {
+        if (!currentIndex().containsKey(pluginId)) {
             return null;
         }
-        Map<String, String[]> hosts = new HashMap<>();
-        if (!hostUuids.isEmpty()) {
-            List<Tuple> rows = Q.New(HostVO.class).select(HostVO_.uuid, HostVO_.name, HostVO_.hypervisorType, HostVO_.status)
-                    .in(HostVO_.uuid, hostUuids).listTuple();
+        Map<String, String[]> hosts = new LinkedHashMap<>();
+        if (hostUuids == null || !hostUuids.isEmpty()) {
+            Q query = Q.New(HostVO.class).select(HostVO_.uuid, HostVO_.name, HostVO_.hypervisorType, HostVO_.status)
+                    .orderByAsc(HostVO_.name);
+            List<Tuple> rows = (hostUuids == null ? query.eq(HostVO_.hypervisorType, KVMConstant.KVM_HYPERVISOR_TYPE)
+                    : query.in(HostVO_.uuid, hostUuids)).listTuple();
             rows.forEach(t -> hosts.put(t.get(0, String.class), new String[]{t.get(1, String.class), t.get(2, String.class),
                     t.get(3, HostStatus.class).toString()}));
         }
-        return notRunning(hostUuids, hosts, deployingHosts().getOrDefault(pluginId, Collections.emptyList()));
+        return states(hostUuids == null ? hosts.keySet() : hostUuids, hosts,
+                deployingHosts().getOrDefault(pluginId, Collections.emptyList()));
     }
 
     /**
      * @param hosts host uuid -&gt; {name, hypervisor type, status}
      * @param marked the hosts deployingHosts lists for the plugin
-     * @return {uuid, name, state, reason} of each of hostUuids on which the plugin is not known to run. A host marked
-     * with a version refused an update and runs the version before; a host that was not connected when the plugin was
-     * installed has no mark.
+     * @return {uuid, name, state, version, reason} of each of hostUuids, see hostStates(). A host marked with a version
+     * refused an update and runs the version before; a host that was not connected when the plugin was installed has no
+     * mark.
      */
-    static List<Map<String, String>> notRunning(Collection<String> hostUuids, Map<String, String[]> hosts,
-                                                List<Map<String, String>> marked) {
+    static List<Map<String, String>> states(Collection<String> hostUuids, Map<String, String[]> hosts,
+                                            List<Map<String, String>> marked) {
         Map<String, Map<String, String>> marks = new HashMap<>();
         marked.forEach(mark -> marks.put(mark.get("hostUuid"), mark));
         List<Map<String, String>> ret = new ArrayList<>();
@@ -767,11 +777,14 @@ public class KvmFeaturePluginAgentDeployer implements FeaturePluginAgentExtensio
             if (host == null || !KVMConstant.KVM_HYPERVISOR_TYPE.equals(host[1])) {
                 row.put("state", "Unbound");
                 row.put("reason", "Plugins are deployed to KVM hosts only");
-            } else if (mark != null ? mark.get("version") == null : !HostStatus.Connected.toString().equals(host[2])) {
+            } else if (mark != null || !HostStatus.Connected.toString().equals(host[2])) {
                 row.put("state", mark == null ? STATE_WAITING : mark.get("state"));
                 row.put("reason", STATE_WAITING.equals(row.get("state")) ? "The host gets the plugin when it connects" : mark.get("reason"));
+                if (mark != null && mark.get("version") != null) {
+                    row.put("version", mark.get("version"));
+                }
             } else {
-                continue;
+                row.put("state", FeaturePluginInventory.STATUS_LOADED);
             }
             row.put("uuid", uuid);
             if (host != null) {

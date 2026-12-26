@@ -415,6 +415,8 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             handle((APICheckFeaturePluginUninstallMsg) msg);
         } else if (msg instanceof APICheckFeaturePluginDisableMsg) {
             handle((APICheckFeaturePluginDisableMsg) msg);
+        } else if (msg instanceof APIGetFeaturePluginHostsMsg) {
+            handle((APIGetFeaturePluginHostsMsg) msg);
         } else {
             handleLocalMessage(msg);
         }
@@ -1139,6 +1141,17 @@ public class PluginManagerImpl extends AbstractService implements PluginManager 
             throw new OperationFailureException(operr(ORG_ZSTACK_CORE_PLUGIN_10002, "%s", unknown));
         }
         return ret;
+    }
+
+    private void handle(APIGetFeaturePluginHostsMsg msg) {
+        APIGetFeaturePluginHostsReply reply = new APIGetFeaturePluginHostsReply();
+        try {
+            installed(Collections.singletonList(msg.getPluginId()));
+            reply.setHosts(coordinator.hostVersions(msg.getPluginId(), null));
+        } catch (OperationFailureException e) {
+            reply.setError(e.getErrorCode());
+        }
+        bus.reply(msg, reply);
     }
 
     private void handle(APICheckFeaturePluginDisableMsg msg) {

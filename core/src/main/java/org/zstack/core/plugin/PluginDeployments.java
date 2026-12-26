@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * The platform's PluginDeploymentQuery. Each feature plugin bean that autowires it gets an instance of its own, bound at
@@ -45,15 +46,25 @@ public class PluginDeployments implements PluginDeploymentQuery {
     @Override
     public void notRunning(String kind, Collection<String> uuids, ReturnValueCompletion<List<Map<String, String>>> completion) {
         Collection<String> asked = new LinkedHashSet<>(uuids);
+        answer(() -> coordinator.notRunning(pluginId, kind, asked), completion);
+    }
+
+    @Override
+    public void hostVersions(Collection<String> hostUuids, ReturnValueCompletion<List<Map<String, String>>> completion) {
+        Collection<String> asked = new LinkedHashSet<>(hostUuids);
+        answer(() -> coordinator.hostVersions(pluginId, asked), completion);
+    }
+
+    private void answer(Supplier<List<Map<String, String>>> question, ReturnValueCompletion<List<Map<String, String>>> completion) {
         // it may wait for the other management nodes: never on the caller's thread
         thdf.submit(new Task<Void>() {
             @Override
             public Void call() {
                 List<Map<String, String>> rows;
                 try {
-                    rows = coordinator.notRunning(pluginId, kind, asked);
+                    rows = question.get();
                 } catch (Exception e) {
-                    logger.warn(String.format("cannot tell where feature plugin %s does not run", pluginId), e);
+                    logger.warn(String.format("cannot tell where feature plugin %s runs", pluginId), e);
                     completion.fail(e instanceof OperationFailureException ? ((OperationFailureException) e).getErrorCode()
                             : coordinator.error("%s", e.getMessage()));
                     return null;

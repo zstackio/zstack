@@ -350,7 +350,7 @@ public class TestKvmFeaturePluginMarks {
     }
 
     @Test
-    public void aPluginIsToldOfEveryHostAskedForOnWhichItDoesNotRun() {
+    public void aPluginIsToldOfEveryHostAskedForWhetherItRunsThere() {
         Map<String, String[]> hosts = new HashMap<>();
         for (String uuid : Arrays.asList("runs", "waits", "refuses", "refuses-an-update", "refuses-and-is-off")) {
             hosts.put(uuid, new String[]{"name of " + uuid, "KVM", "Connected"});
@@ -366,15 +366,16 @@ public class TestKvmFeaturePluginMarks {
                 new String[]{"refuses-and-is-off", "featurePlugin::deploying::p::Failed::::import"},
                 new String[]{"not-asked-for", "featurePlugin::deploying::p::Refused::::contract"}), Collections.emptyMap()).get("p");
         List<String> rows = new ArrayList<>();
-        for (Map<String, String> row : KvmFeaturePluginAgentDeployer.notRunning(Arrays.asList("runs", "waits", "refuses", "refuses-an-update",
+        for (Map<String, String> row : KvmFeaturePluginAgentDeployer.states(Arrays.asList("runs", "waits", "refuses", "refuses-an-update",
                 "refuses-and-is-off", "was-off-at-the-install", "connects", "esx", "no-such-host"), hosts, marks)) {
-            assertFalse(row.get("reason").isEmpty());
             String uuid = row.get("uuid");
+            assertEquals("runs".equals(uuid), row.get("reason") == null);
             assertEquals("no-such-host".equals(uuid) ? null : "name of " + uuid, row.get("name"));
-            assertEquals("no-such-host".equals(uuid) ? 3 : 4, row.size());
+            assertEquals("refuses-an-update".equals(uuid) ? "1.0.0" : null, row.get("version"));
             rows.add(uuid + " " + row.get("state") + ("Refused".equals(row.get("state")) || "Failed".equals(row.get("state")) ? " " + row.get("reason") : ""));
         }
-        assertEquals(Arrays.asList("waits Waiting", "refuses Refused contract", "refuses-and-is-off Failed import",
+        assertEquals(Arrays.asList("runs Loaded", "waits Waiting", "refuses Refused contract",
+                "refuses-an-update Refused contract", "refuses-and-is-off Failed import",
                 "was-off-at-the-install Waiting", "connects Waiting", "esx Unbound", "no-such-host Unbound"), rows);
     }
 }

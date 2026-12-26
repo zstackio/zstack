@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Tells a feature plugin where its own part does not run. The platform provides the bean; a plugin autowires it into
- * its own beans and gets an instance bound to itself at injection, like RouterPluginCommands, so no argument names the
- * plugin. Since contract 1.8.
+ * Tells a feature plugin where its own part does not run, and which version of it each host runs. The platform provides
+ * the bean; a plugin autowires it into its own beans and gets an instance bound to itself at injection, like
+ * RouterPluginCommands, so no argument names the plugin. Since contract 1.8.
  */
 @PluginSdk(since = "1.8")
 public interface PluginDeploymentQuery {
@@ -30,4 +30,16 @@ public interface PluginDeploymentQuery {
      * kind or the states cannot be read
      */
     void notRunning(String kind, Collection<String> uuids, ReturnValueCompletion<List<Map<String, String>>> completion);
+
+    /**
+     * Since 1.10.
+     *
+     * @param hostUuids the hosts asked about
+     * @param completion one row for each of them: uuid, name (where it is known), state, version, wantedVersion and
+     * reason. state is Loaded where the wanted version runs, otherwise as in notRunning. version is the one that runs:
+     * absent where none runs or where it is not known, as on a host that is not connected; a host that refused an
+     * update has the version before. wantedVersion is the installed one, reason is absent for Loaded. The answer comes
+     * and fails as that of notRunning
+     */
+    void hostVersions(Collection<String> hostUuids, ReturnValueCompletion<List<Map<String, String>>> completion);
 }

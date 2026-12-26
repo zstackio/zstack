@@ -201,9 +201,13 @@ public class TestFeaturePlugins {
     @Test
     public void aPluginEveryHostRunsHasNoHosts() {
         List<FeaturePluginInventory> invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
+        FeaturePlugins.setHosts(invs, Collections.singletonMap("p", Collections.emptyList()));
+        assertEquals(Integer.valueOf(0), invs.get(0).getDeployingHosts());
+        assertNull(invs.get(0).getHostStates());
+        // one without a part for hosts
+        invs = listed("10.0.0.1", plugin("1.0.0", SHA_A, FeaturePluginInventory.STATUS_LOADED, null));
         FeaturePlugins.setHosts(invs, Collections.emptyMap());
         assertNull(invs.get(0).getDeployingHosts());
-        assertNull(invs.get(0).getHostStates());
     }
 
     @Test
