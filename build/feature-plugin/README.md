@@ -33,7 +33,7 @@ packed, not run.
 | --- | --- |
 | begin a project and declare its beans | [Start a plugin](#start-a-plugin) |
 | build, check, pack and sign a package | [Build](#build), [Test](#test) |
-| know what the contract is, what it opens and what contract 1.9 adds | [The plugin contract](#the-plugin-contract) |
+| know what the contract is, what it opens and what contracts 1.9 and 1.10 add | [The plugin contract](#the-plugin-contract) |
 | move a package to contract 1.8 | [What contract 1.8 changes for earlier packages](#what-contract-18-changes-for-earlier-packages) |
 | name the hosts a package is for | [Limit a plugin to tested KVM hosts](#limit-a-plugin-to-tested-kvm-hosts) |
 
@@ -459,7 +459,8 @@ zstack-ctl.
 ### The plugin contract
 
 A plugin requires the plugin contract of the platform: `requires.contract: ">=1.8"` in `plugin.yaml`, or `">=1.9"` if
-it uses something of [What contract 1.9 adds](#what-contract-19-adds). It installs on any platform whose contract has
+it uses something of [What contract 1.9 adds](#what-contract-19-adds); for 1.10 see
+[What contract 1.10 adds](#what-contract-110-adds). It installs on any platform whose contract has
 the same major and at least that minor (`GET /feature-plugins` shows it as `contractVersion`). A minor version of the
 contract only adds to it: a package keeps loading on a platform with a later one.
 

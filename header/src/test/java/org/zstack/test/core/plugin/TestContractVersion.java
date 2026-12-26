@@ -52,7 +52,8 @@ public class TestContractVersion {
         assertEquals(7, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.7")));
         assertEquals(8, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.8")));
         assertEquals(9, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.9")));
-        for (Object spec : Arrays.asList(">=1.10", ">=2.0", ">=0.5", ">=1.999999", ">=1.9999999999999999999", "1.5",
+        assertEquals(10, ContractVersion.requiredMinor(Collections.singletonMap("contract", ">=1.10")));
+        for (Object spec : Arrays.asList(">=1.11", ">=2.0", ">=0.5", ">=1.999999", ">=1.9999999999999999999", "1.5",
                 "x", ">=1", ">=1.0\n", ">=\u0661.\u0660", 1.0, 1, true, null, "", 0, false, Collections.emptyList(),
                 Collections.emptyMap())) {
             assertRefused(Collections.singletonMap("contract", spec));
