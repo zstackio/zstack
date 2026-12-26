@@ -63,6 +63,11 @@ public class MemoryRepository {
     static final String RUNNING = "Running";
     static final String SUPERSEDED = "Superseded";
     static final int FAILURES_BEFORE_FAILED = 5;
+    /**
+     * The Host drained its pool, but the writeback disk could not give back every page. Sending the generation again
+     * does not bring that memory back: this answer ends the task at once, and an operator asking again is a new request.
+     */
+    static final String DRAIN_LOST_DATA = "DRAIN_BACKEND_READ_FAILED";
 
     /** Whether a valid Cloud License allows the optimization that a plan configures. */
     public enum License { VALID, MISSING }
@@ -764,7 +769,8 @@ public class MemoryRepository {
     private Planned planLocked(EntityManager em, String host, MemoryStateVO state, String action,
                                String actor, License license, Origin origin) {
         String desired = GSON.toJson(desired(em, host, state.getControl(), license));
-        boolean changed = !desired.equals(state.getDesired());
+        boolean changed = !desired.equals(state.getDesired())
+                || origin == Origin.OPERATOR && DRAIN_LOST_DATA.equals(state.getReason());
         if (changed) {
             long generation = state.getDesiredRevision() + 1;
             state.setDesiredRevision(generation); state.setDesired(desired);
@@ -986,7 +992,7 @@ public class MemoryRepository {
                 state.setStatus(CONVERGING); state.setReason(trim(reason));
                 state.setNextAttemptAt(now + TimeUnit.SECONDS.toMillis(retry));
             } else {
-                int failures = state.getFailures() + 1;
+                int failures = DRAIN_LOST_DATA.equals(reason) ? FAILURES_BEFORE_FAILED : state.getFailures() + 1;
                 state.setFailures(failures); state.setReason(trim(reason));
                 if (failures >= FAILURES_BEFORE_FAILED) {
                     state.setStatus(FAILED); state.setNextAttemptAt(null);

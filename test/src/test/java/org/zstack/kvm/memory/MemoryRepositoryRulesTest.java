@@ -206,11 +206,7 @@ public class MemoryRepositoryRulesTest {
         return response;
     }
 
-    @Test public void configurationPlanRechecksPauseAfterAcquiringHostLock() throws Exception {
-        stored.setControl("drained");
-        stored.setDesired("{\"control\":\"drained\",\"ksm\":{},\"zram\":{},\"writeback\":{}}");
-        pauseOnLock = true;
-
+    private void useDefaultGlobalConfigs() throws Exception {
         GlobalConfigFacade facade = mock(GlobalConfigFacade.class);
         Map<String, GlobalConfig> global = new HashMap<>();
         for (MemoryStandardField field : MemoryStandardField.values()) {
@@ -227,6 +223,14 @@ public class MemoryRepositoryRulesTest {
         Field gcf = MemoryRepository.class.getDeclaredField("gcf");
         gcf.setAccessible(true);
         gcf.set(repository, facade);
+    }
+
+    @Test public void configurationPlanRechecksPauseAfterAcquiringHostLock() throws Exception {
+        stored.setControl("drained");
+        stored.setDesired("{\"control\":\"drained\",\"ksm\":{},\"zram\":{},\"writeback\":{}}");
+        pauseOnLock = true;
+
+        useDefaultGlobalConfigs();
 
         Q hostType = mock(Q.class, RETURNS_SELF);
         when(hostType.findValue()).thenReturn(org.zstack.kvm.KVMConstant.KVM_HYPERVISOR_TYPE);
@@ -257,6 +261,44 @@ public class MemoryRepositoryRulesTest {
 
         assertEquals("drained Host resumes when the locked state still allows it", "active", stored.getControl());
         assertEquals("resume", persistedTasks.get(1).getAction());
+    }
+
+    @Test public void aDrainThatLostDataFailsAtOnceAndAskingAgainIsANewRequest() throws Exception {
+        useDefaultGlobalConfigs();
+        Q hostType = mock(Q.class, RETURNS_SELF);
+        when(hostType.findValue()).thenReturn(org.zstack.kvm.KVMConstant.KVM_HYPERVISOR_TYPE);
+        Q hostCluster = mock(Q.class, RETURNS_SELF);
+        when(hostCluster.findValue()).thenReturn(null);
+        Q overrides = mock(Q.class, RETURNS_SELF);
+        when(overrides.list()).thenReturn(Collections.emptyList());
+
+        try (MockedStatic<Q> queries = mockStatic(Q.class, withSettings().mockMaker(MockMakers.INLINE))) {
+            queries.when(() -> Q.New(HostVO.class)).thenReturn(hostType, hostCluster, hostType, hostCluster, hostType, hostCluster);
+            queries.when(() -> Q.New(ResourceConfigVO.class)).thenReturn(overrides);
+
+            assertEquals(4, drain());
+            waiting.add(persistedTasks.get(0));
+            repository.record("host1", 4, zramSample(MemoryRepository.FAILED, "DRAIN_BACKEND_READ_FAILED", "inactive", "drained"));
+            assertEquals(MemoryRepository.FAILED, stored.getStatus());
+            assertEquals(MemoryRepository.FAILED, waiting.remove(0).getStatus());
+            assertEquals(1, fired.size());
+            assertEquals("DRAIN_BACKEND_READ_FAILED", ((MemoryTaskFailureEvent) fired.get(0)).getReason());
+            // The Host answers the same for the whole generation; it is drained for the next one.
+            assertEquals(5, drain());
+
+            // Any other failure is retried, and asking again sends the same generation.
+            for (int i = 0; i < MemoryRepository.FAILURES_BEFORE_FAILED; i++) {
+                assertEquals(MemoryRepository.CONVERGING, stored.getStatus());
+                repository.record("host1", 5, zramSample(MemoryRepository.FAILED, "DRAIN_FAILED", "inactive", "stopped"));
+            }
+            assertEquals(MemoryRepository.FAILED, stored.getStatus());
+            assertEquals(5, drain());
+        }
+    }
+
+    private long drain() {
+        return repository.plan("host1", "drained", "drain", "admin", MemoryRepository.License.VALID,
+                MemoryRepository.Origin.OPERATOR).generation;
     }
 
     @Test public void aStoredCapacityPairAboveTheEnvelopeIsRefusedBeforeDelivery() {
