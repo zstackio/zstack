@@ -656,6 +656,15 @@ does not), and for a moment after a policy is first set. The constant is a compi
 constant, so a plugin's package carries the name itself and the packer's reference check does not see this
 dependency. Read it through `Q` (JPA), not plain SQL: the value may be encrypted at rest.
 
+### What contract 1.10 adds
+
+Nothing changes for earlier packages. A platform with contract 1.8 or 1.9 ignores each of these: a package that uses one
+still loads there, and works as before. Only a package that is of no use without it declares `>=1.10`.
+
+| Added | See |
+|---|---|
+| the buttons a package adds to the rows of a list, in 更多操作 of the object's own page too | "Buttons in the header of a page" in [Page slots](#page-slots) |
+
 ### What contract 1.9 adds
 
 Nothing changes for earlier packages. A package that uses one of these requires `>=1.9`; the packer and the installation
@@ -2926,7 +2935,7 @@ load-failed text. The platform's slots:
 | `form.field` with `"required": true` (reserved) | every resource of `form.field` | the same forms | the same, with `onChange({valid, systemTags})` | the form cannot be submitted before all required fields report valid |
 | `form.variant` (reserved) | `CreatePrimaryStorage` | standard primary storage creation, provider selector | `{zoneUuid, value, onChange}` | offers an external storage provider |
 | `list.toolbar` | every list, such as `VmInstance` and `Snapshot` | the list | `{ query, loading, parentUuid? }`, `parentUuid` on the page of another object | adds a control alongside the native tools |
-| `list.action` | every list with a batch menu, such as `VmInstance` | the list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place: `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows, and to the menu of each row, for that row alone. It opens the page whose route has the same `module`. A `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
+| `list.action` | every list with a batch menu, such as `VmInstance` | the list | on a page of the plugin: the `state` `{resource, selectedUuids}` of its address; in place: `{resource, selectedUuids, parentUuid?, close, refresh}` | adds a button to the batch menu, for one or more chosen rows, and to the menu of each row, for that row alone; since 1.10 also to 更多操作 of the object's own page. It opens the page whose route has the same `module`. A `module` without a route is drawn in place: the component brings its dialog, calls `close` when it is done and `refresh` after a change. |
 | `dashboard.card` | `Dashboard` | home page, chosen by the user in the edit mode | `{}` | offers a card with the title |
 | `dashboard.card` | `Tenant` | monitor screen of an account or a project | `{}` | adds the card, on the white ground and with the text color it has on the home page |
 | `dashboard.card` | `Monitor` | the administrator's monitor screen (1.9) | `{}` | adds the card under the platform's screen, as on `Tenant` |
@@ -3005,6 +3014,13 @@ export default function SendDisc({ uuid, title, trigger }: {
 `icon` is a name from the platform's icon set, `plugin` when it is left out. A click asks first whether the same version
 of the package is still installed and opens nothing otherwise. Unlike a native action, which needs its page right and a
 suitable guest, the button stands in the console of every VM; the window says when it cannot work on this one.
+
+**Buttons in the header of a page (contract 1.10).** The platform puts the buttons that a `list.action` adds to the menu
+of a row into 更多操作 of the object's own page as well, behind its own; a package declares nothing for it. The button gets
+the one object of the page, with the same right and the same window as in the list. After a `refresh` the page is read
+again once the window is closed, and when the object is gone the user comes back to the list. The menu of another object
+on the page and the page of a deleted object have no such button. A page without 更多操作 has none either. On 1.9 the
+button stands in the list alone.
 
 A `list.action` whose module has no page brings its dialog in the same way. It gets the rows that were chosen at the
 click, or the one row whose menu was used. An entry `{"slot":"list.action","resource":"Volume","module":"./CheckVolumes","title":"sample.check"}` has the
