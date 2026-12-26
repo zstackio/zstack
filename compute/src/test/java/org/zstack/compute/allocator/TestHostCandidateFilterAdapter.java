@@ -254,6 +254,47 @@ public class TestHostCandidateFilterAdapter {
     }
 
     @Test
+    public void preferencesAreAskedInThePlatformsOrderOfTheirKinds() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        HostAllocatorSpec spec = spec();
+        spec.setSoftAvoidHostUuids(Collections.emptyList());
+        List<String> asked = new ArrayList<>();
+        Map<String, String> kinds = new LinkedHashMap<>();
+        kinds.put("a", HostCandidatePreference.LOAD);
+        kinds.put("b", "a kind of a later contract");
+        kinds.put("c", null);
+        kinds.put("d", HostCandidatePreference.LOCATION);
+        kinds.put("e", HostCandidatePreference.LOCATION);
+        List<GenericApplicationContext> contexts = new ArrayList<>();
+        try {
+            for (Map.Entry<String, String> e : kinds.entrySet()) {
+                GenericApplicationContext ctx = new GenericApplicationContext();
+                contexts.add(ctx);
+                ctx.getBeanFactory().registerSingleton("preference", new HostCandidatePreference() {
+                    @Override
+                    public Set<String> prefer(String vm, String cluster, String op, String purpose,
+                                              long memory, int cpuNum, Map<String, String> hosts) {
+                        asked.add(e.getKey());
+                        return hosts.keySet();
+                    }
+
+                    @Override
+                    public String kind() {
+                        return e.getValue();
+                    }
+                });
+                ctx.refresh();
+                adapter.featurePluginLoaded(new LoadedFeaturePlugin(e.getKey(), getClass().getClassLoader(),
+                        Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), ctx));
+            }
+            sorted(adapter, spec);
+            assertEquals(Arrays.asList("d", "e", "b", "c", "a"), asked);
+        } finally {
+            contexts.forEach(GenericApplicationContext::close);
+        }
+    }
+
+    @Test
     public void invalidOrSlowPreferencesNeverRemoveAHostOrChangeTheNativeOrder() throws Exception {
         HostCandidateFilterAdapter adapter = adapter(200);
         HostAllocatorSpec spec = spec();

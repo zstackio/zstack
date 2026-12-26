@@ -664,6 +664,7 @@ still loads there, and works as before. Only a package that is of no use without
 | Added | See |
 |---|---|
 | the buttons a package adds to the rows of a list, in 更多操作 of the object's own page too | "Buttons in the header of a page" in [Page slots](#page-slots) |
+| the platform's own order of the host preferences, by their kind | [Soft host preference](#soft-host-preference) |
 
 ### What contract 1.9 adds
 
@@ -1555,13 +1556,27 @@ public class HomeCluster implements HostCandidatePreference {
 ```
 
 All hosts remain available for fallback. Storage and scheduling tiers, explicit avoidance and hard filters are
-preserved. A preference puts a subset first in stable order. Each later bean (plugin ID order) can break ties within
+preserved. A preference puts a subset first in stable order. Each later bean can break ties within
 the best remaining subset. The next platform sort still sees the full non-avoided group and can apply its own rules,
 such as GPU or VM load. Overriding `preferAsTier()` to return `true` puts a strict subset into its own first group.
 Subsequent sorts then rank only that group. If reservation fails for the entire group the other candidates are still
 tried. The method defaults to `false`. Allocators without this step do not call the hook. No preference is applied for
 a null or empty set, a set including an unknown host, a failure or a timeout. Answer from local data. The same
 five-second limit and late-call handling as for host filters apply. A filter may reject a host. A preference cannot.
+
+**The order (contract 1.10).** The platform sets it, not the name of a package. A bean says what kind its preference is
+with `kind()`: `HostCandidatePreference.LOCATION` for a place, such as the cluster the VM comes from, or
+`HostCandidatePreference.LOAD` for the hosts with the most room. Those for a place are asked first, then the ones without
+a kind, those for the load last: a VM first stays where it belongs, and the load decides among what is left. Beans of
+the same kind go in plugin ID order, as all of them do on 1.9. Filters need no such order: a host that one of them
+refuses is out, whichever comes first.
+
+```java
+    @Override
+    public String kind() {
+        return HostCandidatePreference.LOCATION;
+    }
+```
 
 ### Operation checks
 

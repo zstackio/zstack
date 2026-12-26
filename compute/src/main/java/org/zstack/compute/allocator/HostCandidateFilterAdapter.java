@@ -20,6 +20,7 @@ import org.zstack.utils.logging.CLogger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -60,11 +61,15 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         final T bean;
         // names the hook's queue and marks: one per hook and per load of its plugin
         final String key;
+        // the platform's order of the kinds of preferences, before the plugin id; the same for every filter
+        final int rank;
 
         Hook(String pluginId, T bean, long load) {
             this.pluginId = pluginId;
             this.bean = bean;
             this.key = String.format("%s-%s-%s", pluginId, bean.getClass().getName(), load);
+            String kind = bean instanceof HostCandidatePreference ? ((HostCandidatePreference) bean).kind() : null;
+            this.rank = HostCandidatePreference.LOCATION.equals(kind) ? -1 : HostCandidatePreference.LOAD.equals(kind) ? 1 : 0;
         }
     }
 
@@ -93,6 +98,7 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
         private void rebuild() {
             List<Hook<T>> all = new ArrayList<>();
             byPlugin.values().forEach(all::addAll);
+            all.sort(Comparator.comparingInt(hook -> hook.rank));
             hooks = Collections.unmodifiableList(all);
         }
     }
@@ -242,7 +248,7 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
                 logger.warn("Ignoring host preference outside the candidate list from feature plugin " + hook.pluginId);
                 continue;
             }
-            group.sort(java.util.Comparator.comparing(host -> !preferred.contains(host.getUuid())));
+            group.sort(Comparator.comparing(host -> !preferred.contains(host.getUuid())));
             if (result.asTier && preferred.size() < end) {
                 nextTier = preferred.size();
             }
