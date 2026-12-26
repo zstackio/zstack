@@ -1332,11 +1332,12 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         }
         afterApplyInFlight(host, deadline, () -> call(host, "swap-disks", command, response -> {
             String outcome = swapDiskOutcome(response);
+            // Also after a failure: it may have come once the disk was already enabled or disabled.
+            saveSwapDevices(host, response == null ? null : response.state);
             if (!"success".equals(outcome)) {
                 done.accept(outcome);
                 return;
             }
-            saveSwapDevices(host, response.state);
             if (prepare) {
                 resumeAfterSwapDiskPreparation(host, actor);
             }
@@ -1436,17 +1437,17 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
         });
     }
 
-    /** Update the Host tag only from a reported value after the disk operation succeeded. */
-    private void saveSwapDevices(String host, Map<String, Object> state) {
+    /** Update the Host tag only from the value the Host reports after a disk operation. */
+    void saveSwapDevices(String host, Map<String, Object> state) {
         Object swapDevices = state == null ? null : state.get("swapDevices");
         if (!(swapDevices instanceof String)) {
-            logger.warn(String.format("Host[%s] completed its swap disk operation but swapDevices was unknown; preserving the last tag", host));
+            logger.warn(String.format("Host[%s] did not report its swapDevices after a swap disk operation; preserving the last tag", host));
             return;
         }
         try {
             HostSystemTags.saveSwapDevices(host, (String) swapDevices);
         } catch (RuntimeException e) {
-            logger.warn(String.format("Host[%s] completed its swap disk operation but swapDevices tag refresh failed", host), e);
+            logger.warn(String.format("Host[%s] swapDevices tag refresh failed after a swap disk operation", host), e);
         }
     }
 
