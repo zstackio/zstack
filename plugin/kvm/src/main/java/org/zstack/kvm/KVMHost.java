@@ -105,6 +105,7 @@ import org.zstack.kvm.KVMAgentCommands.*;
 import org.zstack.kvm.KVMConstant.KvmVmState;
 import org.zstack.kvm.hypervisor.KvmHypervisorInfoHelper;
 import org.zstack.kvm.hypervisor.KvmHypervisorInfoManager;
+import org.zstack.kvm.memory.MemoryLifecycleHooks;
 import org.zstack.network.l3.NetworkGlobalProperty;
 import org.zstack.resourceconfig.ResourceConfig;
 import org.zstack.resourceconfig.ResourceConfigFacade;
@@ -3684,9 +3685,12 @@ public class KVMHost extends HostBase implements Host {
                                     @Override
                                     public void success(MigrateVmResponse ret) {
                                         memoryLifecycleHooks.recordDirectMigrationResult(vmUuid, cmd.getSwapDirect(), ret.getSwapDirect(), true);
-                                        boolean directFailed = cmd.getSwapDirect() != null
-                                                && (ret.getSwapDirect() == null || ret.getSwapDirect().get("fallback") == null);
-                                        if (!ret.isSuccess() && directFailed) {
+                                        boolean directFailed = MemoryLifecycleHooks.directMigrationFailed(cmd.getSwapDirect(), ret.getSwapDirect(), ret.getError());
+                                        if (!ret.isSuccess() && directFailed && MemoryLifecycleHooks.sourceMemoryUnreadable(ret.getError())) {
+                                            trigger.fail(err(ORG_ZSTACK_KVM_10168, HostErrors.FAILED_TO_MIGRATE_VM_ON_HYPERVISOR,
+                                                    "Migration of VM [uuid:%s] from host [uuid:%s, ip:%s] to host [ip:%s] failed: %s. The swap disk or writeback disk of the source host cannot read part of the memory of the VM. The VM is still running on the source host, but it hangs or stops when it uses that memory. Check the disk, and stop and start the VM again as soon as possible. Do not set memory.swapDirect.enabled to false and migrate the VM the ordinary way: it would stop at once.",
+                                                    vmUuid, srcHostUuid, srcHostMigrateIp, dstHostMigrateIp, ret.getError()));
+                                        } else if (!ret.isSuccess() && directFailed) {
                                             // Failed after the cold-page direct transfer began: name it, and tell how to avoid it.
                                             trigger.fail(err(ORG_ZSTACK_KVM_10167, HostErrors.FAILED_TO_MIGRATE_VM_ON_HYPERVISOR,
                                                     "Cold-page direct migration of VM [uuid:%s] from host [uuid:%s, ip:%s] to host [ip:%s] failed: %s. The VM is still running on the source host. If it fails again, set memory.swapDirect.enabled to false for the cluster or host and migrate again; the VM will then migrate the ordinary way.",

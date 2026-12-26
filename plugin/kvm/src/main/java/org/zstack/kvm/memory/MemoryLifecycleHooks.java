@@ -809,6 +809,20 @@ public class MemoryLifecycleHooks implements VmInstanceMigrateExtensionPoint, Ho
         return sent != null && fallback != null ? new String[]{METHOD_ORDINARY, String.valueOf(fallback)} : selected;
     }
 
+    /** Whether the direct transfer failed and left the VM at the source. When QEMU ended there, the VM is gone. */
+    public static boolean directMigrationFailed(Map<String, Object> sent, Map<String, Object> answered, String error) {
+        return sent != null && (answered == null || answered.get("fallback") == null)
+                && !String.valueOf(error).contains("domain is not running");
+    }
+
+    /**
+     * Whether the source's disk could not give back memory of the VM. The ordinary way would touch that memory, which
+     * ends the VM.
+     */
+    public static boolean sourceMemoryUnreadable(String error) {
+        return String.valueOf(error).contains("cannot give back the page");
+    }
+
     private void migrationSelection(String vm, String method, String reason, long started) {
         selections.put(vm, new String[]{method, reason});
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
