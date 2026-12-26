@@ -2875,6 +2875,8 @@ public class CloudOperationsErrorCode {
 
     public static final String ORG_ZSTACK_KVM_10167 = "ORG_ZSTACK_KVM_10167";
 
+    public static final String ORG_ZSTACK_KVM_10168 = "ORG_ZSTACK_KVM_10168";
+
     public static final String ORG_ZSTACK_ZSV_10000 = "ORG_ZSTACK_ZSV_10000";
 
     public static final String ORG_ZSTACK_ZSV_10001 = "ORG_ZSTACK_ZSV_10001";
