@@ -94,7 +94,7 @@ public class TestRouterPluginServices {
         RouterPluginChannel.AsyncPoster posterFor(String routerUuid) {
             TestRouterPluginChannel.FakePoster p = posters.get(routerUuid);
             if (p == null) {
-                throw new IllegalStateException("router not reachable");
+                return super.posterFor(routerUuid);
             }
             return (path, body, logBody, timeout, completion) -> {
                 try {
@@ -517,6 +517,29 @@ public class TestRouterPluginServices {
         f.set(ROUTER, withFile(1, 3), capture(done, failed));
         assertEquals("another set goes out", 4, router.bodies.size());
         assertNull(failed.get());
+    }
+
+    @Test
+    public void aDisconnectedRouterFailsTheCallbackAndItsPeerIsStillTried() throws Exception {
+        Fixture f = new Fixture();
+        f.posters.remove(ROUTER);
+        field(RouterPluginServices.class, "directory").set(f, new RouterPluginDirectory() {
+            @Override
+            String managementIp(String routerUuid, String pluginId) {
+                return null;
+            }
+        });
+
+        AtomicReference<ErrorCode> failed = new AtomicReference<>();
+        f.posterFor(ROUTER).post("/pluginruntime/fillins", "{}", "{}", 1000,
+                capture(new AtomicReference<>(), failed));
+        assertTrue(failed.getAndSet(null).getDetails().contains(ROUTER));
+
+        boolean[] done = {false};
+        f.setWithPeer(ROUTER, withFile(1), capture(done, failed));
+        assertFalse(done[0]);
+        assertTrue(failed.get().getDetails().contains("router[uuid:" + ROUTER + "] failed"));
+        assertEquals(1, f.posters.get(PEER).paths.size());
     }
 
     @Test
