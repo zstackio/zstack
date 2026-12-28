@@ -1830,6 +1830,7 @@ public class VmInstanceBase extends AbstractVmInstance {
             return;
         } else if (operation == VmAbnormalLifeCycleOperation.VmRunningFromDestroyed) {
             DestroyVmOnHypervisorMsg dmsg = new DestroyVmOnHypervisorMsg();
+            dmsg.setKeepNvram(true);
             dmsg.setVmInventory(getSelfInventory());
             if (!msg.getHostUuid().equals(dmsg.getHostUuid())) {
                 dmsg.getVmInventory().setHostUuid(msg.getHostUuid());

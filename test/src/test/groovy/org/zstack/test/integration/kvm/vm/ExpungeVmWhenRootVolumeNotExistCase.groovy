@@ -40,6 +40,7 @@ import org.zstack.header.vm.VmInstanceVO
 import org.zstack.header.vm.VmInstanceVO_
 import org.zstack.header.vm.VmInstanceInventory as InternalVmInstanceInventory
 import org.zstack.header.vm.VmStateChangedExtensionPoint
+import org.zstack.header.vm.VmStateChangedOnHostMsg
 import org.zstack.header.vm.VmBeforeStartOnHypervisorExtensionPoint
 import org.zstack.header.vm.VmInstanceSpec
 import org.zstack.header.vm.VmInstanceDeletionMsg
@@ -161,6 +162,7 @@ class ExpungeVmWhenRootVolumeNotExistCase extends SubCase {
                 testFirmwareCleanupIncludesPreviousHosts()
                 testFirmwareCleanupWaitsForAgentUpgrade()
                 testFirmwareCleanupPreservesRecoverableVm()
+                testRunningVmRetainsNvramUntilExpunge()
                 testFirmwareCleanupRetriesAfterExpunge()
                 testFirmwareCleanupAfterBootModeChangedToLegacy()
                 testFirmwareCleanupProtectsRecreatedUuid()
@@ -623,6 +625,51 @@ class ExpungeVmWhenRootVolumeNotExistCase extends SubCase {
         assertFirmwareRetained(candidate)
         startVmInstance { uuid = candidate.uuid }
         assert dbFindByUuid(candidate.uuid, VmInstanceVO.class).state == VmInstanceState.Running : "Recovered VM must still start"
+    }
+
+    void testRunningVmRetainsNvramUntilExpunge() {
+        def candidate = createFirmwareVm()
+        def other = addKVMHost {
+            name = "firmware-reconciliation"
+            managementIp = "127.0.0.32"
+            username = "root"
+            password = "password"
+            clusterUuid = candidate.clusterUuid
+        }
+        String path = KVMConstant.KVM_DESTROY_VM_PATH
+        Closure previous = env.getPostSimulator(path)
+        def requests = new ConcurrentHashMap<String, Boolean>()
+        env.afterSimulator(path) { response, HttpEntity<String> request ->
+            def cmd = json(request.body, KVMAgentCommands.DestroyVmCmd.class)
+            if (cmd.uuid == candidate.uuid) {
+                requests[request.headers.getFirst(org.zstack.header.Constants.AGENT_HTTP_HEADER_RESOURCE_UUID)] = cmd.keepNvram == true
+            }
+            return response
+        }
+        try {
+            destroyVmInstance { uuid = candidate.uuid }
+            assert requests[candidate.hostUuid]
+            assertFirmwareRetained(candidate)
+
+            def msg = new VmStateChangedOnHostMsg(vmInstanceUuid: candidate.uuid, hostUuid: other.uuid, fromSync: true)
+            msg.setStateOnHost(VmInstanceState.Running)
+            CloudBus bus = bean(CloudBus.class)
+            bus.makeTargetServiceIdByResourceUuid(msg, VmInstanceConstant.SERVICE_ID, candidate.uuid)
+            assert bus.call(msg).success
+            retryInSecs { assert requests[other.uuid] }
+            assert dbFindByUuid(candidate.uuid, VmInstanceVO.class).lastHostUuid == candidate.hostUuid
+
+            recoverVmInstance { uuid = candidate.uuid }
+            startVmInstance { uuid = candidate.uuid; hostUuid = candidate.hostUuid }
+            destroyVmInstance { uuid = candidate.uuid }
+            expungeVmInstance { uuid = candidate.uuid }
+            assert firmwareJobs(candidate.uuid)*.name.toSet() == [candidate.hostUuid, other.uuid].collect {
+                "gc-vm-firmware-${candidate.uuid}-on-host-${it}".toString()
+            }.toSet()
+        } finally {
+            if (previous == null) { env.httpPostHandlers.remove(path) } else { env.afterSimulator(path, previous) }
+            deleteHost { uuid = other.uuid }
+        }
     }
 
     void testFirmwareCleanupWaitsForAgentUpgrade() {

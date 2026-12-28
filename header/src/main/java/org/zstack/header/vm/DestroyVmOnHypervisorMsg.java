@@ -5,6 +5,15 @@ import org.zstack.header.message.NeedReplyMessage;
 
 public class DestroyVmOnHypervisorMsg extends NeedReplyMessage implements HostMessage {
     private VmInstanceInventory vmInventory;
+    private boolean keepNvram;
+
+    public boolean isKeepNvram() {
+        return keepNvram;
+    }
+
+    public void setKeepNvram(boolean keepNvram) {
+        this.keepNvram = keepNvram;
+    }
 
     public VmInstanceInventory getVmInventory() {
         return vmInventory;
