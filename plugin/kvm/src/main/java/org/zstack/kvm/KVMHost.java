@@ -2451,6 +2451,9 @@ public class KVMHost extends HostBase implements Host {
         final VmDirectlyDestroyOnHypervisorReply reply = new VmDirectlyDestroyOnHypervisorReply();
         DestroyVmCmd cmd = new DestroyVmCmd();
         cmd.setUuid(msg.getVmUuid());
+        if (msg.isKeepNvram()) {
+            cmd.keepNvram = true;
+        }
 
         extEmitter.beforeDirectlyDestroyVmOnKvm(cmd);
         new Http<>(destroyVmPath, cmd, DestroyVmResponse.class).call(new ReturnValueCompletion<DestroyVmResponse>(completion) {
@@ -4298,6 +4301,13 @@ public class KVMHost extends HostBase implements Host {
         DestroyVmCmd cmd = new DestroyVmCmd();
         cmd.setUuid(vminv.getUuid());
         cmd.setVmNics(vminv.getVmNics());
+        if (msg.isKeepNvram()) {
+            cmd.keepNvram = true;
+            // A stray domain may be found on a host outside the VM's recorded placement.
+            if (VmInstanceState.Destroyed.toString().equals(vminv.getState()) && !self.getUuid().equals(vminv.getLastHostUuid())) {
+                KVMVmFirmwareFlashCleanup.recordFirmwareHosts(vminv.getUuid(), self.getUuid());
+            }
+        }
 
         try {
             extEmitter.beforeDestroyVmOnKvm(KVMHostInventory.valueOf(getSelf()), vminv, cmd);

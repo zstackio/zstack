@@ -103,6 +103,7 @@ class VmGCCase extends SubCase {
             }[0]
 
             assert cmd != null
+            assert cmd.keepNvram == true
             assert cmd.uuid == vm.uuid
             assert inv.status == GCStatus.Done.toString()
         }
@@ -168,6 +169,7 @@ class VmGCCase extends SubCase {
 
             // still destroy command sent even if the vm is recovered
             assert cmd != null
+            assert cmd.keepNvram == true
             assert inv.status == GCStatus.Done.toString()
         }
 
@@ -203,6 +205,7 @@ class VmGCCase extends SubCase {
 
             //destroy command still sent even if the vm is recovered because of some resource of vm released
             assert cmd != null
+            assert cmd.keepNvram == true
             assert inv.status == GCStatus.Done.toString()
         }
 

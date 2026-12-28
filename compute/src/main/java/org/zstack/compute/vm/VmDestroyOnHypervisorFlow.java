@@ -17,6 +17,7 @@ import org.zstack.header.host.HostErrors;
 import org.zstack.header.message.MessageReply;
 import org.zstack.header.vm.DestroyVmOnHypervisorMsg;
 import org.zstack.header.vm.VmInstanceConstant;
+import org.zstack.header.vm.VmInstanceDeletionPolicyManager.VmInstanceDeletionPolicy;
 import org.zstack.header.vm.VmInstanceSpec;
 import org.zstack.header.vm.VmInstanceState;
 import org.zstack.utils.Utils;
@@ -80,7 +81,9 @@ public class VmDestroyOnHypervisorFlow extends NoRollbackFlow {
             return;
         }
 
+        VmInstanceDeletionPolicy policy = (VmInstanceDeletionPolicy) data.get(VmInstanceConstant.Params.DeletionPolicy);
         DestroyVmOnHypervisorMsg msg = new DestroyVmOnHypervisorMsg();
+        msg.setKeepNvram(policy == VmInstanceDeletionPolicy.Delay || policy == VmInstanceDeletionPolicy.Never);
         msg.setVmInventory(spec.getVmInventory());
         bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);
         bus.send(msg, new CloudBusCallBack(chain) {
