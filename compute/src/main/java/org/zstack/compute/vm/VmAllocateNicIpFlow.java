@@ -49,6 +49,35 @@ public class VmAllocateNicIpFlow implements Flow {
     @Autowired
     protected VmInstanceManager vmMgr;
 
+    static final class NicAllocation {
+        final String nicUuid;
+        final L3NetworkInventory network;
+
+        NicAllocation(VmNicInventory nic, L3NetworkInventory network) {
+            this.nicUuid = nic.getUuid();
+            this.network = network;
+        }
+    }
+
+    static List<NicAllocation> bindNics(List<VmNicInventory> nics, List<VmNicSpec> specs) {
+        // VmAllocateNicFlow creates one NIC per non-empty spec, in While.each order.
+        // Pair before filtering so a skipped NIC cannot shift another NIC on the same L3.
+        List<VmNicSpec> firstL3s = VmNicSpec.getFirstL3NetworkInventoryOfSpec(specs);
+        if (nics.size() != firstL3s.size()) {
+            throw new IllegalStateException("Allocated NIC count does not match the NIC specifications");
+        }
+        List<NicAllocation> allocations = new ArrayList<>(nics.size());
+        for (int i = 0; i < firstL3s.size(); i++) {
+            VmNicInventory nic = nics.get(i);
+            L3NetworkInventory network = firstL3s.get(i).getL3Invs().get(0);
+            if (!Objects.equals(nic.getL3NetworkUuid(), network.getUuid())) {
+                throw new IllegalStateException("L3 network does not match allocated NIC " + nic.getUuid());
+            }
+            allocations.add(new NicAllocation(nic, network));
+        }
+        return allocations;
+    }
+
     @Override
     public void run(final FlowTrigger trigger, final Map data) {
         taskProgress("allocate nics ip");
@@ -64,18 +93,21 @@ public class VmAllocateNicIpFlow implements Flow {
         data.put(VmInstanceConstant.Params.VmAllocateNicFlow_nics.toString(), nicsWithIp);
         data.put(VmInstanceConstant.Params.VmAllocateNicFlow_ips.toString(), ips);
 
-        final Map<String, VmNicInventory> nicsL3 = new HashMap<>();
-        nics.forEach(nic -> {
-            nicsL3.put(nic.getL3NetworkUuid(), nic);
-        });
         if (spec.isSkipIpAllocation()) {
             trigger.next();
             return;
         }
-        List<VmNicSpec> firstL3s = VmNicSpec.getFirstL3NetworkInventoryOfSpec(spec.getL3Networks())
+        List<NicAllocation> allocations;
+        try {
+            allocations = bindNics(nics, spec.getL3Networks());
+        } catch (IllegalStateException e) {
+            trigger.fail(errf.throwableToInternalError(e));
+            return;
+        }
+        List<NicAllocation> toAllocate = allocations
                 .stream()
                 .filter(v -> {
-                    if (v.getL3Invs().get(0).enableIpAddressAllocation()) {
+                    if (v.network.enableIpAddressAllocation()) {
                         return true;
                     }
 
@@ -84,9 +116,8 @@ public class VmAllocateNicIpFlow implements Flow {
                     if (spec.getVmInventory().getType().equals(VmInstanceConstant.USER_VM_TYPE)) {
                         return false;
                     } else {
-                        L3NetworkInventory nw = v.getL3Invs().get(0);
-                        VmNicInventory nicUuid = nicsL3.get(nw.getUuid());
-                        VmNicVO nic = dbf.findByUuid(nicUuid.getUuid(), VmNicVO.class);
+                        L3NetworkInventory nw = v.network;
+                        VmNicVO nic = dbf.findByUuid(v.nicUuid, VmNicVO.class);
 
                         /* if there is no ip range, or created ip in VmAllocateNicFlow from systemTags  */
                         if (!nic.getUsedIps().isEmpty() || nw.getIpRanges().isEmpty()) {
@@ -98,17 +129,16 @@ public class VmAllocateNicIpFlow implements Flow {
                 })
                 .peek(v -> {
                     if (!Q.New(NormalIpRangeVO.class)
-                            .eq(NormalIpRangeVO_.l3NetworkUuid, v.getL3Invs().get(0).getUuid())
+                            .eq(NormalIpRangeVO_.l3NetworkUuid, v.network.getUuid())
                             .isExists()) {
-                        throw new OperationFailureException(Platform.operr(ORG_ZSTACK_COMPUTE_VM_10079, "there is no available ipRange on L3 network [%s]", v.getL3Invs().get(0).getUuid()));
+                        throw new OperationFailureException(Platform.operr(ORG_ZSTACK_COMPUTE_VM_10079, "there is no available ipRange on L3 network [%s]", v.network.getUuid()));
                     }
                 })
                 .collect(Collectors.toList());
 
-        new While<>(firstL3s).each((nicSpec, wcomp) -> {
-            L3NetworkInventory nw = nicSpec.getL3Invs().get(0);
-            VmNicInventory nicUuid = nicsL3.get(nw.getUuid());
-            VmNicVO nic = dbf.findByUuid(nicUuid.getUuid(), VmNicVO.class);
+        new While<>(toAllocate).each((allocation, wcomp) -> {
+            L3NetworkInventory nw = allocation.network;
+            VmNicVO nic = dbf.findByUuid(allocation.nicUuid, VmNicVO.class);
             List<Integer> ipVersions = nw.getIpVersions();
             Map<Integer, String> nicStaticIpMap = new StaticIpOperator().getNicStaticIpMap(vmStaticIps.get(nw.getUuid()));
             List<AllocateIpMsg> msgs = new ArrayList<>();
