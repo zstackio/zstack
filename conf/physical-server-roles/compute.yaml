@@ -3,27 +3,39 @@ isolationMode: SHARED
 sliceName: zstack-compute.slice
 # Refresh resizes the existing cpuSet to this count; removing the field leaves it unchanged.
 defaultCpuCount: 8
+# memoryMin is in bytes and counts towards the role limit on cgroup v2.
 services:
   - name: kvmagent
     handleType: SYSTEMD_UNIT
     value: zstack-kvmagent.service
     required: true
     restartable: false
+    memoryMin: 268435456
+    disableSwap: true
+    oomScoreAdjust: -990
   - name: virtlogd
     handleType: SYSTEMD_UNIT
     value: virtlogd.service
     required: false
     restartable: false
+    memoryMin: 16777216
+    disableSwap: true
   - name: network-agent
     handleType: SYSTEMD_UNIT
     value: zstack-network-agent.service
     required: false
     restartable: false
+    memoryMin: 67108864
+    disableSwap: true
+    oomScoreAdjust: -990
   - name: sharedblock-agent
     handleType: SYSTEMD_UNIT
     value: zstack-sharedblock-agent.service
     required: false
     restartable: false
+    memoryMin: 67108864
+    disableSwap: true
+    oomScoreAdjust: -990
   - name: node-exporter
     handleType: SYSTEMD_UNIT
     value: node_exporter.service
