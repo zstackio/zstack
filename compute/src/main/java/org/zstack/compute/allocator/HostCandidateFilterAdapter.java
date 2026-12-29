@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
@@ -45,11 +46,12 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.ORG_ZSTAC
  * the VM must not use, and removes them. Declared with an order lower than every platform filter's, it runs after
  * them. The filters are read when a plugin loads and dropped when it unloads. A filter runs on a thread of the platform
  * for at most the bound; one that runs past it refuses no host (but see HostCandidateFilter.mustAnswer), one that throws
- * fails the allocation with an error naming
- * the plugin (FeaturePluginHookCalls), and so does one that refuses every candidate left: the adapter throws with the
- * plugin's reasons, and those of the plugins that refused other hosts before it, rather than return an empty list, which
- * FilterFlow would answer with a generic error naming no plugin. The reasons are also the causes of that error, whose
- * details name the plugins and the hosts; it has no text of its own, so a user reads the first cause's.
+ * fails the allocation with an error naming the plugin (FeaturePluginHookCalls). Where the filters leave no host, they
+ * are asked again in other orders (askAgain). If that finds none either, the adapter throws with the reasons of the
+ * plugin that refused the last hosts the first time, and those of the plugins that refused others before it, rather than
+ * return an empty list, which FilterFlow would answer with a generic error naming no plugin. The reasons are also the
+ * causes of that error, whose details name the plugins and the hosts; it has no text of its own, so a user reads the
+ * first cause's.
  */
 public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionPoint, BeforeVmAllocateHostExtensionPoint,
         FeaturePluginRuntimeExtensionPoint {
@@ -200,51 +202,98 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
                 : calls.callOrPass(thdf, hook.pluginId, hook.key, forWhat, loaded, boundMillis, refuse);
     }
 
+    // host uuid -> reason, as the filter answers for the hosts; null or empty for none
+    private Map<String, ErrorCode> refusedBy(Hook<HostCandidateFilter> hook, List<HostVO> hosts, HostAllocatorSpec spec,
+                                             boolean mustAnswer) {
+        List<String> uuids = Collections.unmodifiableList(hosts.stream().map(HostVO::getUuid).collect(Collectors.toList()));
+        String vmUuid = spec.getVmInstance() == null ? null : spec.getVmInstance().getUuid();
+        // the error of a filter that threw its own
+        ErrorCode[] own = new ErrorCode[1];
+        String forWhat = String.format("for vm[uuid:%s] (%s)", vmUuid, spec.getVmOperation());
+        Map<String, ErrorCode> refused = ask(hook, forWhat, mustAnswer, () -> {
+            try {
+                return hook.bean.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids);
+            } catch (OperationFailureException e) {
+                own[0] = calls.refusal(hook.pluginId, e.getErrorCode());
+                return null;
+            } catch (RuntimeException | LinkageError e) {
+                if (!mustAnswer) {
+                    throw e;
+                }
+                logger.warn(String.format("the host filter of feature plugin[%s] failed %s", hook.pluginId, forWhat), e);
+                own[0] = calls.forUser(ORG_ZSTACK_PLUGIN_SDK_10005, FAILED, hook.pluginId);
+                return null;
+            }
+        });
+        if (own[0] != null) {
+            logger.info(String.format("feature plugin[%s] refuses the allocation of a host for vm[uuid:%s] (%s): %s",
+                    hook.pluginId, vmUuid, spec.getVmOperation(), own[0].getDetails()));
+            throw new OperationFailureException(own[0]);
+        }
+        return refused;
+    }
+
+    private static List<HostVO> without(Map<String, ErrorCode> refused, List<HostVO> hosts) {
+        return hosts.stream().filter(h -> !refused.containsKey(h.getUuid())).collect(Collectors.toList());
+    }
+
+    /**
+     * For candidates of which the filters, asked in plugin id order, left none. A filter may look at all of them, such as
+     * one that refuses a host only while another is left, and for such a filter it matters when it is asked: each of the
+     * plugins is asked once more, after all others, until a host is left. A filter that throws or gives no answer leaves
+     * none here, whether it must answer or not: the hosts it refuses are not known.
+     */
+    private List<HostVO> askAgain(Set<String> plugins, List<Hook<HostCandidateFilter>> hooks, List<HostVO> candidates,
+                                  HostAllocatorSpec spec) {
+        for (String last : plugins) {
+            List<Hook<HostCandidateFilter>> order = new ArrayList<>(hooks);
+            // a stable sort, the others stay in their order
+            order.sort(Comparator.comparing(hook -> hook.pluginId.equals(last)));
+            List<HostVO> left = candidates;
+            try {
+                for (int i = 0; i < order.size() && !left.isEmpty(); i++) {
+                    Map<String, ErrorCode> refused = refusedBy(order.get(i), left, spec, true);
+                    left = refused == null ? left : without(refused, left);
+                }
+            } catch (RuntimeException e) {
+                logger.debug(String.format("feature plugin[%s] asked after all others: no host, %s", last, e.getMessage()));
+                continue;
+            }
+            if (!left.isEmpty()) {
+                logger.debug(String.format("feature plugin[%s] asked after all others: the hosts%s are left", last,
+                        left.stream().map(HostVO::getUuid).collect(Collectors.toList())));
+                return left;
+            }
+        }
+        return Collections.emptyList();
+    }
+
     @Override
     public List<HostVO> filterHostCandidates(List<HostVO> candidates, HostAllocatorSpec spec) {
         List<Hook<HostCandidateFilter>> current = filters.hooks;
         List<HostVO> left = candidates;
         StringBuilder before = new StringBuilder();
         List<ErrorCode> causesBefore = new ArrayList<>();
+        Set<String> refusedBefore = new LinkedHashSet<>();
         for (Hook<HostCandidateFilter> hook : current) {
-            List<String> uuids = Collections.unmodifiableList(left.stream().map(HostVO::getUuid).collect(Collectors.toList()));
-            String vmUuid = spec.getVmInstance() == null ? null : spec.getVmInstance().getUuid();
-            // the error of a filter that threw its own
-            ErrorCode[] own = new ErrorCode[1];
-            boolean mustAnswer = hook.mustAnswer && !byHighAvailability(spec);
-            String forWhat = String.format("for vm[uuid:%s] (%s)", vmUuid, spec.getVmOperation());
-            Map<String, ErrorCode> refused = ask(hook, forWhat, mustAnswer, () -> {
-                try {
-                    return hook.bean.refuse(spec.getVmInstance(), spec.getVmOperation(), uuids);
-                } catch (OperationFailureException e) {
-                    own[0] = calls.refusal(hook.pluginId, e.getErrorCode());
-                    return null;
-                } catch (RuntimeException | LinkageError e) {
-                    if (!mustAnswer) {
-                        throw e;
-                    }
-                    logger.warn(String.format("the host filter of feature plugin[%s] failed %s", hook.pluginId, forWhat), e);
-                    own[0] = calls.forUser(ORG_ZSTACK_PLUGIN_SDK_10005, FAILED, hook.pluginId);
-                    return null;
-                }
-            });
-            if (own[0] != null) {
-                logger.info(String.format("feature plugin[%s] refuses the allocation of a host for vm[uuid:%s] (%s): %s",
-                        hook.pluginId, vmUuid, spec.getVmOperation(), own[0].getDetails()));
-                throw new OperationFailureException(own[0]);
-            }
+            Map<String, ErrorCode> refused = refusedBy(hook, left, spec, hook.mustAnswer && !byHighAvailability(spec));
             if (refused == null || refused.isEmpty()) {
                 continue;
             }
-            List<HostVO> kept = left.stream().filter(h -> !refused.containsKey(h.getUuid())).collect(Collectors.toList());
+            List<HostVO> kept = without(refused, left);
             if (kept.size() == left.size()) {
                 continue;
             }
             Map<String, ErrorCode> listed = new LinkedHashMap<>();
-            uuids.stream().filter(refused::containsKey).limit(LISTED_HOSTS)
+            left.stream().map(HostVO::getUuid).filter(refused::containsKey).limit(LISTED_HOSTS)
                     .forEach(uuid -> listed.put(uuid, calls.refusal(hook.pluginId, refused.get(uuid))));
             String reasons = reasons(listed, left.size() - kept.size());
             if (kept.isEmpty()) {
+                refusedBefore.remove(hook.pluginId);
+                List<HostVO> found = askAgain(refusedBefore, current, candidates, spec);
+                if (!found.isEmpty()) {
+                    return found;
+                }
                 List<ErrorCode> causes = new ArrayList<>(listed.values());
                 causes.addAll(causesBefore);
                 throw new OperationFailureException(calls.failure(hook.pluginId, "left no host: " + reasons + before,
@@ -252,6 +301,7 @@ public class HostCandidateFilterAdapter implements HostAllocatorFilterExtensionP
             }
             before.append(String.format("; refused before by feature plugin[%s]: %s", hook.pluginId, reasons));
             causesBefore.addAll(listed.values());
+            refusedBefore.add(hook.pluginId);
             left = kept;
         }
         return left;
