@@ -173,10 +173,11 @@ Changing the declaration changes the package and requires a new signature and ve
 2. A kvmagent part goes to `src/main/zpkg/agent/kvmagent/` and is declared as `kvmagent.plugins`; copy
    `examples/net-probe/src/main/zpkg/agent/` to start.
 3. For a new Cloud page, create `packages/products/cloud/feature-plugins/<id>` in zstack-ui-next.
-   Follow the [public page toolkit v1 example](#public-page-toolkit-v1) and use `featurePluginShared` in
-   the UI build. Choose an `iconKey` in `menus.json`. Use `FeaturePluginTable` for rows and `FeaturePluginFileInput`
-   for file selection. Run `pnpm install` to update the workspace lockfile. The net-probe sample uses the public v1
-   toolkit for its list, task details and create dialog. It also declares a global search result type in `slots.json`.
+   Follow the [public page toolkit v1 example](#public-page-toolkit-v1) and use `featurePluginShared` and
+   `featurePluginUsedExports` in the UI build. Choose an `iconKey` in `menus.json`. Use `FeaturePluginTable` for
+   rows and `FeaturePluginFileInput` for file selection. Run `pnpm install` to update the workspace lockfile. The
+   net-probe sample uses the public v1 toolkit for its list, task details and create dialog. It also declares a global
+   search result type in `slots.json`.
 
 The platform finds a bean that implements an interface of `org.zstack.header.plugin.contract` by itself. Any other
 interface of the platform is declared at the bean in the Spring XML of the plugin: `Component` and `Service` (package
@@ -2801,8 +2802,9 @@ check the icon on its own.
 
 A new Cloud remote takes its components from `@zstack/design-biz-cloud/feature-plugin-v1`.
 Keep the existing workspace dependencies on `@zstack/design-biz-cloud` and `@zstack/mf-hub`.
-In `rsbuild.config.ts` import `{ featurePluginShared }` from `"@zstack/mf-hub"` and pass
-`shared: featurePluginShared` to the existing `pluginModuleFederation` call. Keep the remote
+In `rsbuild.config.ts` import `{ featurePluginShared, featurePluginUsedExports }` from `"@zstack/mf-hub"`. Pass
+`shared: featurePluginShared` to the existing `pluginModuleFederation` call and add `featurePluginUsedExports` to
+`plugins`: the build then writes down what the page takes of the toolkit. Keep the remote
 name, exposes, asset prefix and routes; `check` refuses an entry whose `module` the remote does not expose. Import the
 components from the v1 entry in the example below.
 It uses the shell's implementation without a local fallback.
@@ -2980,8 +2982,19 @@ React 19.3.1, the React of the 5.7.0 shell. zstack-ctl checks it against the ins
 `featurePluginShared` requests the toolkit at `>=1.6.2 <2.0.0`.
 Use each at most once as a singleton. Use the public read hooks for data. Do not import
 the host's Apollo client or its private stores into a new remote.
-This checks module names. Check individual exports at build time and run the page
-in a browser. The manifest cannot validate every bundled dependency or the plugin's business logic.
+This checks module names. The packer also looks up each name that the page takes of the toolkit in the list of the lowest
+contract (`ui-export`). It reads the names out of the built scripts and, with `featurePluginUsedExports`, takes those the
+build itself wrote into `usedExports` of `ui/remote/mf-stats.json`:
+
+- A file without a name that the scripts take is refused: it is of another build. Build the page again.
+- Where the packer cannot read a script, because a later build tool writes it another way, the names of the build are
+  enough.
+- The names taken of React and react-intl are compared with nothing, as the platform has no list of them. The version
+  ranges above stand for them.
+- A build that cannot tell the names says so in one line, leaves them out and goes on. Then the scripts alone count, as
+  for a page built without this step. Such a package stays valid; add the step with the next version of the page.
+
+Run the page in a browser. The manifest cannot validate every bundled dependency or the plugin's business logic.
 
 A style file of the package applies to the whole page, the platform's own parts included: start each of its selectors
 with a class of the plugin's own. The shell builds the styles before the package is installed, so it cannot scan

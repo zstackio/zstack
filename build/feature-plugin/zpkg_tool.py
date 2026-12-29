@@ -51,6 +51,7 @@ UI_REACT = '19.3.1'
 # The names the shared @zstack modules of the shipped UI releases export, by contract (gen-ui-exports).
 UI_EXPORTS = os.path.join(HERE, 'ui-exports.txt')
 UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
+UI_STATS = 'ui/remote/mf-stats.json'
 # The lists of gen-used-names and what stands above their names.
 USED_NAMES = ('premium', 'zstack-utility', 'zstack-ui-next')
 USED_NAMES_HEAD = '''# What the released feature plugins use of this repository: each name with the plugins that use it. A test looks up every
@@ -1532,21 +1533,43 @@ def inner_module_problems(stage):
             if (m['name'] + '/').startswith(inner + '/')]
 
 
-def shell_members(rules, scripts):
-    """The shared @zstack modules the scripts of a remote, [(name, text)], bind, {(module, member): script} of what they read
-    from them, and what cannot be read."""
+def named_by_build(stats):
+    """{module: names} of what a remote takes from the shared @zstack modules, as its build wrote it into this mf-stats.json
+    (featurePluginUsedExports of zstack-ui-next). Without a module whose names the build does not tell."""
+    try:
+        return {m['name']: set(m['usedExports']) for m in json.loads(stats)['shared']
+                if m['name'].startswith('@zstack/') and m.get('usedExports')}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def shell_members(rules, files):
+    """The shared @zstack modules a remote, [(name, data)], binds, {(module, member): file} of what it reads from them, and
+    what is wrong with that. The names its build gives count beside those in its scripts, and alone where a script cannot be
+    read."""
+    texts = {name: data.decode('utf-8', 'replace') for name, data in files if name == UI_STATS or name.endswith('.js')}
+    named = named_by_build(texts.pop(UI_STATS, ''))
+    scripts = texts.items()
     ids, members, problems = {}, {}, []
     for _, text in scripts:
         ids.update(re.findall(r'[{,]"?([\w+/]+)"?:\{shareScope:"[^"]*",shareKey:"(@zstack/[^"]+)"', text))
     for name, text in scripts:
-        if not any(re.search(r'\(["\']?%s["\']?\)' % re.escape(i), text) for i in ids):
+        taken = {module for i, module in ids.items() if re.search(r'\(["\']?%s["\']?\)' % re.escape(i), text)}
+        if not taken:
             continue
         try:
             for module_id, member in rules.JsScopes(text).members(ids):
                 members.setdefault((ids[module_id], member), name)
         except ValueError as e:
-            problems.append('ui-export: cannot read %s: %s' % (name, e))
-    return set(ids.values()), members, problems
+            if not taken <= named.keys():
+                problems.append('ui-export: cannot read %s: %s' % (name, e))
+    problems += ['ui-export: %s does not name %s of %s, which %s takes: build the page again' % (UI_STATS, member, module, name)
+                 for (module, member), name in sorted(members.items())
+                 if module in named and member not in named[module] | {'__esModule'}]
+    for module, names in named.items():
+        for member in names:
+            members.setdefault((module, member), UI_STATS)
+    return named.keys() | set(ids.values()), members, problems
 
 
 def ui_export_problems(rules, version, shared, files, silent=False, operations=False):
@@ -1555,11 +1578,11 @@ def ui_export_problems(rules, version, shared, files, silent=False, operations=F
     silent: a slot calls no interface of the plugin; operations: such a slot names operations of the platform."""
     lists = load_ui_exports(UI_EXPORTS)
     contract = max((c for c in lists if c <= version), default=min(lists))
-    scripts = [(name, data.decode('utf-8', 'replace')) for name, data in files if name.endswith('.js')]
-    bound, members, unread = shell_members(rules, scripts)
+    files = list(files)
+    bound, members, unread = shell_members(rules, files)
     # A bundler that writes the shared modules another way must not turn this check off.
     problems = ['ui-export: cannot read how the remote uses %s' % m['name'] for m in shared
-                if scripts and m['name'] in lists[contract] and m['name'] not in bound] + unread
+                if any(name.endswith('.js') for name, _ in files) and m['name'] in lists[contract] and m['name'] not in bound] + unread
     missing, calling = {}, {}
     for (module, member), name in members.items():
         if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
@@ -1629,8 +1652,7 @@ def used_names(war, packages):
             trees = [rules.python_tree(read(f)) for f in files if f.startswith(rules.AGENT_ROOT) and f.endswith('.py')]
             lost += rules.missing_agent_names(filter(None, trees), modules, present=hosts)
             documents, styles, unread = rules.page_uses(files, read)
-            _, exports, unbound = shell_members(rules, [(f, read(f).decode('utf-8', 'replace')) for f in files
-                                                        if f.startswith(rules.UI_REMOTE) and f.endswith('.js')])
+            _, exports, unbound = shell_members(rules, [(f, read(f)) for f in files if f.startswith(rules.UI_REMOTE)])
         queries = rules.query_names(documents, schema)
         lost += ['ui-query: ' + name for name in queries if name not in schema]
         lost += ['ui-style: ' + name for name in styles if name not in known]

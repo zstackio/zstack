@@ -1875,6 +1875,26 @@ class TestUiCheck(CheckCase):
         self.assertEqual(['ui-export: cannot read ui/remote/static/js/async/r.js: unbalanced }'],
                          self.export_problems('i("aD")}', '>=1.8'))
 
+    def test_what_the_build_of_a_remote_names_counts_beside_its_scripts(self):
+        toolkit, stats, chunk = zpkg_tool.UI_TOOLKIT, 'ui/remote/mf-stats.json', 'ui/remote/static/js/async/r.js'
+        table = '{Pg(t,e,i){var n=i("cLM");n.FeaturePluginTable}}'
+
+        def check(names, code=table, entry=self.CONSUMES):
+            shared = [{'name': 'react', 'usedExports': ['useGone']}, {'name': toolkit, 'usedExports': names}]
+            files = {'ui/remote/static/js/index.js': entry, chunk: code, stats: json.dumps({'shared': shared})}
+            return [p for p in self.ui_stage(files=files, requires={'contract': '>=1.8'}) if p.startswith('ui-export')]
+
+        self.assertEqual([], check(['FeaturePluginTable']))
+        lacking = ['ui-export: NotYetThere of %s is not in the UI of contract 1.8 (%s)' % (toolkit, stats)]
+        self.assertEqual(lacking, check(['FeaturePluginTable', 'NotYetThere']))
+        self.assertEqual(['ui-export: %s does not name FeaturePluginTable of %s, which %s takes: build the page again'
+                          % (stats, toolkit, chunk)], check(['Button']))
+        # scripts that cannot be read, or name the shared modules in another way
+        for code, entry in (('i("cLM")}', self.CONSUMES), (table, 'let a=1')):
+            self.assertEqual([], check(['FeaturePluginTable'], code, entry))
+            self.assertEqual(lacking, check(['NotYetThere'], code, entry))
+            self.assertEqual(1, len(check([], code, entry)))
+
     def test_ui_export_list_is_read_from_the_shell(self):
         def release(name, exports, places):
             path = os.path.join(self.tmp, name)
