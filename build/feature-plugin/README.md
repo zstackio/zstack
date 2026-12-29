@@ -461,10 +461,18 @@ package that would fail to link on a build is refused there (`missing-member`, `
 query it looks up the entities and the fields behind their aliases (`select vm.name from VmInstanceVO vm`), in a text put
 together at run time those of its constant parts. In the Python of the package it looks up what is taken from the modules
 of `kvmagent` and `zstacklib`; a name asked for with `hasattr()` or used in a `try` that catches `AttributeError` may be
-absent. From the same war it takes the rules of the installation, in `WEB-INF/classes/tools/zstackctl-*.tar.gz`, and
-answers with the sentences of zstack-ctl. Before an upgrade of the platform the installer asks the same rules about every
-installed plugin: whatever of this the new platform no longer has stops the upgrade, until the plugin has a package that
-does without it, is disabled or uninstalled.
+absent. The queries and the style classes of the built pages it looks up in the page package of the war: a type, a field,
+an argument or a fixed value the page server does not know is refused (`ui-query`), and so is a class in a constant
+`className` that neither the platform nor a style file of the package has (`ui-style`). A war whose page package does
+not list them is named, and they stay unchecked. From the same war the check takes the rules of the installation, in
+`WEB-INF/classes/tools/zstackctl-*.tar.gz`, and answers with the sentences of zstack-ctl.
+
+Before an upgrade of the platform the installer asks the same rules about every installed plugin: whatever of this the
+new platform no longer has stops the upgrade, until the plugin has a package that does without it, is disabled or
+uninstalled. A style class is the exception: the page goes on working, a colour or a gap can differ, so it is a note.
+The tool that upgrades a pair of management nodes shows a refusal before its question, on both nodes, but the notes of a
+passed check only after `yes`, in the installation of the first node. `zstack-ctl plugin upgrade-check --war <zstack.war
+of the new version>` on one node shows them beforehand.
 
 ### The plugin contract
 
@@ -2935,9 +2943,10 @@ in a browser. The manifest cannot validate every bundled dependency or the plugi
 
 A style file of the package applies to the whole page, the platform's own parts included: start each of its selectors
 with a class of the plugin's own. The shell builds the styles before the package is installed, so it cannot scan
-utility classes added by a new package. The changed-source check flags arbitrary grid templates such as
-`grid-cols-[1fr_auto]` in literal JSX `className` strings. A matching rule from another page can disappear when that
-page changes.
+utility classes added by a new package. The packer refuses a class of a constant `className` that the platform does not
+have (`ui-style`); one put together at run time it does not see. The changed-source check flags arbitrary grid templates
+such as `grid-cols-[1fr_auto]` in literal JSX `className` strings. A matching rule from another page can disappear when
+that page changes.
 Prefer `FeaturePluginToolbar` or `FeaturePluginStack`. If a grid is needed, use the existing grid
 layout with an explicit `gridTemplateColumns` or `gridTemplateRows` style. Verify the page using
 the released shell CSS without any extra styles from the test harness.
@@ -3024,11 +3033,12 @@ Give every release that serves the contract, as only names all of them export ar
 
 ```
 python3 build/feature-plugin/zpkg_tool.py gen-ui-exports --contract 1.9 \
+  --platform-war <the unpacked war of a platform of that contract> \
   --ui <one release>/zstack_ui.tgz <the next release>/zstack_ui.tgz
 ```
 
-The command replaces the lines of that contract, with those of the names of lists and pages. A removed name in the diff
-breaks installed plugins.
+The command replaces the lines of that contract, with those of the names of lists and pages, which it reads by the rules
+in the war. A removed name in the diff breaks installed plugins.
 
 Check that every serving shell provides these exports before upgrading the package. A management
 node contract check alone does not establish UI compatibility. On rollback restore dependent packages

@@ -1770,6 +1770,32 @@ class TestUiCheck(CheckCase):
                              self.export_problems(toolkit, contract))
         self.assertEqual([table], self.export_problems('{Pg(t,e,i){(0,i("aD").FeaturePluginTable)()}}', '>=1.8'))
 
+    def test_queries_and_style_classes_are_those_of_the_page_of_the_platform(self):
+        chunk, rules = 'ui/remote/static/js/async/r.js', zpkg_tool.installer_rules(self.war)
+        remote = 'let q=(0,r.gql)`query A { vm(id: 1) { uuid name } }`;(0,a.jsx)("div",{className:"flex gone"})'
+
+        def check(text, **files):
+            with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                problems = [p for p in self.ui_stage(files=dict(files, **{chunk: text})) if p.startswith(('ui-query', 'ui-style'))]
+            return problems, len(out.getvalue().splitlines())
+
+        # a war without its page package
+        self.assertEqual(([], 2), check(remote))
+        zpkg_tool.platform_page.cache_clear()
+        with open(os.path.join(self.war, 'WEB-INF', 'classes', 'tools', 'zstack_ui.bin'), 'wb') as out:
+            out.write(b'#!/bin/bash\nexit 1\n')
+            with tarfile.open(fileobj=out, mode='w:gz') as tar:
+                for name, text in ((rules.UI_PLACES, '{}'), ('zstack-ui/mf-manifest.json', json.dumps({'shared': [{'name': 'react', 'version': '19.3.1'}]})),
+                                   ('zstack-ui/0c.a8.css', '.flex{display:flex}'),
+                                   (rules.UI_SCHEMA, 'type Query {\n  vm(id: ID!): Vm\n}\n\ntype Vm {\n  uuid: ID!\n}\n')):
+                    info = tarfile.TarInfo('./' + name)
+                    info.size = len(text)
+                    tar.addfile(info, io.BytesIO(text.encode()))
+        self.assertEqual((['ui-query: the page server of the platform does not know Vm.name (%s)' % chunk,
+                           'ui-style: the platform has no style class gone (%s)' % chunk], 0), check(remote))
+        self.assertEqual(([], 0), check(remote.replace(' name', ''), **{'ui/remote/static/css/r.css': '.gone{color:red}'}))
+        self.assertEqual((['ui-query: cannot read %s: the end instead of a name in a query' % chunk], 0), check('let q=r.gql`query A { vm(id: 1) {`'))
+
     def test_reused_short_names_are_not_shared_exports(self):
         # A minifier gives inner functions and other modules the short name of an import they do not use.
         for code in ('let f=(n,r)=>n.Address4+r', 'let f=n=>n.Address4', 'function f({a:n}){return n.Address4}',
@@ -1808,10 +1834,13 @@ class TestUiCheck(CheckCase):
                         {'Host': dict(host, export=True), 'Zone': {'slots': ['list.toolbar']}})
         second = release('b.tgz', 'Table:()=>n.Table,Text:()=>b,Only:()=>c',
                          {'Host': dict(host, export=True, actions=['delete', 'stop'])})
+        out = os.path.join(self.tmp, 'exports.txt')
+        with mock.patch.object(sys, 'argv', ['zpkg_tool.py', 'gen-ui-exports', '--contract', '1.5', '--platform-war', self.war,
+                                             '--ui', first, second, '--out', out]):
+            zpkg_tool.main()
         self.assertEqual({'@zstack/design-biz-cloud': {'Table', 'Text'}, 'list.toolbar': {'Host'}, 'detail.tab': {'Host'},
                           'action.hide': {'Host', 'Host/delete'}, 'export': {'Host'}, 'count': {'Host'}},
-                         zpkg_tool.shell_exports([first, second]))
-        out = os.path.join(self.tmp, 'exports.txt')
+                         zpkg_tool.load_ui_exports(out)[1, 5])
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'b', 'a'}})
         zpkg_tool.write_ui_exports(out, '1.6', {'@zstack/utils': {'a'}})
         zpkg_tool.write_ui_exports(out, '1.5', {'@zstack/utils': {'c', 'a'}})
@@ -2328,12 +2357,6 @@ class TestOneListOfPageSlots(unittest.TestCase):
         add_installer(self, war)
         self.rules = zpkg_tool.installer_rules(war)
 
-    def named(self, places):
-        """The places by the packer, for which gen-ui-exports has lines of its own, and by zstack-ctl."""
-        self.assertEqual(self.rules.UI_PLACES, zpkg_tool.UI_PLACES)
-        self.assertEqual(self.rules.ui_named_places(places), zpkg_tool.ui_named_places(places))
-        return zpkg_tool.ui_named_places(places)
-
     def page(self, *names):
         path = os.path.join(beside(self, 'ZPKG_TEST_UI_REPO', 'zstack-ui-next', 'ui-next'), 'packages', 'products', 'cloud', *names)
         with open(path, encoding='utf-8') as f:
@@ -2344,7 +2367,7 @@ class TestOneListOfPageSlots(unittest.TestCase):
 
     def test_the_page_has_every_name_of_the_packer(self):
         # the page may be ahead by the names of its next release; one that it lost would break installed plugins
-        page = self.named(json.loads(self.page('bff', 'src', 'ui-config', 'plugin-places.json')))
+        page = self.rules.ui_named_places(json.loads(self.page('bff', 'src', 'ui-config', 'plugin-places.json')))
         packer = zpkg_tool.ui_contract_places()
         self.assertEqual([], sorted(packer[max(packer)] - page))
 
@@ -2353,8 +2376,8 @@ class TestOneListOfPageSlots(unittest.TestCase):
         shared = {'VmInstance': {'slots': slots, 'searchKeys': keys}, 'Host.VmInstance': {'slots': slots, 'keysOf': 'VmInstance'},
                   'Tag.VmInstance': {'slots': ['list.column'], 'keysOf': 'VmInstance'}}
         written_out = {name: {'slots': place['slots'], 'searchKeys': keys} for name, place in shared.items()}
-        self.assertEqual(self.named(written_out), self.named(shared))
-        self.assertIn(('list.filter', 'Host.VmInstance', 'cpuNum'), self.named(shared))
+        self.assertEqual(self.rules.ui_named_places(written_out), self.rules.ui_named_places(shared))
+        self.assertIn(('list.filter', 'Host.VmInstance', 'cpuNum'), self.rules.ui_named_places(shared))
 
     def test_a_related_object_has_the_search_fields_of_its_list(self):
         slots = ['list.column', 'list.filter']
@@ -2366,7 +2389,7 @@ class TestOneListOfPageSlots(unittest.TestCase):
         self.assertEqual(
             {('list.filter', name, key) for name in ('LoadBalancer', 'VpcVrouter.LoadBalancer') for key in ('name', 'vip.ip')}
             | {('list.filter', name, key) for name in ('Vip', 'PublicNetwork.Vip') for key in ('ip', 'ipVersion')},
-            {place for place in self.named(places) if len(place) == 3})
+            {place for place in self.rules.ui_named_places(places) if len(place) == 3})
 
     def test_every_call_of_the_toolkit_is_sorted(self):
         """What a part that calls no interface of its plugin may take: a new hook of the toolkit needs a decision."""

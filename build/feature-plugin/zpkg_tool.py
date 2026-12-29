@@ -5,7 +5,7 @@
   check --plugin-dir DIR [--ui-dir UI] --platform-war WAR... [--jdeps-output FILE] [--ui ZSTACK_UI_TGZ...]
   gen-contract-list --platform-lib DIR [--out FILE]
   gen-metric-catalog --platform-lib DIR [--out FILE] [--baseline FILE]
-  gen-ui-exports --contract X.Y --ui ZSTACK_UI_TGZ... [--out FILE]
+  gen-ui-exports --contract X.Y --platform-war WAR --ui ZSTACK_UI_TGZ... [--out FILE]
   pack  --plugin-dir DIR [--ui-dir UI] --out DIR
   sign  --package PKG --key PRIVATE_KEY_PEM
 
@@ -1183,6 +1183,7 @@ def check(stage, platforms, jdeps_outputs=None):
             problems += ['long job target is not a plugin API: %s' % api for api in sorted(set(jobs.values()) - apis)]
         if desc.get('ui'):
             outside.update(ui_problems(stage, desc, contract_version, rules, platform_lib, mn_supers))
+            problems += [marks[build] + p for p in page_problems(stage, war, rules)]
         problems += [marks[build] + p for p in platform_problems(stage, classes, platform_lib, rules)]
         if any(fields.get('category') == desc['id'] for _, fields in config_entries(os.path.join(war, 'WEB-INF'))):
             problems.append(marks[build] + 'platform-config-category: %s' % desc['id'])
@@ -1360,36 +1361,6 @@ def plugin_api_message_classes(supers, platform_libs=()):
     return {name for name in supers if is_api_message(name)}
 
 
-# What the page server of a release calls its lists, detail pages and headings of settings, and what each one takes.
-# gen-ui-exports reads it without a platform, so these three and ui_named_places() stand here as in zstack-ctl.
-UI_PLACES = 'zstack-ui-server/ui-config/plugin-places.json'
-# The kinds that name a thing of the platform at such a place, and where the file has the keys of a place.
-UI_PLACE_KEYS = {'action.hide': 'actions', 'field.hide': 'fields', 'column.hide': 'columns', 'setting.hide': 'settings',
-                 'list.filter': 'searchKeys', 'list.defaultOrder': 'sortKeys'}
-# What a list can do for plugins beside showing them: its plugin columns in the export, its rows on a card, and to open in
-# the order of a plugin's setting.
-UI_LIST_FEATURES = ('export', 'count', 'list.defaultOrder')
-
-
-def ui_named_places(places):
-    """What the file UI_PLACES offers: (kind, name), (feature, name) for what a list can do beside, and (kind, name, key)
-    for what a package may hide, the fields it may add to the search and the columns it may sort a list by.
-    Lists that one query fills have the fields of the search once, at the list the others name in keysOf. The objects its
-    rows belong to stand there in related, each with the list whose search has their fields, without those marked listOnly."""
-    offered = {name: place['slots'] + [f for f in UI_LIST_FEATURES if place.get(UI_PLACE_KEYS.get(f, f))]
-               for name, place in places.items()}
-
-    def keys(name, field):
-        place = places.get(name, {})
-        return place.get(field) or places.get(place.get('keysOf'), {}).get(field, {})
-    return ({(kind, name) for name, kinds in offered.items() for kind in kinds}
-            | {(kind, name, key) for name in places
-               for kind, field in UI_PLACE_KEYS.items() if kind in offered[name] for key in keys(name, field)}
-            | {('list.filter', name, '%s.%s' % (relation, key)) for name in places if 'list.filter' in offered[name]
-               for relation, other in keys(name, 'related').items()
-               for key, search in keys(other, 'searchKeys').items() if not search.get('listOnly')})
-
-
 def _resource_config_problems(entry, where):
     if 'resourceConfigs' not in entry:
         return []
@@ -1434,189 +1405,6 @@ def platform_operation_problems(names, platform_libs):
     return problems
 
 
-_JS_TOKEN = re.compile(r"""\s+|//[^\n]*|/\*.*?\*/|([\w$]+|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"""
-                       r"""|=>|\.\.\.|\?\.|[=!]==?|[<>]=|.)""", re.S)
-_JS_REGEX = re.compile(r'/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/\w*')
-_JS_TEMPLATE = re.compile(r'(?:[^`\\$]|\\.|\$(?!\{))*(`|\$\{)', re.S)
-_JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
-_JS_PAIRS = {'(': ')', '[': ']', '{': '}'}
-_JS_BEFORE_REGEX = ('return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'throw', 'new', 'else', 'do', 'yield', 'await')
-
-
-class JsScopes:
-    """The tokens of a minified script and where its short names are declared: enough to tell an import's name from
-    the same letter reused by an inner function or another module."""
-
-    def __init__(self, text):
-        self.tokens, self.match, self.parent, opened, templates = [], {}, [], [], []
-        tokens, pos = self.tokens, 0
-
-        def add(token):
-            if token in (')', ']', '}'):
-                if not opened or _JS_PAIRS[tokens[opened[-1]]] != token:
-                    raise ValueError('unbalanced %s' % token)
-                self.match[len(tokens)] = opened[-1]
-                self.match[opened.pop()] = len(tokens)
-            self.parent.append(opened[-1] if opened else -1)
-            if token in _JS_PAIRS:
-                opened.append(len(tokens))
-            tokens.append(token)
-
-        def template(pos):
-            part = _JS_TEMPLATE.match(text, pos)
-            if not part:
-                raise ValueError('unfinished template')
-            if part.group(1) == '`':
-                add('""')
-            else:
-                add('(')  # an expression inside a template
-                templates.append(len(opened))
-            return part.end()
-
-        while pos < len(text):
-            last = tokens[-1] if tokens else ';'
-            if text[pos] == '`':
-                pos = template(pos + 1)
-                continue
-            if text[pos] == '}' and templates and templates[-1] == len(opened):
-                templates.pop()
-                add(')')
-                pos = template(pos + 1)
-                continue
-            value = last in (')', ']', '}') or (last[0] in '"\'/' and len(last) > 1) or (
-                re.match(r'[\w$]', last) and last not in _JS_BEFORE_REGEX)
-            regex = text[pos] == '/' and text[pos + 1:pos + 2] not in ('/', '*') and not value and _JS_REGEX.match(text, pos)
-            found = regex or _JS_TOKEN.match(text, pos)
-            if regex:
-                add(found.group())
-            elif found.group(1):
-                add(found.group(1))
-            pos = found.end()
-        if opened:
-            raise ValueError('unbalanced %s' % tokens[opened[-1]])
-        self.names, self.requires = {}, {}
-        self._declare()
-
-    def _expression_end(self, i):
-        while i < len(self.tokens) and self.tokens[i] not in (',', ';', ')', ']', '}', 'let', 'const', 'var'):
-            i = self.match[i] + 1 if self.tokens[i] in _JS_PAIRS else i + 1
-        return i
-
-    def _pattern(self, i, end):
-        """The names a parameter list or a destructuring pattern declares, without its default values."""
-        while i < end:
-            if self.tokens[i] == '=':
-                i = self._expression_end(i + 1)
-                continue
-            if _JS_NAME.fullmatch(self.tokens[i]) and self.tokens[i + 1] != ':':
-                yield self.tokens[i]
-            i += 1
-
-    def _declare(self):
-        tokens, match, functions = self.tokens, self.match, set()
-
-        def declare(names, start, end):
-            for name in names:
-                self.names.setdefault(name, []).append((start, end))
-
-        for i, token in enumerate(tokens):
-            if token == '=>':
-                start = match[i - 1] if tokens[i - 1] == ')' else i - 1
-                params = list(self._pattern(start, i))
-                block = tokens[i + 1] == '{'
-                end = match[i + 1] if block else self._expression_end(i + 1)
-                functions.update([i + 1] if block else [])
-            elif token == '{' and i and tokens[i - 1] == ')':
-                start = match[i - 1]
-                if tokens[start - 1] in ('if', 'for', 'while', 'switch', 'with'):
-                    continue
-                params, end = list(self._pattern(start, i)), match[i]
-                if tokens[start - 1] != 'catch':
-                    functions.add(i)
-            else:
-                continue
-            declare(params, start, end)
-            if len(params) == 3:  # a bundled module: (module, exports, require)
-                self.requires[start, end] = params
-        for i, token in enumerate(tokens):
-            if token not in ('let', 'const', 'var', 'function', 'class') or i and tokens[i - 1] == '.' \
-                    or i + 1 == len(tokens) or tokens[i + 1] in (':', '(', ',', '}', '='):
-                continue
-            scope = self.parent[i]
-            if token == 'var':
-                while scope != -1 and scope not in functions:
-                    scope = self.parent[scope]
-            end = match[scope] if scope != -1 else len(tokens)
-            if scope != -1 and tokens[scope] == '(' and tokens[scope - 1] == 'for':
-                end = match[end + 1] if tokens[end + 1] == '{' else self._expression_end(end + 1)
-            i += 1
-            if token in ('function', 'class'):
-                i += tokens[i] == '*'
-                declare([tokens[i]] if _JS_NAME.fullmatch(tokens[i]) and tokens[i] != 'extends' else [], scope, end)
-                continue
-            while True:
-                after = match[i] + 1 if tokens[i] in _JS_PAIRS else i + 1
-                declare(self._pattern(i, after), scope, end)
-                if after < len(tokens) and tokens[after] == '=':
-                    after = self._expression_end(after + 1)
-                if after >= len(tokens) or tokens[after] != ',':
-                    break
-                i = after + 1
-
-    def scope(self, name, i):
-        """The innermost scope around token i that declares the name, None for a global one."""
-        return min((s for s in self.names.get(name, ()) if s[0] <= i <= s[1]), key=lambda s: s[1] - s[0], default=None)
-
-    def members(self, ids):
-        """(id, name) of each member the script reads from a bundled module with one of these ids."""
-        tokens, imports = self.tokens, {}
-        for i in range(1, len(tokens) - 3):
-            if tokens[i + 1] != '(' or tokens[i + 3] != ')' or tokens[i + 2].strip('"\'') not in ids:
-                continue
-            module = self.requires.get(self.scope(tokens[i], i))
-            if not module or module[2] != tokens[i]:
-                continue
-            module_id = tokens[i + 2].strip('"\'')
-            if tokens[i + 4:i + 5] == ['.']:
-                yield module_id, tokens[i + 5]
-            elif tokens[i - 1] == '=':
-                imports[tokens[i - 2], self.scope(tokens[i - 2], i - 2)] = module_id
-        names = {name for name, _ in imports}
-        for i in range(1, len(tokens) - 2):
-            if tokens[i] in names and tokens[i + 1] == '.' and tokens[i - 1] not in ('.', '?.'):
-                module_id = imports.get((tokens[i], self.scope(tokens[i], i)))
-                if module_id:
-                    yield module_id, tokens[i + 2]
-
-    def exports(self, module_id):
-        """The names the bundled module exports; None when it is not in this script or re-exports a computed list."""
-        tokens = self.tokens
-        for i in range(len(tokens) - 1):
-            if tokens[i].strip('"\'') != module_id or tokens[i + 1] != '(':
-                continue
-            body = self.match[i + 1] + 1
-            params = self.requires.get((i + 1, self.match.get(body)))
-            if tokens[body] != '{' or not params:
-                continue
-            found = None
-            for j in range(body, self.match[body]):
-                if tokens[j:j + 5] != [params[2], '.', 'd', '(', params[1]] \
-                        or self.scope(params[2], j) != (i + 1, self.match[body]):
-                    continue
-                k = j + 5
-                while tokens[k] == ',':
-                    if tokens[k + 1] != '{':
-                        return None
-                    end, k = self.match[k + 1], k + 2
-                    found = found or set()
-                    while k < end:
-                        found.add(tokens[k].strip('"\''))
-                        k = self._expression_end(k + 1) + 1
-                    k = end + 1
-            return found
-        return None
-
-
 def load_ui_exports(path):
     """{(major, minor): {module: names}}"""
     exports = {}
@@ -1639,7 +1427,7 @@ def write_ui_exports(path, contract, modules):
         f.writelines(lines)
 
 
-def shell_exports(releases):
+def shell_exports(rules, releases):
     """{module: names} every given zstack_ui.tgz exports from the @zstack modules its shell shares, and {kind: names}
     of the places its page server has. A module that re-exports a computed list is left out."""
     result = None
@@ -1649,7 +1437,7 @@ def shell_exports(releases):
             for m in tar:
                 if re.fullmatch(r'(\./)?zstack-ui/[^/]+\.js', m.name):
                     texts.append(tar.extractfile(m).read().decode('utf-8', 'replace'))
-                elif re.fullmatch(r'(\./)?' + re.escape(UI_PLACES), m.name):
+                elif re.fullmatch(r'(\./)?' + re.escape(rules.UI_PLACES), m.name):
                     places = json.loads(tar.extractfile(m).read().decode('utf-8'))
         ids = {}
         for text in texts:
@@ -1661,14 +1449,14 @@ def shell_exports(releases):
             for n, text in enumerate(texts):
                 if re.search(r'[{,]"?%s"?\(' % re.escape(module_id), text):
                     if n not in scripts:
-                        scripts[n] = JsScopes(text)
+                        scripts[n] = rules.JsScopes(text)
                     names = scripts[n].exports(module_id)
                     if names:
                         found[name] = names
                         break
         if not found:
             raise ValueError('no shared @zstack module found in the shell')
-        for kind, *name in ui_named_places(places):
+        for kind, *name in rules.ui_named_places(places):
             found.setdefault(kind, set()).add('/'.join(name))
         result = found if result is None else {m: result[m] & found[m] for m in result if m in found}
     return result
@@ -1713,7 +1501,7 @@ def ui_place_problems(rules, places, version):
     for place in rules.ui_places_lacking(places, named, available):
         later = [c for c in sorted(contracts) if c > version and place in contracts[c]]
         problems.append('ui-slot: ' + ('list %s does not support "%s"' % place[::-1]
-                                       if len(place) == 2 and place[0] in UI_LIST_FEATURES else ' '.join(place))
+                                       if len(place) == 2 and place[0] in rules.UI_LIST_FEATURES else ' '.join(place))
                         + (' requires contract >=%d.%d' % later[0] if later else
                            ': there is no such key at this place' if len(place) == 3 else ''))
     return problems
@@ -1736,7 +1524,7 @@ def inner_module_problems(stage):
             if (m['name'] + '/').startswith(inner + '/')]
 
 
-def ui_export_problems(version, shared, files, silent=False, operations=False):
+def ui_export_problems(rules, version, shared, files, silent=False, operations=False):
     """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
     A contract without a list of its own is held to the newest list before it, or to the oldest one.
     silent: a slot calls no interface of the plugin; operations: such a slot names operations of the platform."""
@@ -1754,7 +1542,7 @@ def ui_export_problems(version, shared, files, silent=False, operations=False):
         if not any(re.search(r'\(["\']?%s["\']?\)' % re.escape(i), text) for i in ids):
             continue
         try:
-            members = set(JsScopes(text).members(ids))
+            members = set(rules.JsScopes(text).members(ids))
         except ValueError as e:
             problems.append('ui-export: cannot read %s: %s' % (name, e))
             continue
@@ -1769,6 +1557,40 @@ def ui_export_problems(version, shared, files, silent=False, operations=False):
                  for taken in sorted(calling.items())]
     return problems + ['ui-export: %s of %s is not in the UI of contract %d.%d (%s)' % ((member, module) + contract + (name,))
                        for (module, member), name in sorted(missing.items())]
+
+
+@functools.lru_cache(maxsize=None)
+def platform_page(war):
+    """What a query can name and the style classes of the page a platform brings, each None when its war does not say."""
+    rules = installer_rules(war)
+    with tempfile.TemporaryDirectory() as home:
+        try:
+            rules._upgrade_ui(war, home)
+        except FileNotFoundError:
+            return None, None
+        return rules.page_names(home)
+
+
+def page_problems(stage, war, rules):
+    """What the remote asks the page server for and the style classes it gives its elements that the page of a platform does
+    not have. The upgrade check of zstack-ctl looks up the same."""
+    def read(name):
+        with open(os.path.join(stage, *name.split('/')), 'rb') as f:
+            return f.read()
+
+    documents, styles, unread = rules.page_uses(package_files(stage), read)
+    schema, known = platform_page(war) if documents or styles else (None, None)
+    for what, used, has in (('queries', documents, schema), ('style classes', styles, known)):
+        if used and has is None:
+            print('ui/remote: %s not checked, the page package in %s does not list them' % (what, war))
+    problems = ['ui-query: cannot read ' + reason for reason in unread]
+    if schema is not None:
+        problems += ['ui-query: the page server of the platform does not know %s (%s)' % (name, script)
+                     for name, script in sorted(rules.query_names(documents, schema).items()) if name not in schema]
+    if known is not None:
+        problems += ['ui-style: the platform has no style class %s (%s)' % (name, script)
+                     for name, script in sorted(styles.items()) if name not in known]
+    return problems
 
 
 def ui_problems(stage, desc, contract, rules, platform_lib, mn_supers):
@@ -1795,7 +1617,7 @@ def ui_problems(stage, desc, contract, rules, platform_lib, mn_supers):
                  and not rules.version_in_range(UI_REACT, rules._react_range(m['requiredVersion']))]
     # a part the platform draws has no code in the remote
     silent = [s for s in slots if s.get('requiredApis') == [] and not rules.ui_platform_drawn(s)]
-    problems += ui_export_problems(contract, shared, remote_files(), bool(silent), any(s.get('platformActions') for s in silent))
+    problems += ui_export_problems(rules, contract, shared, remote_files(), bool(silent), any(s.get('platformActions') for s in silent))
     settings = {fields.get('name'): fields for _, fields in config_entries(stage) if fields.get('category') == desc['id']}
     problems += ui_place_problems(rules, [p for s in slots for p in rules.ui_entry_places(s)] + rules.ui_order_places(settings), contract)
 
@@ -1974,13 +1796,15 @@ def main():
     m.add_argument('--baseline', help='the catalog of an earlier release, whose metrics and labels must remain')
     u = sub.add_parser('gen-ui-exports', help="what the shared modules of shipped UI releases export, for one contract")
     u.add_argument('--contract', required=True, help='the contract these releases ship, X.Y')
+    u.add_argument('--platform-war', required=True, metavar='UNPACKED_WAR',
+                   help='the unpacked war of a platform build, whose zstack-ctl reads the scripts of the releases')
     u.add_argument('--ui', required=True, nargs='+', help='zstack_ui.tgz of each release; only what all export is listed')
     u.add_argument('--out', default=UI_EXPORTS, help='the list to update')
     args = parser.parse_args()
 
     if args.command == 'gen-ui-exports':
         try:
-            modules = shell_exports(args.ui)
+            modules = shell_exports(installer_rules(args.platform_war), args.ui)
         except (IOError, OSError, ValueError) as e:
             parser.error(str(e))
         write_ui_exports(args.out, args.contract, modules)
