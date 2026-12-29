@@ -239,8 +239,6 @@ def access_flags(data):
 
 
 MEMBER_KINDS = {9: 'Fieldref', 10: 'Methodref', 11: 'InterfaceMethodref'}
-OBJECT_METHODS = ('<init>', 'clone', 'equals', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString',
-                  'wait')
 
 
 def member_references(class_bytes):
@@ -276,14 +274,6 @@ def _members(data):
     return utf8, found[0], found[1], pos
 
 
-def class_members(data):
-    """The name of a class file, its super class and interfaces, and the (name, descriptor) of its fields and
-    methods."""
-    name, _, supers = class_info(data)
-    _, fields, methods, _ = _members(data)
-    return name, supers, set((n, d) for _, n, d in fields + methods)
-
-
 def static_methods(data):
     """The names of the static methods of a class file that are not private."""
     return [n for flags, n, _ in _members(data)[2] if flags & ACC_STATIC and not flags & ACC_PRIVATE]
@@ -307,54 +297,6 @@ def platform_class_index(platform_lib):
         except zipfile.BadZipfile:
             continue
     return index
-
-
-def missing_members(stage, platform_lib):
-    """The zstack classes and the members of platform classes the plugin refers to that the platform lacks. A member
-    is looked up through the super classes and interfaces, those outside the platform (the JDK) are not checked."""
-    index = platform_class_index(platform_lib)
-    parsed = {}
-
-    def platform_class(name):
-        if name not in parsed:
-            with zipfile.ZipFile(index[name]) as z:
-                parsed[name] = class_members(z.read(name.replace('.', '/') + '.class'))
-        return parsed[name]
-
-    own = {}
-
-    def has(owner, member, seen):
-        # every class ends at Object; other classes outside the platform and the plugin cannot be looked into
-        if owner == 'java.lang.Object':
-            return member[0] in OBJECT_METHODS
-        if owner not in index and owner not in own:
-            return True
-        if owner in seen:
-            return False
-        seen.add(owner)
-        _, supers, members = own[owner] if owner in own else platform_class(owner)
-        return member in members or any(has(s, member, seen) for s in supers)
-
-    used, refs = set(), set()
-    for jar in plugin_jars(stage):
-        try:
-            with zipfile.ZipFile(jar) as z:
-                for n in z.namelist():
-                    if n.endswith('.class'):
-                        data = z.read(n)
-                        info = class_members(data)
-                        own[info[0]] = info
-                        used.update(c[1:-1] if c.startswith('L') and c.endswith(';') else c for c in _class_names(data))
-                        refs.update(member_references(data))
-        except zipfile.BadZipfile:
-            continue
-    problems = set('missing-class: %s' % c for c in used
-                   if c.startswith('org.zstack.') and c not in own and c not in index)
-    # javac names the class a member is used through: a platform class, or a plugin class inheriting it
-    for _, owner, name, descriptor in refs:
-        if (owner in index or owner in own) and not has(owner, (name, descriptor), set()):
-            problems.add('missing-member: %s.%s%s' % (owner, name, descriptor))
-    return sorted(problems)
 
 
 def platform_build_id(war_dir):
@@ -952,9 +894,9 @@ def _jar_base(jar):
     return m.group(1) if m else jar[:-len('.jar')]
 
 
-def platform_problems(stage, classes, platform_lib):
+def platform_problems(stage, classes, platform_lib, rules):
     """What a plugin cannot do on one platform build: members it lacks, entity names it takes, jars it has."""
-    problems = missing_members(stage, platform_lib)
+    problems = rules.missing_members(class_files(stage), platform_class_index(platform_lib))
     # JPQL names entities by their simple names
     plugin_entities = [name for name, strings, _, _ in classes if ENTITY in strings]
     if plugin_entities:
@@ -1220,7 +1162,7 @@ def check(stage, platforms, jdeps_outputs=None):
     services = load_allowlist(CONTRACT_SERVICES, contract_version)
     outside = set()
     for build, war in sorted(platforms.items()):
-        platform_lib = os.path.join(war, 'WEB-INF', 'lib')
+        platform_lib, rules = os.path.join(war, 'WEB-INF', 'lib'), installer_rules(war)
         if jdeps_outputs:
             with open(jdeps_outputs[build]) as f:
                 output = f.read()
@@ -1237,8 +1179,8 @@ def check(stage, platforms, jdeps_outputs=None):
             apis = plugin_api_message_classes(mn_supers, [platform_lib])
             problems += ['long job target is not a plugin API: %s' % api for api in sorted(set(jobs.values()) - apis)]
         if desc.get('ui'):
-            outside.update(ui_problems(stage, desc, contract_version, installer_rules(war), platform_lib, mn_supers))
-        problems += [marks[build] + p for p in platform_problems(stage, classes, platform_lib)]
+            outside.update(ui_problems(stage, desc, contract_version, rules, platform_lib, mn_supers))
+        problems += [marks[build] + p for p in platform_problems(stage, classes, platform_lib, rules)]
         if any(fields.get('category') == desc['id'] for _, fields in config_entries(os.path.join(war, 'WEB-INF'))):
             problems.append(marks[build] + 'platform-config-category: %s' % desc['id'])
     problems += sorted(outside)

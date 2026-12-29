@@ -454,7 +454,9 @@ is unsigned.
 The check reads the methods and fields the plugin uses from the classes of each build named with `--platform-war`, so a
 package that would fail to link on a build is refused there (`missing-member`, `missing-class`). From the same war it
 takes the rules of the installation, in `WEB-INF/classes/tools/zstackctl-*.tar.gz`, and answers with the sentences of
-zstack-ctl.
+zstack-ctl. Before an upgrade of the platform the installer asks the same rules about every installed plugin: a class or
+member that the new platform no longer has stops the upgrade, until the plugin has a package that does without it, is
+disabled or uninstalled.
 
 ### The plugin contract
 
@@ -4344,8 +4346,9 @@ if (!license.isAuthorized("<module-id>")) {
   contract lists, with `ON DELETE CASCADE`, the platform's own way to remove dependent rows (as `security-group-hits`
   does onto `SecurityGroupRuleVO` and `guest-partition-grow` onto `VmInstanceEO`): no foreign key onto another plugin's
   table or onto any other column. The packer and the install do not check this. Two consequences for a plugin author: a
-  platform upgrade that changes such a table must deal with the plugin's constraint (a check of installed plugins before
-  an upgrade is planned, not built); and a restore of an uninstall backup cannot bring back rows whose resource is gone:
+  platform upgrade that drops such a table or this column is stopped before it starts, for the column also while the
+  plugin is disabled, as MySQL drops no column a key names (any other change of the table is a hint to try the plugin
+  afterwards); and a restore of an uninstall backup cannot bring back rows whose resource is gone:
   the resource stays deleted, and the dump, which mysqldump writes with foreign key checks off, puts such rows back
   pointing at nothing, where no cascade removes them.
 - The tables of every installed plugin are read from their packages in the plugin repository.

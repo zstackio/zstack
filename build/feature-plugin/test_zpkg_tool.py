@@ -423,6 +423,13 @@ class TestPlatformBuild(unittest.TestCase):
             f.write('commit f51ec9fa31711ee44a59f88d671543f5a8715b8f\nAuthor: x\n')
         self.assertEqual('5.5.48@f51ec9fa3171', zpkg_tool.platform_build_id(war))
 
+    def missing(self, stage, war):
+        """What the rules of the platform's zstack-ctl find missing."""
+        rules = os.path.join(self.tmp, 'rules')
+        if not os.path.isdir(rules):
+            add_installer(self, rules)
+        return zpkg_tool.platform_problems(stage, [], os.path.join(war, 'WEB-INF', 'lib'), zpkg_tool.installer_rules(rules))
+
     def test_member_references(self):
         war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
         stage = self.plugin('api.ping("x");', war)
@@ -433,17 +440,18 @@ class TestPlatformBuild(unittest.TestCase):
     def test_missing_method_is_reported(self):
         new = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
         old = self.war('b', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
-        stage = self.plugin('api.ping("x");', new)
-        self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(new, 'WEB-INF', 'lib')))
+        # a long takes two places in the constant pool of the class
+        stage = self.plugin('long late = 5000000000L; api.ping("x" + late);', new)
+        self.assertEqual([], self.missing(stage, new))
         self.assertEqual(['missing-member: org.zstack.fake.Api.ping(Ljava/lang/String;)V'],
-                         zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
+                         self.missing(stage, old))
 
     def test_missing_class_is_reported(self):
         new = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
         old = self.war('b', {'org/zstack/fake/Base.java': BASE})
         stage = self.plugin('api.hello();', new)
         self.assertEqual(['missing-class: org.zstack.fake.Api'],
-                         zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
+                         self.missing(stage, old))
 
     def subclass_plugin(self, body, classpath_war):
         stage = os.path.join(self.tmp, 'sub-stage')
@@ -459,14 +467,24 @@ class TestPlatformBuild(unittest.TestCase):
         new = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
         old = self.war('b', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
         stage = self.subclass_plugin('ping("x"); hello();', new)
-        self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(new, 'WEB-INF', 'lib')))
+        self.assertEqual([], self.missing(stage, new))
         self.assertEqual(['missing-member: org.zstack.plugin.tpm.MyApi.ping(Ljava/lang/String;)V'],
-                         zpkg_tool.missing_members(stage, os.path.join(old, 'WEB-INF', 'lib')))
+                         self.missing(stage, old))
+
+    def test_what_an_inventory_and_an_enum_lose_is_reported(self):
+        inventory = 'package org.zstack.fake;\npublic class Api implements java.io.Serializable { %s }\n'
+        state = 'package org.zstack.fake;\npublic enum State { %s }\n'
+        new = self.war('a', {'org/zstack/fake/Api.java': inventory % 'public void ping() {}', 'org/zstack/fake/State.java': state % 'On, Off'})
+        old = self.war('b', {'org/zstack/fake/Api.java': inventory % '', 'org/zstack/fake/State.java': state % 'On'})
+        stage = self.plugin('api.ping(); State.On.name(); State.Off.name();', new)
+        self.assertEqual([], self.missing(stage, new))
+        self.assertEqual(['missing-member: org.zstack.fake.Api.ping()V',
+                          'missing-member: org.zstack.fake.State.OffLorg/zstack/fake/State;'], self.missing(stage, old))
 
     def test_inherited_member_is_found(self):
         war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITHOUT_PING})
         stage = self.plugin('api.hello(); api.toString();', war)
-        self.assertEqual([], zpkg_tool.missing_members(stage, os.path.join(war, 'WEB-INF', 'lib')))
+        self.assertEqual([], self.missing(stage, war))
 
 
 FAKE_RBAC = '''package org.zstack.header.identity.rbac;
