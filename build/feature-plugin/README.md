@@ -4439,6 +4439,10 @@ if (!license.isAuthorized("<module-id>")) {
   `Q.New` of several entities, `createQuery`) names records of the plugin or of the platform, never both, not in a
   subquery either: the platform refuses it when it runs, and a unit test that replaces the query does not see it. Read
   one side first and give its UUIDs to the second statement, as in "Limits per account".
+- The platform keeps a plan of a statement for every length that a list in it (`in (:uuids)`) has had, about 600 bytes
+  for each value and at most 2048 plans: with 5,000 VMs that was 16 MB for each change of their number. Ask for many
+  in parts of 1024 and fill each part up with its last value to a power of two, as `Records.java` of
+  `backup-capacity-limit` does.
 - A script that was stopped half way runs again from its start, and the database keeps what it did before. Use statements
   that can run twice (`CREATE TABLE IF NOT EXISTS`, `CALL ADD_COLUMN`, `CALL CREATE_INDEX`); the packer names the
   others. A script that was delivered never changes: every platform keeps its checksum.
