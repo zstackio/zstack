@@ -548,6 +548,13 @@ These administrators work on the admin's account. A check in the package's own c
 platform administrator would see the entry and be refused behind it. In an interceptor of a platform API the check also
 lets the platform administrators of certain zones through, who do not see the entry.
 
+Everybody else who has not entered a project works on the admin's account too, and that check takes them for
+administrators. A platform without the rule about a role given without a project ("Project access") lets them call the
+APIs that a package opens to projects. A package with such APIs therefore refuses in them a caller on the admin's account
+who does not manage all zones, or limits an organization operator to the organization that they lead. Whoever manages all
+zones has the attributes `__IAM2PlatformAdmin__` (formerly `__PlatformAdmin__`) and `__PlatformAdminRelatedZone__` =
+`ALL_ZONES` in `IAM2VirtualIDAttributeVO`; the login `admin` has no row there.
+
 A page remote (`ui/remote/`) runs on the React of the Cloud UI that serves it. Build it in the
 zstack-ui-next tree of the release it is for (React 19 on 5.7.0). `zpkg_tool.py check` and zstack-ctl refuse a remote
 that bundles React 18 (`ui-shared: remote built for React 18`): it would install and then fail in the browser on a
@@ -877,8 +884,9 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    }
    ```
 
-   After installation, assign the role to a user or group **in the target project**. A copied action or
-   wildcard in an ordinary role cannot grant this API. A matching deny still wins. The management node
+   After installation, assign the role to a user or group **in the target project**. A role given without a project
+   counts for an organization operator only. A copied action or wildcard in an ordinary role cannot grant this API. A
+   matching deny still wins. The management node
    checks the loaded class, license status and role source. Use `GetIAM2VirtualIDAPIPermission` for the
    current project user. Legacy account permission checks keep the admin restriction.
 
