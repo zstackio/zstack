@@ -15,6 +15,7 @@ public class UserdataStruct {
     private String vmUuid;
     private List<VmNicInventory> vmNics;
     private String hostUuid;
+    private String excludedNicUuid;
 
     public String getVmUuid() {
         return vmUuid;
@@ -66,5 +67,13 @@ public class UserdataStruct {
 
     public void setUserdataList(List<String> userdataList) {
         this.userdataList = userdataList;
+    }
+
+    public String getExcludedNicUuid() {
+        return excludedNicUuid;
+    }
+
+    public void setExcludedNicUuid(String excludedNicUuid) {
+        this.excludedNicUuid = excludedNicUuid;
     }
 }

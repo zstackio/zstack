@@ -9,6 +9,15 @@ import org.zstack.header.message.NeedReplyMessage;
 public class VmDirectlyDestroyOnHypervisorMsg extends NeedReplyMessage implements HostMessage {
     private String vmUuid;
     private String hostUuid;
+    private boolean keepNvram;
+
+    public boolean isKeepNvram() {
+        return keepNvram;
+    }
+
+    public void setKeepNvram(boolean keepNvram) {
+        this.keepNvram = keepNvram;
+    }
 
     public String getVmUuid() {
         return vmUuid;
