@@ -111,6 +111,7 @@ packed, not run.
 | build a page like the platform's own | [Cloud page components](#cloud-page-components), [Public page toolkit v1](#public-page-toolkit-v1), [Page addresses](#page-addresses) | `ui/routes.json`, `ui/menus.json`, `@zstack/design-biz-cloud/feature-plugin-v1` |
 | add a tab, a field, a column, a tool or a card to a page of the platform | [Page slots](#page-slots) | `detail.tab`, `detail.field`, `list.column`, `list.toolbar`, `dashboard.card`, `list.action` |
 | add an input to a form of the platform | [Page slots](#page-slots), "Creation forms" | `form.field`; one that must be filled in is reserved |
+| read a value for each row of a list | [Page slots](#page-slots), "Columns of a list" | `list.column` with `FeaturePluginColumnCell` |
 | have a column exported | [Page slots](#page-slots), "Columns of a list" | `"export": true` |
 | show how many resources there are | [Selecting native controls](#selecting-native-controls), "Cards that count" | `dashboard.card` with `count` |
 | add a button to the console of a VM | [Page slots](#page-slots) | `console.action` |
@@ -2872,6 +2873,8 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
   This needs toolkit 1.7.0: request it with `requiredVersion: ">=1.7.0 <2.0.0"` as described below.
 - Queries and helpers use `FeaturePluginApiError`, `useFeaturePluginAction`, `useFeaturePluginQuery`,
   `useFeaturePluginRead`, `FeaturePluginResourceFilter`, `useServerTime` and `useTime`.
+- A cell that reads a value for its row uses `FeaturePluginColumnCell`, which asks once for all rows of the page:
+  "Columns of a list" below. This needs toolkit 1.9.0: request it with `requiredVersion: ">=1.9.0 <2.0.0"`.
 - For an Excel download call `downloadFeaturePluginXlsx(fileName, headers, rows)` with the
   package's own rows as strings. The platform's data export writes a one-sheet `.xlsx`, the
   header row first and every cell as text, so a value such as `=1+1` is not a formula. Every
@@ -2884,8 +2887,9 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
   request it with `requiredVersion: ">=1.6.2 <2.0.0"` on the v1 entry of `featurePluginShared`.
   For CSV keep `formatCsv` and `downloadCsv` of `@zstack/utils` in the package.
 - `useFeaturePluginImageUpload` sends a file as an image: "Sending a file as an image" below.
-- Use type-only imports for `FeaturePluginTableColumn`, `FeaturePluginApiParams`,
-  `FeaturePluginApiRequest`, `FeaturePluginFilterProps`, `InlineStatusSemantic`, `MultiSelectOption` and `TreeMoveEvent`.
+- Use type-only imports for `FeaturePluginTableColumn`, `FeaturePluginApiParams`, `FeaturePluginApiRequest`,
+  `FeaturePluginCellProps`, `FeaturePluginColumnCellProps`, `FeaturePluginFilterProps`, `InlineStatusSemantic`,
+  `MultiSelectOption` and `TreeMoveEvent`.
 
 - For what the platform's own pages show use `gql`, `useFeaturePluginListQuery` and `useFeaturePluginListRead`.
   Keep the document in the plugin. It is a query with any one field of the platform's page server,
@@ -3088,7 +3092,7 @@ load-failed text. The platform's slots:
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
 | `detail.tab` | every name with a detail page, such as `Host` and `VmInstance`; `HaStrategic` (1.9) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
-| `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` | appends one column per slot, headed `title` |
+| `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, pageUuids, refreshCount}` | appends one column per slot, headed `title` |
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | every other list that takes one, such as `Volume` and `Cluster.Host` | the list | `{resourceUuid, resource, parentUuid?, pageUuids, refreshCount}` | the same. `parentUuid` is the object on whose page the list stands. |
@@ -3117,7 +3121,8 @@ load-failed text. The platform's slots:
 names an action of the platform take no page code: [Selecting native controls](#selecting-native-controls).
 
 Packages to copy from, in zstack-ui-next `packages/products/cloud/feature-plugins/`: `bond-port-status` (`detail.tab`),
-`network-node` (`detail.field`), `security-group-hits` (`list.column`), `snapshot-csv-export` (`list.toolbar`),
+`network-node` (`detail.field`), `security-group-hits` (`list.column` with a button of its own; a cell that only reads a
+value: the example in "Columns of a list"), `snapshot-csv-export` (`list.toolbar`),
 `guest-partition-grow` (`form.field`), `mn-health` (`dashboard.card`) and `console-send-file` (`console.action`).
 
 **Cards of the other pages (contract 1.9).** `Monitor` is the screen of an administrator, `Tenant` that of an account or a
@@ -3481,8 +3486,9 @@ refresh of its own queries.
 A `list.column` therefore also gets `refreshCount?: number`. It rises by one each time
 its table starts a refresh: by the table's button, by `refresh()` or after a finished operation. The rows stay
 mounted and the other props can stay the same, so repeat your own query when the number changes, one request for the
-page, and keep showing the old value until the new one arrives. A column the platform draws needs nothing: it
-repeats the query itself. Older hosts omit the number; there a cell asks again only when its page changes.
+page, and keep showing the old value until the new one arrives. `FeaturePluginColumnCell` does all of this ("Columns of
+a list"). A column the platform draws needs nothing: it repeats the query itself. Older hosts omit the number; there a
+cell asks again only when its page changes.
 
 A `list.toolbar` component can also call `await props.refresh?.()` after a successful action.
 The host starts a refresh of the table that owns this toolbar with its current filters.
@@ -3539,6 +3545,57 @@ private void export(APIExportSampleColumnsMsg msg) {
     bus.reply(msg, reply);
 }
 ```
+
+**A cell that reads its value (toolkit 1.9.0).** A list draws a cell of the package's own once per row. A cell that asks
+only for its own row asks 100 times on a page of 100 rows. `FeaturePluginColumnCell` asks for all rows of the page at
+once and hands each cell its value:
+
+```tsx
+import {
+  FeaturePluginColumnCell,
+  type FeaturePluginCellProps,
+  useFeaturePluginRead,
+} from "@zstack/design-biz-cloud/feature-plugin-v1";
+
+interface Certificates {
+  certificates?: { uuid: string; daysLeft: number }[];
+}
+
+export default function DaysLeft(cell: FeaturePluginCellProps) {
+  const read = useFeaturePluginRead();
+  return (
+    <FeaturePluginColumnCell
+      {...cell}
+      load={async (uuids) => {
+        const { certificates } = await read<Certificates>({
+          pluginId: "lb-certificate",
+          method: "GET",
+          path: "/lb-certificate/certificates",
+          params: { uuids },
+        });
+        return Object.fromEntries(
+          (certificates ?? []).map((one) => [one.uuid, one.daysLeft]),
+        );
+      }}
+    >
+      {(daysLeft) => daysLeft}
+    </FeaturePluginColumnCell>
+  );
+}
+```
+
+- `load` gets the UUIDs of the rows, at most 50 in a call: 100 rows are two calls. It answers with one value per UUID. A
+  row it leaves out shows `—`.
+- It is called when the page shows a row it was not called for, at every refresh of the list, and with `pollInterval`
+  so many milliseconds after each answer, always for all rows of the page. The same rows in another order call nothing,
+  and nothing is called once the list is gone.
+- The cells show `…` until the first answer, and later the old values until the new ones are there. After a failed
+  refresh or poll all cells show 查询失败, with the reason as hover text, until the next good answer, as in a column the
+  platform draws.
+- Put one of it into a cell. A value can be an object with all that the cell shows. Each column asks for itself.
+- In a `detail.field` the same cell asks for the object of the page.
+- Request toolkit 1.9.0 as in "Public page toolkit v1". An older Cloud UI then refuses the package:
+  `ui-shared: @zstack/design-biz-cloud/feature-plugin-v1 requires >=1.8.0 <2.0.0 >=1.9.0 <2.0.0, local Cloud UI provides 1.8.0`.
 
 A `list.column` is appended after the list's own columns and is always shown. It is not in the user's column chooser,
 and in an export of the list only with `"export": true`. A cell's module gets its own row and, where the
