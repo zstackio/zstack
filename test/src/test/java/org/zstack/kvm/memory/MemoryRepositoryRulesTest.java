@@ -263,6 +263,24 @@ public class MemoryRepositoryRulesTest {
         assertEquals("resume", persistedTasks.get(1).getAction());
     }
 
+    @Test public void theWritebackDiskOfAHostReclaimingToASwapDiskIsReleasedWhateverItsZramSettingsSay() throws Exception {
+        useDefaultGlobalConfigs();
+        ResourceConfigVO zram = resourceOverride("host1", MemoryStandardField.ZRAM_ENABLED, "true");
+        ResourceConfigVO writeback = resourceOverride("host1", MemoryStandardField.WRITEBACK_ENABLED, "true");
+        ResourceConfigVO swap = resourceOverride("host1", MemoryStandardField.RECLAIM_BACKEND, "swap");
+        Q hostCluster = mock(Q.class, RETURNS_SELF);
+        Q overrides = mock(Q.class, RETURNS_SELF);
+        when(overrides.list()).thenReturn(Arrays.asList(zram, writeback), Arrays.asList(zram, writeback, swap));
+
+        try (MockedStatic<Q> queries = mockStatic(Q.class, withSettings().mockMaker(MockMakers.INLINE))) {
+            queries.when(() -> Q.New(HostVO.class)).thenReturn(hostCluster);
+            queries.when(() -> Q.New(ResourceConfigVO.class)).thenReturn(overrides);
+
+            assertEquals("ZRAM_ENABLED", repository.backendReleaseRefusal("host1"));
+            assertNull(repository.backendReleaseRefusal("host1"));
+        }
+    }
+
     @Test public void aDrainThatLostDataFailsAtOnceAndAskingAgainIsANewRequest() throws Exception {
         useDefaultGlobalConfigs();
         Q hostType = mock(Q.class, RETURNS_SELF);

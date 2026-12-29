@@ -1582,10 +1582,16 @@ public class MemoryRepository {
         standardConfigs.writeOverrides(em, host, HostVO.class.getSimpleName(), values);
     }
 
-    /** Why the Host's writeback disk cannot be released now, or null: ZRAM and writeback must be off for it. */
+    /**
+     * Why the Host's writeback disk cannot be released now, or null: ZRAM and writeback must be off for it. A Host
+     * that reclaims to a swap disk runs neither, whatever their settings say.
+     */
     String backendReleaseRefusal(String host) {
         return transaction(em -> {
             Map<MemoryStandardField, Object> values = effectiveValues(em, host, hostCluster(host));
+            if ("swap".equals(values.get(MemoryStandardField.RECLAIM_BACKEND))) {
+                return null;
+            }
             String refusal = null;
             if (Boolean.TRUE.equals(values.get(MemoryStandardField.ZRAM_ENABLED))) {
                 refusal = "ZRAM_ENABLED";

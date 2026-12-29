@@ -1358,8 +1358,8 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
 
     /**
      * Releases the Host's writeback disk without preparing another one, resending while the Agent releases it.
-     * ZRAM and writeback are off and the pool drained first; the Agent checks the Host again. It holds the Host
-     * like a preparation, so the two never interleave.
+     * ZRAM and writeback are off, or the Host reclaims to a swap disk, and the pool is drained first; the Agent
+     * checks the Host again. It holds the Host like a preparation, so the two never interleave.
      */
     @Deferred
     private void releaseBackend(String host, long deadline, Runnable accepted, Consumer<String> finish) {
