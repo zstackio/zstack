@@ -467,9 +467,10 @@ an argument or a fixed value the page server does not know is refused (`ui-query
 not list them is named, and they stay unchecked. From the same war the check takes the rules of the installation, in
 `WEB-INF/classes/tools/zstackctl-*.tar.gz`, and answers with the sentences of zstack-ctl.
 
-Before an upgrade of the platform the installer asks the same rules about every installed plugin: whatever of this the
-new platform no longer has stops the upgrade, until the plugin has a package that does without it, is disabled or
-uninstalled. A style class is the exception: the page goes on working, a colour or a gap can differ, so it is a note.
+Before an upgrade of the platform the installer asks the same rules about every installed plugin: whatever of this, or of
+the operations its pages name in `platformActions`, the new platform no longer has stops the upgrade, until the plugin
+has a package that does without it, is disabled or uninstalled. A style class is the exception: the page goes on working,
+a colour or a gap can differ, so it is a note.
 The tool that upgrades a pair of management nodes shows a refusal before its question, on both nodes, but the notes of a
 passed check only after `yes`, in the installation of the first node. `zstack-ctl plugin upgrade-check --war <zstack.war
 of the new version>` on one node shows them beforehand.
