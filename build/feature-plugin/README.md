@@ -754,7 +754,8 @@ clearing the image for `rootDisk`: derive what it shows from its props and keep 
 
 Without any change of a package, a platform with 1.11 asks the host filters again where they leave no host for a VM, see
 "When no host is left" in [Host candidates](#host-candidates). A page request without an answer of the platform
-has the text of the platform's own pages as its `message` there, not the browser's, see
+has the text of the platform's own pages as its `message` there, not the browser's, and a GET that the package's own API
+refuses with `Platform.operr` fails with the reason, where it read an empty list before, see
 [Plugin pages call the management node](#plugin-pages-call-the-management-node).
 
 ### What contract 1.10 adds
@@ -3784,9 +3785,9 @@ an error, never answered with a part of the VMs.
 ones above. The line `1.8 list.filter` of `ui-exports.txt` has them as `<name>/<key>`, for example `Host/serverUuid` or
 `Cluster.Host/ipmiAddress`: fields of the rows as the management node calls them. A text finds every row that contains
 it, a number and a date take a range, sizes in GiB. A key that the list can search already adds nothing. Fields that are
-true or false are not among them. The tags of the rows, `__systemTag__` and `__userTag__`, still stand in that line, but
-the packer refuses them. For both use a condition of a toolbar. With `"requiredApis": []` a key that is a column of the
-list is there for the users who may see the column, any other key for every user of the list.
+true or false are not among them, nor are the tags of the rows, `__systemTag__` and `__userTag__`. For both use a
+condition of a toolbar. With `"requiredApis": []` a key that is a column of the list is there for the users who may see
+the column, any other key for every user of the list.
 
 **Search fields of a related object (contract 1.9).** The rows of a list belong to other objects: a load balancer has a
 virtual IP, a VM has an image. `<relation>.<field>` finds the rows by a field of such an object:
@@ -4300,6 +4301,10 @@ or a call's operation that failed without a management node's error, carries no 
 `message` is the text that the platform's own pages show then; only `downloadFeaturePluginXlsx` hands on the browser's
 words. A page decides by `code`, `causes[].code` and `args`, and treats a failure without a code as an unknown one,
 never by the text, which changes with the console's language.
+
+`SYS.1006` is the management node's code for a missing right and for every `Platform.operr`. A GET below `/<pluginId>/`
+that is refused with it fails with the plugin's reason, as above. A GET of the platform reads `{"inventories": []}` then,
+as on the platform's own pages.
 
 #### Sending a file as an image
 
