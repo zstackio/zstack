@@ -28,6 +28,8 @@ public class TagApiInterceptor implements ApiMessageInterceptor {
     private ErrorFacade errf;
     @Autowired
     private TagManager tagMgr;
+    @Autowired
+    private TagManagerImpl tagMgrImpl;
 
     @Override
     public APIMessage intercept(APIMessage msg) throws ApiMessageInterceptionException {
@@ -49,6 +51,7 @@ public class TagApiInterceptor implements ApiMessageInterceptor {
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_TAG_10009, "no resource type[%s] found in tag system", msg.getResourceType()));
         }
 
+        msg.getTags().forEach(tagMgrImpl::validateSensitiveTagInput);
         for (String tag : msg.getTags()) {
             // early return if new system tag match resource config
             if (tagMgr.isResourceConfigSystemTag(tag)) {
@@ -67,6 +70,7 @@ public class TagApiInterceptor implements ApiMessageInterceptor {
 
     private void validate(APIUpdateSystemTagMsg msg) {
         SystemTagVO vo = dbf.findByUuid(msg.getUuid(), SystemTagVO.class);
+        tagMgrImpl.validateSensitiveTagInput(msg.getTag());
         try {
             tagMgr.validateSystemTag(vo.getResourceUuid(), vo.getResourceType(), msg.getTag());
         } catch (OperationFailureException oe) {
@@ -81,6 +85,7 @@ public class TagApiInterceptor implements ApiMessageInterceptor {
         }
 
         if (msg instanceof APICreateSystemTagMsg) {
+            tagMgrImpl.validateSensitiveTagInput(msg.getTag());
             // early return if new system tag match resource config
             if (tagMgr.isResourceConfigSystemTag(msg.getTag())) {
                 return;

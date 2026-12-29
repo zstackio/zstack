@@ -32,14 +32,16 @@ public class EncryptRSA {
 	private GlobalConfigFacade gcf;
 
 
+	void loadKey(String key) {
+		byte[] decoded = Base64.decodeBase64(encodeUTF8(key));
+		key2 = toKey(decoded);
+		key1 = decoded;
+	}
+
 	public String updateKey(String key) throws Exception{
 		try {
 			EncryptGlobalConfig.ENCRYPT_ALGORITHM.updateValue(key);
-			String keyString = EncryptGlobalConfig.ENCRYPT_ALGORITHM.value();
-
-			byte[] srcBytes = encodeUTF8(keyString);
-			key1 = Base64.decodeBase64(srcBytes);
-			key2 = toKey(key1);
+			loadKey(EncryptGlobalConfig.ENCRYPT_ALGORITHM.value());
 
 			return "success";
 		}catch (Exception e){
@@ -52,11 +54,7 @@ public class EncryptRSA {
 	public void initKey() throws Exception{
 		try {
 			if (key1 == null && key2 == null){
-				String keyString = EncryptGlobalConfig.ENCRYPT_ALGORITHM.value();
-
-				byte[] srcBytes = encodeUTF8(keyString);
-				key1 = Base64.decodeBase64(srcBytes);
-				key2 = toKey(key1);
+				loadKey(EncryptGlobalConfig.ENCRYPT_ALGORITHM.value());
 			}
 		}catch (Exception e){
 			logger.debug(e.getMessage());

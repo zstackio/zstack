@@ -6,25 +6,71 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.db.SimpleQuery;
 import org.zstack.core.db.SimpleQuery.Op;
+import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.tag.SystemTagInventory;
 import org.zstack.header.tag.SystemTagVO;
 import org.zstack.header.tag.SystemTagVO_;
 import org.zstack.utils.TagUtils;
-import org.zstack.utils.Utils;
-import org.zstack.utils.logging.CLogger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 import static org.zstack.utils.StringDSL.s;
+import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.SENSITIVE_CONFIG_TOO_LONG;
 
 /**
  */
 public class PatternedSystemTag extends SystemTag {
-    private static final CLogger logger = Utils.getLogger(SystemTag.class);
-
     public SensitiveTag annotation;
+
+    public static boolean hasCiphertextPrefix(String value) {
+        return value != null && value.startsWith(SensitiveTagCipher.CIPHERTEXT_PREFIX);
+    }
+
+    private SensitiveTagCipher currentCipher() {
+        return SensitiveTagCipher.current(tagMgr.encryptFacade);
+    }
+
+    String encodeForStorage(String tag, SensitiveTagCipher target) {
+        return convertStoredTokens(tag, target == null ? currentCipher() : target, target);
+    }
+
+    String convertStoredTokens(String tag, SensitiveTagCipher source, SensitiveTagCipher target) {
+        Map<String, String> tokens = TagUtils.parse(tagFormat, tag);
+        for (String token : annotation.tokens()) {
+            String value = tokens.get(token);
+            if (hasCiphertextPrefix(value)) {
+                String plain = source.decryptIfEncrypted(value);
+                if (source != target) {
+                    tokens.put(token, target == null ? plain : target.encrypt(plain));
+                }
+            } else if (target != null) {
+                tokens.put(token, target.encrypt(value));
+            }
+        }
+        return instantiateAndCheckSize(tokens);
+    }
+
+    public String findCiphertextPrefixedToken(String tag) {
+        Map<String, String> tokens = TagUtils.parseIfMatch(tagFormat, tag);
+        if (tokens == null || annotation == null || !annotation.supportsStorageEncryption()) {
+            return null;
+        }
+        return Arrays.stream(annotation.tokens()).filter(token -> hasCiphertextPrefix(tokens.get(token)))
+                .findFirst().orElse(null);
+    }
+
+    String instantiateAndCheckSize(Map<String, String> tokens) {
+        String tag = instantiateTag(tokens);
+        if (tag.getBytes(StandardCharsets.UTF_8).length > 65535) {
+            throw new OperationFailureException(Platform.operr(SENSITIVE_CONFIG_TOO_LONG,
+                    "Sensitive configuration exceeds the system tag size limit"));
+        }
+        return tag;
+    }
 
     public PatternedSystemTag(String tagFormat, Class resourceClass) {
         super(tagFormat, resourceClass);
@@ -92,7 +138,16 @@ public class PatternedSystemTag extends SystemTag {
     }
 
     public Map<String, String> getTokensByTag(String tag) {
-        return TagUtils.parseIfMatch(tagFormat, tag);
+        Map<String, String> tokens = TagUtils.parseIfMatch(tagFormat, tag);
+        if (tokens != null && annotation != null && annotation.supportsStorageEncryption()) {
+            for (String token : annotation.tokens()) {
+                String value = tokens.get(token);
+                if (hasCiphertextPrefix(value)) {
+                    tokens.put(token, currentCipher().decryptIfEncrypted(value));
+                }
+            }
+        }
+        return tokens;
     }
 
     public String getTokenByTag(String tag, String tokenName) {
@@ -109,7 +164,7 @@ public class PatternedSystemTag extends SystemTag {
             return null;
         }
 
-        return TagUtils.parseIfMatch(tagFormat, tag);
+        return getTokensByTag(tag);
     }
 
     public List<Map<String, String>> getTokensOfTagsByResourceUuid(String resourceUuid) {
@@ -121,7 +176,7 @@ public class PatternedSystemTag extends SystemTag {
 
         List<String> tags = getTags(resourceUuid, resourceClass);
         for (String tag : tags) {
-            res.add(TagUtils.parseIfMatch(tagFormat, tag));
+            res.add(getTokensByTag(tag));
         }
 
         return res;
@@ -145,14 +200,11 @@ public class PatternedSystemTag extends SystemTag {
 
     public String hideSensitiveInfo(String tag) {
         Class<? extends SensitiveTagOutputHandler> clz = this.annotation.customizeOutput();
-        String result = tag;
         try {
-            SensitiveTagOutputHandler sensitiveOutputHandler = clz.newInstance();
-            result = sensitiveOutputHandler.desensitizeTag(this, tag);
-        } catch (InstantiationException | IllegalAccessException e) {
-            logger.warn("exception happened :", e);
+            return clz.newInstance().desensitizeTag(this, tag);
+        } catch (InstantiationException | IllegalAccessException | RuntimeException e) {
+            return new SensitiveTokenTagOutputHandler().desensitizeTag(this, tag);
         }
-        return result;
     }
 
     public String instantiateTag(Map tokens) {

@@ -15,7 +15,7 @@ public class SensitiveTokenTagOutputHandler implements SensitiveTagOutputHandler
             return tag;
         }
 
-        Map<String, String> tokens = patternedSystemTag.getTokensByTag(tag);
+        Map<String, String> tokens = org.zstack.utils.TagUtils.parseIfMatch(patternedSystemTag.getTagFormat(), tag);
         if (tokens == null || tokens.isEmpty()) {
             return tag;
         }

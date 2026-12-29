@@ -14,11 +14,18 @@
     <bean id="TagManager" class="org.zstack.tag.TagManagerImpl">
         <zstack:plugin>
             <zstack:extension interface="org.zstack.header.Component" />
+            <zstack:extension interface="org.zstack.core.cloudbus.MarshalReplyMessageExtensionPoint" />
             <zstack:extension interface="org.zstack.header.Service" />
             <zstack:extension interface="org.zstack.core.db.SoftDeleteEntityExtensionPoint" />
             <zstack:extension interface="org.zstack.core.db.HardDeleteEntityExtensionPoint" />
             <zstack:extension interface="org.zstack.header.apimediator.GlobalApiMessageInterceptor" />
             <zstack:extension interface="org.zstack.header.tag.SystemTagLifeCycleExtension" />
+        </zstack:plugin>
+    </bean>
+
+    <bean id="SensitiveTagEncryptionMigration" class="org.zstack.tag.SensitiveTagEncryptionMigration">
+        <zstack:plugin>
+            <zstack:extension interface="org.zstack.header.Component" order="-101" />
         </zstack:plugin>
     </bean>
 

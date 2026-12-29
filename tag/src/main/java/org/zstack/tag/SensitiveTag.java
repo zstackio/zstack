@@ -14,5 +14,7 @@ import java.lang.annotation.Target;
 public @interface SensitiveTag {
     String[] tokens() default {};
 
+    boolean supportsStorageEncryption() default false;
+
     Class<? extends SensitiveTagOutputHandler> customizeOutput() default SensitiveTokenTagOutputHandler.class;
 }

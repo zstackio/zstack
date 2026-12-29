@@ -49,6 +49,7 @@ import org.zstack.header.zone.ZoneVO;
 import org.zstack.header.zone.ZoneVO_;
 import org.zstack.network.l3.IpRangeHelper;
 import org.zstack.resourceconfig.ResourceConfigFacade;
+import org.zstack.tag.PatternedSystemTag;
 import org.zstack.tag.SystemTagUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.gson.JSONObjectUtil;
@@ -1588,9 +1589,18 @@ public class VmInstanceApiInterceptor implements ApiMessageInterceptor, APIResou
         if (pwd.startsWith("password")){
             throw new ApiMessageInterceptionException(argerr(ORG_ZSTACK_COMPUTE_VM_10216, "The console password cannot start with 'password' which may trigger a VNC security issue"));
         }
+        validateConsolePasswordPrefix(pwd);
+    }
+
+    private void validateConsolePasswordPrefix(String password) {
+        if (PatternedSystemTag.hasCiphertextPrefix(password)) {
+            throw new ApiMessageInterceptionException(argerr(SENSITIVE_CONFIG_RESERVED_PREFIX,
+                    "The console password cannot start with 'ENC:'"));
+        }
     }
 
     private void validate(APIUpdateConsolePasswordMsg msg) {
+        validateConsolePasswordPrefix(msg.getPassword());
         VmInstanceVO vm = dbf.findByUuid(msg.getUuid(), VmInstanceVO.class);
         if (vm.getState() != VmInstanceState.Running) {
             throw new ApiMessageInterceptionException(operr(
