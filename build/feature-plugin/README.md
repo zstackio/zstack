@@ -2833,8 +2833,11 @@ The v1 entry exposes these runtime names. Keep feature-specific rendering and ca
 - For an Excel download call `downloadFeaturePluginXlsx(fileName, headers, rows)` with the
   package's own rows as strings. The platform's data export writes a one-sheet `.xlsx`, the
   header row first and every cell as text, so a value such as `=1+1` is not a formula. Every
-  row has the width of the header row, and a cell holds at most 32767 characters. The call
-  rejects with the platform's refusal and then downloads nothing. The download belongs to the
+  row has the width of the header row, and a cell holds at most 32767 characters. A table has at
+  most 500,000 cells (rows times columns): the page server writes it in one go, and every user
+  waits meanwhile. The call rejects with the platform's refusal and then downloads nothing. Show
+  the message of the error: for a table that is too large it says, in the user's language, to
+  narrow the range. The download belongs to the
   user's session and expires after an hour like the native exports. This needs toolkit 1.6.2:
   request it with `requiredVersion: ">=1.6.2 <2.0.0"` on the v1 entry of `featurePluginShared`.
   For CSV keep `formatCsv` and `downloadCsv` of `@zstack/utils` in the package.
@@ -4453,6 +4456,8 @@ if (!license.isAuthorized("<module-id>")) {
   table that exists already, and the uninstall or data removal of a plugin with tables or API timeouts, are
   refused naming that package: bring the package back (`zstack-ctl plugin add`) first. So is an uninstall whose
   own schema files, or the platform's schema or config files in the war, cannot be read.
+- The dialog 上传插件包 takes a package of at most 37 MB. Add a larger one with `zstack-ctl plugin add <file>`, as root,
+  on every management node.
 - Storing a package in the upload repository (`~zstack/plugin-repo`) under a file name it already holds replaces that
   file when its content differs and is not a package an installed plugin or this node's records refer to; otherwise
   the store is refused (`package <name> already exists in <folder>`; at an install, `another package named <name>
