@@ -470,10 +470,13 @@ an argument or a fixed value the page server does not know is refused (`ui-query
 not list them is named, and they stay unchecked. From the same war the check takes the rules of the installation, in
 `WEB-INF/classes/tools/zstackctl-*.tar.gz`, and answers with the sentences of zstack-ctl.
 
+What the platform has but keeps to itself, private or without a modifier, counts as missing. The other way round the
+check refuses a class or a lambda of the plugin without a method that a type of the platform asks for (`missing-body`).
+
 Before an upgrade of the platform the installer asks the same rules about every installed plugin: whatever of this, or of
-the operations its pages name in `platformActions`, the new platform no longer has stops the upgrade, until the plugin
-has a package that does without it, is disabled or uninstalled. A style class is the exception: the page goes on working,
-a colour or a gap can differ, so it is a note.
+the operations its pages name in `platformActions`, the new platform no longer has stops the upgrade, and so does a
+method it newly asks the plugin for, until the plugin has a package that fits, is disabled or uninstalled. A style class
+is the exception: the page goes on working, a colour or a gap can differ, so it is a note.
 The tool that upgrades a pair of management nodes shows a refusal before its question, on both nodes, but the notes of a
 passed check only after `yes`, in the installation of the first node. `zstack-ctl plugin upgrade-check --war <zstack.war
 of the new version>` on one node shows them beforehand.
@@ -481,23 +484,26 @@ of the new version>` on one node shows them beforehand.
 ### Names the released plugins use
 
 This is for whoever changes the platform. Customers run packages that were built for an earlier version of it, so what a
-package uses has to stay. Each repository has a list of these names with the plugins that use them, and a test in every
-merge request looks them up:
+package uses has to stay, and a type that a package implements must not ask for more. Each repository has a list of
+these names with the plugins that use them, and a test in every merge request looks them up:
 
 | what plugins use of | list | test | run by |
 | --- | --- | --- | --- |
-| zstack and premium: classes, methods, fields, the fields of entities in queries | `premium/test-premium/src/test/resources/feature-plugin-names.txt` | `FeaturePluginNamesCase` in `JUnitCheckTestSuite` | UnitTest, for a change in zstack too |
+| zstack and premium: classes, methods, fields, the fields of entities in queries, the methods without a body in a type that plugins implement (`#abstract:`) | `premium/test-premium/src/test/resources/feature-plugin-names.txt` | `FeaturePluginNamesCase` in `JUnitCheckTestSuite` | UnitTest, for a change in zstack too |
 | zstack-utility: modules and functions of `kvmagent` and `zstacklib` | `tests/unit/kvmagent/feature-plugin-names.txt` | `tests/unit/kvmagent/test_feature_plugin_names.py` | UtilityUTNest |
-| zstack-ui-next: what the page server answers, places for parts of plugins, exports of the page toolkit, style classes | `packages/products/cloud/bff/src/feature-plugin-ui/feature-plugin-names.txt` | `feature-plugin-names.spec.ts` beside it | `.gitlab/ci/cloud-quality.yml` |
+| zstack-ui-next: what the page server answers, places for parts of plugins, exports of the page toolkit, style classes | `packages/products/cloud/bff/src/feature-plugin-ui/feature-plugin-names.txt` | `feature-plugin-names.spec.ts` beside it | `cloud-feature-plugin` in `.gitlab/ci/cloud-quality.yml` |
 
-A test that fails says which name is gone, which plugins use it and what to do:
+A test that fails says which name is gone or which new method has no body, which plugins that breaks and what to do:
 
 1. Keep the old name beside the new one: the old method calls the new one, the old field gives the value of the new one. A
    style class that no page of the platform uses any more stays with `@source inline("<class>");` in
-   `packages/products/cloud/apps/core-shell/src/styles/tailwind.css`. Then there is nothing else to do.
-2. If the name has to go, take its line out of the list in the same merge request, for a change in zstack in a linked one of
-   premium. Tell the owner of the plugins, the last author of the list. They bring a package that does without the name
-   before a customer upgrades; without one the upgrade stops, or for a style shows a note.
+   `packages/products/cloud/apps/core-shell/src/styles/tailwind.css`. What is public or protected stays so. A new method in
+   an interface or an abstract class gets a default body: a plugin that does not have it would fail when the platform
+   calls it, in the middle of a flow. Then there is nothing else to do.
+2. If that cannot be, take the line out of the list, or add the new method to the `#abstract:` line of its type, in the
+   same merge request, for a change in zstack in a linked one of premium. Tell the owner of the plugins, the last author
+   of the list. They bring a package that fits before a customer upgrades; without one the upgrade stops, or for a style
+   shows a note.
 
 UnitTest starts `JUnitCheckTestSuite` only when `JUnitTestSuite` before it had no failure. A run that fails there has not
 looked up the names yet.

@@ -451,7 +451,8 @@ class TestPlatformBuild(unittest.TestCase):
 
     def test_what_released_packages_use_is_listed_for_each_repository(self):
         war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING,
-                             'org/zstack/fake/ApiVO.java': 'package org.zstack.fake;\npublic class ApiVO { String name; }\n'})
+                             'org/zstack/fake/ApiVO.java': 'package org.zstack.fake;\npublic class ApiVO { String name; }\n',
+                             'org/zstack/fake/Hook.java': 'package org.zstack.fake;\npublic interface Hook { void on(); void off(int i); }\n'})
         add_installer(self, war)
 
         def package(plugin_id, version, body, page='', agent='', slots=()):
@@ -482,7 +483,8 @@ class TestPlatformBuild(unittest.TestCase):
                     package('tpm', '1.9.0', 'api.hello(); api.hashCode();', agent='from zstacklib.utils import shell\nshell.run(shell.gone)',
                             slots=[{'slot': 'detail.tab', 'resource': 'Host', 'module': './Tab', 'platformActions': ['org.zstack.fake.Base']},
                                    {'slot': 'action.hide', 'resource': 'Host', 'module': 'delete'}]),
-                    package('net', '1.0.0', 'api.ping("");', '(0,a.jsx)("div",{className:"flex"})')]
+                    package('net', '1.0.0', 'api.ping(""); new Hook() { public void on() {} public void off(int i) {} };',
+                            '(0,a.jsx)("div",{className:"flex"})')]
         zpkg_tool.platform_page.cache_clear()
         self.assertIn('does not list what its page server answers', run())
         add_page(war)
@@ -497,7 +499,7 @@ class TestPlatformBuild(unittest.TestCase):
         self.assertEqual({
             'premium': ['#   net 1.0.0', '#   tpm 1.9.0 1.10.0', 'org.zstack.fake.Api net tpm', 'org.zstack.fake.Api#hello:()V tpm',
                         'org.zstack.fake.Api#ping:(Ljava/lang/String;)V net tpm', 'org.zstack.fake.ApiVO#name tpm',
-                        'org.zstack.fake.Base tpm'],
+                        'org.zstack.fake.Base tpm', 'org.zstack.fake.Hook net', 'org.zstack.fake.Hook#abstract:off:(I)V,on:()V net'],
             'zstack-utility': ['#   tpm 1.9.0 1.10.0', 'zstacklib.utils.shell tpm', 'zstacklib.utils.shell.run tpm'],
             'zstack-ui-next': ['#   net 1.0.0', '#   tpm 1.9.0 1.10.0', 'export FeaturePluginTable tpm',
                                'place action.hide/Host/delete tpm', 'place detail.tab/Host tpm', 'query Query.vm tpm',
@@ -525,6 +527,41 @@ class TestPlatformBuild(unittest.TestCase):
         stage = self.plugin('api.hello();', new)
         self.assertEqual(['missing-class: org.zstack.fake.Api'],
                          self.missing(stage, old))
+
+    def test_what_the_platform_keeps_to_itself_is_reported(self):
+        api = 'package org.zstack.fake;\n%s class Api { %s Api() {} %s void ping(String s) {} }\n'
+        stage = self.plugin('new Api().ping("x");', self.war('a', {'org/zstack/fake/Api.java': api % ('public', 'public', 'public')}))
+        for i, (flags, missing) in enumerate(((('public', 'public', 'protected'), []),
+                                              (('public', 'public', ''), ['missing-member: org.zstack.fake.Api.ping(Ljava/lang/String;)V']),
+                                              (('public', 'public', 'private'), ['missing-member: org.zstack.fake.Api.ping(Ljava/lang/String;)V']),
+                                              (('public', '', 'public'), ['missing-member: org.zstack.fake.Api.<init>()V']),
+                                              (('', 'public', 'public'), ['missing-class: org.zstack.fake.Api']))):
+            with self.subTest(flags=flags):
+                self.assertEqual(missing, self.missing(stage, self.war('b%d' % i, {'org/zstack/fake/Api.java': api % flags})))
+
+    def test_a_method_the_platform_asks_the_plugin_for_is_reported(self):
+        def war(name, hook='', base=''):
+            return self.war(name, {
+                'org/zstack/fake/Api.java': 'package org.zstack.fake;\npublic class Api { public void add(Hook<String> hook) {} }\n',
+                'org/zstack/fake/Hook.java': 'package org.zstack.fake;\npublic interface Hook<T> { %s }\n' % (hook or 'void on(T t);'),
+                'org/zstack/fake/Base.java':
+                    'package org.zstack.fake;\npublic abstract class Base { protected abstract void on(); %s }\n' % base})
+
+        new = war('new')
+        for i, (body, hook, base, missing) in enumerate((
+                ('api.add(new Hook<String>() { public void on(String s) {} });', 'void on(T t); void off();', '', 'Hook.off()V'),
+                ('api.add(new Hook<String>() { public void on(String s) {} });', 'void on(T t); default void off() {}', '', None),
+                ('api.add(new Hook<String>() { public void on(String s) {} });', 'void on(T t, int i);', '', 'Hook.on(Ljava/lang/Object;I)V'),
+                ('api.add(s -> {});', 'void on(T t); void off();', '', 'Hook.off()V'),
+                ('api.add(String::length);', 'void on(T t); void off();', '', 'Hook.off()V'),
+                ('api.add(String::length);', 'void on(T t); default void off() {}', '', None),
+                ('new Base() { protected void on() {} };', '', 'protected abstract void off();', 'Base.off()V'),
+                ('new Base() { protected void on() {} };', '', 'protected void off() {}', None))):
+            stage = self.plugin(body, new)
+            with self.subTest(body=body, hook=hook, base=base):
+                self.assertEqual([], self.missing(stage, new))
+                self.assertEqual(['missing-body: org.zstack.fake.' + missing] if missing else [],
+                                 self.missing(stage, war('new%d' % i, hook, base)))
 
     def subclass_plugin(self, body, classpath_war):
         stage = os.path.join(self.tmp, 'sub-stage')
