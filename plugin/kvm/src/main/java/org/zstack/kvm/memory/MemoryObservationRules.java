@@ -107,6 +107,7 @@ public final class MemoryObservationRules {
             // failure would be taken for the one already reported.
             result.removeIf(event -> "Failed".equals(event.getStatus()));
         }
+        raid1Event(result, host, state.get("raid1"), previous == null ? null : previous.get("raid1"));
         if (active) {
             // A Host out of memory may not be able to tell its control, but it names the VMs the kernel killed.
             oomKillEvents(result, host, state, previous);
@@ -153,6 +154,26 @@ public final class MemoryObservationRules {
             events.add(serviceEvent(host, "swap-disk", "Failed", fault));
         } else if ("swap".equals(field(reclaim, "backend")) && !"swap".equals(field(before, "backend"))) {
             events.add(serviceEvent(host, "swap-disk", "Recovered", "SWAP_DISK_ACTIVE"));
+        }
+    }
+
+    /**
+     * A disk missing from the RAID1 array under the swap disk or the writeback disk. The array stays in use
+     * without it, also on a paused or drained Host, so it is reported on every Host.
+     */
+    private static void raid1Event(List<HostMemoryOptimizationServiceStateChangedData> events, String host,
+                                   Object raid1, Object before) {
+        List<String> degraded = MemoryWritebackBackendInventory.strings(field(raid1, "degraded"));
+        if (degraded == null) {
+            // The arrays could not be read: neither a failure nor a recovery.
+            return;
+        }
+        List<String> previous = MemoryWritebackBackendInventory.strings(field(before, "degraded"));
+        if (!degraded.isEmpty() && (previous == null || previous.isEmpty())) {
+            events.add(serviceEvent(host, "disk-raid1", "Failed", "RAID1_DEGRADED:" + String.join(",", degraded)));
+        } else if (degraded.isEmpty() && (previous == null || !previous.isEmpty())) {
+            // An array can be unreadable before it is complete again. Without an open alarm it clears nothing.
+            events.add(serviceEvent(host, "disk-raid1", "Recovered", "RAID1_COMPLETE"));
         }
     }
 
