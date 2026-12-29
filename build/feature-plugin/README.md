@@ -45,6 +45,7 @@ packed, not run.
 | know of logins and other saved audit records, or that a management node joins or leaves | [Peer changes and saved audits](#peer-changes-and-saved-audits) | `AuditRecordHook`, `ManagementNodeChangeHook` |
 | know that a resource was created, changed or deleted | [Committed resource changes](#committed-resource-changes) | `ResourceChangeHook` (reserved) |
 | hear the events of the platform | [Platform events](#platform-events) | `EventFacade` |
+| make up for what was done while the plugin was disabled or being upgraded | [Operations done while the plugin was away](#operations-done-while-the-plugin-was-away) | |
 | decide one of the platform's own checks | [The plugin contract](#the-plugin-contract) | `CheckDecider` (the ids of 1.9 reserved) |
 | refuse an operation on a VM, a volume or a snapshot, or a run of a scheduled job | [Operation checks](#operation-checks) | `OperationCheck` (the names of 1.9 reserved) |
 | keep a VM off some hosts, or prefer some | [Host candidates](#host-candidates), [Soft host preference](#soft-host-preference) | `HostCandidateFilter`, `HostCandidatePreference` |
@@ -909,7 +910,7 @@ Register a Spring bean implementing either interface in
 described above (1,000 running or waiting, warning at 60 seconds). They provide best-effort local notification.
 A callback can run before component start or overlap stop. On unload, queued calls are skipped. A component that
 uses resources released at stop must synchronize with callbacks already running. Keep a recovery path for missed
-or repeated events.
+or repeated events, see [Operations done while the plugin was away](#operations-done-while-the-plugin-was-away).
 
 * `ManagementNodeChangeHook.nodeJoin(uuid)` and `nodeLeft(uuid)` report changes to peers in the local management
   node ring. Local startup and shutdown still use the component lifecycle. Check current ownership and peer
@@ -983,6 +984,30 @@ refused), named in both languages by a line `<namespace>/<event>: <name>` in `cl
 `classes/zwatch/<id>.zwatch_i18n_en`. The node that manages an alarm sends it, and one that has not loaded the plugin yet
 does not hear the event. A running node may load the plugin up to a minute after this one: what is told only once is
 fired two minutes after `managementNodeReady()` at the earliest.
+
+### Operations done while the plugin was away
+
+A hook or a callback is told only while its plugin runs. What was done while the plugin was disabled, in the moment
+between two versions, or still waited in the queue of a node that stopped, is not told later. Take the first way that
+fits:
+
+1. The present state shows it, for example a size, a setting or `createDate`: look at it in `managementNodeReady()` and
+   from time to time.
+2. It comes with an option or a setting of the plugin: write it down in the interceptor, before the call runs, and look
+   later how the call ended (`guest-partition-grow`).
+3. The plugin has to know when something was done to its objects: ask `AuditsVO` by `resourceUuid`, which has an index
+   (`vm-lifetime-retire`).
+4. The plugin needs every call: read `AuditsVO` by `id` from a place in a table of its own (`log-export`). Begin at
+   `max(id)`, read at most 1,000 rows at a time, and move the place when they are done, only from where this node read
+   it: if no row changed, the other node was faster.
+
+A row can come twice, its `id` is the key. Rows older than the platform keeps (365 days unless changed) are gone, and
+after a long pause it may be too late to act: look at `createTime`. A row does not prove that something changed: look
+at `success`. There is no row for a call answered by a reply, except login and logout, for the APIs in
+`AuditConstants.API_AUDIT_BLOCK_LIST`, for what the platform does without a call (a scaling group, a synchronization),
+and for a call whose node stopped before its end. `operatorAccountUuid` is the user, not the account or the project:
+never send such a row to a project. If `resourceType` contains `Session`, `resourceUuid` is a login: never pass it on,
+and do not read the dumps.
 
 ### Agent command hooks
 
