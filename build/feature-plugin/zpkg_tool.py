@@ -6,6 +6,7 @@
   gen-contract-list --platform-lib DIR [--out FILE]
   gen-metric-catalog --platform-lib DIR [--out FILE] [--baseline FILE]
   gen-ui-exports --contract X.Y --platform-war WAR --ui ZSTACK_UI_TGZ... [--out FILE]
+  gen-used-names --platform-war WAR --package PKG... --out DIR
   pack  --plugin-dir DIR [--ui-dir UI] --out DIR
   sign  --package PKG --key PRIVATE_KEY_PEM
 
@@ -50,6 +51,13 @@ UI_REACT = '19.3.1'
 # The names the shared @zstack modules of the shipped UI releases export, by contract (gen-ui-exports).
 UI_EXPORTS = os.path.join(HERE, 'ui-exports.txt')
 UI_TOOLKIT = '@zstack/design-biz-cloud/feature-plugin-v1'
+# The lists of gen-used-names and what stands above their names.
+USED_NAMES = ('premium', 'zstack-utility', 'zstack-ui-next')
+USED_NAMES_HEAD = '''# What the released feature plugins use of this repository: each name with the plugins that use it. A test looks up every
+# name in each merge request. If a name has to go, take its line out in the same merge request and tell the owner of the
+# plugins, who brings a new package. Written by `zpkg_tool.py gen-used-names`, see "Names the released plugins use" in
+# zstack/build/feature-plugin/README.md. The packages:
+'''
 # How the platform's own pages ask the page server, and what the toolkit has in its place.
 UI_INNER_MODULES = {'@apollo/client': 'gql, useFeaturePluginListQuery or useFeaturePluginListRead',
                     '@zstack/gql-cloud': 'useFeaturePluginListRead or useFeaturePluginAccount'}
@@ -1524,6 +1532,23 @@ def inner_module_problems(stage):
             if (m['name'] + '/').startswith(inner + '/')]
 
 
+def shell_members(rules, scripts):
+    """The shared @zstack modules the scripts of a remote, [(name, text)], bind, {(module, member): script} of what they read
+    from them, and what cannot be read."""
+    ids, members, problems = {}, {}, []
+    for _, text in scripts:
+        ids.update(re.findall(r'[{,]"?([\w+/]+)"?:\{shareScope:"[^"]*",shareKey:"(@zstack/[^"]+)"', text))
+    for name, text in scripts:
+        if not any(re.search(r'\(["\']?%s["\']?\)' % re.escape(i), text) for i in ids):
+            continue
+        try:
+            for module_id, member in rules.JsScopes(text).members(ids):
+                members.setdefault((ids[module_id], member), name)
+        except ValueError as e:
+            problems.append('ui-export: cannot read %s: %s' % (name, e))
+    return set(ids.values()), members, problems
+
+
 def ui_export_problems(rules, version, shared, files, silent=False, operations=False):
     """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
     A contract without a list of its own is held to the newest list before it, or to the oldest one.
@@ -1531,28 +1556,17 @@ def ui_export_problems(rules, version, shared, files, silent=False, operations=F
     lists = load_ui_exports(UI_EXPORTS)
     contract = max((c for c in lists if c <= version), default=min(lists))
     scripts = [(name, data.decode('utf-8', 'replace')) for name, data in files if name.endswith('.js')]
-    ids = {}
-    for _, text in scripts:
-        ids.update(re.findall(r'[{,]"?([\w+/]+)"?:\{shareScope:"[^"]*",shareKey:"(@zstack/[^"]+)"', text))
+    bound, members, unread = shell_members(rules, scripts)
     # A bundler that writes the shared modules another way must not turn this check off.
     problems = ['ui-export: cannot read how the remote uses %s' % m['name'] for m in shared
-                if scripts and m['name'] in lists[contract] and m['name'] not in ids.values()]
+                if scripts and m['name'] in lists[contract] and m['name'] not in bound] + unread
     missing, calling = {}, {}
-    for name, text in scripts:
-        if not any(re.search(r'\(["\']?%s["\']?\)' % re.escape(i), text) for i in ids):
-            continue
-        try:
-            members = set(rules.JsScopes(text).members(ids))
-        except ValueError as e:
-            problems.append('ui-export: cannot read %s: %s' % (name, e))
-            continue
-        for module_id, member in members:
-            module = ids[module_id]
-            if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
-                missing.setdefault((module, member), name)
-            if silent and module == UI_TOOLKIT and (
-                    member in UI_OWN_API_EXPORTS or member in UI_OPERATION_EXPORTS and not operations):
-                calling.setdefault(member, name)
+    for (module, member), name in members.items():
+        if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
+            missing[module, member] = name
+        if silent and module == UI_TOOLKIT and (
+                member in UI_OWN_API_EXPORTS or member in UI_OPERATION_EXPORTS and not operations):
+            calling[member] = name
     problems += ['ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)' % taken
                  for taken in sorted(calling.items())]
     return problems + ['ui-export: %s of %s is not in the UI of contract %d.%d (%s)' % ((member, module) + contract + (name,))
@@ -1591,6 +1605,59 @@ def page_problems(stage, war, rules):
         problems += ['ui-style: the platform has no style class %s (%s)' % (name, script)
                      for name, script in sorted(styles.items()) if name not in known]
     return problems
+
+
+def used_names(war, packages):
+    """What released packages, also several versions of a plugin, use of the platform in this war: {plugin: its versions},
+    {one of USED_NAMES: {name: its plugins}}, a name written as the test of its repository looks it up, and what is left
+    out: a name the platform does not have, a script that cannot be read."""
+    rules, webinf = installer_rules(war), os.path.join(war, 'WEB-INF')
+    index, modules, (schema, known) = rules.class_index(webinf), rules.agent_modules(webinf), platform_page(war)
+    if schema is None:
+        raise ValueError('the page package in %s does not list what its page server answers' % war)
+    versions, used, left_out = {}, [{} for _ in USED_NAMES], []
+    for package in packages:
+        plugin, members, hosts = rules.read_descriptor(package), set(), set()
+        with tarfile.open(package, 'r:gz') as tar:
+            files = [m.name for m in tar if m.isfile()]
+
+            def read(name):
+                return tar.extractfile(name).read()
+
+            lost = rules.missing_members(rules.package_classes(read, files), index,
+                                         operations=rules.ui_operations(files, read), present=members)
+            trees = [rules.python_tree(read(f)) for f in files if f.startswith(rules.AGENT_ROOT) and f.endswith('.py')]
+            lost += rules.missing_agent_names(filter(None, trees), modules, present=hosts)
+            documents, styles, unread = rules.page_uses(files, read)
+            _, exports, unbound = shell_members(rules, [(f, read(f).decode('utf-8', 'replace')) for f in files
+                                                        if f.startswith(rules.UI_REMOTE) and f.endswith('.js')])
+        queries = rules.query_names(documents, schema)
+        lost += ['ui-query: ' + name for name in queries if name not in schema]
+        lost += ['ui-style: ' + name for name in styles if name not in known]
+        page = {('query', name) for name in queries if name in schema} | {('style', name) for name in styles if name in known}
+        # the key of a place is a name of the platform when the platform has the thing it stands for
+        page |= {('place', '/'.join(place if place[0] in rules.UI_PLACE_KEYS else place[:2]))
+                 for place in rules.package_ui_slots(package) + rules.package_list_orders(package, plugin['id'])}
+        page |= {('export', name) for module, name in exports if module == UI_TOOLKIT and name != '__esModule'}
+        server = {'#'.join([owner] + [':'.join(member)] * bool(member))
+                  for owner, *member in members if owner.startswith('org.zstack.')}
+        for names, found in zip(used, (server, hosts, map(' '.join, page))):
+            for name in found:
+                names.setdefault(name, set()).add(plugin['id'])
+        versions.setdefault(plugin['id'], set()).add(plugin['version'])
+        left_out += ['%s %s: %s' % (plugin['id'], plugin['version'], reason) for reason in lost + unread + unbound]
+    versions = {plugin: sorted(found, key=rules._version_key) for plugin, found in versions.items()}
+    return versions, dict(zip(USED_NAMES, used)), left_out
+
+
+def write_used_names(directory, versions, used):
+    for repository, names in used.items():
+        with open(os.path.join(directory, repository + '.txt'), 'w') as f:
+            f.write(USED_NAMES_HEAD)
+            for plugin in sorted(set().union(*names.values())):
+                f.write('#   %s %s\n' % (plugin, ' '.join(versions[plugin])))
+            for name, plugins in sorted(names.items()):
+                f.write('%s %s\n' % (name, ' '.join(sorted(plugins))))
 
 
 def ui_problems(stage, desc, contract, rules, platform_lib, mn_supers):
@@ -1800,8 +1867,21 @@ def main():
                    help='the unpacked war of a platform build, whose zstack-ctl reads the scripts of the releases')
     u.add_argument('--ui', required=True, nargs='+', help='zstack_ui.tgz of each release; only what all export is listed')
     u.add_argument('--out', default=UI_EXPORTS, help='the list to update')
+    n = sub.add_parser('gen-used-names', help='what released packages use of the platform, for the tests of its repositories')
+    n.add_argument('--platform-war', required=True, metavar='UNPACKED_WAR', help='the unpacked war of a build the packages run on')
+    n.add_argument('--package', required=True, nargs='+', help='every released .zpkg, each version of a plugin that is in use')
+    n.add_argument('--out', required=True, metavar='DIR', help='where a list for each repository is written')
     args = parser.parse_args()
 
+    if args.command == 'gen-used-names':
+        try:
+            versions, used, left_out = used_names(args.platform_war, args.package)
+        except (IOError, OSError, ValueError) as e:
+            parser.error(str(e))
+        for reason in left_out:
+            print('left out: ' + reason)
+        write_used_names(args.out, versions, used)
+        return
     if args.command == 'gen-ui-exports':
         try:
             modules = shell_exports(installer_rules(args.platform_war), args.ui)

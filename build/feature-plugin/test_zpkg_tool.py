@@ -84,13 +84,28 @@ def add_installer(test, war):
     """Puts the zstack-ctl of zstack-utility, and the modules a plugin may use on the hosts, into a platform, as the build
     of the platform does."""
     utility = beside(test, 'ZPKG_TEST_UTILITY_REPO', 'zstack-utility')
-    files = ['zstackctl/feature_plugin.py'] + [name.replace('.', '/') + '.py' for name in zpkg_tool.AGENT_ALLOWED_MODULES]
+    files = ['zstackctl/feature_plugin.py', 'zstacklib/utils/__init__.py', 'zstacklib/utils/plugin.py']
+    files += [name.replace('.', '/') + '.py' for name in zpkg_tool.AGENT_ALLOWED_MODULES]
     for project, folder in (('zstackctl', 'tools'), ('kvmagent', 'ansible/kvm'), ('zstacklib', 'ansible/zstacklib')):
         folder = os.path.join(war, 'WEB-INF', 'classes', folder)
         os.makedirs(folder)
         with tarfile.open(os.path.join(folder, project + '-5.7.0.tar.gz'), 'w:gz', compresslevel=1) as tar:
             for f in (f for f in files if f.startswith(project + '/')):
                 tar.add(os.path.join(utility, project, f), '%s-5.7.0/%s' % (project, f))
+
+
+def add_page(war):
+    """Puts a page into a platform: one style class, and a page server that answers for the uuid of a VM."""
+    rules = zpkg_tool.installer_rules(war)
+    with open(os.path.join(war, 'WEB-INF', 'classes', 'tools', 'zstack_ui.bin'), 'wb') as out:
+        out.write(b'#!/bin/bash\nexit 1\n')
+        with tarfile.open(fileobj=out, mode='w:gz') as tar:
+            for name, text in ((rules.UI_PLACES, '{}'),
+                               ('zstack-ui/mf-manifest.json', json.dumps({'shared': [{'name': 'react', 'version': '19.3.1'}]})),
+                               ('zstack-ui/0c.a8.css', '.flex{display:flex}'),
+                               (rules.UI_SCHEMA, 'type Query {\n  vm(id: ID!): Vm\n}\n\ntype Vm {\n  uuid: ID!\n}\n')):
+                zpkg_tool._add_bytes(tar, './' + name, text.encode())
+    zpkg_tool.platform_page.cache_clear()
 
 
 class CheckCase(unittest.TestCase):
@@ -433,6 +448,60 @@ class TestPlatformBuild(unittest.TestCase):
         if not os.path.isdir(rules):
             add_installer(self, rules)
         return zpkg_tool.platform_problems(stage, [], os.path.join(war, 'WEB-INF', 'lib'), zpkg_tool.installer_rules(rules))
+
+    def test_what_released_packages_use_is_listed_for_each_repository(self):
+        war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING,
+                             'org/zstack/fake/ApiVO.java': 'package org.zstack.fake;\npublic class ApiVO { String name; }\n'})
+        add_installer(self, war)
+
+        def package(plugin_id, version, body, page='', agent='', slots=()):
+            stage = self.plugin(body, war)
+            page = '{Pg(t,e,i){var n=i("cLM");%s}}' % page
+            for name, text in {
+                    'plugin.yaml': yaml.safe_dump({'id': plugin_id, 'version': version, 'requires': {'contract': '>=1.8'}, 'ui': UI_PART}),
+                    'ui/slots.json': json.dumps(slots), 'ui/remote/index.js': TestUiCheck.CONSUMES, 'ui/remote/async/p.js': page,
+                    'agent/kvmagent/a.py': agent}.items():
+                os.makedirs(os.path.dirname(os.path.join(stage, name)), exist_ok=True)
+                with open(os.path.join(stage, name), 'w') as f:
+                    f.write(text)
+            return zpkg_tool.pack(stage, self.tmp)
+
+        def run():
+            argv = ['zpkg_tool.py', 'gen-used-names', '--platform-war', war, '--out', self.tmp, '--package'] + packages
+            with mock.patch.object(sys, 'argv', argv), mock.patch('sys.stdout', new_callable=io.StringIO) as out, \
+                    mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+                try:
+                    zpkg_tool.main()
+                except SystemExit:
+                    return err.getvalue()
+            return out.getvalue()
+
+        packages = [package('tpm', '1.10.0', 'api.ping("select a.name from ApiVO a");',
+                            '(0,r.gql)`query A { vm(id: 1) { uuid } }`;let q=(0,r.gql)`query A { vm(id: 1) { uuid name } }`;'
+                            '(0,a.jsx)(n.FeaturePluginTable,{className:"flex gone"})'),
+                    package('tpm', '1.9.0', 'api.hello(); api.hashCode();', agent='from zstacklib.utils import shell\nshell.run(shell.gone)',
+                            slots=[{'slot': 'detail.tab', 'resource': 'Host', 'module': './Tab', 'platformActions': ['org.zstack.fake.Base']},
+                                   {'slot': 'action.hide', 'resource': 'Host', 'module': 'delete'}]),
+                    package('net', '1.0.0', 'api.ping("");', '(0,a.jsx)("div",{className:"flex"})')]
+        zpkg_tool.platform_page.cache_clear()
+        self.assertIn('does not list what its page server answers', run())
+        add_page(war)
+        self.assertEqual(['left out: tpm 1.10.0: ui-query: Vm.name', 'left out: tpm 1.10.0: ui-style: gone',
+                          'left out: tpm 1.9.0: missing-member: zstacklib.utils.shell.gone'], run().splitlines())
+        lists = {}
+        for repository in zpkg_tool.USED_NAMES:
+            with open(os.path.join(self.tmp, repository + '.txt')) as f:
+                text = f.read()
+            self.assertTrue(text.startswith(zpkg_tool.USED_NAMES_HEAD))
+            lists[repository] = text[len(zpkg_tool.USED_NAMES_HEAD):].splitlines()
+        self.assertEqual({
+            'premium': ['#   net 1.0.0', '#   tpm 1.9.0 1.10.0', 'org.zstack.fake.Api net tpm', 'org.zstack.fake.Api#hello:()V tpm',
+                        'org.zstack.fake.Api#ping:(Ljava/lang/String;)V net tpm', 'org.zstack.fake.ApiVO#name tpm',
+                        'org.zstack.fake.Base tpm'],
+            'zstack-utility': ['#   tpm 1.9.0 1.10.0', 'zstacklib.utils.shell tpm', 'zstacklib.utils.shell.run tpm'],
+            'zstack-ui-next': ['#   net 1.0.0', '#   tpm 1.9.0 1.10.0', 'export FeaturePluginTable tpm',
+                               'place action.hide/Host/delete tpm', 'place detail.tab/Host tpm', 'query Query.vm tpm',
+                               'query Query.vm(id) tpm', 'query Vm.uuid tpm', 'style flex net tpm']}, lists)
 
     def test_member_references(self):
         war = self.war('a', {'org/zstack/fake/Base.java': BASE, 'org/zstack/fake/Api.java': API_WITH_PING})
@@ -1771,7 +1840,7 @@ class TestUiCheck(CheckCase):
         self.assertEqual([table], self.export_problems('{Pg(t,e,i){(0,i("aD").FeaturePluginTable)()}}', '>=1.8'))
 
     def test_queries_and_style_classes_are_those_of_the_page_of_the_platform(self):
-        chunk, rules = 'ui/remote/static/js/async/r.js', zpkg_tool.installer_rules(self.war)
+        chunk = 'ui/remote/static/js/async/r.js'
         remote = 'let q=(0,r.gql)`query A { vm(id: 1) { uuid name } }`;(0,a.jsx)("div",{className:"flex gone"})'
 
         def check(text, **files):
@@ -1781,16 +1850,7 @@ class TestUiCheck(CheckCase):
 
         # a war without its page package
         self.assertEqual(([], 2), check(remote))
-        zpkg_tool.platform_page.cache_clear()
-        with open(os.path.join(self.war, 'WEB-INF', 'classes', 'tools', 'zstack_ui.bin'), 'wb') as out:
-            out.write(b'#!/bin/bash\nexit 1\n')
-            with tarfile.open(fileobj=out, mode='w:gz') as tar:
-                for name, text in ((rules.UI_PLACES, '{}'), ('zstack-ui/mf-manifest.json', json.dumps({'shared': [{'name': 'react', 'version': '19.3.1'}]})),
-                                   ('zstack-ui/0c.a8.css', '.flex{display:flex}'),
-                                   (rules.UI_SCHEMA, 'type Query {\n  vm(id: ID!): Vm\n}\n\ntype Vm {\n  uuid: ID!\n}\n')):
-                    info = tarfile.TarInfo('./' + name)
-                    info.size = len(text)
-                    tar.addfile(info, io.BytesIO(text.encode()))
+        add_page(self.war)
         self.assertEqual((['ui-query: the page server of the platform does not know Vm.name (%s)' % chunk,
                            'ui-style: the platform has no style class gone (%s)' % chunk], 0), check(remote))
         self.assertEqual(([], 0), check(remote.replace(' name', ''), **{'ui/remote/static/css/r.css': '.gone{color:red}'}))

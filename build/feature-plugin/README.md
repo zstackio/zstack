@@ -36,6 +36,7 @@ packed, not run.
 | know what the contract is, what it opens and what contracts 1.9 through 1.11 add | [The plugin contract](#the-plugin-contract) |
 | move a package to contract 1.8 | [What contract 1.8 changes for earlier packages](#what-contract-18-changes-for-earlier-packages) |
 | name the hosts a package is for | [Limit a plugin to tested KVM hosts](#limit-a-plugin-to-tested-kvm-hosts) |
+| change the platform, and a test says that a plugin uses the name | [Names the released plugins use](#names-the-released-plugins-use) |
 
 **Take part in what the platform does (management node)**
 
@@ -474,6 +475,38 @@ a colour or a gap can differ, so it is a note.
 The tool that upgrades a pair of management nodes shows a refusal before its question, on both nodes, but the notes of a
 passed check only after `yes`, in the installation of the first node. `zstack-ctl plugin upgrade-check --war <zstack.war
 of the new version>` on one node shows them beforehand.
+
+### Names the released plugins use
+
+This is for whoever changes the platform. Customers run packages that were built for an earlier version of it, so what a
+package uses has to stay. Each repository has a list of these names with the plugins that use them, and a test in every
+merge request looks them up:
+
+| what plugins use of | list | test | run by |
+| --- | --- | --- | --- |
+| zstack and premium: classes, methods, fields, the fields of entities in queries | `premium/test-premium/src/test/resources/feature-plugin-names.txt` | `FeaturePluginNamesCase` in `JUnitCheckTestSuite` | UnitTest, for a change in zstack too |
+| zstack-utility: modules and functions of `kvmagent` and `zstacklib` | `tests/unit/kvmagent/feature-plugin-names.txt` | `tests/unit/kvmagent/test_feature_plugin_names.py` | UtilityUTNest |
+| zstack-ui-next: what the page server answers, places for parts of plugins, exports of the page toolkit, style classes | `packages/products/cloud/bff/src/feature-plugin-ui/feature-plugin-names.txt` | `feature-plugin-names.spec.ts` beside it | `.gitlab/ci/cloud-quality.yml` |
+
+A test that fails says which name is gone, which plugins use it and what to do:
+
+1. Keep the old name beside the new one: the old method calls the new one, the old field gives the value of the new one. A
+   style class that no page of the platform uses any more stays with `@source inline("<class>");` in
+   `packages/products/cloud/apps/core-shell/src/styles/tailwind.css`. Then there is nothing else to do.
+2. If the name has to go, take its line out of the list in the same merge request, for a change in zstack in a linked one of
+   premium. Tell the owner of the plugins, the last author of the list. They bring a package that does without the name
+   before a customer upgrades; without one the upgrade stops, or for a style shows a note.
+
+The lists are written from the released packages. Give the command every version of a plugin that is in use, also the older
+ones, and the unpacked war of a build they run on, then copy its three files over the lists:
+
+```
+python3 build/feature-plugin/zpkg_tool.py gen-used-names --platform-war <unpacked war> --package <dir>/*.zpkg --out <dir>
+```
+
+The head of a list names the packages. The command prints what the platform of that war does not have and leaves it out.
+Not listed are libraries of others, and the settings, menus and icons of the platform that a package names. That a name
+still does what a plugin expects no list can say.
 
 ### The plugin contract
 
