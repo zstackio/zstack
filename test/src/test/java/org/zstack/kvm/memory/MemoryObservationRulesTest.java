@@ -99,6 +99,10 @@ public class MemoryObservationRulesTest {
         String active = "{\"control\":\"drained\",\"reclaim\":{\"backend\":\"swap\"},\"bootId\":\"boot-1\",\"oomKilledVms\":[]}";
         response.state.put("reclaim", JSONObjectUtil.toObject("{\"reasons\":[\"SWAP_DISK_IO_ERROR\"]}", LinkedHashMap.class));
         assertEquals("swap-disk Failed SWAP_DISK_IO_ERROR", swapEvents(response, swap, active, now));
+        // A reboot starts the ZRAM service paused; the disk missing since is not reported by a later sample.
+        response.state.put("control", "paused");
+        assertEquals("swap-disk Failed SWAP_DISK_IO_ERROR", swapEvents(response, swap, active, now));
+        response.state.put("control", "drained");
         response.state.put("reclaim", Collections.singletonMap("backend", "swap"));
         response.state.put("bootId", "boot-1");
         response.state.put("oomKilledVms", JSONObjectUtil.toObject("[{\"vmUuid\":\"vm-1\",\"time\":\"10.5\"}]", java.util.ArrayList.class));
@@ -108,8 +112,13 @@ public class MemoryObservationRulesTest {
         // Without a license the configuration names no backend; the disk still in use is watched as before.
         assertEquals("swap-disk Failed SWAP_DISK_IO_ERROR",
                 swapEvents(response, desired("{\"control\":\"active\",\"zram\":{\"enabled\":false}}"), active, now));
-        // A drained Host reclaiming to the ZRAM pool stopped its services on purpose.
-        assertEquals("", swapEvents(response, desired("{\"control\":\"active\",\"reclaim\":{\"backend\":\"zram\"}}"), active, now));
+        // A paused or drained Host reclaiming to the ZRAM pool stopped its services on purpose.
+        response.state.put("ksm", Collections.singletonMap("serviceState", "failed"));
+        for (String control : new String[]{"paused", "drained"}) {
+            response.state.put("control", control);
+            assertEquals("", swapEvents(response,
+                    desired("{\"control\":\"active\",\"reclaim\":{\"backend\":\"zram\"},\"ksm\":{\"enabled\":true}}"), active, now));
+        }
     }
 
     @Test public void eachVmTheKernelKilledIsReportedOnce() {
