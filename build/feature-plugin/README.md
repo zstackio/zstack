@@ -3879,7 +3879,7 @@ looks, the entry has no field for it.
 | --- | --- |
 | type `java.lang.Boolean` | switch |
 | `validValues` in `@GlobalConfigValidation` | choice of these values |
-| `inNumberRange`, `numberGreaterThan` or `numberLessThan` in `@GlobalConfigValidation` | number with a unit; the dialog refuses one outside the bounds, which are allowed values themselves |
+| `inNumberRange`, `numberGreaterThan` or `numberLessThan` in `@GlobalConfigValidation` | whole number with a unit; the dialog refuses one outside the bounds, which are allowed values themselves, and a broken one such as 1.5 (up to m35 only the server refuses 1.5, after the dialog has closed) |
 | `<secret>true</secret>` (reserved) | password input, which sets and changes the value but does not clear it; the row shows `******` or 未设置, never the value |
 | anything else | text; it may be emptied when its default is empty |
 
