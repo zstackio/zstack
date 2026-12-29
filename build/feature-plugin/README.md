@@ -475,8 +475,11 @@ check refuses a class or a lambda of the plugin without a method that a type of 
 
 Before an upgrade of the platform the installer asks the same rules about every installed plugin: whatever of this, or of
 the operations its pages name in `platformActions`, the new platform no longer has stops the upgrade, and so does a
-method it newly asks the plugin for, until the plugin has a package that fits, is disabled or uninstalled. A style class
-is the exception: the page goes on working, a colour or a gap can differ, so it is a note.
+method it newly asks the plugin for, until the plugin has a package that fits, is disabled or uninstalled. A method of
+the plugin that the installed platform calls and the new one does not stops it as well: nothing would fail, but what the
+plugin does there would no longer be done. A package for both platforms keeps the old method and has the new one of the
+same name beside it. A style class is the exception: the page goes on working, a colour or a gap can differ, so it is a
+note.
 The tool that upgrades a pair of management nodes shows a refusal before its question, on both nodes, but the notes of a
 passed check only after `yes`, in the installation of the first node. `zstack-ctl plugin upgrade-check --war <zstack.war
 of the new version>` on one node shows them beforehand.
@@ -489,7 +492,7 @@ these names with the plugins that use them, and a test in every merge request lo
 
 | what plugins use of | list | test | run by |
 | --- | --- | --- | --- |
-| zstack and premium: classes, methods, fields, the fields of entities in queries, the methods without a body in a type that plugins implement (`#abstract:`) | `premium/test-premium/src/test/resources/feature-plugin-names.txt` | `FeaturePluginNamesCase` in `JUnitCheckTestSuite` | UnitTest, for a change in zstack too |
+| zstack and premium: classes, methods, fields, the fields of entities in queries, the methods that plugins implement, all without a body in a type they implement (`#abstract:`) | `premium/test-premium/src/test/resources/feature-plugin-names.txt` | `FeaturePluginNamesCase` in `JUnitCheckTestSuite` | UnitTest, for a change in zstack too |
 | zstack-utility: modules and functions of `kvmagent` and `zstacklib` | `tests/unit/kvmagent/feature-plugin-names.txt` | `tests/unit/kvmagent/test_feature_plugin_names.py` | UtilityUTNest |
 | zstack-ui-next: what the page server answers, places for parts of plugins, exports of the page toolkit, style classes | `packages/products/cloud/bff/src/feature-plugin-ui/feature-plugin-names.txt` | `feature-plugin-names.spec.ts` beside it | `cloud-feature-plugin` in `.gitlab/ci/cloud-quality.yml` |
 
@@ -499,7 +502,8 @@ A test that fails says which name is gone or which new method has no body, which
    style class that no page of the platform uses any more stays with `@source inline("<class>");` in
    `packages/products/cloud/apps/core-shell/src/styles/tailwind.css`. What is public or protected stays so. A new method in
    an interface or an abstract class gets a default body: a plugin that does not have it would fail when the platform
-   calls it, in the middle of a flow. Then there is nothing else to do.
+   calls it, in the middle of a flow. When it takes the place of an old method, the old one stays and the default body
+   calls it: a plugin has only the old one. Then there is nothing else to do.
 2. If that cannot be, take the line out of the list, or add the new method to the `#abstract:` line of its type, in the
    same merge request, for a change in zstack in a linked one of premium. Tell the owner of the plugins, the last author
    of the list. They bring a package that fits before a customer upgrades; without one the upgrade stops, or for a style
@@ -518,7 +522,8 @@ python3 build/feature-plugin/zpkg_tool.py gen-used-names --platform-war <unpacke
 
 The head of a list names the packages. The command prints what the platform of that war does not have and leaves it out.
 Not listed are libraries of others, and the settings, menus and icons of the platform that a package names. That a name
-still does what a plugin expects no list can say.
+still does what a plugin expects no list can say. Nor does any check see it when the platform keeps a method and no longer
+calls it, or calls it at another moment.
 
 ### The plugin contract
 

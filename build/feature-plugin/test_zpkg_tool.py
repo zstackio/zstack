@@ -499,7 +499,8 @@ class TestPlatformBuild(unittest.TestCase):
         self.assertEqual({
             'premium': ['#   net 1.0.0', '#   tpm 1.9.0 1.10.0', 'org.zstack.fake.Api net tpm', 'org.zstack.fake.Api#hello:()V tpm',
                         'org.zstack.fake.Api#ping:(Ljava/lang/String;)V net tpm', 'org.zstack.fake.ApiVO#name tpm',
-                        'org.zstack.fake.Base tpm', 'org.zstack.fake.Hook net', 'org.zstack.fake.Hook#abstract:off:(I)V,on:()V net'],
+                        'org.zstack.fake.Base tpm', 'org.zstack.fake.Hook net', 'org.zstack.fake.Hook#abstract:off:(I)V,on:()V net',
+                        'org.zstack.fake.Hook#off:(I)V net', 'org.zstack.fake.Hook#on:()V net'],
             'zstack-utility': ['#   tpm 1.9.0 1.10.0', 'zstacklib.utils.shell tpm', 'zstacklib.utils.shell.run tpm'],
             'zstack-ui-next': ['#   net 1.0.0', '#   tpm 1.9.0 1.10.0', 'export FeaturePluginTable tpm',
                                'place action.hide/Host/delete tpm', 'place detail.tab/Host tpm', 'query Query.vm tpm',
