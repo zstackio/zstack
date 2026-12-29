@@ -208,7 +208,7 @@ public class TestFeaturePluginDriverRemoval {
         assertTrue(file.createNewFile());
         manager.setFileDirPath(new File(file, "plugins").getAbsolutePath());
 
-        assertTrue(manager.start());
+        assertTrue(start());
 
         assertNotNull(manager.driver("legacy-sms-driver"));
     }
@@ -220,13 +220,13 @@ public class TestFeaturePluginDriverRemoval {
         writeFeaturePluginRecord("feature-probe", broken);
         writeDriverJar(new File(driverDir, "manual.jar"), "ProbeDriverV1", "1.0.0", false);
 
-        assertTrue(manager.start());
+        assertTrue(start());
         assertNotNull(manager.driver("feature-plugin-probe-driver"));
 
         // a refresh reports it, and so does the start for a driver somebody put there by hand
         assertThrows(RuntimeException.class, () -> manager.scan(driverDir));
         removeFeaturePluginRecord("feature-probe");
-        assertThrows(RuntimeException.class, manager::start);
+        assertThrows(RuntimeException.class, this::start);
     }
 
     @Test
@@ -235,9 +235,20 @@ public class TestFeaturePluginDriverRemoval {
         writeDriverJar(jar, "ProbeDriverV1", "1.0.0", false);
         assertTrue(new File(FeaturePlugins.recordDir(), "feature-probe.files").mkdirs());
 
-        assertTrue(manager.start());
+        assertTrue(start());
         assertNull(manager.optionalDriver("feature-plugin-probe-driver"));
         assertThrows(RuntimeException.class, () -> manager.scan(driverDir));
+    }
+
+    // a platform started for the tests loads no drivers
+    private boolean start() {
+        boolean unitTest = CoreGlobalProperty.UNIT_TEST_ON;
+        CoreGlobalProperty.UNIT_TEST_ON = false;
+        try {
+            return manager.start();
+        } finally {
+            CoreGlobalProperty.UNIT_TEST_ON = unitTest;
+        }
     }
 
     private void writeFeaturePluginRecord(String pluginId, File driverJar) throws Exception {

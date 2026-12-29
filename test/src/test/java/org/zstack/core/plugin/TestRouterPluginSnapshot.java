@@ -515,7 +515,8 @@ public class TestRouterPluginSnapshot {
 
     // The one node n1 lists every package, the disabled ones too; loaded are those that run on it.
     private RouterPluginSnapshot onOneNode(Tables tables, Supplier<Collection<String>> loaded) {
-        DatabaseGlobalProperty.GLockWaitTimeout = 0L; // the class of the lock reads it when it is loaded
+        // as the platform's start sets it: the class of the lock reads it when it is loaded, and keeps it
+        DatabaseGlobalProperty.GLockWaitTimeout = TimeUnit.HOURS.toSeconds(8);
         return new RouterPluginSnapshot(tables.dbf(), new FeaturePluginCoordinator() {
             @Override
             Map<String, GetFeaturePluginsOnNodeReply> pluginsOnNodes(Map<String, String> silent) {

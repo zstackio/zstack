@@ -305,15 +305,11 @@ public class TestContractVersion {
     }
 
     @Test
-    public void thePluginListIsAdminOnly() {
+    public void thePluginListIsAdminOnly() throws Exception {
         // as every other feature plugin API: the request checker refuses it to any session but the admin account's
         assertFalse(APIGetFeaturePluginsMsg.class.isAnnotationPresent(SuppressCredentialCheck.class));
-        RBAC.PluginRbac rbac = RBAC.addContractDescriptions("trial",
-                Arrays.asList(FeaturePluginPermissions.class, APIGetFeaturePluginsMsg.class), getClass().getClassLoader());
-        try {
-            assertTrue(RBAC.isAdminOnlyAPI(APIGetFeaturePluginsMsg.class.getName()));
-        } finally {
-            RBAC.remove(rbac);
-        }
+        // the platform reads its permissions when this class is loaded
+        Class.forName("org.zstack.core.Platform");
+        assertTrue(RBAC.isAdminOnlyAPI(APIGetFeaturePluginsMsg.class.getName()));
     }
 }

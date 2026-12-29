@@ -11,6 +11,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.cloudbus.AbstractEventFacadeCallback;
 import org.zstack.core.cloudbus.AutoOffEventCallback;
 import org.zstack.core.cloudbus.EventCallback;
@@ -206,7 +207,8 @@ public class TestSecretPluginSettings {
             return dbf;
         }
 
-        // the caller's transaction; a nested one joins it
+        // the caller's transaction; a nested one joins it. A started platform asks its own manager for one as well
+        @Transactional
         void inTransaction(Runnable runnable) {
             depth++;
             try {

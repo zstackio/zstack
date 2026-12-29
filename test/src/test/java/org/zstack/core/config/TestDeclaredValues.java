@@ -2,6 +2,7 @@ package org.zstack.core.config;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.transaction.annotation.Transactional;
 import org.zstack.core.cloudbus.EventFacade;
 import org.zstack.core.config.GlobalConfigCanonicalEvents.UpdateEvent;
 import org.zstack.core.db.DatabaseFacade;
@@ -88,6 +89,13 @@ public class TestDeclaredValues {
         @Override
         void afterCommit(Runnable runnable) {
             commit.add(runnable);
+        }
+
+        // the transaction of its caller
+        @Override
+        @Transactional
+        public void updateValueInCurrentTransaction(Object val) {
+            super.updateValueInCurrentTransaction(val);
         }
 
         @Override

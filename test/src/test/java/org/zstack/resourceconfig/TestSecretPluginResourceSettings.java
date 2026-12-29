@@ -1213,6 +1213,8 @@ public class TestSecretPluginResourceSettings {
             Field g = ResourceConfigFacadeImpl.class.getDeclaredField("gcf");
             g.setAccessible(true);
             g.set(maskingFacade, gcf);
+            // a started platform has these maskers already, with the settings it knows
+            LOG_MASKS.clear("messageMaskers");
             ResourceConfigFacadeImpl.registerSecretLogMaskers(maskingFacade::isSecretSetting);
         }
         return maskingFacade;

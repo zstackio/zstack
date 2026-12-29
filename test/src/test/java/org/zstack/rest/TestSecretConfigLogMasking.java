@@ -48,7 +48,9 @@ public class TestSecretConfigLogMasking {
     private static final Set<String> SECRETS = ConcurrentHashMap.newKeySet();
 
     @BeforeClass
-    public static void register() {
+    public static void register() throws Exception {
+        // a started platform has these maskers already, with the settings it knows
+        LOG_MASKS.clear("messageMaskers");
         // registered once, as the facade's start does; the predicate reads the test registry at mask time
         ResourceConfigFacadeImpl.registerSecretLogMaskers((category, name) ->
                 SECRETS.contains(GlobalConfig.produceIdentity(category, name)));

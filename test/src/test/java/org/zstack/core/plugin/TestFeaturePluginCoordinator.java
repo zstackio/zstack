@@ -71,6 +71,7 @@ public class TestFeaturePluginCoordinator {
     private static final String SHA_NEW = repeat('b');
     private static File dataDir;
     private static String platformDataDir;
+    private static long lastChange;
 
     private StubLoader loader;
     private FeaturePluginCoordinator coordinator;
@@ -201,8 +202,13 @@ public class TestFeaturePluginCoordinator {
         File dir = FeaturePlugins.recordDir();
         FileUtils.writeStringToFile(new File(dir, id + ".yaml"), String.format("id: %s\nname: %s\nversion: %s\n"
                 + "sha256: %s\nmn:\n  jars: []\n", id, id, version, sha256), StandardCharsets.UTF_8);
-        // the records are read again when their folder changed
-        dir.setLastModified(dir.lastModified() + 1000);
+        changed(dir);
+    }
+
+    // the records are read again when the time of their folder is another: two changes in one tick of the clock are two
+    private static void changed(File dir) {
+        lastChange = Math.max(lastChange, dir.lastModified()) + 1000;
+        dir.setLastModified(lastChange);
     }
 
     // as zstack-ctl leaves the record of a disabled plugin, which has no files
@@ -1036,7 +1042,7 @@ public class TestFeaturePluginCoordinator {
     private static void removeRecord(String id) {
         File dir = FeaturePlugins.recordDir();
         FileUtils.deleteQuietly(new File(dir, id + ".yaml"));
-        dir.setLastModified(dir.lastModified() + 1000);
+        changed(dir);
         FeaturePlugins.clearState(id);
     }
 
@@ -1989,6 +1995,7 @@ public class TestFeaturePluginCoordinator {
 
     public static class ReadyBean implements ManagementNodeReadyExtensionPoint {
         static final List<String> called = new CopyOnWriteArrayList<>();
+        static final CountDownLatch end = new CountDownLatch(1);
         private String does;
 
         public void setDoes(String does) {
@@ -2003,7 +2010,7 @@ public class TestFeaturePluginCoordinator {
             }
             if (does.equals("hangs")) {
                 try {
-                    new CountDownLatch(1).await();
+                    end.await();
                 } catch (InterruptedException e) {
                     throw new IllegalStateException(e);
                 }
@@ -2083,6 +2090,7 @@ public class TestFeaturePluginCoordinator {
             assertFalse(failures.contains("works"));
             assertEquals(1, Collections.frequency(ReadyBean.called, "works"));
         } finally {
+            ReadyBean.end.countDown();
             for (String id : ids) {
                 FileUtils.deleteQuietly(new File(FeaturePlugins.recordDir(), id + ".yaml"));
                 FeaturePlugins.clearState(id);
