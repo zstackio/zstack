@@ -7,7 +7,7 @@ doc {
 
     category "memoryOptimization"
 
-    desc """释放物理机的磁盘转存设备（以长任务提交），不准备新的盘：物理机重置已排空的ZRAM设备并不再使用该盘，管理节点清除该物理机记录的磁盘转存设备，之后该盘可再作为交换盘或磁盘转存设备使用。需先对该物理机关闭内存压缩和磁盘转存并排空，否则长任务以MEMORY_BACKEND_PREPARATION_INVALID失败并给出原因（如ZRAM_ENABLED、WRITEBACK_ENABLED、MEMORY_SERVICE_NOT_DRAINED）。同一物理机已有盘的准备或释放进行中时，本请求以MEMORY_HOST_BUSY拒绝。"""
+    desc """释放物理机的磁盘转存设备（以长任务提交），不准备新的盘：物理机重置已排空的ZRAM设备并不再使用该盘，管理节点清除该物理机记录的磁盘转存设备，之后该盘可再作为交换盘或磁盘转存设备使用。需先排空该物理机的内存压缩池；回收方式为内存压缩时，还需先关闭内存压缩和磁盘转存，回收方式为磁盘交换时不检查这两个开关。不满足时长任务以MEMORY_BACKEND_PREPARATION_INVALID失败并给出原因（如ZRAM_ENABLED、WRITEBACK_ENABLED、MEMORY_SERVICE_NOT_DRAINED）。同一物理机已有盘的准备或释放进行中时，本请求以MEMORY_HOST_BUSY拒绝。"""
 
     rest {
         request {
