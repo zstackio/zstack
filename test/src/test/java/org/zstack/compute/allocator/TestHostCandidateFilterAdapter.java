@@ -447,6 +447,132 @@ public class TestHostCandidateFilterAdapter {
                 .map(ErrorCode::getDetails).collect(Collectors.toList()));
     }
 
+    // as a package that keeps a VM off a host only as long as another one is left
+    private static HostCandidateFilter avoiding(String host, List<Object[]> calls) {
+        HostCandidateFilter always = refusing(Collections.singletonMap(host, "avoided"), calls);
+        return (vm, op, candidates) -> {
+            Map<String, ErrorCode> refused = always.refuse(vm, op, candidates);
+            return candidates.size() > 1 ? refused : null;
+        };
+    }
+
+    // the candidates of each call, one after another
+    private static String asked(List<Object[]> calls) {
+        return calls.stream().map(call -> String.valueOf(call[2])).collect(Collectors.joining(" "));
+    }
+
+    @Test
+    public void aFilterThatLooksAtAllCandidatesLeavesAHostWhateverItsName() throws Exception {
+        Map<String, String> others = new LinkedHashMap<>();
+        others.put("h2", "no network");
+        others.put("h3", "no network");
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        List<Object[]> calls = new ArrayList<>();
+        adapter.add("p1", Collections.singletonList(avoiding("h1", calls)));
+        adapter.add("p2", Collections.singletonList(refusing(others, calls)));
+        assertEquals(Collections.singletonList("h1"), uuids(adapter.filterHostCandidates(hosts("h1", "h2", "h3"), spec())));
+        assertEquals("[h1, h2, h3] [h2, h3] [h1, h2, h3] [h1]", asked(calls));
+
+        // the names exchanged: a host is left at once, and nothing is asked twice
+        calls.clear();
+        adapter.add("p1", Collections.singletonList(refusing(others, calls)));
+        adapter.add("p2", Collections.singletonList(avoiding("h1", calls)));
+        assertEquals(Collections.singletonList("h1"), uuids(adapter.filterHostCandidates(hosts("h1", "h2", "h3"), spec())));
+        assertEquals("[h1, h2, h3] [h1]", asked(calls));
+    }
+
+    @Test
+    public void eachPluginThatRefusedAHostIsAskedAfterAllOthersUntilAHostIsLeft() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        List<Object[]> first = new ArrayList<>();
+        List<Object[]> middle = new ArrayList<>();
+        List<Object[]> last = new ArrayList<>();
+        adapter.add("p1", Collections.singletonList(refusing(Collections.singletonMap("h3", "full"), first)));
+        adapter.add("p2", Collections.singletonList(avoiding("h1", middle)));
+        adapter.add("p3", Collections.singletonList(refusing(Collections.singletonMap("h2", "no network"), last)));
+        assertEquals(Collections.singletonList("h1"), uuids(adapter.filterHostCandidates(hosts("h1", "h2", "h3"), spec())));
+        assertEquals("[h1, h2, h3] [h3] [h1, h2, h3]", asked(first));
+        assertEquals("[h1, h2] [h1, h2, h3] [h1]", asked(middle));
+        assertEquals("[h2] [h2, h3] [h1, h2]", asked(last));
+    }
+
+    @Test
+    public void theFirstErrorStandsWhereNoOrderLeavesAHost() throws Exception {
+        HostCandidateFilterAdapter adapter = adapter(5000);
+        List<Object[]> calls = new ArrayList<>();
+        adapter.add("p1", Collections.singletonList(refusing(Collections.singletonMap("h1", "one"), calls)));
+        adapter.add("p2", Collections.singletonList(refusing(Collections.emptyMap(), calls)));
+        adapter.add("p3", Collections.singletonList(refusing(Collections.singletonMap("h2", "two"), calls)));
+        adapter.add("p4", Collections.singletonList(refusing(Collections.singletonMap("h3", "three"), calls)));
+        ErrorCodeList error = refusalOf(adapter, "h1", "h2", "h3");
+        assertEquals("feature plugin[p4] failed in HostCandidateFilter: left no host: h3: three; "
+                + "refused before by feature plugin[p1]: h1: one; refused before by feature plugin[p3]: h2: two", error.getDetails());
+        assertEquals(Arrays.asList("three", "one", "two"), error.getCauses().stream()
+                .map(ErrorCode::getDetails).collect(Collectors.toList()));
+        // once, once with p1 and once with p3 after all others
+        assertEquals(3 * 4, calls.size());
+
+        // one plugin alone refuses hosts, with two filters: nothing is asked twice
+        calls.clear();
+        adapter.remove("p1");
+        adapter.remove("p3");
+        adapter.add("p4", Arrays.asList(refusing(Collections.singletonMap("h2", "two"), calls),
+                refusing(Collections.singletonMap("h3", "three"), calls)));
+        assertEquals("feature plugin[p4] failed in HostCandidateFilter: left no host: h3: three; "
+                + "refused before by feature plugin[p4]: h2: two", refusalOf(adapter, "h2", "h3").getDetails());
+        assertEquals(3, calls.size());
+    }
+
+    @Test
+    public void aFilterThatFailsOrIsSilentWhenAskedAgainLeavesNoHost() throws Exception {
+        CountDownLatch never = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        Runnable[] second = new Runnable[1];
+        HostCandidateFilter strict = (vm, op, candidates) -> {
+            if (calls.incrementAndGet() == 2) {
+                second[0].run();
+            }
+            return Collections.singletonMap("h2", reason("no network"));
+        };
+        List<Runnable> failures = Arrays.asList(() -> {
+            throw new IllegalStateException("broken");
+        }, () -> {
+            throw new OperationFailureException(reason("the networks are being read"));
+        }, () -> {
+            try {
+                never.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        HostCandidateFilterAdapter adapter = adapter(300);
+        adapter.add("p2", Collections.singletonList(avoiding("h1", new ArrayList<>())));
+        try {
+            for (HostCandidateFilter filter : Arrays.asList(strict, mustAnswer(strict))) {
+                adapter.add("p3", Collections.singletonList(filter));
+                for (HostAllocatorSpec spec : Arrays.asList(spec(),
+                        startedBy(adapter, new HaStartVmInstanceMsg(), HostAllocationPurpose.HA_START))) {
+                    for (Runnable failure : failures) {
+                        second[0] = failure;
+                        calls.set(0);
+                        // without p3's answer p2 would leave h2, which p3 has refused
+                        assertEquals("feature plugin[p3] failed in HostCandidateFilter: left no host: h2: no network; "
+                                + "refused before by feature plugin[p2]: h1: avoided", errorOf(adapter, spec).getDetails());
+                        assertEquals(2, calls.get());
+                    }
+                }
+            }
+            // the next plugin is asked last all the same
+            adapter.add("p1", Collections.singletonList(refusing(Collections.singletonMap("h3", "full"), new ArrayList<>())));
+            second[0] = failures.get(0);
+            calls.set(0);
+            assertEquals(Collections.singletonList("h1"), uuids(adapter.filterHostCandidates(hosts("h1", "h2", "h3"), spec())));
+            assertEquals(3, calls.get());
+        } finally {
+            never.countDown();
+        }
+    }
+
     @Test
     public void aFilterThatThrowsItsOwnErrorFailsTheAllocationWithIt() throws Exception {
         HostCandidateFilterAdapter adapter = adapter(5000);

@@ -752,6 +752,9 @@ tags, confirmation lines and the result listener in the same order as before.
 On the form of a new VM, switching between an offering and custom values remounts the component, and so does
 clearing the image for `rootDisk`: derive what it shows from its props and keep no state in it.
 
+Without any change of a package, a platform with 1.11 asks the host filters again where they leave no host for a VM, see
+"When no host is left" in [Host candidates](#host-candidates).
+
 ### What contract 1.10 adds
 
 Nothing changes for earlier packages. A platform with contract 1.8 or 1.9 ignores what a package declares of these: it
@@ -1630,7 +1633,8 @@ candidates the platform left, all to be read only, and returns host uuid -> reas
 makes it from the plugin's `ORG_ZSTACK_PLUGIN_<ID>_` codes: users read it in their language. For a create the VM's
 record exists, without a host; for the list of candidates for a VM not yet created, `vm` is a stand-in with the uuid
 `Platform.FAKE_UUID` carrying the requested offering, image and default network. The filters of several plugins run
-one after another in plugin id order, each seeing the candidates the earlier ones left.
+one after another in plugin id order, each seeing the candidates the earlier ones left (but see "When no host is left"
+below).
 
 动态资源调度 asks the same question before it advises or starts a migration, with the operation `Migrate` and the other
 hosts of the cluster it looks at: in each of its runs once for each VM that could leave a host above the threshold. A
@@ -1649,7 +1653,18 @@ allocation goes on with the hosts it was asked about (see "A call that does not 
 and logged. With `hostAllocator.concurrent` on, at most four calls of one filter run at a time and a further call waits
 for its turn within its own bound; one whose bound passes while it waits is not made and refuses no host either.
 
-A filter that refuses every candidate left fails the allocation with `feature plugin[<id>] failed in
+**When no host is left (contract 1.11).** A filter may look at all candidates, such as one that keeps a VM off a host only
+while there is another. Then it matters when it is asked. Say plugin A refuses host 1 while another host is left, and B
+refuses every host but host 1: asked in this order they leave no host, the other way round they leave host 1. The names
+of the packages must not decide that, so where no host is left the platform asks again. Each package that refused hosts
+before the last one is asked once more after all others: these come in their order, beginning with all candidates, and
+this package gets the hosts they leave. The first round that leaves a host decides. In such a round no host is used
+without the answer of each filter, whether it must answer (below) or not. Nothing is asked twice while hosts are left,
+nor when one package alone refuses hosts. So `refuse` can be called more than once for one allocation, with other
+candidates each time: do not count the calls in it. A platform of an earlier contract asks each filter once, in the order
+of the names.
+
+If no round leaves a host, the allocation fails with the error of the first one: `feature plugin[<id>] failed in
 HostCandidateFilter: left no host: <host uuid>: <reason>; ...`, at most five hosts listed and the rest counted (`and
 <n> more`), the reasons of plugins that refused other hosts before it after them. That text, in English, is the
 error's `details`; its message is the first host's reason in the user's language, and the listed reasons are the
@@ -1724,8 +1739,8 @@ five-second limit and late-call handling as for host filters apply. A filter may
 with `kind()`: `HostCandidatePreference.LOCATION` for a place, such as the cluster the VM comes from, or
 `HostCandidatePreference.LOAD` for the hosts with the most room. Those for a place are asked first, then the ones without
 a kind, those for the load last: a VM first stays where it belongs, and the load decides among what is left. Beans of
-the same kind go in plugin ID order, as all of them do on 1.9. Filters need no such order: a host that one of them
-refuses is out, whichever comes first.
+the same kind go in plugin ID order, as all of them do on 1.9. Filters need no such order: where they leave no host, the
+platform asks them again in other orders, see "When no host is left" in [Host candidates](#host-candidates).
 
 ```java
     @Override
