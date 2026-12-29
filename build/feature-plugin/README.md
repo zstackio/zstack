@@ -498,8 +498,12 @@ A test that fails says which name is gone, which plugins use it and what to do:
    premium. Tell the owner of the plugins, the last author of the list. They bring a package that does without the name
    before a customer upgrades; without one the upgrade stops, or for a style shows a note.
 
-The lists are written from the released packages. Give the command every version of a plugin that is in use, also the older
-ones, and the unpacked war of a build they run on, then copy its three files over the lists:
+UnitTest starts `JUnitCheckTestSuite` only when `JUnitTestSuite` before it had no failure. A run that fails there has not
+looked up the names yet.
+
+The three lists are written once more directly before the merge requests of a release, from the packages that are
+released then. Give the command every version of a plugin that a customer has, also the older ones, and the unpacked war
+of a build they run on, then copy its three files over the lists:
 
 ```
 python3 build/feature-plugin/zpkg_tool.py gen-used-names --platform-war <unpacked war> --package <dir>/*.zpkg --out <dir>
