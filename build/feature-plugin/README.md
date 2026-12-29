@@ -3987,6 +3987,10 @@ await run({
 });
 ```
 
+The operation log shows `name` as the operation and `resourceName` as 操作资源. Name every resource the call is about,
+such as all the VMs of a batch: the audit of the platform knows them only one by one. The log keeps the first 1024
+characters. A platform up to contract 1.11 may have no entry for a call with a longer text, so shorten it in the package.
+
 The operation runs in the session of the user, with the platform's rights, checks, quota and audit; the operation
 record is that of the plugin call. The declaration grants no right, it only says what the package's pages may ask for:
 the page server sends the call with the header `X-Plugin-Platform-Apis` and the declared classes, and the management
