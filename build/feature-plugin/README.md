@@ -132,8 +132,9 @@ packed, not run.
 | know what stays of the plugin while an administrator has it disabled | [Disable and enable](#disable-and-enable) | `managementNodeReady()` |
 | know what a load, an installation and a start of a node do with the plugin | [Loading and lifecycle](#loading-and-lifecycle) | `lifecycle` |
 
-The packer also knows `replace.block` and `drivers/`. Each serves one kind of package that is made together
-with the platform. Ask the developers of the platform before you use one.
+The packer also knows `replace.block` ("A part in the place of a native one" in [Page slots](#page-slots)) and
+`drivers/`. Each serves one kind of package that is made together with the platform. Ask the developers of the
+platform before you use one.
 
 ## Limit a plugin to tested KVM hosts
 
@@ -2709,9 +2710,27 @@ Treat parameters as user input. Validate each id and enforce resource access on 
 An open page stays mounted, with what the user typed, while another plugin is installed, upgraded or
 removed. A new package of its own plugin mounts the page anew, and the page goes away
 with its package or its route. A change of the license, of the user's rights or of the session takes every plugin
-page away until the new state is known. A timer or listener that a part started ends only when the part ends it: do so
-when the component unmounts, or it runs on in the browser until the page is loaded again. While the file of a part is
-loading, a sign stands in its place and the rest of the page can be used.
+page away until the new state is known. While the file of a part is loading, a sign stands in its place and the rest of
+the page can be used.
+
+**Timers and listeners.** The platform ends none of them. Start a timer, a listener on `window` or `document`, an
+observer or a connection in an effect, and end it in the function that the effect returns: React calls it when the part
+goes, with another tab or page as well as after an upgrade, a disabling or a removal of the package.
+
+```tsx
+useEffect(() => {
+  const timer = window.setInterval(readAgain, 5000);
+  window.addEventListener("focus", readAgain);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", readAgain);
+  };
+}, [readAgain]);
+```
+
+Start nothing at the top level of a file. The code of a version that was upgraded or removed stays in every page that is
+open at that time, and what it started there runs on until the user loads the page again. To repeat a query use
+`pollInterval` of `useFeaturePluginQuery`, which ends with the part.
 
 ### Cloud page components
 
@@ -3016,7 +3035,7 @@ load-failed text. The platform's slots:
 | slot | resource | page | the module gets | what the page does |
 | --- | --- | --- | --- | --- |
 | `detail.tab` | every name with a detail page, such as `Host` and `VmInstance`; `HaStrategic` (1.9) | the resource's detail page | `{resourceUuid, resource}` | adds one tab per slot, labelled `title` ("Detail pages") |
-| `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` (the row) | appends one column per slot, headed `title` |
+| `list.column` | `SecurityGroupRule` | security group detail, the rules tabs | `{resourceUuid, resource, refreshCount}` | appends one column per slot, headed `title` |
 | `list.column` | `Host.VmInstance` | host detail, related virtual machines | `{resourceUuid, resource, parentUuid, pageUuids, refreshCount}` | `parentUuid` identifies the host. Cells share a read-only array of unique VM UUIDs for the current page. Use it to batch requests and discard results when the page or parent changes. |
 | `list.column` | `VmInstance` | main VM list (excluding selectors, vCenter and custom queries) | `{resourceUuid, resource, pageUuids, refreshCount}` | Shares read-only, unique UUIDs across cells on the current page for batched lookups. The plugin handles display. |
 | `list.column` | every other list that takes one, such as `Volume` and `Cluster.Host` | the list | `{resourceUuid, resource, parentUuid?, pageUuids, refreshCount}` | the same. `parentUuid` is the object on whose page the list stands. |
@@ -3079,11 +3098,51 @@ drawer. A deleted VM shows no tab of a plugin.
 its own tabs, for settings that belong to high availability. The page is about no single object: `resourceUuid` is an
 empty string and there is no `resource`. It has tabs only while high availability is enabled as a whole.
 
-**`resource` of a detail page or a row.** For `Host`, `Host.VmInstance`, `VmInstance`, `SecurityGroupRule`,
-`IAM2Project` and `Cluster` it is what the page has loaded. For every other name it has only `uuid`, `name`, `state`
-and `status`, as far as the object has them: the rest of the platform's queries changes with every release. Read what
-else you need with `useFeaturePluginListRead` or from the plugin's server part, with the usual permission checks there.
-`resourceUuid` is always set but on `HaStrategic`; check `resource` before you read it.
+**What a part gets.** The page hands a module these props and nothing else:
+
+| part | props |
+| --- | --- |
+| cell of a list, `list.column` | `resourceUuid` and `resource`: the object of the row. `pageUuids`: the UUIDs of the rows on the page. `parentUuid`: the object on whose page the list stands. `refreshCount`, `refresh` |
+| tab or field of a page, `detail.tab`, `detail.field` | `resourceUuid` and `resource`: the object of the page. `refresh` |
+| button in the menu of a list, of a row or of a page, `list.action` | `resource`: here the name of the list. `selectedUuids`: the UUID of one object or of several. `parentUuid`. In place also `close` and `refresh`; a page of the plugin finds the first three in the `state` of its address |
+| control above a list, `list.toolbar` | `query`: the request of the list with `start`, `limit`, `conditions`, `sortBy`, `sortDirection` and on some lists other values. `variables`: the rest of the request. `loading`, `parentUuid`, `refresh`. Where the part can filter the list, `filterCondition` and `setFilterCondition` |
+| field of a form for objects that exist: `CloneVmInstance`, `ResizeRootVolume`, `ResizeDataVolume`, `DeleteIAM2Project` | `resourceUuids`. `resources`: the objects the form was opened on. `onChange`, `onSubmitted` |
+| field of a form that creates something | `resourceUuids` and `resources`, both empty. `values`: the choices made so far, each a text, a number, true or false, or a list of texts. `onChange`, `onSubmitted` |
+| provider in a form, `form.variant` | `zoneUuid`, `value`, `onChange` |
+| part in the place of a native one, `replace.block` | `inputs`, `onChange` |
+| button in the console, `console.action` with `./Name` | `uuid`, `title`, `trigger` |
+| card, `dashboard.card` | nothing |
+| page of the plugin | nothing; where its address has parameters, `routeParams` |
+
+An object in `resource` or `resources` has `uuid`, `name`, `state` and `status`, and these fields besides:
+
+| part | fields |
+| --- | --- |
+| `VmInstance` in a `detail.tab`, a `detail.field` or a `list.column` | `architecture`, `clusterUuid`, `platform`, `systemTag.antiSpoofing`, `systemTag.vmDriver` |
+| `CloneVmInstance` | `architecture`, `cpuNum`, `host.name`, `hostUuid`, `hypervisorType`, `lastHost.name`, `lastHostUuid`, `memorySize`, `platform`, `zoneUuid`, of each of the `vmNics` the `l3NetworkUuid`, of each of the `allVolumes` the `size`, the `type`, `primaryStorage.type` and `primaryStorage.uuid` |
+| every other | none |
+
+A field that the object does not have is null or missing. The rest of what the platform's pages load changes with every
+release: read what else you need with `useFeaturePluginListRead` or from the plugin's server part, with the usual
+permission checks there. `resourceUuid` is always set but on `HaStrategic`; check `resource` before you read it.
+
+Platforms up to m35 (build 944) hand over more: the whole row for `Host`, `Host.VmInstance`, `VmInstance`,
+`SecurityGroupRule`, `IAM2Project` and `Cluster` and in the four forms for objects that exist. Do not use it, later
+platforms do not hand it over.
+
+**A part in the place of a native one (reserved).** `replace.block` puts a module in the place of one part of a page.
+Such a package is made together with the platform: `inputs` belongs to the page and can change with a release, so the
+package is built and tested again for each release it is used on.
+
+| `resource` | `inputs` | the value for `onChange` |
+| --- | --- | --- |
+| `L2Create.nicPicker`, the NIC when an L2 network is created | `options`: `{value, label}`, both the name of a NIC. `value`: the name chosen, or `""`. `disabled`. `clusterUuids` | the `value` of an option, or `""` |
+| `PerformanceAnalysis.exportFilters`, the choice of metrics in the export of the performance analysis | `metrics`: for the name of a metric the values chosen. `metricOptions`: `{metric, label, thresholdUnit?, thresholdStatistic: "average"}`. `valueOptions`: `{value, label}` for `average`, `top` and `low`. `performanceFilters`: `{metric, symbol, value}`. `symbols`: `GreaterEqual`, `LessEqual` | `{metrics, performanceFilters}` in the same form, at most one filter for a metric |
+| `Directory.siblingOrder`, the order of the VM directories of a zone | `nodes`: every directory as `{id, name, parentId}`. `zoneUuid`. `move`: `{dragIds, parentId, index}` after the user has moved one | `{nodes, ids, draggable}`: the same `nodes`, the ids of all in the new order, each at a place of its own siblings, and whether the user can move them |
+
+`inputs.controlProps` holds the id, the class and the `aria-` attributes of the native control: give them to yours. The
+page refuses any other value. Its own part stays when two packages replace the same one, when the file has not come
+after five seconds, and when the module throws.
 
 A package with a page part needs Cloud UI toolkit 1.8.0 or later in the 1.x series: the installation refuses it on
 an earlier shell. A node syncing a desired version it cannot load can remove
@@ -3434,7 +3493,7 @@ table above says so, the UUIDs of the page, not the other rows. A `detail.field`
 dialogs beside its value (there is no slot for a page action). A `form.field`'s resource is the operation the dialog
 calls, so one plugin field serves every dialog of that operation that offers the slot (those in the table); an
 operation started elsewhere carries no plugin option. In a resize `form.field`, `resourceUuids` are the uuids of the
-volumes being resized, and `resources` the rows the dialog was opened on: the VMs in a VM's dialog, the volumes or
+volumes being resized, and `resources` the objects the dialog was opened on: the VMs in a VM's dialog, the volumes or
 block volumes in the others; read `resourceUuids`. A `form.field` brings its own label: its `title` is not shown (it
 heads a `list.column` and labels a `detail.field` or a `detail.tab`), the module renders the label with the field. The page
 sets the field in line with its form: in the column of the inputs in the dialogs that resize a volume or clone a VM and
