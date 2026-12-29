@@ -1152,8 +1152,10 @@ public class MemoryRepository {
 
     // ------------------------------------------------------ public state
 
+    /** Hosts removed after a failed add, or while a migration still holds them, keep their internal record. */
     public List<String> hostsWithState() {
-        return transaction(em -> Q.New(MemoryStateVO.class).select(MemoryStateVO_.hostUuid).listValues());
+        return transaction(em -> SQL.New("select s.hostUuid from MemoryStateVO s, HostVO h where h.uuid = s.hostUuid",
+                String.class).list());
     }
 
     /**
