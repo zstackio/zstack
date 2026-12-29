@@ -452,7 +452,23 @@ public class VmInstanceBase extends AbstractVmInstance {
         VmInstanceVO updated = new SQLBatchWithReturn<VmInstanceVO>() {
             @Override
             protected VmInstanceVO scripts() {
-                return update.update() == 0 ? null : findByUuid(self.getUuid(), VmInstanceVO.class);
+                int rows;
+                if (expected == VmInstanceState.Stopped && self.getHostUuid() == null
+                        && VmInstanceConstant.USER_VM_TYPE.equals(self.getType())) {
+                    // Deleting HostEO clears lastHostUuid. Keep the check and state change in one UPDATE.
+                    rows = databaseFacade.getEntityManager().createNativeQuery(
+                            "UPDATE VmInstanceVO SET state = :next WHERE uuid = :uuid AND state = 'Stopped' " +
+                            "AND hostUuid IS NULL AND (lastHostUuid = :lastHostUuid OR " +
+                            "(lastHostUuid IS NULL AND (:lastHostUuid IS NULL OR " +
+                            "NOT EXISTS (SELECT 1 FROM HostEO WHERE uuid = :lastHostUuid))))")
+                            .setParameter("uuid", self.getUuid())
+                            .setParameter("next", next.toString())
+                            .setParameter("lastHostUuid", self.getLastHostUuid())
+                            .executeUpdate();
+                } else {
+                    rows = update.update();
+                }
+                return rows == 0 ? null : findByUuid(self.getUuid(), VmInstanceVO.class);
             }
         }.execute();
         if (updated == null) {
