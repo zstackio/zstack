@@ -23,10 +23,12 @@ import org.zstack.header.network.l3.L3NetworkVO;
 import org.zstack.header.network.l3.L3NetworkVO_;
 import org.zstack.header.network.service.*;
 import org.zstack.header.vm.VmAfterAttachNicExtensionPoint;
+import org.zstack.header.vm.VmDetachNicExtensionPoint;
 import org.zstack.header.vm.VmInstanceInventory;
 import org.zstack.header.vm.VmInstanceSpec;
 import org.zstack.header.vm.VmInstanceState;
 import org.zstack.header.vm.VmInstanceVO;
+import org.zstack.header.vm.VmInstanceVO_;
 import org.zstack.header.vm.VmNicInventory;
 import org.zstack.header.vm.VmNicSpec;
 import org.zstack.header.vm.VmNicVO;
@@ -45,11 +47,12 @@ import java.util.concurrent.TimeUnit;
  * Created by frank on 10/13/2015.
  */
 public class UserdataExtension extends AbstractNetworkServiceExtension implements Component,
-        SecurityGroupGetDefaultRuleExtensionPoint, VmAfterAttachNicExtensionPoint, UserdataMetadataManager {
+        SecurityGroupGetDefaultRuleExtensionPoint, VmAfterAttachNicExtensionPoint,
+        VmDetachNicExtensionPoint, UserdataMetadataManager {
     private static final NetworkServiceType REGISTERED_USERDATA_TYPE = UserdataConstant.USERDATA_TYPE;
-    private static final int APPLY_USERDATA_AFTER_ATTACH_NIC_RETRY_TIMES = 3;
-    private static final long APPLY_USERDATA_AFTER_ATTACH_NIC_INITIAL_DELAY_SECONDS = 0;
-    private static final long APPLY_USERDATA_AFTER_ATTACH_NIC_RETRY_DELAY_SECONDS = 5;
+    private static final int REFRESH_USERDATA_RETRY_TIMES = 3;
+    private static final long REFRESH_USERDATA_INITIAL_DELAY_SECONDS = 0;
+    private static final long REFRESH_USERDATA_RETRY_DELAY_SECONDS = 5;
 
     private CLogger logger = Utils.getLogger(UserdataExtension.class);
 
@@ -200,8 +203,9 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
             return;
         }
 
-        scheduleApplyUserdataAfterAttachNic(vm.getUuid(), nicUuid,
-                APPLY_USERDATA_AFTER_ATTACH_NIC_INITIAL_DELAY_SECONDS, 1);
+        scheduleRefreshUserdataMetadata(vm.getUuid(), nicUuid, null,
+                String.format("attaching nic[uuid:%s]", nicUuid),
+                REFRESH_USERDATA_INITIAL_DELAY_SECONDS, 1);
         completion.success();
     }
 
@@ -210,7 +214,38 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         completion.done();
     }
 
-    private boolean needRefreshUserdataAfterAttachNic(String nicUuid, VmInstanceInventory vm) {
+    @Override
+    public void preDetachNic(VmNicInventory nic) {
+    }
+
+    @Override
+    public void beforeDetachNic(VmNicInventory nic) {
+    }
+
+    @Override
+    public void afterDetachNic(VmNicInventory nic) {
+        if (nic == null || nic.getVmInstanceUuid() == null) {
+            return;
+        }
+
+        boolean running = Q.New(VmInstanceVO.class)
+                .eq(VmInstanceVO_.uuid, nic.getVmInstanceUuid())
+                .eq(VmInstanceVO_.state, VmInstanceState.Running)
+                .isExists();
+        if (!running) {
+            return;
+        }
+
+        scheduleRefreshUserdataMetadata(nic.getVmInstanceUuid(), null, nic.getUuid(),
+                String.format("detaching nic[uuid:%s]", nic.getUuid()),
+                REFRESH_USERDATA_INITIAL_DELAY_SECONDS, 1);
+    }
+
+    @Override
+    public void failedToDetachNic(VmNicInventory nic, ErrorCode error) {
+    }
+
+    private boolean needRefreshUserdataMetadata(String attachedNicUuid, String excludedNicUuid, VmInstanceInventory vm) {
         if (!VmInstanceState.Running.toString().equals(vm.getState())) {
             return false;
         }
@@ -219,19 +254,26 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
             return false;
         }
 
-        return !isAttachedNicOnDefaultL3(nicUuid, vm);
+        if (attachedNicUuid != null) {
+            return !isAttachedNicOnDefaultL3(attachedNicUuid, vm);
+        }
+
+        return vm.getVmNics() != null && vm.getVmNics().stream()
+                .anyMatch(nic -> vm.getDefaultL3NetworkUuid().equals(nic.getL3NetworkUuid())
+                        && !Objects.equals(excludedNicUuid, nic.getUuid()));
     }
 
-    private void scheduleApplyUserdataAfterAttachNic(String vmUuid, String nicUuid, long delaySeconds, int currentAttempt) {
+    private void scheduleRefreshUserdataMetadata(String vmUuid, String attachedNicUuid, String excludedNicUuid,
+                                                 String triggerReason, long delaySeconds, int currentAttempt) {
         thdf.submitTimeoutTask(() -> thdf.chainSubmit(new ChainTask(null) {
             @Override
             public String getSyncSignature() {
-                return String.format("refresh-userdata-metadata-after-attach-nic-vm-%s", vmUuid);
+                return String.format("refresh-userdata-metadata-vm-%s", vmUuid);
             }
 
             @Override
             public void run(SyncTaskChain chain) {
-                applyUserdataAfterAttachNic(vmUuid, nicUuid, currentAttempt, new NoErrorCompletion(chain) {
+                refreshUserdataMetadataAsync(vmUuid, attachedNicUuid, excludedNicUuid, triggerReason, currentAttempt, new NoErrorCompletion(chain) {
                     @Override
                     public void done() {
                         chain.next();
@@ -241,13 +283,14 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
 
             @Override
             public String getName() {
-                return String.format("refresh-userdata-metadata-after-attach-nic-vm-%s", vmUuid);
+                return String.format("refresh-userdata-metadata-vm-%s", vmUuid);
             }
         }),
                 TimeUnit.SECONDS, delaySeconds);
     }
 
-    private void applyUserdataAfterAttachNic(String vmUuid, String nicUuid, int currentAttempt, NoErrorCompletion completion) {
+    private void refreshUserdataMetadataAsync(String vmUuid, String attachedNicUuid, String excludedNicUuid,
+                                              String triggerReason, int currentAttempt, NoErrorCompletion completion) {
         try {
             VmInstanceVO vmVO = dbf.findByUuid(vmUuid, VmInstanceVO.class);
             if (vmVO == null) {
@@ -256,12 +299,15 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
             }
 
             VmInstanceInventory vm = VmInstanceInventory.valueOf(vmVO);
-            if (!needRefreshUserdataAfterAttachNic(nicUuid, vm)) {
+            if (!needRefreshUserdataMetadata(attachedNicUuid, excludedNicUuid, vm)) {
                 completion.done();
                 return;
             }
 
-            applyUserdata(vm, new Completion(null) {
+            Class<?> lifecycleExtension = attachedNicUuid != null
+                    ? VmAfterAttachNicExtensionPoint.class
+                    : VmDetachNicExtensionPoint.class;
+            applyUserdata(vm, excludedNicUuid, lifecycleExtension, new Completion(null) {
                 @Override
                 public void success() {
                     completion.done();
@@ -269,19 +315,19 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
 
                 @Override
                 public void fail(ErrorCode errorCode) {
-                    retryApplyUserdataAfterAttachNic(vmUuid, nicUuid, currentAttempt, errorCode, null);
+                    retryRefreshUserdataMetadata(vmUuid, attachedNicUuid, excludedNicUuid, triggerReason, currentAttempt, errorCode, null);
                     completion.done();
                 }
             });
         } catch (Throwable t) {
             if (t instanceof Error) {
-                logger.warn(String.format("fatal error happened when refreshing userdata metadata after attaching nic[uuid:%s] to vm[uuid:%s]",
-                        nicUuid, vmUuid), t);
+                logger.warn(String.format("fatal error happened when refreshing userdata metadata after %s for vm[uuid:%s]",
+                        triggerReason, vmUuid), t);
                 completion.done();
                 throw (Error) t;
             }
 
-            retryApplyUserdataAfterAttachNic(vmUuid, nicUuid, currentAttempt, null, t);
+            retryRefreshUserdataMetadata(vmUuid, attachedNicUuid, excludedNicUuid, triggerReason, currentAttempt, null, t);
             completion.done();
         }
     }
@@ -302,10 +348,15 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
             return;
         }
 
-        applyUserdata(VmInstanceInventory.valueOf(vmVO), completion);
+        applyUserdata(VmInstanceInventory.valueOf(vmVO), null, null, completion);
     }
 
-    private void applyUserdata(VmInstanceInventory vm, Completion completion) {
+    private boolean backendHandlesExtension(UserdataBackend bkd, Class<?> extensionClass) {
+        return extensionClass.isInstance(bkd)
+                && pluginRgty.getExtensionList(extensionClass).contains(bkd);
+    }
+
+    private void applyUserdata(VmInstanceInventory vm, String excludedNicUuid, Class<?> lifecycleExtension, Completion completion) {
         L3NetworkVO defaultL3VO = Q.New(L3NetworkVO.class)
                 .eq(L3NetworkVO_.uuid, vm.getDefaultL3NetworkUuid())
                 .find();
@@ -322,6 +373,10 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         }
 
         UserdataBackend bkd = getUserdataBackend(provider.getType());
+        if (lifecycleExtension != null && backendHandlesExtension(bkd, lifecycleExtension)) {
+            completion.success();
+            return;
+        }
         if (!defaultL3.getIpVersions().contains(IPv6Constants.IPv4) && !bkd.supportsIpv6Only()) {
             completion.success();
             return;
@@ -331,26 +386,28 @@ public class UserdataExtension extends AbstractNetworkServiceExtension implement
         struct.setL3NetworkUuid(vm.getDefaultL3NetworkUuid());
         struct.setParametersFromVmInventory(vm);
         struct.setUserdataList(new UserdataBuilder().buildByVmUuid(vm.getUuid()));
+        struct.setExcludedNicUuid(excludedNicUuid);
 
         bkd.applyUserdata(struct, completion);
     }
 
-    private void retryApplyUserdataAfterAttachNic(String vmUuid, String nicUuid, int currentAttempt, ErrorCode errorCode, Throwable t) {
+    private void retryRefreshUserdataMetadata(String vmUuid, String attachedNicUuid, String excludedNicUuid,
+                                              String triggerReason, int currentAttempt, ErrorCode errorCode, Throwable t) {
         String reason = errorCode == null ? t.toString() : errorCode.toString();
-        String warn = String.format("failed to refresh userdata metadata after attaching nic[uuid:%s] to vm[uuid:%s], attempt %s/%s, %s",
-                nicUuid, vmUuid, currentAttempt, APPLY_USERDATA_AFTER_ATTACH_NIC_RETRY_TIMES, reason);
+        String warn = String.format("failed to refresh userdata metadata after %s for vm[uuid:%s], attempt %s/%s, %s",
+                triggerReason, vmUuid, currentAttempt, REFRESH_USERDATA_RETRY_TIMES, reason);
         if (t == null) {
             logger.warn(warn);
         } else {
             logger.warn(warn, t);
         }
 
-        if (currentAttempt >= APPLY_USERDATA_AFTER_ATTACH_NIC_RETRY_TIMES) {
+        if (currentAttempt >= REFRESH_USERDATA_RETRY_TIMES) {
             return;
         }
 
-        scheduleApplyUserdataAfterAttachNic(vmUuid, nicUuid,
-                APPLY_USERDATA_AFTER_ATTACH_NIC_RETRY_DELAY_SECONDS, currentAttempt + 1);
+        scheduleRefreshUserdataMetadata(vmUuid, attachedNicUuid, excludedNicUuid, triggerReason,
+                REFRESH_USERDATA_RETRY_DELAY_SECONDS, currentAttempt + 1);
     }
 
     @Override

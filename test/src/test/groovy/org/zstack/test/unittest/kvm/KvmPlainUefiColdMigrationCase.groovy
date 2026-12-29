@@ -37,11 +37,15 @@ import org.zstack.header.errorcode.OperationFailureException
 import org.zstack.header.host.CheckFileOnHostReply
 import org.zstack.header.host.HostInventory
 import org.zstack.header.host.HostVO
+import org.zstack.header.message.Message
 import org.zstack.header.message.MessageReply
 import org.zstack.header.message.NeedReplyMessage
 import org.zstack.header.tag.SystemTagVO
 import org.zstack.header.tpm.entity.TpmVO
+import org.zstack.header.vm.APIStartVmInstanceMsg
 import org.zstack.header.vm.HaStartVmInstanceMsg
+import org.zstack.header.vm.RestoreVmInstanceMsg
+import org.zstack.header.vm.StartVmInstanceMsg
 import org.zstack.header.vm.VmInstanceConstant.VmOperation
 import org.zstack.header.vm.VmInstanceInventory
 import org.zstack.header.vm.VmInstanceSpec
@@ -228,7 +232,7 @@ class KvmPlainUefiColdMigrationCase {
 
     @Test
     void csmDestinationWriteFailureFailsMigration() {
-        when(VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN)).thenReturn('UEFI_WITH_CSM')
+        useCsm()
         def done = mock(Completion)
         extension.copyStoppedVmHostFiles(vmUuid, 'source', 'target', checkTpmKey, done)
         respond([success: true, hostFiles: [[vmUuid: vmUuid, type: 'NvRam', fileFormat: 'Raw', contentBase64: 'YQ==']]])
@@ -520,6 +524,10 @@ class KvmPlainUefiColdMigrationCase {
         return cmd
     }
 
+    private void useCsm() {
+        when(VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN)).thenReturn('UEFI_WITH_CSM')
+    }
+
     private VmInstanceSpec stoppedStart(String source, String destination, boolean managed) {
         new VmInstanceSpec(vmInventory: new VmInstanceInventory(uuid: vmUuid, architecture: 'x86_64',
                 lastHostUuid: source, state: VmInstanceState.Stopped.toString()),
@@ -576,10 +584,21 @@ class KvmPlainUefiColdMigrationCase {
 
     @Test
     void localRootPlacementWinsOverLastStoppedHostOnStart() {
+        checkLocalRootPlacement()
+    }
+
+    @Test
+    void csmStartChecksTheLocalRootOwnerWithoutCopyingAgain() {
+        useCsm()
+        checkLocalRootPlacement()
+    }
+
+    private void checkLocalRootPlacement() {
         def location = mock(Query, RETURNS_SELF)
         when(em.createNativeQuery(contains('LocalStorageResourceRefVO'))).thenReturn(location)
         when(location.resultList).thenReturn(['C'])
         def spec = stoppedStart('A', 'C', false)
+        spec.message = new APIStartVmInstanceMsg()
         spec.vmInventory.rootVolumeUuid = 'root'
         def done = mock(Completion)
         extension.preInstantiateVmResource(spec, done)
@@ -587,6 +606,7 @@ class KvmPlainUefiColdMigrationCase {
         respond([success: true, hostFiles: [[vmUuid: vmUuid, type: 'NvRam', operation: 'Check']]])
         verify(done).success()
         verify(location).setParameter('root', 'root')
+        assert requests*.uri == [KVMConstant.READ_VM_HOST_FILE_PATH]
 
         when(location.resultList).thenReturn([])
         extension.preInstantiateVmResource(spec, mock(Completion))
@@ -768,11 +788,29 @@ class KvmPlainUefiColdMigrationCase {
 
     @Test
     void plainStartUsesLastHostEvenWhenReturningToAnOldHost() {
+        checkPlainStartAcrossHosts()
+    }
+
+    @Test
+    void csmStartCopiesLatestVariablesWithoutAnExplicitColdMigration() {
+        useCsm()
+        checkPlainStartAcrossHosts()
+    }
+
+    private Completion preparePlainStart(String source, String target, Message message = new APIStartVmInstanceMsg()) {
+        def spec = stoppedStart(source, target, false)
+        spec.message = message
+        def done = mock(Completion)
+        extension.preInstantiateVmResource(spec, done)
+        return done
+    }
+
+    private void checkPlainStartAcrossHosts() {
         def values = [A: 'V1', B: 'V0']
         ['B', 'C', 'A'].eachWithIndex { destination, i ->
             def source = ['A', 'B', 'C'][i]
-            def done = mock(Completion)
-            extension.preInstantiateVmResource(stoppedStart(source, destination, false), done)
+            def message = i == 1 ? new StartVmInstanceMsg() : new APIStartVmInstanceMsg()
+            def done = preparePlainStart(source, destination, message)
             verify(done, never()).success()
             assert requests.last().host == source && requests.last().cmd.hostFiles[0].vmUuid == vmUuid
             respond([success: true, hostFiles: [[vmUuid: vmUuid, type: 'NvRam', fileFormat: 'Raw',
@@ -786,6 +824,114 @@ class KvmPlainUefiColdMigrationCase {
             values[destination] = "V${i + 2}".toString()
         }
         assert requests.size() == 6
+    }
+
+    @Test
+    void csmStartNeverReplacesAnUnreadableStoreWithATemplate() {
+        useCsm()
+        ['A', 'B'].each { target ->
+            def done = preparePlainStart('A', target, new StartVmInstanceMsg())
+            assert requests*.host == ['A']
+            assert requests.first().cmd.hostFiles[0].operation == (target == 'A' ? 'Check' : null)
+            unavailableSource()
+            verify(done).fail(any(ErrorCode))
+            verify(done, never()).success()
+            assert requests*.uri == [KVMConstant.READ_VM_HOST_FILE_PATH]
+            requests.clear()
+        }
+        verify(preparePlainStart(null, 'B')).fail(any(ErrorCode))
+        assert requests.empty
+    }
+
+    @Test
+    void csmWithoutEdkHistoryAllowsLocalInitializationButProtectsExistingRemoteFiles() {
+        useCsm()
+        when(KVMSystemTags.VM_EDK.hasTag(vmUuid)).thenReturn(false)
+        [null, 'A'].each { source ->
+            verify(preparePlainStart(source, 'A')).success()
+        }
+        assert requests.empty
+
+        def failed = preparePlainStart('A', 'B')
+        assert requests*.host == ['A']
+        unavailableSource()
+        verify(failed).fail(any(ErrorCode))
+        assert requests.size() == 1
+        requests.clear()
+        checkPlainStartAcrossHosts()
+    }
+
+    @Test
+    void csmStartRetriesFromTheSourceAfterReadAndWriteFailures() {
+        useCsm()
+        def offline = preparePlainStart('A', 'B')
+        assert requests*.host == ['A']
+        def error = new ErrorCode(details: 'host unavailable')
+        requests.last().callback.fail(error)
+        verify(offline).fail(error)
+        verify(offline, never()).success()
+
+        def invalid = preparePlainStart('A', 'B')
+        respond([success: true, hostFiles: [[vmUuid: vmUuid, type: 'NvRam', error: 'invalid firmware']]])
+        verify(invalid).fail(any(ErrorCode))
+        assert requests*.host == ['A', 'A']
+
+        def failed = startUntilPlainWrite()
+        respond([success: false, error: 'write failed'])
+        verify(failed).fail(any(ErrorCode))
+        verify(failed, never()).success()
+
+        def retried = startUntilPlainWrite()
+        respond([success: true])
+        verify(retried).success()
+    }
+
+    @Test
+    void plainWriteRequiresExplicitSuccessBeforeStart() {
+        [[:], [error: 'write failed'], [success: true, error: 'write failed'], [success: false]].each { response ->
+            def done = startUntilPlainWrite()
+            respond(response)
+            verify(done).fail(any(ErrorCode))
+            verify(done, never()).success()
+        }
+    }
+
+    private Completion startUntilPlainWrite() {
+        requests.clear()
+        def done = preparePlainStart('A', 'B')
+        assert requests*.host == ['A']
+        respond([success: true, hostFiles: [[vmUuid: vmUuid, type: 'NvRam', fileFormat: 'Raw', contentBase64: 'VjE=']]])
+        assert requests*.host == ['A', 'B']
+        verify(done, never()).success()
+        return done
+    }
+
+    @Test
+    void csmOnlyPreparesUnregisteredFilesOnOrdinaryX86Starts() {
+        useCsm()
+        def spec = stoppedStart('A', 'B', false)
+        def expectNoFileAccess = {
+            def done = mock(Completion)
+            extension.preInstantiateVmResource(spec, done)
+            verify(done).success()
+            assert requests.empty
+        }
+        [null, new RestoreVmInstanceMsg(), new HaStartVmInstanceMsg()].each { message ->
+            spec.message = message
+            expectNoFileAccess()
+        }
+        spec.message = new APIStartVmInstanceMsg()
+        [VmOperation.NewCreate, VmOperation.Reboot].each { operation ->
+            spec.currentVmOperation = operation
+            expectNoFileAccess()
+        }
+        spec.currentVmOperation = VmOperation.Start
+        spec.vmInventory.architecture = 'aarch64'
+        expectNoFileAccess()
+
+        spec.vmInventory.architecture = 'x86_64'
+        when(files.isExists()).thenReturn(true)
+        expectNoFileAccess()
     }
 
     @Test
@@ -1193,7 +1339,7 @@ class KvmPlainUefiColdMigrationCase {
 
     @Test
     void csmUsesConfiguredFirmwareWithoutInheritedSecureBoot() {
-        when(VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN)).thenReturn('UEFI_WITH_CSM')
+        useCsm()
         def spec = stoppedStart('A', 'A', false)
         def config = mock(ResourceConfigFacade)
         def setting = mock(ResourceConfig)
@@ -1217,7 +1363,7 @@ class KvmPlainUefiColdMigrationCase {
 
     @Test
     void csmColdMigrationRejectsMissingPlainStore() {
-        when(VmSystemTags.BOOT_MODE.getTokenByResourceUuid(vmUuid, VmSystemTags.BOOT_MODE_TOKEN)).thenReturn('UEFI_WITH_CSM')
+        useCsm()
         def done = mock(Completion)
         extension.copyStoppedVmHostFiles(vmUuid, 'source', 'target', checkTpmKey, done)
         unavailableSource()
