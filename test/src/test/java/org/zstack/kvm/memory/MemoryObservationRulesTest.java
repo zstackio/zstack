@@ -121,6 +121,28 @@ public class MemoryObservationRulesTest {
         }
     }
 
+    @Test public void aDiskMissingFromAnArrayInUseIsReportedOnceUntilTheArrayIsComplete() {
+        long now = System.currentTimeMillis();
+        MemoryAgentResponse response = serviceObservation(now);
+        String complete = "{\"raid1\":{\"degraded\":[]}}", degraded = "{\"raid1\":{\"degraded\":[\"md127\"]}}";
+        // The array stays in use on a paused or drained Host.
+        for (String control : new String[]{"active", "paused", "drained"}) {
+            MemoryStateVO policy = desired("{\"control\":\"" + control + "\"}");
+            response.state.put("control", control);
+            response.state.put("raid1", JSONObjectUtil.toObject("{\"degraded\":[\"md127\"]}", LinkedHashMap.class));
+            assertEquals("disk-raid1 Failed RAID1_DEGRADED:md127", swapEvents(response, policy, complete, now));
+            assertEquals("disk-raid1 Failed RAID1_DEGRADED:md127", swapEvents(response, policy, null, now));
+            assertEquals("", swapEvents(response, policy, degraded, now));
+            response.state.put("raid1", JSONObjectUtil.toObject("{\"degraded\":[]}", LinkedHashMap.class));
+            assertEquals("disk-raid1 Recovered RAID1_COMPLETE", swapEvents(response, policy, degraded, now));
+            // An array that could not be read in between has recovered all the same.
+            assertEquals("disk-raid1 Recovered RAID1_COMPLETE", swapEvents(response, policy, "{}", now));
+            assertEquals("", swapEvents(response, policy, complete, now));
+            response.state.remove("raid1");
+            assertEquals("", swapEvents(response, policy, degraded, now));
+        }
+    }
+
     @Test public void eachVmTheKernelKilledIsReportedOnce() {
         long now = System.currentTimeMillis();
         MemoryAgentResponse response = serviceObservation(now);
