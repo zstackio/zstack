@@ -2804,7 +2804,8 @@ A new Cloud remote takes its components from `@zstack/design-biz-cloud/feature-p
 Keep the existing workspace dependencies on `@zstack/design-biz-cloud` and `@zstack/mf-hub`.
 In `rsbuild.config.ts` import `{ featurePluginShared, featurePluginUsedExports }` from `"@zstack/mf-hub"`. Pass
 `shared: featurePluginShared` to the existing `pluginModuleFederation` call and add `featurePluginUsedExports` to
-`plugins`: the build then writes down what the page takes of the toolkit. Keep the remote
+`plugins`: the build then writes down what the page takes of the toolkit. The mf-hub of a Cloud UI with toolkit 1.8.0 or
+older does not have it and the build would stop there: leave it out when you build against that one. Keep the remote
 name, exposes, asset prefix and routes; `check` refuses an entry whose `module` the remote does not expose. Import the
 components from the v1 entry in the example below.
 It uses the shell's implementation without a local fallback.
