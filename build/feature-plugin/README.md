@@ -3199,7 +3199,9 @@ An object in `resource` or `resources` has `uuid`, `name`, `state` and `status`,
 
 A field that the object does not have is null or missing. The rest of what the platform's pages load changes with every
 release: read what else you need with `useFeaturePluginListRead` or from the plugin's server part, with the usual
-permission checks there. `resourceUuid` is always set but on `HaStrategic`; check `resource` before you read it.
+permission checks there. `resourceUuid` is always set but on `HaStrategic`; check `resource` before you read it. On the
+page of a snapshot group `resource` is one snapshot of the group; up to m35 `resourceUuid` and `parentUuid` are the word
+`detail` there when a list has opened the page, so find the group by that snapshot, `resource.uuid`.
 
 Platforms up to m35 (build 944) hand over more: the whole row for `Host`, `Host.VmInstance`, `VmInstance`,
 `SecurityGroupRule`, `IAM2Project` and `Cluster` and in the four forms for objects that exist. Do not use it, later
