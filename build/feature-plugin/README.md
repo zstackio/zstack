@@ -326,9 +326,12 @@ set.dnsmasq("host-record=mail.example.local,192.0.2.20", "mx-host=example.local,
         "caa-record=example.local,0,issue,ca.example.com", "txt-record=example.local,\"v=spf1 mx -all\"");
 ```
 
-Before a platform goes back to a version without router plugins, uninstall the plugins with a router part. The older
-router agent writes firewall rules again that it cannot read in full, and leaves out the conditions it does not know: a
-rule that drops the traffic above a limit then drops all of it.
+Before a platform goes back to a version without router plugins, uninstall the plugins with a router part, also those
+that are disabled; `zstack-ctl rollback_management_node` names them and changes nothing until then. The older router agent
+writes firewall rules again that it cannot read in full, and leaves out the conditions it does not know: a rule that drops
+the traffic above a limit then drops all of it. While the management node runs, uninstall them on the page and wait a
+minute for the connected routers to drop the parts. When it does not run, `zstack-ctl plugin uninstall <id>` does it; the
+routers keep the parts then, so restart them after the rollback.
 
 Autowire `RouterPluginCommands` and `RouterFillIns` into the plugin's own beans (`@Autowired`): each injection gets
 an instance bound to the plugin that defined the bean's class, so no call names a plugin and a plugin reaches only its
