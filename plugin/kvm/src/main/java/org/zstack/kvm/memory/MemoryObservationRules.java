@@ -24,8 +24,9 @@ public final class MemoryObservationRules {
      * previous sample. A paused or drained Host stops its services on purpose,
      * so only its recoveries are reported; a Host meant to be active whose
      * service stopped without a drain reports it stopped, and its failure is
-     * reported. A Host reclaiming to its swap disk keeps the ZRAM service
-     * drained, so its drained samples report the swap disk.
+     * reported. A Host reclaiming to its swap disk has no use for the ZRAM
+     * service, which is drained, or paused where a reboot started it, so its
+     * samples report the swap disk whatever that service is doing.
      */
     static List<HostMemoryOptimizationServiceStateChangedData> serviceEvents(String host,
             MemoryAgentResponse response, MemoryStateVO current, String previousSample, long now) {
@@ -101,7 +102,7 @@ public final class MemoryObservationRules {
         }
         Object control = state.get("control");
         boolean active = "active".equals(desired.get("control"));
-        if (!active || !("active".equals(control) || "stopped".equals(control) || swapBackend && "drained".equals(control))) {
+        if (!active || !("active".equals(control) || "stopped".equals(control) || swapBackend)) {
             // A replaced swap disk is enabled before its Host is resumed: without that recovery, the next
             // failure would be taken for the one already reported.
             result.removeIf(event -> "Failed".equals(event.getStatus()));
