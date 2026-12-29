@@ -4937,6 +4937,11 @@ for hosts, and gets it from `GET /zstack/v1/feature-plugins/<id>/hosts`.
   `Failed` with the reason, the node starts without it, and half a minute later the alarm "Feature Plugin Load Failed"
   names every plugin that did not load. An install fails and is undone. While the step still hangs, the same package is refused at once; a
   corrected package loads without a restart of the node. What the step registers later is taken off when it ends.
+- The nodes of a pair do not unload a plugin at the same moment. A message of the plugin to a node that has unloaded it
+  gets no answer, and an answer to such a node is lost too: the log there has `unable to parse message from HTTP`, and
+  the sender waits for the whole timeout of its message. So let `stop()` answer those who still wait for one (the bean
+  needs `Component` in the Spring XML, see [Start a plugin](#start-a-plugin)), and each of them once: the answer of the
+  other node can come at the same moment.
 - The `managementNodeReady()` of the plugins run after those of the platform, once at each start of a node; of a plugin
   loaded into a running node, at the end of its load.
 - An install changes nothing when another running management node does not answer within ten seconds, and a change waits
