@@ -897,6 +897,9 @@ def _jar_base(jar):
 def platform_problems(stage, classes, platform_lib, rules):
     """What a plugin cannot do on one platform build: members it lacks, entity names it takes, jars it has."""
     problems = rules.missing_members(class_files(stage), platform_class_index(platform_lib))
+    trees = [tree for _, tree in agent_sources(stage)]
+    if trees:
+        problems += rules.missing_agent_names(trees, rules.agent_modules(os.path.dirname(platform_lib)))
     # JPQL names entities by their simple names
     plugin_entities = [name for name, strings, _, _ in classes if ENTITY in strings]
     if plugin_entities:

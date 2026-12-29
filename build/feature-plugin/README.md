@@ -454,11 +454,14 @@ the types of the visible annotations); type annotations (on a use of a type) are
 is unsigned.
 
 The check reads the methods and fields the plugin uses from the classes of each build named with `--platform-war`, so a
-package that would fail to link on a build is refused there (`missing-member`, `missing-class`). From the same war it
-takes the rules of the installation, in `WEB-INF/classes/tools/zstackctl-*.tar.gz`, and answers with the sentences of
-zstack-ctl. Before an upgrade of the platform the installer asks the same rules about every installed plugin: a class or
-member that the new platform no longer has stops the upgrade, until the plugin has a package that does without it, is
-disabled or uninstalled.
+package that would fail to link on a build is refused there (`missing-member`, `missing-class`). In the text of a JPQL
+query it looks up the entities and the fields behind their aliases (`select vm.name from VmInstanceVO vm`), in a text put
+together at run time those of its constant parts. In the Python of the package it looks up what is taken from the modules
+of `kvmagent` and `zstacklib`; a name asked for with `hasattr()` or used in a `try` that catches `AttributeError` may be
+absent. From the same war it takes the rules of the installation, in `WEB-INF/classes/tools/zstackctl-*.tar.gz`, and
+answers with the sentences of zstack-ctl. Before an upgrade of the platform the installer asks the same rules about every
+installed plugin: whatever of this the new platform no longer has stops the upgrade, until the plugin has a package that
+does without it, is disabled or uninstalled.
 
 ### The plugin contract
 
@@ -4439,6 +4442,9 @@ if (!license.isAuthorized("<module-id>")) {
   afterwards); and a restore of an uninstall backup cannot bring back rows whose resource is gone:
   the resource stays deleted, and the dump, which mysqldump writes with foreign key checks off, puts such rows back
   pointing at nothing, where no cascade removes them.
+- The statements of `lifecycle` may name a table or a column of the platform that a later version drops. The check before
+  the upgrade then says so (it compares words, not the statements' meaning): the uninstall would stop at the statement,
+  before it changes anything. Uninstall the plugin before the upgrade, or after it with a version that does without them.
 - The tables of every installed plugin are read from their packages in the plugin repository.
   While one of those packages is missing or cannot be read, an install or upgrade whose schema files create a
   table that exists already, and the uninstall or data removal of a plugin with tables or API timeouts, are

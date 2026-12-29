@@ -81,12 +81,16 @@ def beside(test, variable, *names):
 
 
 def add_installer(test, war):
-    """Puts the zstack-ctl of zstack-utility into a platform, as the build of the platform does."""
-    rules = os.path.join(beside(test, 'ZPKG_TEST_UTILITY_REPO', 'zstack-utility'), 'zstackctl', 'zstackctl', 'feature_plugin.py')
-    tools = os.path.join(war, 'WEB-INF', 'classes', 'tools')
-    os.makedirs(tools)
-    with tarfile.open(os.path.join(tools, 'zstackctl-5.7.0.tar.gz'), 'w:gz') as tar:
-        tar.add(rules, 'zstackctl-5.7.0/zstackctl/feature_plugin.py')
+    """Puts the zstack-ctl of zstack-utility, and the modules a plugin may use on the hosts, into a platform, as the build
+    of the platform does."""
+    utility = beside(test, 'ZPKG_TEST_UTILITY_REPO', 'zstack-utility')
+    files = ['zstackctl/feature_plugin.py'] + [name.replace('.', '/') + '.py' for name in zpkg_tool.AGENT_ALLOWED_MODULES]
+    for project, folder in (('zstackctl', 'tools'), ('kvmagent', 'ansible/kvm'), ('zstacklib', 'ansible/zstacklib')):
+        folder = os.path.join(war, 'WEB-INF', 'classes', folder)
+        os.makedirs(folder)
+        with tarfile.open(os.path.join(folder, project + '-5.7.0.tar.gz'), 'w:gz', compresslevel=1) as tar:
+            for f in (f for f in files if f.startswith(project + '/')):
+                tar.add(os.path.join(utility, project, f), '%s-5.7.0/%s' % (project, f))
 
 
 class CheckCase(unittest.TestCase):
@@ -1451,6 +1455,12 @@ class TestAgentCheck(CheckCase):
             'tpm.py': 'import os\nfrom zstacklib.utils import http, jsonobject\nfrom kvmagent import kvmagent, sdk\n'
                       'from . import helpers as h\n',
             'helpers.py': 'import json\n'}))
+
+    def test_what_the_modules_of_the_hosts_lack_is_named(self):
+        self.assertEqual(['missing-member: kvmagent.sdk.no_such_hook', 'missing-member: zstacklib.utils.linux.no_such_function'],
+                         self.agent_stage({
+                             'tpm.py': 'from zstacklib.utils import linux\nlinux.read_file(linux.no_such_function())\n',
+                             'hooks.py': 'from kvmagent import sdk\nsdk.register_before_command("/x", sdk.no_such_hook)\n'}))
 
     def test_metric_families_are_allowed(self):
         # a collector registered with sdk.register_metric_collector returns prometheus metric families
