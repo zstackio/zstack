@@ -189,7 +189,7 @@ class ConsoleProxyCase extends SubCase {
         long now = bean(Timer.class).getCurrentTimeMillis()
         def opened = open(token, hostUuid, 29999, 60)
         assert opened.token == token
-        assert opened.hostname == "127.0.0.1"
+        assert opened.hostname == Platform.managementServerIp
         assert opened.port == cmds[1].proxyPort
         assert cmds[1].token == token
         assert cmds[1].targetHostname == "localhost"

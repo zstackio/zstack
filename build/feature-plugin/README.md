@@ -4293,9 +4293,10 @@ A read (`useFeaturePluginRead`, `useFeaturePluginQuery`) or a call (`useFeatureP
 caller's language; `code`, the management node's global error code (else the error's code); `args`, the text's
 arguments; `causes`, for a list refusal, each with its `code`, `message` and `args`, one level deep. A refusal of the
 channel itself carries the page server's own code (such as `INTERNAL_SERVER_ERROR`) and no causes; a network failure,
-or a call's operation that failed without a management node's error, carries no `code`. A page decides by `code`,
-`causes[].code` and `args`, and treats a failure without a code as an unknown one, never by the text, which changes
-with the console's language.
+or a call's operation that failed without a management node's error, carries no `code`. Without an answer of the platform
+(no connection, or 502 to 504 from nginx) `message` is the text that the platform's own pages show then; only
+`downloadFeaturePluginXlsx` hands on the browser's words. A page decides by `code`, `causes[].code` and `args`, and
+treats a failure without a code as an unknown one, never by the text, which changes with the console's language.
 
 #### Sending a file as an image
 
