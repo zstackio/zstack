@@ -753,7 +753,9 @@ On the form of a new VM, switching between an offering and custom values remount
 clearing the image for `rootDisk`: derive what it shows from its props and keep no state in it.
 
 Without any change of a package, a platform with 1.11 asks the host filters again where they leave no host for a VM, see
-"When no host is left" in [Host candidates](#host-candidates).
+"When no host is left" in [Host candidates](#host-candidates). A page request without an answer of the platform
+has the text of the platform's own pages as its `message` there, not the browser's, see
+[Plugin pages call the management node](#plugin-pages-call-the-management-node).
 
 ### What contract 1.10 adds
 
