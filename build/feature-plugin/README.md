@@ -673,6 +673,8 @@ Declare `requires.contract: ">=1.11"` in the package when using this option.
 The installer checks the form and field together. If the form hides the target or the page has no such position,
 the component stays in the usual place alongside fields that omit the option. It renders once. The page collects
 tags, confirmation lines and the result listener in the same order as before.
+On the form of a new VM, switching between an offering and custom values remounts the component, and so does
+clearing the image for `rootDisk`: derive what it shows from its props and keep no state in it.
 
 ### What contract 1.10 adds
 
