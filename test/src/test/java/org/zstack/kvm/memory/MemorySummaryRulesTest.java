@@ -234,6 +234,14 @@ public class MemorySummaryRulesTest {
         assertEquals(1, result.getCoveredHosts()); assertEquals(3, result.getExpectedHosts());
         assertEquals("Partial", result.getQuality()); assertEquals(Long.valueOf(150), result.getTotalSavedEstimateBytes());
     }
+    @Test public void hostsThatReportedJustBeforeTheNewestSampleAreStillCovered() {
+        long newest = now + 4000;
+        MemorySummaryInventory result = MemorySummaryRules.summarize(Arrays.asList("a", "b", "c"),
+                Arrays.asList(sample("a", newest, ""), sample("b", now - 3000, ""), sample("c", newest - 29999, "")), newest);
+        assertEquals("a Host is not missing because the others reported a moment later", 3, result.getCoveredHosts());
+        assertEquals("Fresh", result.getQuality()); assertEquals(Long.valueOf(450), result.getTotalSavedEstimateBytes());
+        assertEquals(Long.valueOf(newest), result.getSampleTime());
+    }
     @Test public void duplicateHostsAreNotCountedTwiceAndNegativeEstimatesArePreserved() {
         MemoryStateVO negative = sample("a", now, "");
         negative.setState(negative.getState().replace("\"zramBytes\":30", "\"zramBytes\":-130")

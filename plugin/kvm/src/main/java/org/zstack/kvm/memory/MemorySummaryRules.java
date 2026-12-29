@@ -10,7 +10,7 @@ import org.zstack.utils.logging.CLogger;
 /** Aggregate complete same-window Host samples; never join independent metric peaks. */
 public final class MemorySummaryRules {
     private static final CLogger logger = Utils.getLogger(MemorySummaryRules.class);
-    /** Samples within one 30-second window are summed together. */
+    /** Samples less than 30 seconds older than the newest one are summed together. */
     private static final long SUMMARY_WINDOW_MILLIS = 30_000L;
     private static final int METRIC_KSM_ORDINARY = 0;
     private static final int METRIC_KSM_ZERO = 1;
@@ -65,8 +65,7 @@ public final class MemorySummaryRules {
         Set<String> expected = new HashSet<>(hosts);
         Map<String, HostMetrics> samples = new HashMap<>();
         Map<String, Integer> currentStatus = new LinkedHashMap<>();
-        long windowMillis = SUMMARY_WINDOW_MILLIS;
-        long bucket = -1;
+        long newest = -1;
         Map<String, MemoryStateVO> byHost = new HashMap<>();
         for (MemoryStateVO host : states) {
             if (!expected.contains(host.getHostUuid())) {
@@ -96,9 +95,12 @@ public final class MemorySummaryRules {
             if (sample == null) {
                 continue;
             }
-            bucket = Math.max(bucket, sample.sampleTime / windowMillis);
+            newest = Math.max(newest, sample.sampleTime);
             samples.put(host.getHostUuid(), sample);
         }
+        // Counted back from the newest sample: a window aligned to the clock has no sample of most Hosts when it begins.
+        long windowStart = newest - SUMMARY_WINDOW_MILLIS;
+        samples.values().removeIf(sample -> sample.sampleTime <= windowStart);
         MemorySummaryInventory result = new MemorySummaryInventory();
         result.setExpectedHosts(expected.size()); result.setQuality("Unknown");
         for (String host : expected) {
@@ -119,21 +121,18 @@ public final class MemorySummaryRules {
         int zramNormalDisabled = 0, zramWritebackDisabled = 0;
         int diskSwapDisabledWithValue = 0;
         long disabledZramValue = 0;
-        Aggregate aOrdinary = aggregate(samples, windowMillis, bucket, METRIC_KSM_ORDINARY);
-        Aggregate aZero = aggregate(samples, windowMillis, bucket, METRIC_KSM_ZERO);
-        Aggregate aTotal = aggregate(samples, windowMillis, bucket, METRIC_KSM_TOTAL);
-        Aggregate aZram = aggregate(samples, windowMillis, bucket, METRIC_ZRAM);
-        Aggregate aDiskSwap = aggregate(samples, windowMillis, bucket, METRIC_DISK_SWAP);
-        Aggregate aZramNormal = aggregate(samples, windowMillis, bucket, METRIC_ZRAM_NORMAL);
-        Aggregate aZramWriteback = aggregate(samples, windowMillis, bucket, METRIC_ZRAM_WRITEBACK);
+        Aggregate aOrdinary = aggregate(samples, METRIC_KSM_ORDINARY);
+        Aggregate aZero = aggregate(samples, METRIC_KSM_ZERO);
+        Aggregate aTotal = aggregate(samples, METRIC_KSM_TOTAL);
+        Aggregate aZram = aggregate(samples, METRIC_ZRAM);
+        Aggregate aDiskSwap = aggregate(samples, METRIC_DISK_SWAP);
+        Aggregate aZramNormal = aggregate(samples, METRIC_ZRAM_NORMAL);
+        Aggregate aZramWriteback = aggregate(samples, METRIC_ZRAM_WRITEBACK);
         ordinary = aOrdinary.value; ordinaryCount = aOrdinary.count;
         zero = aZero.value; zeroCount = aZero.count;
         subtotal = aTotal.value; totalCount = aTotal.count;
         zram = aZram.value; zramCount = aZram.count;
         for (HostMetrics sample : samples.values()) {
-            if (sample.sampleTime / windowMillis != bucket) {
-                continue;
-            }
             if (sample.zeroDisabled) {
                 zeroDisabled++;
                 if (sample.zero != null && sample.zero == 0) {
@@ -160,7 +159,7 @@ public final class MemorySummaryRules {
         }
         Aggregate aSaved = new Aggregate();
         for (HostMetrics sample : samples.values()) {
-            if (sample.sampleTime / windowMillis == bucket && sample.totalSeries) {
+            if (sample.totalSeries) {
                 aSaved.add(sample.saved);
             }
         }
@@ -180,12 +179,12 @@ public final class MemorySummaryRules {
             result.setZramBytes(zram);
         }
         if (count > 0) {
-            result.setSampleTime(bucket * windowMillis);
+            result.setSampleTime(newest);
             result.setTotalSavedEstimateBytes(total);
             result.setQuality(count == expected.size() ? "Fresh" : "Partial");
         } else if (ordinaryCount > 0 || zeroCount > 0 || totalCount > 0 || zramCount > 0 || aDiskSwap.count > 0
                 || zeroDisabledWithValue > 0 || zramDisabledWithValue > 0 || diskSwapDisabledWithValue > 0) {
-            result.setSampleTime(bucket * windowMillis);
+            result.setSampleTime(newest);
             result.setQuality("Partial");
         }
         if (zramCount == 0 && zramDisabledWithValue > 0 && !aZram.overflow) {
@@ -248,12 +247,9 @@ public final class MemorySummaryRules {
         long sum = a + b;
         return ((a ^ sum) & (b ^ sum)) < 0 ? null : sum;
     }
-    private static Aggregate aggregate(Map<String, HostMetrics> samples, long windowMillis, long bucket, int metric) {
+    private static Aggregate aggregate(Map<String, HostMetrics> samples, int metric) {
         Aggregate result = new Aggregate();
         for (HostMetrics sample : samples.values()) {
-            if (sample.sampleTime / windowMillis != bucket) {
-                continue;
-            }
             Long value = metric == METRIC_KSM_ORDINARY ? sample.ordinary : metric == METRIC_KSM_ZERO ? sample.zero
                     : metric == METRIC_KSM_TOTAL ? sample.total : metric == METRIC_ZRAM ? sample.zram
                     : metric == METRIC_ZRAM_NORMAL ? sample.zramNormal : metric == METRIC_ZRAM_WRITEBACK ? sample.zramWriteback
@@ -282,7 +278,7 @@ public final class MemorySummaryRules {
     }
 
     private static final class HostMetrics {
-        long sampleTime, saved, bucket;
+        long sampleTime, saved;
         Long ordinary, zero, total, zram, zramNormal, zramWriteback, diskSwap;
         boolean ordinaryObserved, zeroObserved, totalObserved, zramObserved, zramSplitObserved, diskSwapObserved;
         boolean totalSeries, metricQualityPresent;
