@@ -63,6 +63,8 @@ public class DeleteVmGC extends EventBasedGarbageCollector {
         }
 
         VmDirectlyDestroyOnHypervisorMsg msg = new VmDirectlyDestroyOnHypervisorMsg();
+        // A delayed retry can run after recovery, when the VM is already Stopped.
+        msg.setKeepNvram(vmstate != null);
         msg.setHostUuid(hostUuid);
         msg.setVmUuid(inventory.getUuid());
         bus.makeTargetServiceIdByResourceUuid(msg, HostConstant.SERVICE_ID, hostUuid);

@@ -753,7 +753,7 @@ public class KVMAgentCommands {
         private String hvmCpuFlag;
         @GrayVersion(value = "5.0.0")
         private String eptFlag;
-        @GrayVersion(value = "5.6.0")
+        @GrayVersion(value = KVMConstant.MIN_KVM_MODULE_PARAMETERS_AGENT_VERSION)
         private Map<String, Boolean> kvmModuleParameters;
         @GrayVersion(value = "5.0.0")
         private String cpuArchitecture;
@@ -4125,6 +4125,8 @@ public class KVMAgentCommands {
         private String uuid;
         @GrayVersion(value = "5.0.0")
         private List<VmNicInventory> vmNics;
+        @GrayVersion(value = "5.7.0")
+        public Boolean keepNvram;
 
         public String getUuid() {
             return uuid;
