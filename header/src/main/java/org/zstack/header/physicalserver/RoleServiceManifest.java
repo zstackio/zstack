@@ -109,9 +109,6 @@ public class RoleServiceManifest {
             handle.setServiceName(service.getName());
             handle.setOptional(!service.required());
             handle.setRestartable(service.restartable());
-            handle.setMemoryMin(service.getMemoryMin());
-            handle.setDisableSwap(service.getDisableSwap());
-            handle.setOomScoreAdjust(service.getOomScoreAdjust());
             result.add(handle);
         }
         return result;
@@ -190,9 +187,7 @@ public class RoleServiceManifest {
 
     private void validateObservationService(String resourcePath, Service service) {
         if (!empty(service.getHandleType())
-                || !empty(service.getValue()) || service.getRequired() != null || service.getRestartable() != null
-                || service.getMemoryMin() != null || service.getDisableSwap() != null
-                || service.getOomScoreAdjust() != null) {
+                || !empty(service.getValue()) || service.getRequired() != null || service.getRestartable() != null) {
             throw invalid(resourcePath, String.format(
                     "observation-only service[%s] cannot define a control handle", service.getName()));
         }
@@ -205,16 +200,6 @@ public class RoleServiceManifest {
         }
         if (empty(service.getValue())) {
             throw invalid(resourcePath, String.format("service[%s] value must not be empty", service.getName()));
-        }
-        Long minimum = service.getMemoryMin();
-        if (minimum != null && (minimum <= 0 || minimum % MEMORY_GRANULARITY != 0)) {
-            throw invalid(resourcePath, String.format(
-                    "service[%s] memoryMin must be positive and aligned to 1 MiB", service.getName()));
-        }
-        Integer score = service.getOomScoreAdjust();
-        if (score != null && (score < -1000 || score > 0)) {
-            throw invalid(resourcePath, String.format(
-                    "service[%s] oomScoreAdjust must be between -1000 and 0", service.getName()));
         }
         if (service.getRequired() == null) {
             throw invalid(resourcePath, String.format("service[%s] required must be specified", service.getName()));
@@ -296,9 +281,6 @@ public class RoleServiceManifest {
         private String value;
         private Boolean required;
         private Boolean restartable;
-        private Long memoryMin;
-        private Boolean disableSwap;
-        private Integer oomScoreAdjust;
 
         public String getName() {
             return name;
@@ -342,30 +324,6 @@ public class RoleServiceManifest {
 
         public void setRestartable(Boolean restartable) {
             this.restartable = restartable;
-        }
-
-        public Long getMemoryMin() {
-            return memoryMin;
-        }
-
-        public void setMemoryMin(Long memoryMin) {
-            this.memoryMin = memoryMin;
-        }
-
-        public Boolean getDisableSwap() {
-            return disableSwap;
-        }
-
-        public void setDisableSwap(Boolean disableSwap) {
-            this.disableSwap = disableSwap;
-        }
-
-        public Integer getOomScoreAdjust() {
-            return oomScoreAdjust;
-        }
-
-        public void setOomScoreAdjust(Integer oomScoreAdjust) {
-            this.oomScoreAdjust = oomScoreAdjust;
         }
 
         private boolean restartable() {

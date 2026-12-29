@@ -8,9 +8,6 @@ public class ResourceConsumerHandle {
     private String serviceName;
     private boolean optional;
     private boolean restartable;
-    private Long memoryMin;
-    private Boolean disableSwap;
-    private Integer oomScoreAdjust;
 
     public ResourceConsumerHandle() {
     }
@@ -53,30 +50,6 @@ public class ResourceConsumerHandle {
 
     public void setRestartable(boolean restartable) {
         this.restartable = restartable;
-    }
-
-    public Long getMemoryMin() {
-        return memoryMin;
-    }
-
-    public void setMemoryMin(Long memoryMin) {
-        this.memoryMin = memoryMin;
-    }
-
-    public Boolean getDisableSwap() {
-        return disableSwap;
-    }
-
-    public void setDisableSwap(Boolean disableSwap) {
-        this.disableSwap = disableSwap;
-    }
-
-    public Integer getOomScoreAdjust() {
-        return oomScoreAdjust;
-    }
-
-    public void setOomScoreAdjust(Integer oomScoreAdjust) {
-        this.oomScoreAdjust = oomScoreAdjust;
     }
 
 }
