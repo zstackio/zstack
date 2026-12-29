@@ -17588,4 +17588,6 @@ public class CloudOperationsErrorCode {
     public static final String ORG_ZSTACK_NETWORK_ZNS_10666 = "ORG_ZSTACK_NETWORK_ZNS_10666";
     public static final String ORG_ZSTACK_NETWORK_ZNS_10667 = "ORG_ZSTACK_NETWORK_ZNS_10667";
     public static final String ORG_ZSTACK_NETWORK_ZNS_10668 = "ORG_ZSTACK_NETWORK_ZNS_10668";
+    public static final String ORG_ZSTACK_NETWORK_ZNS_10669 = "ORG_ZSTACK_NETWORK_ZNS_10669";
+    public static final String ORG_ZSTACK_NETWORK_ZNS_10670 = "ORG_ZSTACK_NETWORK_ZNS_10670";
 }
