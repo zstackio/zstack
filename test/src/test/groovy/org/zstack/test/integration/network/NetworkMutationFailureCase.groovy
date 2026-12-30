@@ -532,7 +532,7 @@ class NetworkMutationFailureCase extends SubCase {
                 throw new RuntimeException(new SQLTransactionRollbackException('Deadlock injected at NIC config commit'))
             }
             return null
-        }.when(qos).addNicQos(anyString(), anyString(), anyLong(), any())
+        }.when(qos).addNicQos(anyString(), anyString(), any(), anyLong())
         manager.vmNicQosConfigMap.put('UserVm', qos)
         List<Integer> nicCounts = []
         env.afterSimulator(KVMConstant.KVM_START_VM_PATH) { rsp, HttpEntity<String> request ->
@@ -550,7 +550,7 @@ class NetworkMutationFailureCase extends SubCase {
             assert vm.vmNics.size() == 1
             assert nicCounts == [1]
             destroyVmInstance { uuid = vm.uuid }
-            doThrow(new IllegalStateException('NIC config commit failed')).when(qos).addNicQos(anyString(), anyString(), anyLong(), any())
+            doThrow(new IllegalStateException('NIC config commit failed')).when(qos).addNicQos(anyString(), anyString(), any(), anyLong())
             String failedVm = Platform.uuid
             expectMutationFailure('NIC config commit failed') {
                 createVmInstance {
