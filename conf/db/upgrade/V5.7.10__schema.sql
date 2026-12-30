@@ -1,3 +1,17 @@
+DROP PROCEDURE IF EXISTS checkVmSensitiveTagPrefix;
+DELIMITER $$
+CREATE PROCEDURE checkVmSensitiveTagPrefix()
+BEGIN
+    IF EXISTS (SELECT 1 FROM SystemTagVO WHERE resourceType = 'VmInstanceVO'
+            AND (BINARY tag LIKE 'consolePassword::ENC:%' OR BINARY tag LIKE 'sshkey::ENC:%'
+                OR BINARY tag LIKE 'userdata::ENC:%')) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'VM configuration uses the reserved ENC: prefix. Update affected system tags before upgrading.';
+    END IF;
+END $$
+DELIMITER ;
+CALL checkVmSensitiveTagPrefix();
+DROP PROCEDURE IF EXISTS checkVmSensitiveTagPrefix;
+
 DELETE duplicateRef FROM `zstack`.`EncryptedResourceKeyRefVO` duplicateRef
         JOIN `zstack`.`EncryptedResourceKeyRefVO` retainedRef
             ON duplicateRef.`resourceType` = retainedRef.`resourceType`

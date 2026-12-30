@@ -5,6 +5,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 import org.zstack.core.Platform;
 import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.cloudbus.MarshalReplyMessageExtensionPoint;
 import org.zstack.core.cloudbus.MessageSafe;
 import org.zstack.core.componentloader.PluginRegistry;
 import org.zstack.core.config.GlobalConfigException;
@@ -12,6 +13,8 @@ import org.zstack.core.db.*;
 import org.zstack.core.db.SimpleQuery.Op;
 import org.zstack.core.defer.Defer;
 import org.zstack.core.defer.Deferred;
+import org.zstack.core.encrypt.EncryptFacade;
+import org.zstack.core.encrypt.EncryptGlobalConfig;
 import org.zstack.core.errorcode.ErrorFacade;
 import org.zstack.core.log.LogSafeGson;
 import org.zstack.core.thread.ChainTask;
@@ -29,12 +32,16 @@ import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.message.APICreateMessage;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.Message;
+import org.zstack.header.message.NeedReplyMessage;
 import org.zstack.header.tag.*;
+import org.zstack.query.APIZQLQueryReply;
 import org.zstack.query.QueryFacade;
+import org.zstack.zql.ZQLQueryReturn;
 import org.zstack.utils.*;
 import org.zstack.utils.function.Function;
 import org.zstack.utils.logging.CLogger;
 
+import javax.persistence.LockModeType;
 import javax.persistence.Query;
 import javax.persistence.TypedQuery;
 import javax.persistence.metamodel.EntityType;
@@ -42,6 +49,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.zstack.core.Platform.*;
 import static org.zstack.utils.CollectionDSL.list;
@@ -50,7 +58,7 @@ import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 public class TagManagerImpl extends AbstractService implements TagManager,
         SoftDeleteEntityExtensionPoint, GlobalApiMessageInterceptor, SystemTagLifeCycleExtension,
-        HardDeleteEntityExtensionPoint {
+        HardDeleteEntityExtensionPoint, MarshalReplyMessageExtensionPoint {
     private static final CLogger logger = Utils.getLogger(TagManagerImpl.class);
 
     @Autowired
@@ -65,6 +73,9 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     private PluginRegistry pluginRgty;
     @Autowired
     private ThreadFacade thdf;
+
+    @Autowired
+    EncryptFacade encryptFacade;
 
     private List<SystemTag> systemTags = new ArrayList<>();
     private List<SystemTag> adminOnlySystemTags = new ArrayList<>();
@@ -134,8 +145,9 @@ public class TagManagerImpl extends AbstractService implements TagManager,
                 }
 
                 if (f.isAnnotationPresent(SensitiveTag.class) && stag instanceof PatternedSystemTag) {
-                    sensitiveTags.add((PatternedSystemTag) stag);
-                    ((PatternedSystemTag) stag).annotation = f.getAnnotation(SensitiveTag.class);
+                    PatternedSystemTag pattern = (PatternedSystemTag) stag;
+                    pattern.annotation = f.getAnnotation(SensitiveTag.class);
+                    sensitiveTags.add(pattern);
                 }
 
                 stag.setTagMgr(this);
@@ -197,6 +209,63 @@ public class TagManagerImpl extends AbstractService implements TagManager,
         LogSafeGson.registryTagHider(this::hideSensitiveInfoInTag);
     }
 
+    @Override
+    public List<Class> getReplyMessageClassForMarshalExtensionPoint() {
+        return Arrays.asList(APIZQLQueryReply.class, APIQuerySystemTagReply.class, APICreateSystemTagEvent.class,
+                APICreateSystemTagsEvent.class, APIUpdateSystemTagEvent.class);
+    }
+
+    @Override
+    public void marshalReplyMessageBeforeSending(Message reply, NeedReplyMessage request) {
+        if (reply instanceof APIZQLQueryReply) {
+            List<ZQLQueryReturn> results = ((APIZQLQueryReply) reply).getResults();
+            if (results != null) {
+                for (ZQLQueryReturn result : results) {
+                    if (result != null) {
+                        decryptTagInventories(result.inventories);
+                    }
+                }
+            }
+        } else if (reply instanceof APIQuerySystemTagReply) {
+            decryptTagInventories(((APIQuerySystemTagReply) reply).getInventories());
+        } else if (reply instanceof APICreateSystemTagsEvent) {
+            decryptTagInventories(((APICreateSystemTagsEvent) reply).getInventories());
+        } else if (reply instanceof APICreateSystemTagEvent) {
+            decryptTagInventory(((APICreateSystemTagEvent) reply).getInventory());
+        } else if (reply instanceof APIUpdateSystemTagEvent) {
+            decryptTagInventory(((APIUpdateSystemTagEvent) reply).getInventory());
+        }
+    }
+
+    private void decryptTagInventories(Collection<?> inventories) {
+        if (inventories != null) {
+            for (Object item : inventories) {
+                if (item instanceof SystemTagInventory) {
+                    decryptTagInventory((SystemTagInventory) item);
+                }
+            }
+        }
+    }
+
+    private void decryptTagInventory(SystemTagInventory inventory) {
+        if (inventory == null || inventory.getTag() == null) {
+            return;
+        }
+        PatternedSystemTag pattern = inventory.getResourceType() == null
+                ? encryptableTags()
+                        .filter(p -> p.isMatch(inventory.getTag())).findFirst().orElse(null)
+                : findEncryptableTag(inventory.getResourceType(), inventory.getTag());
+        if (pattern != null) {
+            try {
+                inventory.setTag(pattern.instantiateTag(pattern.getTokensByTag(inventory.getTag())));
+            } catch (RuntimeException failure) {
+                logger.error(String.format("Cannot decrypt system tag [uuid:%s, resourceUuid:%s]",
+                        inventory.getUuid(), inventory.getResourceUuid()));
+                inventory.setTag(new SensitiveTokenTagOutputHandler().desensitizeTag(pattern, inventory.getTag()));
+            }
+        }
+    }
+
     private String hideSensitiveInfoInTag(String tag) {
         for (PatternedSystemTag sensitiveTag : sensitiveTags) {
             if (sensitiveTag.isMatch(tag)) {
@@ -228,6 +297,28 @@ public class TagManagerImpl extends AbstractService implements TagManager,
         createTagExtensions.addAll(pluginRgty.getExtensionList(CreateTagFromMsgExtensionPoint.class));
     }
 
+    Stream<PatternedSystemTag> encryptableTags() {
+        return sensitiveTags.stream().filter(pattern -> pattern.annotation.supportsStorageEncryption());
+    }
+
+    void validateSensitiveTagInput(String tag) {
+        encryptableTags().map(pattern -> pattern.findCiphertextPrefixedToken(tag)).filter(Objects::nonNull).findFirst()
+                .ifPresent(token -> {
+                    throw new ApiMessageInterceptionException(argerr(SENSITIVE_CONFIG_RESERVED_PREFIX,
+                            "%s cannot start with '%s'", token, SensitiveTagCipher.CIPHERTEXT_PREFIX));
+                });
+    }
+
+    PatternedSystemTag findEncryptableTag(String resourceType, String tag) {
+        return encryptableTags().filter(pattern -> pattern.getResourceClass().getSimpleName().equals(resourceType))
+                .filter(pattern -> pattern.isMatch(tag)).findFirst().orElse(null);
+    }
+
+    SensitiveTagCipher storageCipherIfEnabled() {
+        Map<String, String> settings = EncryptGlobalConfig.lockAndReadSettings(dbf, LockModeType.PESSIMISTIC_READ);
+        return SensitiveTagCipher.forStorageIfEnabled(settings, encryptFacade);
+    }
+
     private boolean isTagExisting(String resourceUuid, String tag, TagType type, String resourceType) {
         if (type == TagType.User) {
             return Q.New(UserTagVO.class).eq(UserTagVO_.resourceType, resourceType)
@@ -248,6 +339,12 @@ public class TagManagerImpl extends AbstractService implements TagManager,
             throw new IllegalArgumentException(String.format("no resource type[%s] found for tag", resourceType));
         }
 
+        if (type == TagType.System) {
+            PatternedSystemTag pattern = findEncryptableTag(resourceType, tag);
+            if (pattern != null) {
+                tag = pattern.encodeForStorage(tag, storageCipherIfEnabled());
+            }
+        }
         if (isTagExisting(resourceUuid, tag, type, resourceType)) {
             throw new OperationFailureException(operr(ORG_ZSTACK_TAG_10000, "Duplicated Tag[tag:%s, type:%s, resourceType:%s, resourceUuid:%s]",
                     tag, type, resourceType, resourceUuid));
@@ -300,7 +397,8 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     @Deferred
     @Transactional(noRollbackFor = ApiMessageInterceptionException.class)
     public SystemTagInventory createNonInherentSystemTag(String resourceUuid, String tag, String resourceType) {
-        if (isTagExisting(resourceUuid, tag, TagType.System, resourceType)) {
+        PatternedSystemTag pattern = findEncryptableTag(resourceType, tag);
+        if (pattern == null && isTagExisting(resourceUuid, tag, TagType.System, resourceType)) {
             return null;
         }
 
@@ -309,6 +407,13 @@ public class TagManagerImpl extends AbstractService implements TagManager,
         }
 
         validateSystemTag(resourceUuid, resourceType, tag);
+
+        if (pattern != null) {
+            tag = pattern.encodeForStorage(tag, storageCipherIfEnabled());
+            if (isTagExisting(resourceUuid, tag, TagType.System, resourceType)) {
+                return null;
+            }
+        }
 
         SystemTagVO vo = new SystemTagVO();
         vo.setResourceType(resourceType);
@@ -338,11 +443,19 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     @Override
     @Transactional
     public SystemTagInventory createInherentSystemTag(String resourceUuid, String tag, String resourceType) {
-        if (isTagExisting(resourceUuid, tag, TagType.System, resourceType)) {
+        PatternedSystemTag pattern = findEncryptableTag(resourceType, tag);
+        if (pattern == null && isTagExisting(resourceUuid, tag, TagType.System, resourceType)) {
             return null;
         }
 
         validateSystemTag(resourceUuid, resourceType, tag);
+
+        if (pattern != null) {
+            tag = pattern.encodeForStorage(tag, storageCipherIfEnabled());
+            if (isTagExisting(resourceUuid, tag, TagType.System, resourceType)) {
+                return null;
+            }
+        }
 
         SystemTagVO vo = new SystemTagVO();
         vo.setResourceType(resourceType);
@@ -354,7 +467,7 @@ public class TagManagerImpl extends AbstractService implements TagManager,
 
         preTagCreated(SystemTagInventory.valueOf(vo));
 
-        if (mustFailOnListenerError(SystemTagInventory.valueOf(vo))) {
+        if (pattern != null || mustFailOnListenerError(SystemTagInventory.valueOf(vo))) {
             final SystemTagVO tagVO = vo;
             vo = new SQLBatchWithReturn<SystemTagVO>() {
                 @Override
@@ -441,35 +554,53 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     @Transactional
     public void copySystemTag(String srcResourceUuid, String srcResourceType,
                               String dstResourceUuid, String dstResourceType) {
-        copySystemTag(srcResourceUuid, srcResourceType, dstResourceUuid, dstResourceType, true);
-        copySystemTag(srcResourceUuid, srcResourceType, dstResourceUuid, dstResourceType, false);
+        List<SystemTagVO> tags = sourceTagsQuery(srcResourceUuid, srcResourceType, " order by stag.inherent desc").getResultList();
+        copySystemTags(tags, dstResourceUuid, dstResourceType);
     }
 
     @Override
     @Transactional
     public void copySystemTag(String srcResourceUuid, String srcResourceType,
                               String dstResourceUuid, String dstResourceType, boolean inherent) {
+        TypedQuery<SystemTagVO> query = sourceTagsQuery(srcResourceUuid, srcResourceType, " and stag.inherent = :ih");
+        query.setParameter("ih", inherent);
+        copySystemTags(query.getResultList(), dstResourceUuid, dstResourceType);
+    }
+
+    private TypedQuery<SystemTagVO> sourceTagsQuery(String srcResourceUuid, String srcResourceType, String condition) {
         String sql = "select stag" +
                 " from SystemTagVO stag" +
                 " where stag.resourceUuid = :ruuid" +
                 " and stag.resourceType = :rtype" +
-                " and stag.inherent = :ih";
+                condition;
         TypedQuery<SystemTagVO> srcq = dbf.getEntityManager().createQuery(sql, SystemTagVO.class);
         srcq.setParameter("ruuid", srcResourceUuid);
         srcq.setParameter("rtype", srcResourceType);
-        srcq.setParameter("ih", inherent);
-        List<SystemTagVO> srctags = srcq.getResultList();
-        if (srctags.isEmpty()) {
-            return;
-        }
+        return srcq;
+    }
 
-        for (SystemTagVO stag : srctags) {
-            SystemTagVO ntag = new SystemTagVO(stag);
-            ntag.setUuid(Platform.getUuid());
-            ntag.setResourceType(dstResourceType);
-            ntag.setResourceUuid(dstResourceUuid);
-            dbf.getEntityManager().persist(ntag);
+    private void copySystemTags(List<SystemTagVO> srctags, String dstResourceUuid, String dstResourceType) {
+        SensitiveTagCipher target = srctags.stream().anyMatch(row -> findEncryptableTag(dstResourceType, row.getTag()) != null)
+                ? storageCipherIfEnabled() : null;
+        for (SystemTagVO row : srctags) {
+            PatternedSystemTag pattern = findEncryptableTag(dstResourceType, row.getTag());
+            String tag = decodeStoredTag(row);
+            persistCopiedTag(row, dstResourceUuid, dstResourceType, pattern == null ? tag : pattern.encodeForStorage(tag, target));
         }
+    }
+
+    private String decodeStoredTag(SystemTagVO row) {
+        PatternedSystemTag source = findEncryptableTag(row.getResourceType(), row.getTag());
+        return source == null ? row.getTag() : source.instantiateTag(source.getTokensByTag(row.getTag()));
+    }
+
+    private void persistCopiedTag(SystemTagVO stag, String dstResourceUuid, String dstResourceType, String tag) {
+        SystemTagVO ntag = new SystemTagVO(stag);
+        ntag.setUuid(Platform.getUuid());
+        ntag.setResourceType(dstResourceType);
+        ntag.setResourceUuid(dstResourceUuid);
+        ntag.setTag(tag);
+        dbf.getEntityManager().persist(ntag);
     }
 
     @Override
@@ -483,18 +614,29 @@ public class TagManagerImpl extends AbstractService implements TagManager,
     public SystemTagInventory updateSystemTag(String tagUuid, String newTag) {
         SystemTagVO vo = dbf.findByUuid(tagUuid, SystemTagVO.class);
         SystemTagInventory old = SystemTagInventory.valueOf(vo);
-        if (!vo.getTag().equals(newTag)) {
+        PatternedSystemTag pattern = findEncryptableTag(vo.getResourceType(), newTag);
+        if (pattern != null) {
+            SensitiveTagCipher target = storageCipherIfEnabled();
+            vo = dbf.getEntityManager().find(SystemTagVO.class, tagUuid, LockModeType.PESSIMISTIC_WRITE);
+            old = SystemTagInventory.valueOf(vo);
+            newTag = pattern.encodeForStorage(newTag, target);
+        }
+        if (!vo.getTag().equals(newTag) || mustFailOnListenerError(old)) {
             SystemTagInventory target = SystemTagInventory.valueOf(vo);
             target.setTag(newTag);
             if (mustFailOnListenerError(old) || mustFailOnListenerError(target)) {
                 throw new OperationFailureException(argerr(ORG_ZSTACK_TAG_10005,
-                        "validate system tag [%s] for resourceType[%s] failed", newTag, vo.getResourceType()));
+                        "validate system tag [%s] for resourceType[%s] failed", old.getUuid(), vo.getResourceType()));
             }
             vo.setTag(newTag);
 
             preTagUpdated(old, vo.toInventory());
 
-            vo = dbf.updateAndRefresh(vo);
+            if (pattern == null) {
+                vo = dbf.updateAndRefresh(vo);
+            } else {
+                dbf.getEntityManager().flush();
+            }
             SystemTagInventory nt = SystemTagInventory.valueOf(vo);
             fireTagUpdated(old, nt);
             return SystemTagInventory.valueOf(vo);
@@ -552,9 +694,10 @@ public class TagManagerImpl extends AbstractService implements TagManager,
             return;
         }
 
+        PatternedSystemTag pattern = findEncryptableTag(vo.getResourceType(), vo.getTag());
         preTagDeleted(SystemTagInventory.valueOf(vo));
 
-        if (mustFailOnListenerError(SystemTagInventory.valueOf(vo))) {
+        if (pattern != null || mustFailOnListenerError(SystemTagInventory.valueOf(vo))) {
             dbf.removeByPrimaryKeysInCurrentTransaction(Collections.singletonList(vo.getUuid()), SystemTagVO.class);
         } else {
             dbf.remove(vo);
@@ -625,7 +768,8 @@ public class TagManagerImpl extends AbstractService implements TagManager,
 
         List<SystemTagVO> independentTags = new ArrayList<>();
         for (SystemTagVO vo : vos) {
-            if (currentTransaction || mustFailOnListenerError(SystemTagInventory.valueOf(vo))) {
+            PatternedSystemTag pattern = findEncryptableTag(vo.getResourceType(), vo.getTag());
+            if (currentTransaction || pattern != null || mustFailOnListenerError(SystemTagInventory.valueOf(vo))) {
                 dbf.removeByPrimaryKeysInCurrentTransaction(Collections.singletonList(vo.getUuid()), SystemTagVO.class);
             } else {
                 independentTags.add(vo);
@@ -1067,6 +1211,7 @@ public class TagManagerImpl extends AbstractService implements TagManager,
             cmsg.setSystemTags(removeDuplicateFromList(cmsg.getSystemTags()));
 
             for (String tag : cmsg.getSystemTags()) {
+                validateSensitiveTagInput(tag);
                 boolean matchSystemTag = isMatchedSystemTag(tag);
                 boolean matchResourceTag = isResourceConfigSystemTag(tag);
 

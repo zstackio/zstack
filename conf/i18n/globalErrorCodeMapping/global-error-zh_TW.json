@@ -1,6 +1,10 @@
 {
   "CRYPTO.TLS_UNAVAILABLE": "雲主機 %s 在實體主機 %s 上無法使用移轉 TLS：%s",
   "ORG_ZSTACK_COMPUTE_VM_10377": "migrationTls 只能指定一個值，true 或 false",
+  "ORG_ZSTACK_COMPUTE_VM_10380": "敏感配置不能以 ENC: 開頭",
+  "ORG_ZSTACK_COMPUTE_VM_10379": "無法加密敏感設定",
+  "ORG_ZSTACK_COMPUTE_VM_10378": "無法解密敏感設定",
+  "ORG_ZSTACK_COMPUTE_VM_10381": "敏感設定超過系統標籤長度限制",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "建立 DPU 彈性裸金屬執行個體時，網路參數設定無效",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "指定的三層網路[uuid:%s]不存在",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "僅 DPU 機箱支援建立執行個體時指定網路參數",

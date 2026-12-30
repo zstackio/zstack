@@ -70,6 +70,8 @@ public class CoreGlobalProperty {
     public static boolean MASK_SENSITIVE_INFO;
     @GlobalProperty(name = "upgradeStartOn", defaultValue = "false")
     public static boolean IS_UPGRADE_START;
+    @GlobalProperty(name = "upgradeVmConfigEncryption", defaultValue = "false")
+    public static boolean UPGRADE_VM_CONFIG_ENCRYPTION;
     @GlobalProperty(name = "shadowEntityOn", defaultValue = "false")
     public static boolean SHADOW_ENTITY_ON;
     @NumberRange({1, 65535})

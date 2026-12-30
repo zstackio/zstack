@@ -99,12 +99,13 @@ public class VmSystemTags {
     public static PatternedSystemTag WINDOWS_VOLUME_ON_VIRTIO = new PatternedSystemTag("windows::virtioVolume", VmInstanceVO.class);
 
     public static String USERDATA_TOKEN = "userdata";
-    @SensitiveTag(tokens = {"userdata"}, customizeOutput = UserdataTagOutputHandler.class)
+    @SensitiveTag(tokens = {"userdata"}, customizeOutput = UserdataTagOutputHandler.class, supportsStorageEncryption = true)
     public static PatternedSystemTag USERDATA = new PatternedSystemTag(String.format("userdata::{%s}", USERDATA_TOKEN), VmInstanceVO.class);
 
     @Deprecated
     public static String SSHKEY_TOKEN = "sshkey";
     @Deprecated
+    @SensitiveTag(tokens = {"sshkey"}, supportsStorageEncryption = true)
     public static PatternedSystemTag SSHKEY = new PatternedSystemTag(String.format("sshkey::{%s}", SSHKEY_TOKEN), VmInstanceVO.class);
 
     public static String ROOT_PASSWORD_TOKEN = "rootPassword";
@@ -129,7 +130,7 @@ public class VmSystemTags {
     public static PatternedSystemTag BOOT_ORDER_ONCE = new PatternedSystemTag(String.format("bootOrderOnce::{%s}", BOOT_ORDER_ONCE_TOKEN), VmInstanceVO.class);
 
     public static String CONSOLE_PASSWORD_TOKEN = "consolePassword";
-    @SensitiveTag(tokens = {"consolePassword"})
+    @SensitiveTag(tokens = {"consolePassword"}, supportsStorageEncryption = true)
     public static PatternedSystemTag CONSOLE_PASSWORD = new PatternedSystemTag(String.format("consolePassword::{%s}",CONSOLE_PASSWORD_TOKEN),VmInstanceVO.class);
 
     // set usbRedirect::true to enable usb redirect
@@ -307,7 +308,7 @@ public class VmSystemTags {
                 return tag;
             }
 
-            Map<String, String> tokens = patternedSystemTag.getTokensByTag(tag);
+            Map<String, String> tokens = org.zstack.utils.TagUtils.parseIfMatch(patternedSystemTag.getTagFormat(), tag);
             if (tokens == null || tokens.isEmpty()) {
                 return tag;
             }
@@ -315,6 +316,10 @@ public class VmSystemTags {
             for (String t : sensitiveTokens) {
                 String base64Pattern = "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$";
                 String userdata = tokens.get(t);
+                if (PatternedSystemTag.hasCiphertextPrefix(userdata) || "*****".equals(userdata)) {
+                    tokens.put(t, "*****");
+                    return patternedSystemTag.instantiateTag(tokens);
+                }
                 if (Pattern.matches(base64Pattern, userdata)) {
                     userdata = new String(Base64.getDecoder().decode(userdata.getBytes()));
                 }

@@ -2,6 +2,7 @@ package org.zstack.test.integration.kvm.host
 
 import groovy.sql.Sql
 import org.zstack.core.config.GlobalConfigBeforeUpdateExtensionPoint
+import org.zstack.core.config.GlobalConfigException
 import org.zstack.core.convert.PasswordConverter
 import org.zstack.core.db.DatabaseFacade
 import org.zstack.core.db.Q
@@ -31,6 +32,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+
+import static org.junit.Assert.assertThrows
 
 /**
  * Created by kayo on 2018/9/12.
@@ -136,6 +139,23 @@ class HostPasswordEncryptCase extends SubCase {
         }
     }
 
+    void checkFailedKeyRotation(String hostUuid) {
+        def sql = new Sql(bean(DatabaseFacade).dataSource)
+        def cfg = EncryptGlobalConfig.ENCRYPT_ALGORITHM
+        def readPassword = { sql.firstRow("select password from KVMHostVO where uuid=?", [hostUuid])[0] }
+        def readKey = { sql.firstRow("select value from GlobalConfigVO where category=? and name=?", [cfg.category, cfg.name])[0] }
+        try {
+            String original = readPassword()
+            String oldKey = readKey()
+            assertThrows(GlobalConfigException) { cfg.updateValue("AQIDBA==") }
+            assert oldKey == readKey() && cfg.value() == oldKey : "failed rotation must preserve both stored and active keys"
+            assert original == readPassword() : "failed rotation must preserve the host ciphertext even without VM tags"
+            assert bean(EncryptFacade).decrypt(readPassword()) == "password" : "the original password must remain readable"
+        } finally {
+            sql.close()
+        }
+    }
+
     void testHostPasswordEncrypt() {
         EncryptFacade encryptFacade = bean(EncryptFacade)
         def host = env.inventoryByName("kvm1") as HostInventory
@@ -165,6 +185,7 @@ class HostPasswordEncryptCase extends SubCase {
             }
         }
         enableEncryptionConcurrently()
+        checkFailedKeyRotation(host.uuid)
 
         retryInSecs {
             password = Q.New(KVMHostVO.class).select(KVMHostVO_.password).eq(KVMHostVO_.uuid, host.uuid).findValue()

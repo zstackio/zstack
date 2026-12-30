@@ -14,23 +14,23 @@ import org.zstack.core.db.SQLBatch;
 import org.zstack.header.Component;
 import org.zstack.header.core.encrypt.*;
 import org.zstack.header.errorcode.ErrorableValue;
-import org.zstack.header.errorcode.OperationFailureException;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.utils.BeanUtils;
-import org.zstack.utils.CollectionUtils;
 import org.zstack.utils.Utils;
 import org.zstack.utils.logging.CLogger;
 
 import javax.persistence.Convert;
 import javax.persistence.Entity;
+import javax.persistence.LockModeType;
 import javax.persistence.Query;
 import javax.persistence.Table;
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.function.BiFunction;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
-import static org.zstack.core.Platform.operr;
-import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
+import static org.zstack.core.encrypt.EncryptGlobalConfig.*;
 
 /**
  * Created by kayo on 2018/9/7.
@@ -40,7 +40,7 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
 
     public static EncryptRSA rsa = new EncryptRSA();
 
-    private EncryptDriver encryptDriver;
+    private volatile EncryptDriver encryptDriver;
 
     @Autowired
     private DatabaseFacade dbf;
@@ -89,43 +89,54 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
         return querySql;
     }
 
-    private void encryptAllPassword() {
-        new SQLBatch() {
-            @Override
-            protected void scripts() {
-                for (Field field : encryptedFields) {
-                    List<String> classNames = getClassName(field, covertSubClasses);
+    private UnaryOperator<String> verifiedEncryptor(UnaryOperator<String> encrypt, UnaryOperator<String> decrypt) {
+        return plain -> {
+            String encrypted = encrypt.apply(plain);
+            if (StringUtils.isEmpty(encrypted) || encrypted.equals(plain) || !plain.equals(decrypt.apply(encrypted))) {
+                throw new GlobalConfigException("Failed to verify encrypted field before storage");
+            }
+            return encrypted;
+        };
+    }
 
-                    for (String className : classNames) {
-                        List<String> uuids = sql(String.format("select uuid from %s", className)).list();
-
-                        for (String uuid : uuids) {
-                            String querySql = getQuerySql(covertSubClasses, className, field.getName(), uuid);
-                            String value = sql(querySql).find();
-
-                            if (StringUtils.isEmpty(value)) {
-                                logger.debug(String.format("encryption[className: %s, uuid: %s] value is null, skip encryption", className, uuid));
-                                continue;
-                            }
-
-                            try {
-                                String encryptedString = encrypt(value);
-
-                                String sql = String.format("update %s set %s = :encrypted where uuid = :uuid", className, field.getName());
-
-                                Query query = dbf.getEntityManager().createQuery(sql);
-                                query.setParameter("encrypted", encryptedString);
-                                query.setParameter("uuid", uuid);
-                                query.executeUpdate();
-                            } catch (Exception e) {
-                                logger.debug(String.format("encrypt[className: %s, uuid: %s] error because : %s", className, uuid, e.getMessage()));
-                            }
+    private void convertStoredFields(UnaryOperator<String> decrypt, UnaryOperator<String> encrypt) {
+        for (Field field : encryptedFields) {
+            for (String entity : getClassName(field, covertSubClasses)) {
+                String column = field.getName();
+                String criteria = covertSubClasses.stream()
+                        .filter(sub -> sub.classSimpleName().equals(entity) && !sub.columnName().isEmpty())
+                        .map(sub -> String.format("`%s` = '%s'", sub.columnName(), sub.columnValue()))
+                        .collect(Collectors.joining(" or "));
+                // Native reads and writes bypass the JPA converter while the old mode is still active.
+                String select = String.format("select uuid, `%s` from `%s` where uuid > :cursor", column, entity)
+                        + (criteria.isEmpty() ? "" : " and (" + criteria + ")")
+                        + " order by uuid limit 500 for update";
+                String update = String.format("update `%s` set `%s` = :value where uuid = :uuid", entity, column);
+                String cursor = "";
+                while (true) {
+                    List<Object[]> rows = dbf.getEntityManager().createNativeQuery(select)
+                            .setParameter("cursor", cursor).getResultList();
+                    if (rows.isEmpty()) {
+                        break;
+                    }
+                    for (Object[] row : rows) {
+                        cursor = (String) row[0];
+                        String value = (String) row[1];
+                        if (StringUtils.isEmpty(value)) {
+                            continue;
                         }
-                        updateEncryptDataStateIfExists(className, field.getName(), EncryptEntityState.Encrypted);
+                        String plain = decrypt == null ? value : decrypt.apply(value);
+                        if (StringUtils.isEmpty(plain) || (decrypt != null && plain.equals(value))) {
+                            throw new GlobalConfigException("Failed to decrypt field " + entity + "." + column);
+                        }
+                        String converted = encrypt == null ? plain : encrypt.apply(plain);
+                        dbf.getEntityManager().createNativeQuery(update)
+                                .setParameter("value", converted).setParameter("uuid", cursor).executeUpdate();
                     }
                 }
+                updateEncryptDataStateIfExists(entity, column, encrypt == null ? EncryptEntityState.NewAdded : EncryptEntityState.Encrypted);
             }
-        }.execute();
+        }
     }
 
     private void beforeRecoverDataDecryptAllPassword() {
@@ -194,49 +205,6 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
         }.execute();
     }
 
-    private void encryptAllPasswordWithNewKey(String key) {
-        new SQLBatch() {
-            @Override
-            protected void scripts() {
-                for (Field field : encryptedFields) {
-                    List<String> classNames = getClassName(field, covertSubClasses);
-
-                    for (String className : classNames) {
-                        List<String> uuids = sql(String.format("select uuid from %s", className)).list();
-
-                        for (String uuid : uuids) {
-                            String querySql = getQuerySql(covertSubClasses, className, field.getName(), uuid);
-                            String encryptedString = sql(querySql).find();
-
-                            if (StringUtils.isEmpty(encryptedString)) {
-                                logger.debug(String.format("encryptAllPasswordWithNewKey[className: %s, uuid: %s] value is null, skip encrypt", className, uuid));
-                                continue;
-                            }
-
-                            try {
-                                String decryptedString = decrypt(encryptedString);
-                                ErrorableValue<String> encrypt = encrypt(decryptedString, key);
-                                if (encrypt.error != null) {
-                                    logger.error(String.format("Encryption error : %s", encrypt.error));
-                                    throw new OperationFailureException(operr(ORG_ZSTACK_CORE_ENCRYPT_10000, "Encryption error : %s", encrypt.error));
-                                }
-
-                                String sql = String.format("update %s set %s = :encrypted where uuid = :uuid", className, field.getName());
-
-                                Query query = dbf.getEntityManager().createQuery(sql);
-                                query.setParameter("encrypted", encrypt.result);
-                                query.setParameter("uuid", uuid);
-                                query.executeUpdate();
-                            } catch (Exception e) {
-                                logger.debug(String.format("decrypt[className: %s, uuid: %s] origin password error because : %s", className, uuid, e.getMessage()));
-                            }
-                        }
-                    }
-                }
-            }
-        }.execute();
-    }
-
     private void collectAllEncryptPassword() {
         Set<Field> fields = Platform.getReflections().getFieldsAnnotatedWith(Convert.class);
 
@@ -261,6 +229,24 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
         throw new CloudRuntimeException(String.format("No matched encrypt driver[type:%s] can be found", driverType));
     }
 
+    @Override
+    public BiFunction<String, String, ErrorableValue<String>> encryptorForDriver(String driverType) {
+        return requireEncryptDriver(driverType)::encrypt;
+    }
+
+    @Override
+    public BiFunction<String, String, ErrorableValue<String>> decryptorForDriver(String driverType) {
+        return requireEncryptDriver(driverType)::decrypt;
+    }
+
+    private EncryptDriver requireEncryptDriver(String type) {
+        EncryptDriver driver = findEncryptDriver(type);
+        if (driver == null) {
+            throw new CloudRuntimeException(String.format("No matched encrypt driver[type:%s] can be found", type));
+        }
+        return driver;
+    }
+
     private EncryptDriver findEncryptDriver(String driverType) {
         return pluginRegistry.getExtensionList(EncryptDriver.class).stream()
                 .filter(driver -> driverType.equals(driver.getDriverType().toString()) ||
@@ -272,54 +258,55 @@ public class EncryptFacadeImpl implements EncryptFacade, Component {
                 });
     }
 
+    private void installTransactionalUpdateExecutor(GlobalConfig config) {
+        config.installLocalUpdateExecutor((value, apiCall) -> {
+            String target = Objects.toString(value, null);
+            new SQLBatch() {
+                @Override
+                protected void scripts() {
+                    String current = lockAndReadSettings(dbf, LockModeType.PESSIMISTIC_WRITE).get(config.getName());
+                    if (!Objects.equals(current, target)) {
+                        config.updateValueInCurrentTransaction(target);
+                    }
+                }
+            }.execute();
+        });
+    }
+
     public void installGlobalConfigUpdateHooks() {
-        EncryptGlobalConfig.ENCRYPT_DRIVER.installUpdateExtension((oldConfig, newConfig) -> {
-            String updatedToDriverType = newConfig.value();
-            EncryptDriver encryptDriver = findEncryptDriver(updatedToDriverType);
-            if (encryptDriver != null) {
-                logger.debug(String.format("New encrypt driver: %s is included by driver class: %s", updatedToDriverType, encryptDriver.getClass().getCanonicalName()));
-                this.encryptDriver = encryptDriver;
-            } else {
-                logger.error(String.format("No matched encrypt driver[type:%s] can be found", updatedToDriverType));
+        installTransactionalUpdateExecutor(ENABLE_PASSWORD_ENCRYPT);
+        installTransactionalUpdateExecutor(ENCRYPT_DRIVER);
+        installTransactionalUpdateExecutor(ENCRYPT_ALGORITHM);
+
+        ENABLE_PASSWORD_ENCRYPT.installLocalBeforeUpdateExtension((old, mode) -> {
+            String type = lockAndReadSettings(dbf, LockModeType.PESSIMISTIC_WRITE).get(ENCRYPT_DRIVER.getName());
+            EncryptDriver driver = requireEncryptDriver(type);
+            if (PasswordEncryptType.None.toString().equals(mode)) {
+                convertStoredFields(driver::decrypt, null);
+            } else if (PasswordEncryptType.None.toString().equals(old.value())) {
+                convertStoredFields(null, verifiedEncryptor(driver::encrypt, driver::decrypt));
             }
         });
 
-        EncryptGlobalConfig.ENABLE_PASSWORD_ENCRYPT.installLocalBeforeUpdateExtension(new GlobalConfigBeforeUpdateExtensionPoint() {
-            @Override
-            public void beforeUpdateExtensionPoint(GlobalConfig oldConfig, String newValue) {
-                // avoid encrypt twice need to do synchronized encrypted(decrypted)
-                // e.g. use javax.persistence.Query set password to update encrypt password
-                // when PasswordConverter check this value is true the password will be encrypt
-                // again before persist, so this beforeUpdateExtension is necessary
-                if (PasswordEncryptType.LocalEncryption.toString().equals(newValue)
-                        || PasswordEncryptType.SecurityResourceEncryption.toString().equals(newValue)) {
-                    encryptAllPassword();
-                }
+        ENCRYPT_DRIVER.installLocalBeforeUpdateExtension((old, type) -> {
+            EncryptDriver next = requireEncryptDriver(type);
+            String mode = lockAndReadSettings(dbf, LockModeType.PESSIMISTIC_WRITE).get(ENABLE_PASSWORD_ENCRYPT.getName());
+            if (!PasswordEncryptType.None.toString().equals(mode)) {
+                EncryptDriver previous = requireEncryptDriver(old.value());
+                convertStoredFields(previous::decrypt, verifiedEncryptor(next::encrypt, next::decrypt));
             }
         });
+        ENCRYPT_DRIVER.installUpdateExtension((old, config) -> encryptDriver = requireEncryptDriver(config.value()));
 
-        EncryptGlobalConfig.ENABLE_PASSWORD_ENCRYPT.installLocalUpdateExtension(new GlobalConfigUpdateExtensionPoint() {
-            @Override
-            public void updateGlobalConfig(GlobalConfig oldConfig, GlobalConfig newConfig) {
-                if (PasswordEncryptType.None.toString().equals(newConfig.value())) {
-                    decryptAllPassword(new HashMap<>());
-                }
+        ENCRYPT_ALGORITHM.installLocalBeforeUpdateExtension((old, key) -> {
+            Map<String, String> settings = lockAndReadSettings(dbf, LockModeType.PESSIMISTIC_WRITE);
+            if (DEFAULT_DRIVER_VALUE.equals(settings.get(ENCRYPT_DRIVER.getName()))
+                    && !PasswordEncryptType.None.toString().equals(settings.get(ENABLE_PASSWORD_ENCRYPT.getName()))) {
+                convertStoredFields(value -> rsa.decrypt(value, old.value()),
+                        verifiedEncryptor(value -> rsa.encrypt(value, key), value -> rsa.decrypt(value, key)));
             }
         });
-
-        EncryptGlobalConfig.ENCRYPT_ALGORITHM.installUpdateExtension(new GlobalConfigUpdateExtensionPoint() {
-            @Override
-            public void updateGlobalConfig(GlobalConfig oldConfig, GlobalConfig newConfig) {
-                String key = newConfig.value(String.class);
-                encryptAllPasswordWithNewKey(key);
-                try {
-                    rsa.updateKey(key);
-                } catch (Exception e) {
-                    logger.debug("update key in encryptrsa error");
-                    logger.debug(String.format("error is : %s",e.getMessage()));
-                }
-            }
-        });
+        ENCRYPT_ALGORITHM.installUpdateExtension((old, config) -> rsa.loadKey(config.value()));
     }
 
     protected void handleNewAddedEncryptEntity() {

@@ -100,13 +100,7 @@ public class EncryptManagerImpl extends AbstractService {
 
             }
         }
-        try {
-            rsa.updateKey(msg.getEncryptKey());
-        }catch (Exception e){
-            logger.debug("update key in encryptrsa error");
-            logger.debug(String.format("error is : %s",e.getMessage()));
-            e.printStackTrace();
-        }
+        EncryptGlobalConfig.ENCRYPT_ALGORITHM.updateValue(msg.getEncryptKey());
 
         APIUpdateEncryptKeyEvent evt = new APIUpdateEncryptKeyEvent(msg.getId());
         bus.publish(evt);

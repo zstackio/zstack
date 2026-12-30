@@ -153,12 +153,17 @@ public class SystemTag {
         q.add(SystemTagVO_.tag, useOp(), useTagFormat());
         List<SystemTagVO> tags = q.list();
         for (SystemTagVO tag : tags) {
+            String text = tag.getTag();
+            PatternedSystemTag source = tagMgr.findEncryptableTag(srcClass.getSimpleName(), text);
+            if (source != null) {
+                text = source.instantiateTag(source.getTokensByTag(text));
+            }
             if (tag.isInherent()) {
                 deleteInherentTag(dstUuid, dstClass);
-                tagMgr.createInherentSystemTag(dstUuid, tag.getTag(), dstClass.getSimpleName());
+                tagMgr.createInherentSystemTag(dstUuid, text, dstClass.getSimpleName());
             } else {
                 delete(dstUuid, dstClass);
-                tagMgr.createNonInherentSystemTag(dstUuid, tag.getTag(), dstClass.getSimpleName());
+                tagMgr.createNonInherentSystemTag(dstUuid, text, dstClass.getSimpleName());
             }
         }
     }
@@ -284,7 +289,9 @@ public class SystemTag {
             private SystemTagInventory doCreate() {
                 build();
 
+                PatternedSystemTag pattern = tagMgr.findEncryptableTag(resourceClass.getSimpleName(), tag);
                 tagMgr.validateSystemTag(resourceUuid, resourceClass.getSimpleName(), tag);
+                String storedTag = pattern == null ? tag : pattern.encodeForStorage(tag, tagMgr.storageCipherIfEnabled());
 
                 SystemTagVO keepSameTagVO = null;
                 if (recreate) {
@@ -308,7 +315,7 @@ public class SystemTag {
 
                     List<SystemTagVO> tagsToDelete = new ArrayList<>();
                     for (SystemTagVO vo : vos) {
-                        if (quickRecreate && vo.getTag().equals(this.tag) && keepSameTagVO == null) {
+                        if (quickRecreate && vo.getTag().equals(storedTag) && keepSameTagVO == null) {
                             keepSameTagVO = vo;
                             continue;
                         }
@@ -367,7 +374,7 @@ public class SystemTag {
                 vo.setUuid(uuid);
                 vo.setResourceUuid(resourceUuid);
                 vo.setInherent(inherent);
-                vo.setTag(tag);
+                vo.setTag(storedTag);
                 vo.setType(TagType.System);
 
                 tagMgr.preTagCreated(SystemTagInventory.valueOf(vo));
