@@ -147,6 +147,8 @@ public class VolumeInventory implements Serializable {
 
     private Boolean isShareable;
 
+    private Boolean encrypted;
+
     private String volumeQos;
 
     private Timestamp lastDetachDate;
@@ -178,6 +180,7 @@ public class VolumeInventory implements Serializable {
         this.createDate = other.createDate;
         this.lastOpDate = other.lastOpDate;
         this.isShareable = other.isShareable;
+        this.encrypted = other.encrypted;
         this.volumeQos = other.volumeQos;
         this.lastDetachDate = other.lastDetachDate;
         this.lastVmInstanceUuid = other.lastVmInstanceUuid;
@@ -208,6 +211,7 @@ public class VolumeInventory implements Serializable {
         inv.setStatus(vo.getStatus().toString());
         inv.setFormat(vo.getFormat());
         inv.setShareable(vo.isShareable());
+        inv.setEncrypted(false);
         inv.setVolumeQos(vo.getVolumeQos());
         inv.setLastDetachDate(vo.getLastDetachDate());
         inv.setLastVmInstanceUuid(vo.getLastVmInstanceUuid());
@@ -392,6 +396,14 @@ public class VolumeInventory implements Serializable {
 
     public void setShareable(boolean shareable) {
         isShareable = shareable;
+    }
+
+    public Boolean getEncrypted() {
+        return encrypted;
+    }
+
+    public void setEncrypted(Boolean encrypted) {
+        this.encrypted = encrypted;
     }
 
     public String getVolumeQos() {

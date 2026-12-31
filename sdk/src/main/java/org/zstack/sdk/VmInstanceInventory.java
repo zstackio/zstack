@@ -180,6 +180,14 @@ public class VmInstanceInventory  {
         return this.lastOpDate;
     }
 
+    public java.lang.Boolean hasEncryptionResource;
+    public void setHasEncryptionResource(java.lang.Boolean hasEncryptionResource) {
+        this.hasEncryptionResource = hasEncryptionResource;
+    }
+    public java.lang.Boolean getHasEncryptionResource() {
+        return this.hasEncryptionResource;
+    }
+
     public java.lang.String state;
     public void setState(java.lang.String state) {
         this.state = state;

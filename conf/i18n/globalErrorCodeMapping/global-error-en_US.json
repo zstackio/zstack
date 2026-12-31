@@ -1,4 +1,7 @@
 {
+  "ORG_ZSTACK_VM_REGISTRATION_10001": "VM registration requires administrator access",
+  "ORG_ZSTACK_VM_REGISTRATION_10002": "invalid VM registration metadata: %s",
+  "ORG_ZSTACK_VM_REGISTRATION_10003": "unable to register VM: %s",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10099": "Invalid network parameters for creating a DPU Baremetal2 instance.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10100": "The specified L3 network[uuid:%s] does not exist.",
   "ORG_ZSTACK_BAREMETAL2_INSTANCE_10101": "Network parameters for instance creation are supported only by DPU chassis.",

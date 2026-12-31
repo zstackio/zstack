@@ -151,4 +151,8 @@ public class VmGlobalConfig {
     @GlobalConfigDef(defaultValue = "false", type = Boolean.class, description = "allowed TPM VM start without KMS")
     @GlobalConfigValidation(validValues = {"true", "false"})
     public static GlobalConfig ALLOWED_TPM_VM_WITHOUT_KMS = new GlobalConfig(CATEGORY, "allowed.tpm.vm.without.kms");
+
+    @GlobalConfigDef(defaultValue = "33554432", type = Long.class, description = "Maximum UTF-8 size in bytes of inline VM registration metadata")
+    @GlobalConfigValidation(numberGreaterThan = 0)
+    public static GlobalConfig VM_METADATA_PAYLOAD_REJECT_THRESHOLD = new GlobalConfig(CATEGORY, "vm.metadata.payload.rejectThreshold");
 }
