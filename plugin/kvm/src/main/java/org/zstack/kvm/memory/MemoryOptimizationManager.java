@@ -1288,7 +1288,18 @@ public class MemoryOptimizationManager extends AbstractService implements Manage
     private MemorySwapDiskInventory swapDiskObservation(String host, MemoryAgentResponse response) {
         ErrorableValue<MemorySwapDiskInventory> inventory = response == null || !response.isSuccess()
                 || response.state == null ? null : swapDiskInventory(host, response);
-        return inventory == null || !inventory.isSuccess() ? null : inventory.result;
+        if (inventory == null || !inventory.isSuccess()) {
+            return null;
+        }
+        // Batch preflight reads the same inventory. A migration can already reserve the disk before
+        // the Agent takes its hold.
+        List<String> reasons = inventory.result.getPreparationReasons();
+        if (!reasons.contains("SWAP_DISK_MIGRATION_HELD") && repository.swapMigrationHeld(host)) {
+            List<String> blocked = new ArrayList<>(reasons);
+            blocked.add(0, "SWAP_DISK_MIGRATION_HELD");
+            inventory.result.setPreparationReasons(blocked);
+        }
+        return inventory.result;
     }
 
     @ExceptionSafe

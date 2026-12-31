@@ -143,7 +143,8 @@ public class MemoryClusterOperationTest {
         /** Hosts set to reclaim to a swap disk. */
         final Set<String> swapHosts = new HashSet<>();
         @Override boolean wantsSwap(String host) { return swapHosts.contains(host); }
-        @Override public boolean swapMigrationHeld(String host) { return false; }
+        final Set<String> heldSwapHosts = new HashSet<>();
+        @Override public boolean swapMigrationHeld(String host) { return heldSwapHosts.contains(host); }
         @Override Planned planAfterSwapDiskPreparation(String host, String actor, License license) { return null; }
         /** Hosts whose generation is due again only later, as after a Converging reply that asks to wait. */
         final Set<String> awaitingRetry = new HashSet<>();
@@ -1332,6 +1333,20 @@ public class MemoryClusterOperationTest {
         Method method = MemoryOptimizationManager.class.getDeclaredMethod("swapDisks", APIGetMemorySwapDisksMsg.class);
         method.setAccessible(true); method.invoke(manager, msg);
         return replies.isEmpty() ? null : (APIGetMemorySwapDisksReply) replies.get(0);
+    }
+
+    @Test public void aClusterSwapDiskQueryReportsAMigrationBeforeTheAgentTakesItsHold() throws Exception {
+        setup();
+        repository.heldSwapHosts.add("host1");
+        MemoryAgentResponse first = swapDisks("host1");
+        first.state.put("preparationReasons", Collections.singletonList("SWAP_DISK_ALREADY_CONFIGURED"));
+        manager.script("host1", "swap-disks", first);
+        manager.script("host2", "swap-disks", swapDisks("host2"));
+
+        List<MemorySwapDiskInventory> disks = querySwapDisks("cluster", null).getInventories();
+        assertEquals(Arrays.asList("SWAP_DISK_MIGRATION_HELD", "SWAP_DISK_ALREADY_CONFIGURED"),
+                disks.get(0).getPreparationReasons());
+        assertTrue(disks.get(1).getPreparationReasons().isEmpty());
     }
 
     @Test public void aClusterSwapDiskQueryAnswersForEachHostEvenWhenOneFails() throws Exception {
