@@ -2369,6 +2369,10 @@ public class VmInstanceBase extends AbstractVmInstance {
                 migrateVm(msg, new ReturnValueCompletion<MigrateVmOnHypervisorReply>(chain) {
                     @Override
                     public void success(MigrateVmOnHypervisorReply hypervisor) {
+                        if (hypervisor != null) {
+                            reply.setMemoryMigrationMethod(hypervisor.getMemoryMigrationMethod());
+                            reply.setMemoryMigrationFallbackReason(hypervisor.getMemoryMigrationFallbackReason());
+                        }
                         bus.reply(msg, reply);
                         chain.next();
                     }
