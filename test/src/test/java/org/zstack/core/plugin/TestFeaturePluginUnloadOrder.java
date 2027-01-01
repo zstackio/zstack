@@ -5,8 +5,13 @@ import featureplugin.ProjectApiFixtures.*;
 import org.junit.ClassRule;
 import org.junit.Test;
 import org.apache.commons.io.FileUtils;
+import org.springframework.aop.config.AopConfigUtils;
 import org.springframework.beans.factory.BeanClassLoaderAware;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.beans.factory.wiring.BeanConfigurerSupport;
+import org.springframework.beans.factory.wiring.BeanWiringInfo;
+import org.springframework.context.annotation.AnnotationConfigUtils;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.http.HttpEntity;
 import org.zstack.core.cloudbus.CloudBus;
 import org.zstack.core.componentloader.PluginRegistry;
@@ -30,6 +35,7 @@ import org.zstack.utils.gson.JSONObjectUtil;
 
 import javax.persistence.EntityManagerFactory;
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -152,6 +158,12 @@ public class TestFeaturePluginUnloadOrder {
                     return null;
                 }));
         set(loader, "thdf", new QuietThreadFacade());
+        // what zstack.xml switches on: annotation-config and aspectj-autoproxy
+        GenericApplicationContext platform = new GenericApplicationContext();
+        AnnotationConfigUtils.registerAnnotationConfigProcessors(platform);
+        AopConfigUtils.registerAspectJAnnotationAutoProxyCreatorIfNecessary(platform);
+        platform.refresh();
+        set(loader, "platform", platform);
         return loader;
     }
 
@@ -703,6 +715,36 @@ public class TestFeaturePluginUnloadOrder {
         } finally {
             FileUtils.deleteQuietly(dir);
         }
+    }
+
+    @Test(timeout = 60000)
+    public void theSpringContextOfThePlatformKeepsNoUnloadedPlugin() throws Exception {
+        HangingBean.hangIn(null);
+        FeaturePluginLoader loader = loaderOfReadyNode();
+        BeanConfigurerSupport configurer = new BeanConfigurerSupport();
+        configurer.setBeanFactory(((GenericApplicationContext) get(loader, "platform")).getBeanFactory());
+        configurer.setBeanWiringInfoResolver(o -> new BeanWiringInfo(BeanWiringInfo.AUTOWIRE_BY_TYPE, false));
+        File dir = pluginDir(HANGING_BEAN);
+        try {
+            for (WeakReference<?> unloaded : Arrays.asList(usedAndUnloaded(loader, dir, configurer), usedAndUnloaded(loader, dir, configurer))) {
+                for (int i = 0; i < 100 && unloaded.get() != null; i++) {
+                    System.gc();
+                    Thread.sleep(50);
+                }
+                assertNull("the class loader of an unloaded plugin", unloaded.get());
+            }
+        } finally {
+            FileUtils.deleteQuietly(dir);
+        }
+    }
+
+    // a plugin that made an object of a @Configurable class, which the platform's Spring context configured
+    private static WeakReference<ClassLoader> usedAndUnloaded(FeaturePluginLoader loader, File dir, BeanConfigurerSupport configurer) {
+        loader.load("probe", dir);
+        ClassLoader cl = loader.classLoaders().get("probe");
+        configurer.configureBean(Proxy.newProxyInstance(cl, new Class[]{Runnable.class}, (proxy, method, args) -> null));
+        loader.unload("probe");
+        return new WeakReference<>(cl);
     }
 
     @Test(timeout = 60000)

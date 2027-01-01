@@ -2,15 +2,20 @@ package org.zstack.core.plugin;
 
 import com.google.common.base.Throwables;
 import org.apache.commons.io.FileUtils;
+import org.springframework.aop.framework.autoproxy.AbstractAutoProxyCreator;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.CachedIntrospectionResults;
 import org.springframework.beans.PropertyValue;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.InitDestroyAnnotationBeanPostProcessor;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.beans.factory.config.ConstructorArgumentValues;
 import org.springframework.beans.factory.config.TypedStringValue;
+import org.springframework.beans.factory.support.AbstractBeanFactory;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.beans.factory.support.ManagedMap;
+import org.springframework.beans.factory.support.MergedBeanDefinitionPostProcessor;
 import org.springframework.beans.factory.xml.XmlBeanDefinitionReader;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
@@ -895,10 +900,37 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
         });
     }
 
-    private static void forgetTypes(ClassLoader cl) {
+    private void forgetTypes(ClassLoader cl) {
         JSONObjectUtil.forgetTypes(cl);
         CloudBusGson.forgetTypes(cl);
         LogSafeGson.forgetTypes(cl);
+        quietly("drop the classes of a feature plugin from the platform's Spring context", () -> forgetConfigured(cl));
+    }
+
+    /**
+     * The platform's Spring context configures the objects of @Configurable classes, an SQLBatch of a plugin among them,
+     * and keeps what it found in each class: by the class itself, and by its name.
+     */
+    private void forgetConfigured(ClassLoader cl) {
+        List<BeanPostProcessor> processors = ((AbstractBeanFactory) platform.getAutowireCapableBeanFactory()).getBeanPostProcessors();
+        Set<String> names = new HashSet<>();
+        for (BeanPostProcessor processor : processors) {
+            Map<?, ?> byClass = processor instanceof InitDestroyAnnotationBeanPostProcessor
+                    ? cache(InitDestroyAnnotationBeanPostProcessor.class, "lifecycleMetadataCache", processor)
+                    : processor instanceof AbstractAutoProxyCreator
+                    ? cache(AbstractAutoProxyCreator.class, "advisedBeans", processor) : Collections.emptyMap();
+            for (Object key : byClass.keySet()) {
+                if (key instanceof Class && ((Class<?>) key).getClassLoader() == cl) {
+                    names.add(((Class<?>) key).getName());
+                    byClass.remove(key);
+                }
+            }
+        }
+        for (BeanPostProcessor processor : processors) {
+            if (processor instanceof MergedBeanDefinitionPostProcessor) {
+                names.forEach(((MergedBeanDefinitionPostProcessor) processor)::resetBeanDefinition);
+            }
+        }
     }
 
     private void closeContext(Plugin p) {
@@ -917,10 +949,14 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
     private static void clearTransactionAttributes() {
         TransactionAttributeSource tas = AnnotationTransactionAspect.aspectOf().getTransactionAttributeSource();
         if (tas instanceof AbstractFallbackTransactionAttributeSource) {
-            Field f = ReflectionUtils.findField(AbstractFallbackTransactionAttributeSource.class, "attributeCache");
-            ReflectionUtils.makeAccessible(f);
-            ((Map<?, ?>) ReflectionUtils.getField(f, tas)).clear();
+            cache(AbstractFallbackTransactionAttributeSource.class, "attributeCache", tas).clear();
         }
+    }
+
+    private static Map<?, ?> cache(Class<?> owner, String field, Object o) {
+        Field f = ReflectionUtils.findField(owner, field);
+        ReflectionUtils.makeAccessible(f);
+        return (Map<?, ?>) ReflectionUtils.getField(f, o);
     }
 
     /**
@@ -929,7 +965,7 @@ public class FeaturePluginLoader implements ApplicationContextAware, Component {
      */
     private void reportKeptClassLoaders() {
         // an answer read after the unload puts the types of the plugin back
-        unloaded.stream().map(u -> u.classLoader.get()).filter(Objects::nonNull).forEach(FeaturePluginLoader::forgetTypes);
+        unloaded.stream().map(u -> u.classLoader.get()).filter(Objects::nonNull).forEach(this::forgetTypes);
         unloaded.removeIf(u -> u.classLoader.get() == null);
         long now = fullGcCount();
         List<String> kept = unloaded.stream().filter(u -> now > u.fullGcCount).map(u -> u.id).collect(Collectors.toList());
