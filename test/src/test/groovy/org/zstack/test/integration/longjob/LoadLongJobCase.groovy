@@ -1,8 +1,11 @@
 package org.zstack.test.integration.longjob
 
 import com.google.gson.Gson
+import org.springframework.transaction.CannotCreateTransactionException
 import org.zstack.core.Platform
 import org.zstack.core.cloudbus.CloudBus
+import org.zstack.core.db.DatabaseFacade
+import org.zstack.core.db.DatabaseFacadeImpl
 import org.zstack.core.db.Q
 import org.zstack.core.db.SQL
 import org.zstack.header.image.APICreateDataVolumeTemplateFromVolumeMsg
@@ -11,13 +14,22 @@ import org.zstack.header.image.ImageDeletionMsg
 import org.zstack.header.longjob.LongJobState
 import org.zstack.header.longjob.LongJobVO
 import org.zstack.header.longjob.LongJobVO_
+import org.zstack.header.managementnode.ManagementNodeInventory
 import org.zstack.header.message.MessageReply
 import org.zstack.longjob.LongJobManager
+import org.zstack.longjob.LongJobManagerImpl
 import org.zstack.sdk.*
 import org.zstack.test.integration.ZStackTest
 import org.zstack.test.integration.storage.Env
 import org.zstack.testlib.EnvSpec
 import org.zstack.testlib.SubCase
+
+import javax.persistence.EntityManager
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+import java.sql.SQLRecoverableException
+
 /**
  * Created by kayo on 2018/4/23.
  */
@@ -53,7 +65,85 @@ class LoadLongJobCase extends SubCase {
             testUserSuspendedJobIsNotResumedOnLoad()
             testLoadCancelingJob()
             testLoadWaitingJob()
+            testJobsGoOnWhenAConnectionBreaksWhileANodeLeaves()
         }
+    }
+
+    // a job of its own: the one of the tests before may still end
+    LongJobVO persistRunningJob(DatabaseFacade dbf) {
+        APIAddImageMsg addImage = new APIAddImageMsg()
+        addImage.setResourceUuid(Platform.getUuid())
+
+        LongJobVO job = new LongJobVO()
+        job.setUuid(Platform.getUuid())
+        job.setName("add-image")
+        job.setApiId(Platform.getUuid())
+        job.setJobName(APIAddImageMsg.simpleName)
+        job.setJobData(gson.toJson(addImage))
+        job.setState(LongJobState.Running)
+        job.setAccountUuid(currentEnvSpec.session.accountUuid)
+        return dbf.persistAndRefresh(job)
+    }
+
+    static class BreakingConnection implements InvocationHandler {
+        EntityManager em
+        Thread thread = Thread.currentThread()
+        int breakAt
+        int calls
+
+        @Override
+        Object invoke(Object proxy, Method method, Object[] args) {
+            if (Thread.currentThread() == thread && ++calls == breakAt) {
+                throw new CannotCreateTransactionException("Could not open JPA EntityManager for transaction",
+                        new SQLRecoverableException("Communications link failure", "08S01"))
+            }
+            return method.invoke(em, args)
+        }
+    }
+
+    // the address of the database moves while a node leaves: one connection breaks, the next one works at once.
+    // Whichever statement that hits, the job of the other node and the suspended one of this node come to an end
+    void testJobsGoOnWhenAConnectionBreaksWhileANodeLeaves() {
+        LongJobManagerImpl manager = longJobManager as LongJobManagerImpl
+        DatabaseFacadeImpl dbf = manager.@dbf as DatabaseFacadeImpl
+        EntityManager em = dbf.@entityManager
+        String node = Platform.getManagementServerId()
+
+        List<String> resumed = Collections.synchronizedList([])
+        env.message(ImageDeletionMsg.class) { ImageDeletionMsg msg, CloudBus bus ->
+            resumed.add(msg.imageUuid)
+            bus.reply(msg, new MessageReply())
+        }
+
+        BreakingConnection connection = null
+        for (int at = 1; connection == null || connection.calls >= connection.breakAt; at++) {
+            List<String> jobs = [persistRunningJob(dbf).uuid, persistRunningJob(dbf).uuid]
+            SQL.New(LongJobVO.class).eq(LongJobVO_.uuid, jobs[1])
+                    .set(LongJobVO_.state, LongJobState.Suspended)
+                    .set(LongJobVO_.managementNodeUuid, node)
+                    .update()
+            resumed.clear()
+
+            connection = new BreakingConnection(em: em, breakAt: at)
+            dbf.@entityManager = Proxy.newProxyInstance(EntityManager.classLoader, [EntityManager] as Class[], connection) as EntityManager
+            try {
+                manager.nodeLeft(new ManagementNodeInventory(uuid: Platform.getUuid()))
+            } finally {
+                dbf.@entityManager = em
+            }
+
+            retryInSecs() {
+                for (String uuid in jobs) {
+                    LongJobVO job = dbFindByUuid(uuid, LongJobVO.class)
+                    assert job.state == LongJobState.Failed
+                    assert job.managementNodeUuid == node
+                }
+                assert resumed.toSet().size() == resumed.size()
+            }
+            SQL.New(LongJobVO.class).in(LongJobVO_.uuid, jobs).delete()
+        }
+
+        env.cleanSimulatorAndMessageHandlers()
     }
 
     void testUserSuspendedJobIsNotResumedOnLoad() {

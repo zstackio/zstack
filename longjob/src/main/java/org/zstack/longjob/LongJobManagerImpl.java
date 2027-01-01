@@ -45,11 +45,13 @@ import org.zstack.utils.logging.CLogger;
 
 import javax.persistence.Tuple;
 import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLRecoverableException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.zstack.core.Platform.err;
 import static org.zstack.core.db.DBSourceUtils.isDBConnected;
@@ -878,28 +880,27 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
 
     private void resumeLocalSuspendLongJob() {
         logger.debug("Starting to resume local suspend long jobs");
-        List<LongJobVO> jobs = Q.New(LongJobVO.class)
+        List<String> uuids = readAgainAfterReconnect(() -> Q.New(LongJobVO.class)
+                .select(LongJobVO_.uuid)
                 .eq(LongJobVO_.managementNodeUuid, Platform.getManagementServerId())
                 .eq(LongJobVO_.state, LongJobState.Suspended)
-                .list();
-        for (LongJobVO vo : jobs) {
-            LongJobOperation operation = getLoadOperation(vo);
-            doLoadLongJob(vo, operation);
-        }
+                .listValues());
+        uuids.forEach(this::retryTakeOverLongJob);
     }
 
     private void takeOverLongJob() {
         logger.debug("Starting to take over long jobs");
         final int group = 1000;
-        long amount = dbf.count(LongJobVO.class);
+        long amount = readAgainAfterReconnect(() -> dbf.count(LongJobVO.class));
         int times = (int) ((amount + group - 1)/group);
         int start = 0;
         for (int i = 0; i < times; i++) {
-            List<String> uuids = Q.New(LongJobVO.class)
+            final int first = start;
+            List<String> uuids = readAgainAfterReconnect(() -> Q.New(LongJobVO.class)
                     .select(LongJobVO_.uuid)
                     .isNull(LongJobVO_.managementNodeUuid)
                     .notIn(LongJobVO_.state, LongJobState.finalStates)
-                    .limit(group).start(start).listValues();
+                    .limit(group).start(first).listValues());
             for (String uuid : uuids) {
                 if (destinationMaker.isManagedByUs(uuid)) {
                     retryTakeOverLongJob(uuid);
@@ -909,14 +910,33 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
         }
     }
 
-    private void retryTakeOverLongJob(String uuid) {
-        LongJobOperation operation = null;
+    // When a node leaves, the address of the database can move: the open connections break, a new one works at once.
+    private static <T> T readAgainAfterReconnect(Supplier<T> read) {
         try {
-            LongJobVO vo = updateByUuid(uuid, it -> it.setManagementNodeUuid(Platform.getManagementServerId()));
-            operation = getLoadOperation(vo);
-            doLoadLongJob(vo, operation);
+            return read.get();
+        } catch (RuntimeException e) {
+            if (!waitDBConnected(5, 5)) {
+                throw e;
+            }
+            return read.get();
+        }
+    }
+
+    // Hibernate and Spring wrap the exception of the driver.
+    private static boolean isConnectionLost(Throwable t) {
+        for (Throwable cause = t; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLRecoverableException || cause instanceof SQLNonTransientConnectionException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void retryTakeOverLongJob(String uuid) {
+        try {
+            takeOverLongJob(uuid);
         } catch (Throwable t) {
-            if (!(t instanceof SQLNonTransientConnectionException) && isDBConnected()) {
+            if (!isConnectionLost(t) && isDBConnected()) {
                 throw t;
             }
 
@@ -924,9 +944,16 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
                 throw t;
             }
 
-            LongJobVO vo = updateByUuid(uuid, it -> it.setManagementNodeUuid(Platform.getManagementServerId()));
-            doLoadLongJob(vo, operation);
+            // what follows the claim may have been stored before the connection was lost
+            LongJobVO now = dbf.findByUuid(uuid, LongJobVO.class);
+            if (now != null && !LongJobState.finalStates.contains(now.getState())) {
+                takeOverLongJob(uuid);
+            }
         }
+    }
+
+    private void takeOverLongJob(String uuid) {
+        doLoadLongJob(updateByUuid(uuid, it -> it.setManagementNodeUuid(Platform.getManagementServerId())));
     }
 
     @Override
