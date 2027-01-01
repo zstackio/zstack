@@ -52,9 +52,6 @@ import org.zstack.header.MapField;
 import org.zstack.header.apimediator.ApiMediatorConstant;
 import org.zstack.header.exception.CloudRuntimeException;
 import org.zstack.header.identity.IdentityByPassCheck;
-import org.zstack.header.identity.AccountConstant;
-import org.zstack.header.identity.APIValidateSessionMsg;
-import org.zstack.header.identity.APIValidateSessionReply;
 import org.zstack.header.identity.SessionInventory;
 import org.zstack.header.identity.SuppressCredentialCheck;
 import org.zstack.header.log.MaskSensitiveInfo;
@@ -875,7 +872,7 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
                 if (finalApiSpan != null) {
                     finalApiSpan.setStatus(StatusCode.OK);
                 }
-                handleJobQuery(entity, req, rsp);
+                handleJobQuery(req, rsp);
                 return;
             }
 
@@ -992,32 +989,9 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
         return true;
     }
 
-    private void handleJobQuery(HttpEntity<String> entity, HttpServletRequest req, HttpServletResponse rsp) throws IOException, IllegalAccessException, NoSuchMethodException, InvocationTargetException {
+    private void handleJobQuery(HttpServletRequest req, HttpServletResponse rsp) throws IOException, IllegalAccessException, NoSuchMethodException, InvocationTargetException {
         if (!req.getMethod().equals(HttpMethod.GET.name())) {
             sendRestErrorResponse(HttpStatus.METHOD_NOT_ALLOWED.value(), "only GET method is allowed for querying job status", rsp);
-            return;
-        }
-
-        SessionInventory caller;
-        try {
-            caller = authenticate(entity, req);
-            if (caller == null || StringUtils.isBlank(caller.getAccountUuid())
-                    || StringUtils.isBlank(caller.getUserUuid()) || StringUtils.isBlank(caller.getUuid())) {
-                throw new RestException(HttpStatus.UNAUTHORIZED.value(), "a valid authentication is required for querying job status");
-            }
-            if (!caller.isNoSessionEvaluation()) {
-                APIValidateSessionMsg check = new APIValidateSessionMsg();
-                check.setSessionUuid(caller.getUuid());
-                bus.makeLocalServiceId(check, AccountConstant.SERVICE_ID);
-                MessageReply reply = bus.call(check);
-                if (!(reply instanceof APIValidateSessionReply) || !reply.isSuccess()
-                        || !((APIValidateSessionReply) reply).isValidSession()) {
-                    throw new RestException(HttpStatus.UNAUTHORIZED.value(), "the session is invalid or expired");
-                }
-            }
-        } catch (RestException e) {
-            int status = e.statusCode == HttpStatus.BAD_REQUEST.value() ? HttpStatus.UNAUTHORIZED.value() : e.statusCode;
-            sendRestErrorResponse(status, e.error, rsp);
             return;
         }
 
@@ -1027,12 +1001,6 @@ public class RestServer implements Component, CloudBusEventListener, FeaturePlug
 
         if (ret.getState() == AsyncRestState.expired) {
             sendRestErrorResponse(HttpStatus.NOT_FOUND.value(), "the job has been expired", rsp);
-            return;
-        }
-
-        if (!caller.getAccountUuid().equals(ret.getOwnerAccountUuid())
-                || !caller.getUserUuid().equals(ret.getOwnerUserUuid())) {
-            sendRestErrorResponse(HttpStatus.FORBIDDEN.value(), "the job belongs to another principal or has no verifiable owner", rsp);
             return;
         }
 
