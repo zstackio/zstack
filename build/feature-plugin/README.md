@@ -504,6 +504,20 @@ A test that fails says which name is gone or which new method has no body, which
    an interface or an abstract class gets a default body: a plugin that does not have it would fail when the platform
    calls it, in the middle of a flow. When it takes the place of an old method, the old one stays and the default body
    calls it: a plugin has only the old one. Then there is nothing else to do.
+
+   A button, a column, a field of a detail page, a setting or a search field of the Cloud UI has a key that plugins hide
+   it or search by. When it gets another one, put both into `renamed` of its list or page in
+   `packages/products/cloud/bff/src/ui-config/plugin-places.json`, the former key first and under the name of the list of
+   keys it stood in:
+
+   ```
+   "Listener": { ..., "actions": [..., "delete.listener"], "renamed": { "actions": { "delete": "delete.listener" } } }
+   ```
+
+   The page server, zstack-ctl and the packer then take the former key for the present one. The tests of that file ask
+   for it when a key of the pages changes, also when no released plugin uses the key: the packages of customers and
+   partners stand in no list. Two packages that add the same search field to a list, one by its former key, are not
+   noticed at the installation; the list then shows neither.
 2. If that cannot be, take the line out of the list, or add the new method to the `#abstract:` line of its type, in the
    same merge request, for a change in zstack in a linked one of premium. Tell the owner of the plugins, the last author
    of the list. They bring a package that fits before a customer upgrades; without one the upgrade stops, or for a style

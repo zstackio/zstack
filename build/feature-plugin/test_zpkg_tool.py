@@ -2489,6 +2489,12 @@ class TestOneListOfPageSlots(unittest.TestCase):
         packer = zpkg_tool.ui_contract_places()
         self.assertEqual([], sorted(packer[max(packer)] - page))
 
+    def test_a_key_with_another_name_keeps_the_former_one(self):
+        places = {'Listener': {'slots': ['action.hide'], 'actions': ['delete.listener'],
+                               'renamed': {'actions': {'delete': 'delete.listener'}}}}
+        self.assertEqual({('action.hide', 'Listener'), ('action.hide', 'Listener', 'delete'),
+                          ('action.hide', 'Listener', 'delete.listener')}, self.rules.ui_named_places(places))
+
     def test_lists_of_one_query_have_the_same_search_fields(self):
         slots, keys = ['list.column', 'list.filter'], {'state': {'queryType': 'input'}, 'cpuNum': {'queryType': 'range'}}
         shared = {'VmInstance': {'slots': slots, 'searchKeys': keys}, 'Host.VmInstance': {'slots': slots, 'keysOf': 'VmInstance'},
