@@ -48,6 +48,7 @@ import org.zstack.utils.logging.CLogger;
 
 import javax.persistence.Tuple;
 import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLRecoverableException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -975,17 +976,16 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
 
     private void resumeLocalSuspendLongJob() {
         logger.debug("Starting to resume local suspend long jobs");
-        List<LongJobVO> jobs = Q.New(LongJobVO.class)
+        List<LongJobVO> jobs = listAgainAfterReconnect(Q.New(LongJobVO.class)
                 .eq(LongJobVO_.managementNodeUuid, Platform.getManagementServerId())
-                .eq(LongJobVO_.state, LongJobState.Suspended)
-                .list();
+                .eq(LongJobVO_.state, LongJobState.Suspended));
         Set<String> loaded = longJobFactory.getFullJobName().keySet();
         for (LongJobVO vo : jobs) {
             if (!loaded.contains(vo.getJobName())) {
                 continue;
             }
             LongJobOperation operation = getLoadOperation(vo);
-            doLoadLongJob(vo, operation);
+            retryLoadLongJob(vo, it -> doLoadLongJob(it, operation));
         }
     }
 
@@ -1012,10 +1012,10 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
             if (last != null) {
                 pending.gt(LongJobVO_.uuid, last);
             }
-            List<LongJobVO> jobs = pending.orderByAsc(LongJobVO_.uuid).limit(group).list();
+            List<LongJobVO> jobs = listAgainAfterReconnect(pending.orderByAsc(LongJobVO_.uuid).limit(group));
             for (LongJobVO vo : jobs) {
                 if (names.contains(vo.getJobName()) && destinationMaker.isManagedByUs(vo.getUuid())) {
-                    retryTakeOverLongJob(vo);
+                    retryLoadLongJob(vo, this::claimLongJob);
                 }
             }
             if (jobs.size() < group) {
@@ -1025,11 +1025,33 @@ public class LongJobManagerImpl extends AbstractService implements LongJobManage
         }
     }
 
-    private void retryTakeOverLongJob(LongJobVO vo) {
+    // When a node leaves, the address of the database can move: the open connections break, a new one works at once.
+    private static List<LongJobVO> listAgainAfterReconnect(Q jobs) {
         try {
-            claimLongJob(vo);
+            return jobs.list();
+        } catch (RuntimeException e) {
+            if (!waitDBConnected(5, 5)) {
+                throw e;
+            }
+            return jobs.list();
+        }
+    }
+
+    // Hibernate and Spring wrap the exception of the driver.
+    private static boolean isConnectionLost(Throwable t) {
+        for (Throwable cause = t; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLRecoverableException || cause instanceof SQLNonTransientConnectionException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void retryLoadLongJob(LongJobVO vo, Consumer<LongJobVO> load) {
+        try {
+            load.accept(vo);
         } catch (Throwable t) {
-            if (!(t instanceof SQLNonTransientConnectionException) && isDBConnected()) {
+            if (!isConnectionLost(t) && isDBConnected()) {
                 throw t;
             }
             if (!waitDBConnected(5, 5)) {
