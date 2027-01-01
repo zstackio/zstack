@@ -577,6 +577,10 @@ zstack-ui-next tree of the release it is for (React 19 on 5.7.0). `zpkg_tool.py 
 that bundles React 18 (`ui-shared: remote built for React 18`): it would install and then fail in the browser on a
 React 19 shell. The shell gives the remote its React ("Public page toolkit v1").
 
+`RESTFacade.createRestTemplate(...)` is not for a package: it gives a class of the platform that is not in the contract,
+and the packer refuses the call also when its result is taken as a `RestTemplate`. Make one of your own,
+`new RestTemplate(new SimpleClientHttpRequestFactory())`, and set both timeouts of its factory.
+
 **Named checks.** A management-node plugin declares a Spring bean implementing
 `org.zstack.header.plugin.contract.CheckDecider` with the exact id of a platform check. Unknown ids and a
 second provider of the same check fail to load. The platform passes a read-only string map to `decide`.
@@ -2426,6 +2430,9 @@ and support reading existing job data on upgrade.
    A node that stops answers every message its jobs still wait for, with `SYS.1012` or with a failure that comes from
    it, and `ResourceDestinationMaker.isNodeInCircle(Platform.getManagementServerId())` is false from then on. Undo
    nothing in this case and do not complete the job: the other node resumes it.
+   The node that stays can be without the database for some seconds when the stopped one held its address. Calls under
+   way then come back with `SYS.1000` (`SysErrors.INTERNAL`). That says nothing of the operation: look at the state of the
+   resource again and repeat for a limited time, as with `SYS.1012`.
    A user suspension is preserved. Completion from a removed registration is ignored. The plugin must
    stop its own workers when stopped. External side effects need their own idempotency checks.
 4. During unload, local unfinished jobs are released. Nodes without that job type leave them unclaimed.
@@ -3357,9 +3364,12 @@ export default function CheckVolumes({ selectedUuids, close, refresh }: {
 }
 ```
 
-Call `close` and `refresh` in one step, in either order, as above. After a further `await` the closed dialog is gone and
-`refresh` does nothing. When the list stands on a detail page, that page is read again, too, as soon as the change is
-reported and the dialog is closed; the first builds of 1.9 read only the list again.
+Call `close` and `refresh` in one step, in either order, as above. When the list stands on a detail page, that page is
+read again, too, as soon as the change is reported and the dialog is closed; the first builds of 1.9 read only the list
+again.
+At the end of a job call only `refresh()`: it reads again what the dialog was opened from, if that is still there, and the
+rows chosen since stay chosen (the first builds of 1.11 read nothing once the dialog is closed). A `close()` that comes
+late closes the window that is open on the list by then, which may be another one.
 
 Add `"required": true` to a `form.field` for an input the user must complete. The field component owns
 the input and explains validation errors.
@@ -4614,6 +4624,9 @@ if (!license.isAuthorized("<module-id>")) {
   `Q.New` of several entities, `createQuery`) names records of the plugin or of the platform, never both, not in a
   subquery either: the platform refuses it when it runs, and a unit test that replaces the query does not see it. Read
   one side first and give its UUIDs to the second statement, as in "Limits per account".
+- A package that keeps the path of a volume in a table of its own must make that known to the authors of packages that
+  clear storage, today `sblk-leftovers`. Such a package looks for the volume in the tables of the platform, does not see
+  those of other packages, and would delete it as left over.
 - The platform keeps a plan of a statement for every length that a list in it (`in (:uuids)`) has had, about 600 bytes
   for each value and at most 2048 plans: with 5,000 VMs that was 16 MB for each change of their number. Ask for many
   in parts of 1024 and fill each part up with its last value to a power of two, as `Records.java` of
