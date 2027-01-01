@@ -2084,6 +2084,8 @@ class TestUiCheck(CheckCase):
         self.assertIn('ui-required-apis: %s is not a plugin APIMessage class' % driver_api,
                       self.ui_stage(files=driver_file, driver_api_classes={driver_api: (API_MESSAGE,)}))
 
+    REFUSED = 'ui-required-apis: a slot declares that it calls no interface, but its part takes %s (%s)'
+
     def test_remote_with_a_slot_that_calls_no_interface_takes_none_of_the_plugins_own_hooks(self):
         note = {'slot': 'form.field', 'resource': 'CreateVmInstance', 'module': './Note', 'title': 'tpm.tab'}
         chunk = 'ui/remote/static/js/async/r.js'
@@ -2097,7 +2099,7 @@ class TestUiCheck(CheckCase):
 
         silent = dict(note, requiredApis=[])
         self.assertEqual([], check(['Alert', 'HelperDoc', '__esModule'], silent))
-        refused = 'ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)'
+        refused = self.REFUSED
         # it takes input and reads the platform as its user; the interface of the plugin stays closed
         self.assertEqual([], check(['Input', 'gql', 'useFeaturePluginListQuery', 'useFeaturePluginAccount'], silent))
         operations = dict(silent, platformActions=[self.ATTACH])
@@ -2110,6 +2112,50 @@ class TestUiCheck(CheckCase):
         # a search field has no code of its own
         field = dict(silent, slot='list.filter', resource='VmInstance', module='description')
         self.assertEqual([], check(['FeaturePluginResourceFilter'], field))
+
+    # The entry script of a built remote names its scripts and what it loads for each part.
+    EXPOSES = ('__webpack_require__.u=e=>`static/js/async/${({0:"__federation_expose_Note",k:"__federation_expose_List"})[e]||e}.js`;'
+               '__webpack_require__.initializeExposesData={moduleMap:{'
+               '"./Note":()=>Promise.all([__webpack_require__.e("j"),__webpack_require__.e(1),__webpack_require__.e(0)])'
+               '.then(()=>()=>__webpack_require__("Uc")),'
+               '"./List":()=>Promise.all([__webpack_require__.e(1),__webpack_require__.e("k")])'
+               '.then(()=>()=>__webpack_require__("RT"))},shareScope:"default"}')
+
+    def test_a_part_that_calls_the_interface_may_stand_beside_one_that_calls_none(self):
+        folder = 'ui/remote/static/js/async/'
+        note, shared, own, late = (folder + n for n in ('__federation_expose_Note.4a.js', '1.76.js', '__federation_expose_List.4b.js', 'm.4a.js'))
+
+        stats, both = 'ui/remote/mf-stats.json', '{Pg(t,e,i){var n=i("cLM");n.%s}}'
+
+        def check(script, name='useFeaturePluginRead', module='./Note', entry=self.EXPOSES, more='', code=both, named=(), **slot):
+            files = {'ui/remote/static/js/index.js': self.CONSUMES + ';' + entry, note: more, script: code.replace('%s', name),
+                     stats: json.dumps({'shared': [{'name': zpkg_tool.UI_TOOLKIT, 'usedExports': list(named)}]})}
+            slots = [dict({'slot': 'form.field', 'resource': 'CreateVmInstance', 'module': module, 'title': 'tpm.tab', 'requiredApis': []}, **slot),
+                     {'slot': 'form.field', 'resource': 'CreateVmInstance', 'module': './List', 'title': 'tpm.tab'}]
+            problems = self.ui_stage(files=dict(files, **{'ui/routes.json': '[]', 'ui/menus.json': '[]', 'ui/slots.json': json.dumps(slots)}))
+            return [p for p in problems if p.startswith('ui-required-apis')]
+
+        self.assertEqual([], check(own))
+        # its own script, one that both parts load and one that a script loads later
+        for script in (note, shared, late):
+            self.assertEqual([self.REFUSED % ('useFeaturePluginRead', script)], check(script))
+        refused = [self.REFUSED % ('useFeaturePluginRead', own)]
+        # one part imports the other: the entry loads the script of ./List for ./Note as well, or a script loads it
+        self.assertEqual(refused, check(own, entry=self.EXPOSES.replace('__webpack_require__.e("j")', '__webpack_require__.e("k")')))
+        self.assertEqual(refused, check(own, more='{Px(t,e,i){i.e("k").then(e)}}'))
+        # a part or an entry that cannot be read is held to every script
+        self.assertEqual(refused, check(own, module='./Other'))
+        self.assertEqual(refused, check(own, entry=''))
+        # a script of two such parts runs operations when one of them names them
+        for actions, problems in (({'platformActions': [self.ATTACH]}, []), ({}, [self.REFUSED % ('useFeaturePluginAction', shared)])):
+            self.assertEqual(problems, check(shared, 'useFeaturePluginAction', **actions))
+        # what the build names counts where the scripts show it, and for every part where none shows it or one cannot be read
+        self.assertEqual([], check(own, named=['useFeaturePluginRead']))
+        # both take it: the script of the part that may not is the one that is named
+        self.assertEqual([self.REFUSED % ('useFeaturePluginRead', note)],
+                         check(own, more=both % 'useFeaturePluginRead', named=['useFeaturePluginRead']))
+        for lost in {'named': ['Input', 'useFeaturePluginRead'], 'name': 'Input'}, {'named': ['useFeaturePluginRead'], 'more': 'i("cLM")}'}:
+            self.assertEqual([self.REFUSED % ('useFeaturePluginRead', stats)], check(own, **lost))
 
     ATTACH = 'org.zstack.header.network.l2.APIAttachL2NetworkToClusterMsg'
 

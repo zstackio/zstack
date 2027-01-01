@@ -62,7 +62,7 @@ USED_NAMES_HEAD = '''# What the released feature plugins use of this repository:
 # How the platform's own pages ask the page server, and what the toolkit has in its place.
 UI_INNER_MODULES = {'@apollo/client': 'gql, useFeaturePluginListQuery or useFeaturePluginListRead',
                     '@zstack/gql-cloud': 'useFeaturePluginListRead or useFeaturePluginAccount'}
-# When a slot calls no interface of its plugin, its remote takes all of the toolkit but what calls that interface, and
+# When a slot calls no interface of its plugin, its part takes all of the toolkit but what calls that interface, and
 # what runs operations of the platform only beside platformActions.
 UI_OWN_API_EXPORTS = frozenset(('FeaturePluginResourceFilter', 'useFeaturePluginQuery', 'useFeaturePluginRead'))
 UI_OPERATION_EXPORTS = frozenset(('useFeaturePluginAction', 'useFeaturePluginImageUpload'))
@@ -1544,13 +1544,13 @@ def named_by_build(stats):
 
 
 def shell_members(rules, files):
-    """The shared @zstack modules a remote, [(name, data)], binds, {(module, member): file} of what it reads from them, and
+    """The shared @zstack modules a remote, [(name, data)], binds, {(module, member): files} of what it reads from them, and
     what is wrong with that. The names its build gives count beside those in its scripts, and alone where a script cannot be
     read."""
     texts = {name: data.decode('utf-8', 'replace') for name, data in files if name == UI_STATS or name.endswith('.js')}
     named = named_by_build(texts.pop(UI_STATS, ''))
     scripts = texts.items()
-    ids, members, problems = {}, {}, []
+    ids, members, unread, problems = {}, {}, set(), []
     for _, text in scripts:
         ids.update(re.findall(r'[{,]"?([\w+/]+)"?:\{shareScope:"[^"]*",shareKey:"(@zstack/[^"]+)"', text))
     for name, text in scripts:
@@ -1558,24 +1558,41 @@ def shell_members(rules, files):
         if not taken:
             continue
         try:
-            for module_id, member in rules.JsScopes(text).members(ids):
-                members.setdefault((ids[module_id], member), name)
+            for module_id, member in set(rules.JsScopes(text).members(ids)):
+                members.setdefault((ids[module_id], member), []).append(name)
         except ValueError as e:
+            unread |= taken
             if not taken <= named.keys():
                 problems.append('ui-export: cannot read %s: %s' % (name, e))
-    problems += ['ui-export: %s does not name %s of %s, which %s takes: build the page again' % (UI_STATS, member, module, name)
-                 for (module, member), name in sorted(members.items())
+    problems += ['ui-export: %s does not name %s of %s, which %s takes: build the page again' % (UI_STATS, member, module, found[0])
+                 for (module, member), found in sorted(members.items())
                  if module in named and member not in named[module] | {'__esModule'}]
     for module, names in named.items():
         for member in names:
-            members.setdefault((module, member), UI_STATS)
+            if module in unread or (module, member) not in members:
+                members.setdefault((module, member), []).append(UI_STATS)
     return named.keys() | set(ids.values()), members, problems
 
 
-def ui_export_problems(rules, version, shared, files, silent=False, operations=False):
+def ui_part_scripts(texts):
+    """{part: the scripts the entry of the remote loads for it}, each by its file name up to the first dot. A script
+    that another script loads is in none, for any part may run it."""
+    parts, names, others, load = {}, {}, [], r'\.e\("?((?<=")[\w-]+|\d+)"?\)'
+    for text in texts:
+        table = re.search(r'initializeExposesData=\{moduleMap:\{(.*?)\},shareScope:', text, re.S)
+        if table:
+            names = dict(re.findall(r'[{,]"?([\w-]+)"?:"(__federation_expose_[^"]+)"', text))
+            parts = {part: re.findall(load, loads) for part, loads in
+                     re.findall(r'"(\./[^"]+)":(.*?)(?="\./[^"]+":|$)', table.group(1), re.S)}
+            text = text.replace(table.group(1), '')
+        others += re.findall(load, text)
+    return {part: {names.get(i, i) for i in ids if i not in others} for part, ids in parts.items()}
+
+
+def ui_export_problems(rules, version, shared, files, silent=None):
     """What the remote reads from the shell's shared @zstack modules and the UI of its lowest contract does not export.
     A contract without a list of its own is held to the newest list before it, or to the oldest one.
-    silent: a slot calls no interface of the plugin; operations: such a slot names operations of the platform."""
+    silent: {part whose slot calls no interface of the plugin: whether such a slot names operations of the platform}."""
     lists = load_ui_exports(UI_EXPORTS)
     contract = max((c for c in lists if c <= version), default=min(lists))
     files = list(files)
@@ -1584,13 +1601,17 @@ def ui_export_problems(rules, version, shared, files, silent=False, operations=F
     problems = ['ui-export: cannot read how the remote uses %s' % m['name'] for m in shared
                 if any(name.endswith('.js') for name, _ in files) and m['name'] in lists[contract] and m['name'] not in bound] + unread
     missing, calling = {}, {}
-    for (module, member), name in members.items():
+    parts = ui_part_scripts([data.decode('utf-8', 'replace') for name, data in files if name.endswith('.js')]) if silent else {}
+    for (module, member), found in members.items():
         if module in lists[contract] and member not in lists[contract][module] | {'__esModule'}:
-            missing[module, member] = name
-        if silent and module == UI_TOOLKIT and (
-                member in UI_OWN_API_EXPORTS or member in UI_OPERATION_EXPORTS and not operations):
-            calling[member] = name
-    problems += ['ui-required-apis: a slot declares that it calls no interface, but the remote takes %s (%s)' % taken
+            missing[module, member] = found[0]
+        for name in found if module == UI_TOOLKIT else ():
+            # the slots it counts for: a file in no part counts for all, and so does every file for a part not found
+            only = [p for p, own in parts.items() if name.rsplit('/', 1)[-1].split('.')[0] in own]
+            held = [operations for p, operations in (silent or {}).items() if not only or p in only or p not in parts]
+            if held and (member in UI_OWN_API_EXPORTS or member in UI_OPERATION_EXPORTS and not any(held)):
+                calling.setdefault(member, name)
+    problems += ['ui-required-apis: a slot declares that it calls no interface, but its part takes %s (%s)' % taken
                  for taken in sorted(calling.items())]
     return problems + ['ui-export: %s of %s is not in the UI of contract %d.%d (%s)' % ((member, module) + contract + (name,))
                        for (module, member), name in sorted(missing.items())]
@@ -1705,8 +1726,11 @@ def ui_problems(stage, desc, contract, rules, platform_lib, mn_supers):
                  if m['name'] in rules.UI_REACT_MODULES
                  and not rules.version_in_range(UI_REACT, rules._react_range(m['requiredVersion']))]
     # a part the platform draws has no code in the remote
-    silent = [s for s in slots if s.get('requiredApis') == [] and not rules.ui_platform_drawn(s)]
-    problems += ui_export_problems(rules, contract, shared, remote_files(), bool(silent), any(s.get('platformActions') for s in silent))
+    silent = {}
+    for s in slots:
+        if s.get('requiredApis') == [] and not rules.ui_platform_drawn(s):
+            silent[s['module']] = silent.get(s['module'], False) or bool(s.get('platformActions'))
+    problems += ui_export_problems(rules, contract, shared, remote_files(), silent)
     settings = {fields.get('name'): fields for _, fields in config_entries(stage) if fields.get('category') == desc['id']}
     problems += ui_place_problems(rules, [p for s in slots for p in rules.ui_entry_places(s)] + rules.ui_order_places(settings), contract)
 

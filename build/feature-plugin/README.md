@@ -949,11 +949,15 @@ in `adminOnlyAPIs`. Use three separate checks for a project operation.
    page of the plugin, because a page opens through a role, and a `list.column` with texts of the plugin's server part,
    because the platform reads them through the plugin's interface. The part may take input, in a form report it like any
    other field, and read the platform in the session of the user (`useFeaturePluginListQuery`,
-   `useFeaturePluginListRead`, `useFeaturePluginAccount`). The packer refuses the package if its remote takes
+   `useFeaturePluginListRead`, `useFeaturePluginAccount`). The packer refuses the package if this part takes
    `useFeaturePluginQuery`, `useFeaturePluginRead` or `FeaturePluginResourceFilter`, which can call the plugin's own
    interface; `useFeaturePluginAction` and `useFeaturePluginImageUpload` need `platformActions` beside the empty list
-   ("Calling operations of the platform"). The packer cannot find a hand-written `fetch`: such a request runs in the
-   user's own session and the platform's permission check decides. Do not combine the empty list with `resourceConfigs`.
+   ("Calling operations of the platform"). Other parts of the same package may take them: the packer reads the scripts the
+   remote loads for each part, and one that several parts load, or that none of them has for itself, counts for all of
+   these, as a name does that only `mf-stats.json` gives. So keep a part for everybody and one that calls the interface in
+   modules that do not import each other, and what both import free of these functions. The packer cannot find a
+   hand-written `fetch`: such a request runs in the user's own session and the platform's permission check decides. Do not
+   combine the empty list with `resourceConfigs`.
 
    To restrict an entry to specific IAM2 identities, add `iam2Identities` on that route or slot
    alongside `requiredApis`. Use one or both of `ProjectNormalUser` and `OrganizationOperator`,
