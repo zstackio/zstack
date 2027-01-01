@@ -1090,6 +1090,22 @@ class TestContractList(CheckCase):
                          refused('>=1.8', 'vm.expunge', 'vm.migrate'))
         self.assertEqual([], refused('>=1.9', 'drs.storageType', 'drs.cpuModel', 'vm.expunge'))
 
+    def test_a_service_file_whose_service_no_bean_declares(self):
+        def refused(messages, *interfaces):
+            spring = ('<beans xmlns="http://www.springframework.org/schema/beans" xmlns:zstack="http://zstack.org/schema/zstack">'
+                      '<bean id="Tpm" class="org.zstack.tpm.Tpm"><zstack:plugin>%s</zstack:plugin></bean></beans>')
+            return self.run_check(files={
+                'classes/serviceConfig/tpm.xml': '<service xmlns="http://zstack.org/schema/zstack"><id>tpm</id>%s</service>' % messages,
+                'classes/pluginSpringConfigXml/tpm.xml': spring % ''.join(
+                    '<zstack:extension interface="org.zstack.header.%s"/>' % name for name in interfaces)})
+        own = '<message><name>org.zstack.tpm.APISetTpmMsg</name></message>'
+        query = '<message><name>org.zstack.tpm.APIQueryTpmMsg</name><serviceId>query</serviceId></message>'
+        self.assertEqual(['no bean declares <zstack:extension interface="org.zstack.header.Service"/>, so nothing would answer '
+                          'org.zstack.tpm.APISetTpmMsg'], refused(own + query, 'Component'))
+        self.assertEqual([], refused(own + query, 'Component', 'Service'))
+        # the platform's own service answers a query
+        self.assertEqual([], refused(query))
+
     def test_guest_systems_require_contract_19(self):
         def refused(contract):
             return self.run_check(desc=dict(CONTRACT_DESC, requires={'contract': contract}),

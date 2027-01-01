@@ -162,6 +162,7 @@ METRIC_CATALOG_GENERATOR = os.path.join(HERE, 'MetricCatalogGenerator.java')
 # in the order their rules are tried
 CONTRACT_CATEGORIES = ('agent command definitions', 'messages', 'constants and settings', 'data structures')
 MESSAGE = 'org.zstack.header.message.Message'
+SERVICE = 'org.zstack.header.Service'
 API_MESSAGE = 'org.zstack.header.message.APIMessage'
 API_SYNC_CALL = 'org.zstack.header.message.APISyncCallMessage'
 ACC_PUBLIC, ACC_PRIVATE, ACC_STATIC, ACC_INTERFACE, ACC_SYNTHETIC, ACC_ANNOTATION, ACC_ENUM = \
@@ -1079,6 +1080,23 @@ def contract_19_problems(stage, contract, wars):
     return unfit if contract >= (1, 9) else ['%s requires contract >=1.9' % name for name in used]
 
 
+def service_problems(stage):
+    """A message of a service file that names no <serviceId> goes to the package's own service, which the management node
+    takes only from a bean that declares it."""
+    def elements(folder, tag):
+        for path in sorted(glob.glob(os.path.join(stage, 'classes', folder, '**', '*.xml'), recursive=True)):
+            for element in ET.parse(path).iter():
+                if element.tag.split('}')[-1] == tag:
+                    yield element
+
+    messages = [{child.tag.split('}')[-1]: (child.text or '').strip() for child in message}
+                for message in elements('serviceConfig', 'message')]
+    own = [message.get('name', '') for message in messages if 'serviceId' not in message]
+    if not own or any(extension.get('interface') == SERVICE for extension in elements('pluginSpringConfigXml', 'extension')):
+        return []
+    return ['no bean declares <zstack:extension interface="%s"/>, so nothing would answer %s' % (SERVICE, ', '.join(own))]
+
+
 # zvr reads plugin.yaml and the signed manifest of a cut up to 1 MiB each
 ROUTER_METADATA_LIMIT = 1024 * 1024
 
@@ -1211,7 +1229,7 @@ def check(stage, platforms, jdeps_outputs=None):
         if ENTITY in strings and name not in entities:
             problems.append('undeclared-entity: %s' % name)
     problems += non_admin_permissions(stage) + inventory_problems(stage)
-    problems += contract_19_problems(stage, contract_version, platforms.values())
+    problems += contract_19_problems(stage, contract_version, platforms.values()) + service_problems(stage)
 
     for path, fields in config_entries(stage):
         category = fields.get('category')

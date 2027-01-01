@@ -192,6 +192,9 @@ the plugin is still in use, the template has one) and `ExternalPrimaryStorageSvc
 </bean>
 ```
 
+A message in `serviceConfig/*.xml` without a `<serviceId>` is for the plugin's own service. The packer refuses the package
+when no bean declares `org.zstack.header.Service`: it would install, and every one of these calls would fail.
+
 Most examples below belong to a plugin `sample`. They leave out the imports and the plugin's own methods.
 
 ### Router plugins
