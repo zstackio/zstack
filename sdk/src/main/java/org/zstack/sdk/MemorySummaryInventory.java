@@ -84,6 +84,14 @@ public class MemorySummaryInventory  {
         return this.zramWritebackBytes;
     }
 
+    public java.lang.Long diskSwapBytes;
+    public void setDiskSwapBytes(java.lang.Long diskSwapBytes) {
+        this.diskSwapBytes = diskSwapBytes;
+    }
+    public java.lang.Long getDiskSwapBytes() {
+        return this.diskSwapBytes;
+    }
+
     public int expectedHosts;
     public void setExpectedHosts(int expectedHosts) {
         this.expectedHosts = expectedHosts;

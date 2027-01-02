@@ -155,7 +155,7 @@ public class MemorySummaryRulesTest {
         assertEquals(Long.valueOf(240), result.getKsmTotalBytes());
         assertEquals(2, result.getCoveredHosts()); assertEquals("Fresh", result.getQuality());
     }
-    @Test public void diskSwapIsIncludedOnceInTheExistingTotalWithoutAddingASummaryField() {
+    @Test public void diskSwapHasASeparateSubtotalAlreadyIncludedInTheExistingTotal() {
         MemoryStateVO row = sample("a", now, ",\"diskSwapBytes\":50,\"metricQuality\":{"
                 + "\"ksm_ordinary\":\"observed\",\"ksm_zero\":\"observed\","
                 + "\"ksm_total\":\"observed\",\"zram\":\"observed\",\"disk_swap\":\"observed\"}") ;
@@ -163,6 +163,7 @@ public class MemorySummaryRulesTest {
         MemorySummaryInventory result = MemorySummaryRules.summarize(Collections.singletonList("a"),
                 Collections.singletonList(row), now);
         assertEquals(Long.valueOf(200), result.getTotalSavedEstimateBytes());
+        assertEquals(Long.valueOf(50), result.getDiskSwapBytes());
         assertEquals(1, result.getMetricCoverage().get("diskSwapBytes").get("coveredHosts"));
         assertEquals("Fresh", result.getMetricCoverage().get("diskSwapBytes").get("quality"));
     }
@@ -175,6 +176,7 @@ public class MemorySummaryRulesTest {
                 Collections.singletonList(disabled), now);
         assertEquals(1, result.getMetricCoverage().get("diskSwapBytes").get("coveredHosts"));
         assertEquals("Disabled", result.getMetricCoverage().get("diskSwapBytes").get("quality"));
+        assertEquals(Long.valueOf(0), result.getDiskSwapBytes());
         assertEquals("a disabled zero is a known part, as for ZRAM and zero pages", "Partial", result.getQuality());
         assertNotNull(result.getSampleTime());
 

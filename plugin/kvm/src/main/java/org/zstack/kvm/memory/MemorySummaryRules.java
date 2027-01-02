@@ -199,6 +199,9 @@ public final class MemorySummaryRules {
         if ((aZramWriteback.count > 0 || zramWritebackDisabled > 0) && !aZramWriteback.overflow) {
             result.setZramWritebackBytes(zramWriteback);
         }
+        if ((aDiskSwap.count > 0 || diskSwapDisabledWithValue > 0) && !aDiskSwap.overflow) {
+            result.setDiskSwapBytes(aDiskSwap.value);
+        }
         Map<String, Map<String, Object>> coverage = new LinkedHashMap<>();
         coverage.put("ksmOrdinaryBytes", coverage(expected.size(), ordinaryCount, ordinaryCount, 0, aOrdinary));
         Map<String, Object> zeroCoverage = coverage(expected.size(), zeroCount + (aZero.overflow ? 0 : zeroDisabledWithValue),

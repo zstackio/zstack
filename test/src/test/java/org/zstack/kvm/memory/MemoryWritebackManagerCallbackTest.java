@@ -1093,6 +1093,28 @@ public class MemoryWritebackManagerCallbackTest {
         }
     }
 
+    @Test
+    public void swapDiskMutationsGetTheWholeDiskCommandBudgetWithoutExtendingQueries() throws Exception {
+        int configured = MemoryOptimizationGlobalConfig.positive(MemoryOptimizationGlobalConfig.COMMUNICATION_SECONDS, 30);
+        int expected = Math.max(MemorySwapDiskRules.AGENT_SECONDS, configured);
+        assertTrue("swap disk operations must outlast the Agent's 3600 second discard", MemorySwapDiskRules.AGENT_SECONDS > 3600);
+        for (String action : new String[]{"prepare", "disable"}) {
+            Capture capture = new Capture();
+            Map<String, Object> command = new LinkedHashMap<>();
+            command.put("action", action);
+            manager(capture).call(HOST, "swap-disks", command, ignored -> { });
+            assertEquals(expected * 1000L, capture.request.get().getTimeout());
+            Map<?, ?> dispatched = new com.google.gson.Gson().fromJson(capture.request.get().getCommand(), Map.class);
+            assertEquals(expected,
+                    ((Number) ((Map<?, ?>) dispatched.get("communication")).get("communicationSeconds")).intValue());
+        }
+
+        Capture capture = new Capture();
+        manager(capture).call(HOST, "swap-disks", new LinkedHashMap<>(), ignored -> { });
+        assertEquals("read-only swap inventory keeps the configured communication timeout",
+                configured * 1000L, capture.request.get().getTimeout());
+    }
+
     private static Map<String, Object> savings(long now) {
         Map<String, Object> savings = new LinkedHashMap<>();
         savings.put("ksmOrdinaryBytes", 1024L); savings.put("ksmZeroBytes", 0L); savings.put("ksmTotalBytes", 1024L);

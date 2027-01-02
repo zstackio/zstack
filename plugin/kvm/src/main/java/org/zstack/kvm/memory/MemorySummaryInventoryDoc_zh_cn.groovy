@@ -29,7 +29,7 @@ doc {
 	}
 	field {
 		name "totalSavedEstimateBytes"
-		desc "内存同页合并与内存压缩机制估算的总节省量，单位字节；有效负值不截断。"
+		desc "同页合并、内存压缩和交换盘的估算节省量合计，单位为字节。有效负值不截断。"
 		type "Long"
 		since "5.7.0"
 	}
@@ -66,6 +66,12 @@ doc {
 	field {
 		name "zramWritebackBytes"
 		desc "当前转存到磁盘的逻辑数据量，单位字节；不是累计写入IO。"
+		type "Long"
+		since "5.7.0"
+	}
+	field {
+		name "diskSwapBytes"
+		desc "当前交换盘承载的逻辑数据量（字节），已计入 totalSavedEstimateBytes。未知时为空。"
 		type "Long"
 		since "5.7.0"
 	}

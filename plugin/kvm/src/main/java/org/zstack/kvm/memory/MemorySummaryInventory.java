@@ -8,13 +8,14 @@ public class MemorySummaryInventory {
     public static MemorySummaryInventory __example__() {
         MemorySummaryInventory inventory = new MemorySummaryInventory();
         inventory.setSampleTime(1791583200000L);
-        inventory.setTotalSavedEstimateBytes(1610612736L);
+        inventory.setTotalSavedEstimateBytes(1744830464L);
         inventory.setKsmOrdinaryBytes(536870912L);
         inventory.setKsmZeroBytes(268435456L);
         inventory.setKsmTotalBytes(805306368L);
         inventory.setZramBytes(805306368L);
         inventory.setZramNormalBytes(671088640L);
         inventory.setZramWritebackBytes(134217728L);
+        inventory.setDiskSwapBytes(134217728L);
         inventory.setExpectedHosts(2);
         inventory.setCoveredHosts(2);
         inventory.setQuality("Fresh");
@@ -66,6 +67,10 @@ public class MemorySummaryInventory {
     private Long zramWritebackBytes;
     public Long getZramWritebackBytes() { return zramWritebackBytes; }
     public void setZramWritebackBytes(Long value) { zramWritebackBytes = value; }
+
+    private Long diskSwapBytes;
+    public Long getDiskSwapBytes() { return diskSwapBytes; }
+    public void setDiskSwapBytes(Long value) { diskSwapBytes = value; }
 
     private int expectedHosts;
     public int getExpectedHosts() { return expectedHosts; }
