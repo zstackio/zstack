@@ -17,6 +17,7 @@ import org.zstack.test.core.errorcode.TestModelDownloadErrorElaboration
 import org.zstack.test.unittest.compute.MigrateVmFinalizeCompletionCase
 import org.zstack.test.unittest.compute.VmDataVolumeTemplateQuotaCase
 import org.zstack.test.unittest.core.MessageTimeoutContextCase
+import org.zstack.test.unittest.identity.RoleApiAuditCase
 import org.zstack.test.unittest.kvm.KvmAgentRestartGlobalConfigCase
 import org.zstack.test.unittest.kvm.KVMHostSshCredentialTimeoutCase
 import org.zstack.test.unittest.kvm.KVMHostCpuModelCheckCase
@@ -77,6 +78,7 @@ import org.zstack.kvm.memory.MemoryWritebackManagerCallbackTest
         TestDocTemplateLocationOverrideCase.class,
         MigrateVmFinalizeCompletionCase.class,
         VmDataVolumeTemplateQuotaCase.class,
+        RoleApiAuditCase.class,
         CephUploadCancelRecoveryCase.class,
         NetworkUtilsCase.class,
         ZnsProxyAnsibleDeployerTest.class,
