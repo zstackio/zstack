@@ -14,6 +14,7 @@ import org.zstack.core.ansible.AnsibleConstant;
 import org.zstack.core.jsonlabel.JsonLabel;
 import org.zstack.core.jsonlabel.JsonLabelInventory;
 import org.zstack.core.cloudbus.CloudBus;
+import org.zstack.core.cloudbus.CloudBusCallBack;
 import org.zstack.core.cloudbus.CloudBusListCallBack;
 import org.zstack.core.cloudbus.CloudBusSteppingCallback;
 import org.zstack.core.cloudbus.EventFacade;
@@ -190,6 +191,11 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
     KvmVmSyncPingTask pingTask;
     private Future<Void> checkSocketChannelTimeoutThread;
     public static int skipHostPingTimeWhenKvmagentBusy = 300;
+
+    // an agent over its memory limit reports that only once in half an hour, and the restart is refused while any task
+    // runs on its host, the platform's own syncs after a ping as well: a refused restart is tried again for a minute
+    private static final int RESTART_KVMAGENT_TRIES = 7;
+    private static final long RESTART_KVMAGENT_INTERVAL_IN_SEC = 10;
 
     @Override
     public HostVO createHost(HostVO vo, AddHostMessage msg) {
@@ -496,10 +502,28 @@ public class KVMHostFactory extends AbstractService implements HypervisorFactory
 
         logger.debug("The zstack-kvmagent service has exceeded the hard limit for physical memory usage, " +
                 "and we will try restart it later");
+        restartKvmagent(cmd.getHostUuid(), 1);
+    }
+
+    private void restartKvmagent(String hostUuid, int attempt) {
         RestartKvmAgentMsg restartKvmAgentMsg = new RestartKvmAgentMsg();
-        restartKvmAgentMsg.setHostUuid(cmd.getHostUuid());
-        bus.makeTargetServiceIdByResourceUuid(restartKvmAgentMsg, HostConstant.SERVICE_ID, restartKvmAgentMsg.getHostUuid());
-        bus.send(restartKvmAgentMsg);
+        restartKvmAgentMsg.setHostUuid(hostUuid);
+        bus.makeTargetServiceIdByResourceUuid(restartKvmAgentMsg, HostConstant.SERVICE_ID, hostUuid);
+        bus.send(restartKvmAgentMsg, new CloudBusCallBack(null) {
+            @Override
+            public void run(MessageReply reply) {
+                if (reply.isSuccess() || !ORG_ZSTACK_KVM_10016.equals(reply.getError().getGlobalErrorCode())) {
+                    return;
+                }
+                if (attempt < RESTART_KVMAGENT_TRIES) {
+                    thdf.submitTimeoutTask(() -> restartKvmagent(hostUuid, attempt + 1),
+                            TimeUnit.SECONDS, RESTART_KVMAGENT_INTERVAL_IN_SEC);
+                    return;
+                }
+                logger.warn(String.format("give up restarting the zstack-kvmagent service on host[uuid:%s] after %s tries, " +
+                        "it stays over the hard limit for physical memory usage: %s", hostUuid, attempt, reply.getError()));
+            }
+        });
     }
 
     private void initLibvirtTlsCA() {

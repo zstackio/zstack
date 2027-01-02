@@ -18,6 +18,7 @@ import org.zstack.test.unittest.compute.MigrateVmFinalizeCompletionCase
 import org.zstack.test.unittest.compute.VmDataVolumeTemplateQuotaCase
 import org.zstack.test.unittest.core.MessageTimeoutContextCase
 import org.zstack.test.unittest.kvm.KvmAgentRestartGlobalConfigCase
+import org.zstack.test.unittest.kvm.KvmAgentRestartRetryCase
 import org.zstack.test.unittest.kvm.KVMHostSshCredentialTimeoutCase
 import org.zstack.test.unittest.kvm.KVMHostCpuModelCheckCase
 import org.zstack.test.unittest.kvm.HypervisorMetadataTimeoutCase
@@ -67,6 +68,7 @@ import org.zstack.kvm.memory.MemoryWritebackManagerCallbackTest
 @Suite.SuiteClasses([
         AnsibleAgentRestartCase.class,
         KvmAgentRestartGlobalConfigCase.class,
+        KvmAgentRestartRetryCase.class,
         SshExecutionTimeoutCase.class,
         SshExecutionDeadlineCase.class,
         MessageTimeoutContextCase.class,
