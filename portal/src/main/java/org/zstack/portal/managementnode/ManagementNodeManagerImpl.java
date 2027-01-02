@@ -94,7 +94,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static org.zstack.utils.ExceptionDSL.throwableSafe;
-import static org.zstack.utils.clouderrorcode.CloudOperationsErrorCode.*;
 
 public class ManagementNodeManagerImpl extends AbstractService implements ManagementNodeManager, FindSameNodeExtensionPoint {
     private static final CLogger logger = Utils.getLogger(ManagementNodeManager.class);
@@ -638,9 +637,8 @@ public class ManagementNodeManagerImpl extends AbstractService implements Manage
             try {
                 lock.unlock();
             } catch (Exception e) {
-                ErrorCode errCode = Platform.inerr(ORG_ZSTACK_PORTAL_MANAGEMENTNODE_10000, e.getMessage());
-                new BootErrorLog().write(errCode.toString());
-                ret.success = false;
+                // a lost connection, e.g. when the VIP moves, has freed the lock already, so a node that has started goes on
+                logger.warn(String.format("failed to release the lock[%s]", INVENTORY_LOCK), e);
             }
         }
 

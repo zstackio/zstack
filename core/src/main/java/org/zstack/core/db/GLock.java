@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -28,6 +29,9 @@ public class GLock {
     private static final Map<String, ReentrantLock> memLocks = new HashMap<String, ReentrantLock>();
 
     private static long defaultWaitTimeout = DatabaseGlobalProperty.GLockWaitTimeout;
+
+    // how many seconds the answer may come later than the query itself waits
+    private static long answerMargin = 15;
 
     private DataSource dataSource;
     private Connection conn;
@@ -82,6 +86,22 @@ public class GLock {
         locks.remove(name);
     }
 
+    // a database that goes away without closing the connection, e.g. when the VIP moves, never answers
+    private ResultSet executeQuery(PreparedStatement pstmt, long waitSeconds) throws SQLException {
+        int networkTimeout = conn.getNetworkTimeout();
+        conn.setNetworkTimeout(Runnable::run, (int) TimeUnit.SECONDS.toMillis(waitSeconds + answerMargin));
+        ResultSet rs;
+        try {
+            rs = pstmt.executeQuery();
+        } catch (SQLException e) {
+            // the pool must not get a connection back that still has this limit
+            conn.abort(Runnable::run);
+            throw e;
+        }
+        conn.setNetworkTimeout(Runnable::run, networkTimeout);
+        return rs;
+    }
+
     public void lock() {
         lock(defaultWaitTimeout);
     }
@@ -127,7 +147,7 @@ public class GLock {
                 if (waitTimeout > 0) {
                     pstmt.execute(String.format("set wait_timeout=%d", waitTimeout));
                 }
-                ResultSet rs = pstmt.executeQuery();
+                ResultSet rs = executeQuery(pstmt, timeout);
                 if (rs == null) {
                     String err = "Unable to get DB lock: " + name + ", internal database error happened";
                     throw new CloudRuntimeException(err);
@@ -139,7 +159,7 @@ public class GLock {
                     logger.trace(String.format("[GLock DB Lock]: thread: %s got DB lock[%s], during timeout[%s secs]", Thread.currentThread().getName(), name, timeout));
                 }
             } catch (SQLException e) {
-                throw new CloudRuntimeException(String.format("[GLock Error]: cannon get DB connection for lock[%s]", name), e);
+                throw new CloudRuntimeException(String.format("[GLock Error]: cannon get DB connection for lock[%s], %s", name, e.getMessage()), e);
             } finally {
                 if (pstmt != null) {
                     try {
@@ -216,7 +236,7 @@ public class GLock {
                 }
 
                 pstmt = conn.prepareStatement(String.format("select release_lock('%s')", name), ResultSet.TYPE_SCROLL_INSENSITIVE,ResultSet.CONCUR_READ_ONLY);
-                try (ResultSet rs = pstmt.executeQuery()) {
+                try (ResultSet rs = executeQuery(pstmt, 0)) {
                     if (!rs.next()) {
                         throw new CloudRuntimeException("Mysql cannot find lock: " + name);
                     } else if (rs.first() && rs.getInt(1) == 0) {
