@@ -2,6 +2,7 @@ package org.zstack.header.tag;
 
 import org.springframework.http.HttpMethod;
 import org.zstack.header.identity.Action;
+import org.zstack.header.log.NoLogging;
 import org.zstack.header.message.APIMessage;
 import org.zstack.header.message.APIParam;
 import org.zstack.header.rest.RestRequest;
@@ -20,6 +21,7 @@ public class APIUpdateSystemTagMsg extends APIMessage {
     @APIParam(resourceType = SystemTagVO.class, checkAccount = true, operationTarget = true)
     private String uuid;
     @APIParam
+    @NoLogging(type = NoLogging.Type.Tag)
     private String tag;
 
     public String getUuid() {

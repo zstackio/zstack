@@ -8,6 +8,7 @@ import org.junit.runner.notification.Failure
 import org.junit.runners.Suite
 import org.zstack.configuration.OfferingUserConfigUtils
 import org.zstack.core.ansible.AnsibleAgentRestartCase
+import org.zstack.rest.TestRequestDataStore
 import org.zstack.storage.ceph.backup.CephUploadCancelRecoveryCase
 import org.zstack.test.longjob.LongJobFieldQuerySecurityTest
 import org.zstack.test.longjob.TestLongJobInventorySecurity
@@ -90,6 +91,7 @@ import org.zstack.kvm.memory.MemoryWritebackManagerCallbackTest
         LongJobFieldQuerySecurityTest.class,
         TestLongJobAggregateSecurity.class,
         TestProtectedRestLogging.class,
+        TestRequestDataStore.class,
         TestModelDownloadErrorElaboration.class,
         ImageArchitectureFilterCase.class,
         VmAllocationFailureAggregationCase.class,
